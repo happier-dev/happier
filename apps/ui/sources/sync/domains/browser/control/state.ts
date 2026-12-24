@@ -8,6 +8,7 @@ import type {
     BrowserSessionStateV1,
     BrowserViewTargetV1,
 } from '@happier-dev/protocol';
+import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 
 import type { BrowserAgentPoint } from '../automation/copresence';
 
@@ -45,6 +46,8 @@ export type BrowserControlViewState = Readonly<{
     adapterRefreshStatus: BrowserAdapterRefreshStatus;
     adapterRefreshError: string | null;
     automationController?: BrowserAutomationControllerStateV1;
+    /** The recording that runs on this daemon-owned view, whoever started it, as the daemon last reported it. */
+    activeRecording?: Extract<BrowserEventV1, { kind: 'recordingChanged' }>['activeRecording'];
     /** The agent's latest pointer action on this daemon-owned view; see `BrowserAgentPoint`. */
     agentPoint?: BrowserAgentPoint;
 }>;

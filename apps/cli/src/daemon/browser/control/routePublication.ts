@@ -674,6 +674,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         producer: browserCdpScreencastProducer,
         automation: () => browserAutomationServiceForCapture,
         resolveInputControl: resolveBrowserInputControl,
+        recordings: () => browserRecordingRuntime?.service ?? null,
       })
     : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
@@ -1091,6 +1092,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             : {}),
           resolveStartContext: resolveBrowserRecordingStartContext,
         });
+        if (browserLiveCaptureRegistration) browserRecordingRuntime.service.subscribeStorageChanges(browserLiveCaptureRegistration.recordingsChanged);
         params.onBrowserRecordingRuntimeReady?.(browserRecordingRuntime);
         browserRecordingRuntimeHasCdpScreencast = Boolean(
           cdpScreencastTransport,

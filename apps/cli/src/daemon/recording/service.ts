@@ -253,7 +253,7 @@ function resolveTerminalStatus(reason: BrowserRecordingOutcomeReasonV1): Browser
   return 'failed';
 }
 
-function isActiveStatus(status: RecordingSession['status']): boolean {
+export function isActiveRecordingStatus(status: RecordingSession['status']): boolean {
   return status === 'starting' || status === 'recording' || status === 'stopping';
 }
 
@@ -348,7 +348,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       recordingId: recording.recordingId,
       path: storage.path,
       expiresAtMs: recording.expiresAtMs,
-      active: isActiveStatus(recording.status),
+      active: isActiveRecordingStatus(recording.status),
       ...(capture ? { requesterAccountId: capture.requesterAccountId } : {}),
     };
   }
@@ -726,7 +726,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         return { status: 'failed', recording, reason: recording.outcomeReason };
       }
 
-      if (!isActiveStatus(recording.status)) {
+      if (!isActiveRecordingStatus(recording.status)) {
         return {
           status: 'unavailable',
           reason: createUnavailable(
@@ -770,7 +770,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         }
         return await discardFinalizedStoredMedia(recording, cancelInput.reason, cancelInput.atMs ?? now());
       }
-      if (!isActiveStatus(recording.status)) {
+      if (!isActiveRecordingStatus(recording.status)) {
         return {
           status: 'unavailable',
           reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),

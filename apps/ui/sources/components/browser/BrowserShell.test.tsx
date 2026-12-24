@@ -3048,6 +3048,34 @@ describe('BrowserShell', () => {
     expect(permissionDenied.getTextContent()).not.toContain('Browser recording is denied by policy.');
   });
 
+  it('reads the recordings again when the daemon reports that another caller started or ended one', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { createBrowserRecordingState } = await import('@/sync/domains/browser/recording');
+    const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control');
+    let state = await createSimulatorPreviewShellState();
+    const onViewAttached = vi.fn(() => undefined);
+    const browserRecording = { state: createBrowserRecordingState(),
+      recordingCapabilities: availableRecordingCapabilities, enabled: true, onViewAttached };
+    const shell = () => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
+      onCommand={vi.fn()} browserRecording={browserRecording} testID="browser-shell" />;
+    const screen = await renderScreen(shell());
+    expect(onViewAttached).toHaveBeenCalledTimes(1);
+    const report = async (eventId: string, activeRecording: { recordingId: string; status: 'starting' | 'recording' } | null) => {
+      state = applyBrowserControlEvent(state, { kind: 'recordingChanged', eventId, occurredAt: 1,
+        browserSessionId: 'browser_session_1', viewId: 'view_1', activeRecording });
+      await screen.update(shell());
+    };
+    // A stream that connects while nothing records repeats what the first read already said.
+    await report('snapshot', null);
+    expect(onViewAttached).toHaveBeenCalledTimes(1);
+    await report('started', { recordingId: 'recording_1', status: 'recording' });
+    expect(onViewAttached).toHaveBeenCalledTimes(2);
+    await report('repeated', { recordingId: 'recording_1', status: 'recording' });
+    expect(onViewAttached).toHaveBeenCalledTimes(2);
+    await report('ended', null);
+    expect(onViewAttached).toHaveBeenCalledTimes(3);
+  });
+
   it('delegates recording starts with the focused browser target for source resolution', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { createBrowserRecordingState } =

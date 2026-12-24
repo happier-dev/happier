@@ -15,6 +15,7 @@ import { createMachineLiveStreamRelayTerminator } from '../../peer/mediation/str
 import { createDaemonMachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
 import { createBrowserCdpScreencastProducer } from './cdpScreencast';
 import { registerBrowserLiveCapture } from './registration';
+import { createBrowserRecordingDaemonService } from '../recording/service';
 import { registerDaemonLiveStreamRelayHandlers } from '@/rpc/handlers/daemonLiveStreamRelay';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -303,6 +304,96 @@ describe('browser live capture', () => {
             }
         } finally {
             await stop?.(); await stopObserver?.(); registration.dispose(); await producer.dispose(); automation.dispose(); adapter.dispose(); await interactions.dispose();
+        }
+    });
+
+    it('tells every open screen when an Agent starts or ends a recording, also one that connects later', async () => {
+        const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+        const transport = {
+            openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
+            dispatchPageCommand: async () => ({}),
+            dispatchBrowserCommand: async () => ({ success: true }),
+            subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
+                listeners.add(listener); return () => { listeners.delete(listener); };
+            },
+        };
+        const view = { browserSessionId: 'browser', viewId: 'view' };
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser', sidecarId: 'sidecar', transport });
+        const contextCapture = { transport, resolvePageHandle: adapter.resolvePageHandle, subscribeCdpEvents: transport.subscribeCdpEvents,
+            subscribeViewLifecycle: adapter.subscribeViewLifecycle };
+        // The encoder and media storage are external process/storage boundaries.
+        const recording = createBrowserRecordingDaemonService({
+            captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
+                stop: async () => { throw new Error('not used'); }, discard: async () => {} }],
+            mediaWriter: { persistRecording: async () => { throw new Error('not used'); }, discardRecording: async () => {} },
+        });
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const producer = createBrowserCdpScreencastProducer({ contextCapture });
+        const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => null,
+            recordings: () => recording });
+        const unsubscribeRecordings = recording.subscribeStorageChanges(() => registration.recordingsChanged());
+        const stops: Array<() => void | Promise<void>> = [];
+        const sourceId = browserViewKey(view);
+        // Each screen reads its own stream through the App's real reducer.
+        const openScreen = async (streamId: string) => {
+            const source = registry.resolve({ sourceId, streamFamily: 'browser.streamed' });
+            if (!source.ok) throw new Error('fixture capture source missing');
+            let state = createBrowserControlState();
+            const opened = adapter.listViews?.(view.browserSessionId).flatMap(row => row.events).find(event => event.kind === 'viewOpened');
+            if (!opened) throw new Error('fixture view missing');
+            state = applyBrowserControlEvent(state, opened);
+            let recordingEvents = 0;
+            const started = await source.source.adapter.start({ streamId, callerAuthority: 'present_user',
+                startRequest: MachineLiveStreamStartRequestV1Schema.parse({ v: 1, streamId, sourceId, streamFamily: 'browser.streamed',
+                    sourceMachineId: 'machine', targetMachineId: 'viewer', routeKind: 'loopback_direct' }),
+                streamFamily: 'browser.streamed', sourceMachineId: 'machine', targetMachineId: 'viewer', caps: {},
+                startedAtMs: Date.now(), expiresAtMs: Date.now() + 60_000, nowMs: Date.now,
+                offerFrame: frame => {
+                    if (frame.payloadKind === 'metadata') for (const event of BrowserEventBatchV1Schema.parse(
+                        JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8'))).events) {
+                        if (event.kind === 'recordingChanged') recordingEvents += 1;
+                        state = applyBrowserControlEvent(state, event);
+                    }
+                    return { ok: true };
+                }, applyControl: () => ({ ok: true }), emitReceipt: () => {} });
+            if (!started.ok) throw new Error('fixture capture failed');
+            stops.push(() => started.session.stop());
+            return { active: () => state.viewsById.view?.activeRecording ?? null, events: () => recordingEvents };
+        };
+        const start = (viewId: string) => recording.startRecording({ browserRecordingEnabled: true,
+            recordingCapabilities: { enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['streamFrameCapture'],
+                supportedMimeTypes: ['video/mp4'], supportedAdapterKinds: ['streamedBrowserSurface'], maxFps: 12, audioSupported: false,
+                cursorOverlaySupported: true, actionTimelineChaptersSupported: true, supportedRetentionClasses: ['preSend'],
+                disabledReasons: [], policyDeniedReasons: [] },
+            browserSessionId: view.browserSessionId, viewId, profileId: 'profile', targetKind: 'streamedBrowser',
+            adapterKind: 'streamedBrowserSurface', renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture',
+            fidelity: 'streamFrame', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend',
+            captureSource: { kind: 'machineLiveStream', streamFamily: 'browser.streamed', sourceId, targetMachineId: 'machine' } });
+        try {
+            await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true, ...view, platform: 'web',
+                target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+            const first = await openScreen('first');
+            expect(first.active()).toBeNull();
+
+            const started = await start(view.viewId);
+            if (started.status !== 'started') throw new Error('fixture recording must start');
+            const { recordingId } = started.recording;
+            expect(first.active()).toEqual({ recordingId, status: 'recording' });
+            const second = await openScreen('second');
+            expect(second.active()).toEqual({ recordingId, status: 'recording' });
+
+            // Another page's recording is not this page's news.
+            const before = first.events();
+            expect(await start('other-view')).toMatchObject({ status: 'started' });
+            expect(first.events()).toBe(before);
+
+            await recording.cancelRecording({ recordingId, reason: 'user_canceled' });
+            expect(first.active()).toBeNull();
+            expect(second.active()).toBeNull();
+        } finally {
+            unsubscribeRecordings();
+            for (const stop of stops) await stop();
+            registration.dispose(); await producer.dispose(); adapter.dispose();
         }
     });
 

@@ -406,6 +406,11 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
                 : view.agentPoint;
             return { ...state, viewsById: { ...state.viewsById, [event.viewId]: { ...view, automationController: event.state, agentPoint } } };
         }
+        case 'recordingChanged': {
+            const view = state.viewsById[event.viewId];
+            if (!view || sameStrictJsonValue(view.activeRecording ?? null, event.activeRecording)) return state;
+            return { ...state, viewsById: { ...state.viewsById, [event.viewId]: { ...view, activeRecording: event.activeRecording } } };
+        }
         case 'faviconChanged': {
             const view = state.viewsById[event.viewId];
             if (!view) return state;

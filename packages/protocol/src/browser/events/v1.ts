@@ -7,6 +7,7 @@ import {
   BrowserSemanticAdapterKindV1Schema,
 } from '../adapters/kinds.js';
 import { BrowserHttpOriginV1Schema, BrowserHttpUrlV1Schema } from '../url.js';
+import { BrowserRecordingStatusV1Schema } from '../recording/v1.js';
 import { BrowserPlatformV1Schema } from '../view/v1.js';
 import { BrowserViewTargetV1Schema } from '../target/v1.js';
 import { BrowserAutomationControllerStateV1Schema, BrowserAutomationActionResultV1Schema } from '../automation/v1.js';
@@ -39,6 +40,7 @@ export const BrowserEventKindV1Schema = lazyZodSchema(() => z.enum([
   'navigationFailed',
   'navigationStateChanged',
   'controllerChanged',
+  'recordingChanged',
   'titleChanged',
   'faviconChanged',
   'loadingProgressChanged',
@@ -134,6 +136,15 @@ export const BrowserControllerChangedEventV1Schema = lazyZodSchema(() => z.exten
   state: BrowserAutomationControllerStateV1Schema,
 }));
 
+/** The view's running recording, whoever started it; null when none runs. Its record is read through the recording Actions. */
+export const BrowserRecordingChangedEventV1Schema = lazyZodSchema(() => z.extend(BrowserViewEventBaseV1Schema, {
+  kind: z.literal('recordingChanged'),
+  activeRecording: z.nullable(z.strictObject({
+    recordingId: z.string().check(z.trim(), z.minLength(1)),
+    status: BrowserRecordingStatusV1Schema,
+  })),
+}));
+
 export const BrowserFaviconChangedEventV1Schema = lazyZodSchema(() => z.extend(BrowserViewEventBaseV1Schema, {
   kind: z.literal('faviconChanged'),
   faviconUrl: z.optional(BrowserHttpUrlV1Schema),
@@ -193,6 +204,7 @@ export const BrowserEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
   BrowserNavigationFailedEventV1Schema,
   BrowserNavigationStateChangedEventV1Schema,
   BrowserControllerChangedEventV1Schema,
+  BrowserRecordingChangedEventV1Schema,
   BrowserTitleChangedEventV1Schema,
   BrowserFaviconChangedEventV1Schema,
   BrowserLoadingProgressChangedEventV1Schema,

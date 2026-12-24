@@ -557,11 +557,14 @@ export function BrowserShell(props: Readonly<{
     const onRecordingViewAttached = recordingModel?.onViewAttached;
     const recordingBrowserSessionId = activeView?.browserSessionId;
     const recordingViewId = activeView?.viewId;
+    // The view's own stream says when an Agent or another screen starts or ends a recording; that is when to read again.
+    const reportedRecording = activeView?.activeRecording;
+    const reportedRecordingKey = reportedRecording ? `${reportedRecording.recordingId}:${reportedRecording.status}` : null;
     React.useEffect(() => {
         if (recordingBrowserSessionId && recordingViewId) return onRecordingViewAttached?.({
             browserSessionId: recordingBrowserSessionId, viewId: recordingViewId,
         });
-    }, [onRecordingViewAttached, recordingBrowserSessionId, recordingViewId]);
+    }, [onRecordingViewAttached, recordingBrowserSessionId, recordingViewId, reportedRecordingKey]);
     const recordingControl = React.useMemo(() => (recordingModel
         ? resolveBrowserRecordingControl({
             view: activeView,

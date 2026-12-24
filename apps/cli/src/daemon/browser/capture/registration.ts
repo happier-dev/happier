@@ -4,6 +4,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { machineLiveStreamControlRequiresInputLeaseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { BrowserAutomationActionResultV1, BrowserEditableTargetV1, BrowserEventV1, MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol';
 import type { BrowserAutomationDaemonService } from '../automation/service';
+import { isActiveRecordingStatus, type BrowserRecordingDaemonService } from '../../recording/service';
 import { browserCommandScope } from '../control/types';
 import type { BrowserSidecarContextCaptureSurface } from '../sidecar/controlAdapter';
 import type { MachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
@@ -18,8 +19,14 @@ export function registerBrowserLiveCapture(input: Readonly<{
     producer: BrowserCdpScreencastProducer;
     automation: () => BrowserAutomationDaemonService | null;
     resolveInputControl?: (view: BrowserCaptureView) => SurfaceInputControl | undefined;
-}>): Readonly<{ dispose(): void }> {
+    recordings?: () => Pick<BrowserRecordingDaemonService, 'listRecordingsForView'> | null;
+}>): Readonly<{
+    /** The recording owner's change signal: open streams tell their viewer when this view's recording changed. */
+    recordingsChanged(): void;
+    dispose(): void;
+}> {
     const registered = new Set<string>();
+    const recordingObservers = new Set<() => void>();
     function register(identity: BrowserCaptureView): void {
         const view = { browserSessionId: identity.browserSessionId, viewId: identity.viewId };
         const viewportOwner = input.contextCapture.resolveViewportOwner?.(view);
@@ -86,6 +93,23 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             controlling: input.automation()?.isViewerControlling({ ...view, viewerId: startInput.streamId }) === true,
                             controlEpoch,
                         } : undefined;
+                        let sentRecording: string | undefined;
+                        const readRecordingChange = (): BrowserEventV1 | null => {
+                            const recordings = humanViewer ? input.recordings?.()?.listRecordingsForView(view) : undefined;
+                            if (!recordings) return null;
+                            const active = recordings.find(recording => isActiveRecordingStatus(recording.status));
+                            const activeRecording = active ? { recordingId: active.recordingId, status: active.status } : null;
+                            const current = JSON.stringify(activeRecording);
+                            if (current === sentRecording) return null;
+                            sentRecording = current;
+                            const occurredAt = Date.now();
+                            return { kind: 'recordingChanged', ...view, activeRecording, occurredAt,
+                                eventId: `recording:${startInput.streamId}:${occurredAt}` };
+                        };
+                        const emitRecordingChange = () => {
+                            const event = readRecordingChange();
+                            if (event) emitMetadata({ events: [event] });
+                        };
                         const emitSnapshot = () => {
                             const occurredAt = Date.now();
                             const controller = input.automation()?.getStatus(view);
@@ -98,6 +122,9 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             if (controller) events.push({ kind: 'controllerChanged', ...view, state: controller,
                                 eventId: `controller-snapshot:${startInput.streamId}:${occurredAt}`, occurredAt,
                                 navigationGeneration: navigation?.navigationGeneration ?? 0 });
+                            sentRecording = undefined;
+                            const recording = readRecordingChange();
+                            if (recording) events.push(recording);
                             const interactionState = humanViewer ? input.contextCapture.interactions?.getState(view) : null;
                             const viewport = viewportOwner?.getViewport(view);
                             emitMetadata({ events, ...(interactionState ? { interactionState } : {}),
@@ -146,11 +173,12 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             const interactionState = input.contextCapture.interactions?.getState(view);
                             if (interactionState) emitMetadata({ events: [], interactionState });
                         }) : undefined;
+                        recordingObservers.add(emitRecordingChange);
                         if (humanViewer && canDrive) input.automation()?.registerViewer({ ...view, viewerId: startInput.streamId });
                         emitSnapshot();
                         return {
                             stop: async () => {
-                                stopped = true; unsubscribeEngine?.(); unsubscribeController?.(); unsubscribeInteractions?.(); unsubscribeViewport?.();
+                                stopped = true; recordingObservers.delete(emitRecordingChange); unsubscribeEngine?.(); unsubscribeController?.(); unsubscribeInteractions?.(); unsubscribeViewport?.();
                                 if (humanViewer && canDrive) await input.automation()?.releaseViewerInput({ ...view, viewerId: startInput.streamId });
                                 await subscription.stop();
                             },
@@ -246,7 +274,9 @@ export function registerBrowserLiveCapture(input: Readonly<{
         if (event.type === 'bound') register(event);
         else { input.registry.unregister(sourceId); registered.delete(sourceId); }
     });
-    return { dispose() {
+    return { recordingsChanged() {
+        for (const observe of recordingObservers) observe();
+    }, dispose() {
         unsubscribe?.();
         for (const sourceId of registered) input.registry.unregister(sourceId);
         registered.clear();
