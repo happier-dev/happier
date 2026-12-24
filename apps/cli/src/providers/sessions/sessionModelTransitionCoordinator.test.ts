@@ -23,6 +23,7 @@ import {
   SessionProviderBindingMetadataV1Schema,
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { createModelIntentMetadataCasCandidate, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
@@ -1837,6 +1838,62 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.events).not.toContain('apply:next');
     expect(harness.events).not.toContain('send');
     await harness.coordinator.dispose();
+  });
+  it.each([
+    ['from its first answer on', ['other']],
+    ['after it had answered with the chosen one', ['old', 'other']],
+  ] as const)('gives up the choice for the model that runs when the Agent answers with another one (%s)', async (_case, answers) => {
+    let observe!: (modelId?: string | null) => void;
+    let running: string | null = null;
+    const harness = createHarness({ initial: native('old'), initialActiveTargetConfirmed: false, readRuntimeModelId: () => running,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    harness.applyRuntime.mockImplementation(async () =>
+      mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult({ status: 'applied', timing: 'before_next_prompt' }));
+    const settle = async () => { for (let tick = 0; tick < 20; tick++) await new Promise(resolve => setTimeout(resolve, 0)); };
+    const answer = async (modelId: string) => { running = modelId; observe(modelId); await settle(); };
+    const send = async (modelId: string) => {
+      const dispatch = vi.fn(async () => undefined);
+      const result = harness.coordinator.submit(native(modelId), { source: 'prompt', runWithActiveSelection: async transfer => {
+        await transfer({ abortSignal: new AbortController().signal, dispatch });
+      } });
+      await result;
+      return dispatch.mock.calls.length;
+    };
+    try {
+      for (const modelId of answers) await answer(modelId);
+      expect(harness.publishIntent).not.toHaveBeenCalled();
+
+      expect(await harness.coordinator.unarm()).toMatchObject({ ok: true });
+      await settle();
+      expect(harness.publishIntent.mock.calls.map(([selection]) => selection)).toEqual([native('other')]);
+      expect(harness.coordinator.readActiveTarget().selection).toEqual(native('other'));
+      expect(harness.publishActive.mock.calls.at(-1)).toMatchObject([{ selection: native('other') }, 'runtime_readback']);
+
+      const applied = harness.applyRuntime.mock.calls.length;
+      expect(await send('other')).toBe(1);
+      expect(harness.applyRuntime).toHaveBeenCalledTimes(applied);
+
+      // Another change by the vendor is shown again; nothing picks a model for the person.
+      const intents = harness.publishIntent.mock.calls.length;
+      await answer('third');
+      expect(harness.publishIntent).toHaveBeenCalledTimes(intents);
+      expect(harness.applyRuntime).toHaveBeenCalledTimes(applied);
+    } finally { await harness.coordinator.dispose(); }
+  });
+  it('says why when the model that runs cannot be the choice', async () => {
+    let observe!: (modelId?: string | null) => void;
+    const harness = createHarness({ initial: provider('pc_work', 'old'), initialActiveTargetConfirmed: false, readRuntimeModelId: () => 'unlisted',
+      authorize: async selection => {
+        if (selection.modelId === 'unlisted') throw createProviderErrorV1('provider_model_not_found', { connectionId: ProviderConnectionIdSchema.parse('pc_work') });
+        return authorized(selection);
+      },
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    try {
+      observe('unlisted');
+      expect(await harness.coordinator.unarm()).toMatchObject({ ok: false, status: 'unsupported', reason: 'provider_model_not_found' });
+      expect(harness.publishIntent).not.toHaveBeenCalled();
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
   });
   it('keeps a failed immediate command armed so a metadata echo cannot retry it', async () => {
     const harness = createNativeHarness();

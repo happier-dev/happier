@@ -2119,6 +2119,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       });
   };
 
+  const readRunningModelId = async (): Promise<string | null> => {
+    try {
+      return readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.());
+    } catch {
+      return null;
+    }
+  };
+
   const reconcileRuntimeModel = async (): Promise<void> => {
     if (!accepting || !isCurrent() || !params.readRuntimeModelId) return;
     readbackReconciliationRequested = true;
@@ -2429,11 +2437,26 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   return Object.freeze({
     submit,
-    unarm: (callerInputConstraints?: CallerInputConstraintsV1) => submit(
-      awaitingRuntimeConfirmation?.basis.connectedAccountSelection ?? awaitingRuntimeConfirmation?.basis.selection
-        ?? activeTarget.connectedAccountSelection ?? activeTarget.selection, {
-      source: 'command', ...(callerInputConstraints ? { callerInputConstraints } : {}),
-    }),
+    unarm: async (callerInputConstraints?: CallerInputConstraintsV1) => {
+      const running = await readRunningModelId();
+      if (runtimeObservedDriftModelId !== null) {
+        // The person accepts the model the Agent changed to. Read it back like the first one after a start.
+        await pumpPromise;
+        runtimeObservedDriftModelId = null;
+        reconciliationRequired = false;
+        reconciliationTargets = [];
+        reconciliationPublicationRefusal = null;
+        observedAppliedTarget = null;
+        awaitingRuntimeConfirmation = { basis: activeTarget };
+      }
+      const applied = awaitingRuntimeConfirmation?.basis ?? activeTarget;
+      return await submit(
+        applied.connectedAccountSelection
+          ?? (running === null || running === applied.selection.modelId ? applied.selection
+            : { ...readTransitionModelRef(applied), modelId: running }),
+        { source: 'command', ...(callerInputConstraints ? { callerInputConstraints } : {}) },
+      );
+    },
     admitReplacementTarget,
     readActiveTarget: () => activeTarget,
     reconcileRuntimeModel,

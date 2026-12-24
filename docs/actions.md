@@ -2373,7 +2373,8 @@ favorite selection and a membership boolean. UI stars and daemon/Agent callers
 share the Protocol favorite carrier/merge owner and Account settings CAS. Native
 and Provider selections stay distinct; unreadable retained entries survive.
 `session.model.unarm` is safe and asks the running Session's model-transition
-owner to restore its applied selection. It writes through the same intent queue
+owner to restore its applied selection: the model that runs, also when the Agent
+answers with another one than chosen. It writes through the same intent queue
 as model selection and does not send a message or restart the Agent.
 
 In 0.3 development source, `sessions.spawn.capabilities.preview` reads both

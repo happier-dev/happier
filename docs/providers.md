@@ -1769,7 +1769,10 @@ were already removed needs its Team route selected again through the product.
 The running composer's explicit un-arm control uses `session.model.unarm` through
 `useSessionModelUnarm`. The Session transition coordinator restores its actually
 applied model/source through its existing intent writer; callers supply no model
-guess. This is development source, with composed live validation still pending.
+guess. When the Agent answers with another model than the chosen one, un-arm makes
+the running model the choice, also after a change that fenced the Session. A model
+the source does not list cannot become the choice; un-arm then returns that refusal.
+This is development source, with composed live validation still pending.
 
 Detached and scheduled runs keep their own explicit choices or Account defaults.
 Resuming a run keeps its retained selection even after the parent or defaults
