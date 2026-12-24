@@ -685,6 +685,9 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
             status: 'measured', run: { deployId: 'four', metrics: { tbt: 180 } }, diff: null,
         });
         lab = 300;
+        // Google gives a call without a key no quota, so waiting never helps it.
+        await expect(action('cwv/lab-run', { ...input, runner: 'psi' })).resolves.toEqual({ status: 'unavailable', cause: 'psi_key_required' });
+        vi.stubEnv('HAPPIER_SEO_PSI_API_KEY', 'fixture-key');
         await expect(action('cwv/lab-run', { ...input, runner: 'psi' })).resolves.toMatchObject({ status: 'rate_limited' });
         const result = await action('cwv/read', input) as { lab: { metrics: Record<string, unknown> }[] };
         expect(result).toMatchObject({ field: [{ start: '2026-10-04', end: '2026-10-31', cls: 0.11, inp: null }] });
@@ -711,7 +714,7 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
             status: 'unavailable', cause: 'chrome_missing',
         });
         run.mockRestore();
-        expect(vendorRequest).toHaveBeenCalledTimes(7);
+        expect(vendorRequest).toHaveBeenCalledTimes(8);
     } finally { vi.unstubAllEnvs(); }
 });
 

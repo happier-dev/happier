@@ -54,6 +54,7 @@ type SeoSpeedNote = Readonly<{
 
 const labRefusals = (text: PluginTranslate): Readonly<Record<string, string>> => ({
   unsupported_lab_form_factor: text('plugins.seo.ui.labRunsMeasurePhoneOr', 'Lab runs measure phone or desktop only.'),
+  psi_key_required: text('plugins.seo.ui.pagespeedInsightsNeedsAKey', 'PageSpeed Insights needs a Google API key on this Machine.'),
   hosted_psi_setup_required: text('plugins.seo.ui.pagespeedInsightsIsUnavailableOn', 'PageSpeed Insights is unavailable on this Home. Ask the Home administrator to configure it.'),
 });
 
@@ -180,6 +181,11 @@ export function SeoSiteSpeed(
   const cwv = optional(cwvRead);
   const runs: readonly SeoLabRun[] = cwv.kind === 'ready' ? cwv.value.lab : [];
 
+  const setUpKey = (ask: Readonly<{ title: string; prompt: string }>) => ({
+    title: text('plugins.seo.ui.setUpWithAgent', 'Set up with agent'),
+    onPress: () => props.onAgent({ skill: 'seo-growth', ...ask }),
+  });
+
   async function runLab(runner: SeoLabRunner = start.runner) {
     setLabNote(null);
     const outcome = await lab.execute({
@@ -214,7 +220,13 @@ export function SeoSiteSpeed(
         },
       });
     } else {
-      setLabNote({ line: labRefusals(text)[result.cause] ?? text('plugins.seo.ui.theLabRunDidNot', 'The lab run did not start.') });
+      setLabNote({
+        line: labRefusals(text)[result.cause] ?? text('plugins.seo.ui.theLabRunDidNot', 'The lab run did not start.'),
+        ...(result.cause === 'psi_key_required' ? { action: setUpKey({
+          title: text('plugins.seo.ui.addAPagespeedInsightsKey', 'Add a PageSpeed Insights API key'),
+          prompt: `Use the seo-growth skill to add a PageSpeed Insights API key (HAPPIER_SEO_PSI_API_KEY) to the Happier daemon on the Machine that keeps ${site.displayName}'s history, then run its lab audit.`,
+        }) } : {}),
+      });
     }
   }
 
@@ -239,15 +251,10 @@ export function SeoSiteSpeed(
       line: fieldNotes(text)[cause] ?? text('plugins.seo.ui.chromeFieldDataCouldNot', 'Chrome field data could not be refreshed.'),
       ...(cause === 'crux_key_required'
         ? {
-            action: {
-              title: text('plugins.seo.ui.setUpWithAgent', 'Set up with agent'),
-              onPress: () =>
-                props.onAgent({
-                  skill: 'seo-growth',
-                  title: text('plugins.seo.ui.addACruxApiKey', 'Add a CrUX API key'),
-                  prompt: `Use the seo-growth skill to add a CrUX API key (HAPPIER_SEO_CRUX_API_KEY) to the Happier daemon on the Machine that keeps ${site.displayName}'s history, then refresh its Chrome field data.`,
-                }),
-            },
+            action: setUpKey({
+              title: text('plugins.seo.ui.addACruxApiKey', 'Add a CrUX API key'),
+              prompt: `Use the seo-growth skill to add a CrUX API key (HAPPIER_SEO_CRUX_API_KEY) to the Happier daemon on the Machine that keeps ${site.displayName}'s history, then refresh its Chrome field data.`,
+            }),
           }
         : {}),
     });

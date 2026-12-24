@@ -184,7 +184,7 @@ export async function fetchPsiReport(input: Readonly<{
     return { status: 'measured', report: labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult) } as const;
 }
 
-type LabResult = { status: 'unavailable'; cause: LocalLabMissing | 'unsupported_lab_form_factor' }
+type LabResult = { status: 'unavailable'; cause: LocalLabMissing | 'psi_key_required' | 'unsupported_lab_form_factor' }
     | { status: 'rate_limited' }
     | { status: 'measured'; run: LabRun; diff: LabDiff | null };
 
@@ -202,9 +202,11 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
         if ('missing' in local) return { status: 'unavailable', cause: local.missing };
         report = medianLabReport(local.reports);
     } else {
-        const result = await fetchPsiReport({ url, strategy, key: process.env.HAPPIER_SEO_PSI_API_KEY?.trim(),
+        const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();
+        const result = await fetchPsiReport({ url, strategy, key,
             request: services.http.request.bind(services.http), signal });
-        if (result.status === 'rate_limited') return result;
+        // Google gives a call without a key no quota, so waiting never helps it.
+        if (result.status === 'rate_limited') return key ? result : { status: 'unavailable', cause: 'psi_key_required' };
         report = result.report;
     }
     const run: LabRun = { ...report, id: randomUUID(), url: url.href, source, strategy,

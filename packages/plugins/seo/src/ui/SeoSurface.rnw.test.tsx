@@ -2496,6 +2496,24 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(labCalls[1]).toMatchObject({ runner: 'psi' });
   });
 
+  it('says that PageSpeed Insights needs a key instead of asking to try again', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
+      if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (localId === SEO_ACTION_IDS.cwvLabRun) return json({ status: 'unavailable', cause: 'psi_key_required' });
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await mounted.pressByName('Run lab audit');
+    await act(async () => mounted!.byTestId('seo-lab-run')!.click());
+    await settle(mounted, 'PageSpeed Insights needs a Google API key on this Machine.');
+    expect(await mounted.getByRole('button', { name: 'Set up with agent' })).toBeTruthy();
+  });
+
   it('pulls fresh Chrome field data through cwv/sync and says when CrUX needs a key', async () => {
     const boundary = handlers(false, []);
     const syncs: unknown[] = [];

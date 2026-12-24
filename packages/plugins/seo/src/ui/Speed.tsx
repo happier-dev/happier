@@ -49,6 +49,8 @@ const formFactors = (text: PluginTranslate) => [
   { value: 'DESKTOP', label: text('plugins.seo.ui.desktop', 'Desktop') },
 ];
 const LABEL_WIDTH = 256;
+/** Content that isn't a row lines up with its section's title. */
+const SECTION_INSET = { paddingHorizontal: 16 } as const;
 const LANE_HEIGHT = { rum: 128, crux: 92, lab: 92 } as const;
 
 export type SeoFormFactor = 'PHONE' | 'DESKTOP';
@@ -278,7 +280,7 @@ export function SeoLabStartBody(
   const theme = usePluginTheme();
   const { start } = props;
   return (
-    <Stack gap="medium" style={{ width: 420 }} testID="seo-lab-start">
+    <Stack gap="medium" testID="seo-lab-start">
       <Stack gap="none">
         <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.runALabAudit', 'Run a lab audit')} />
         <Text
@@ -576,6 +578,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
             key={lane.id}
             gap="medium"
             align="center"
+            style={SECTION_INSET}
             testID={`seo-speed-lane-row-${lane.id}`}
           >
             <LaneLabel
@@ -592,7 +595,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         description={text('plugins.seo.ui.oneRunPerPageAnd', 'One run per page and device; compare like with like.')}
       >
         {props.running ? (
-          <Row gap="medium" align="center" testID="seo-lab-running">
+          <Row gap="medium" align="center" style={SECTION_INSET} testID="seo-lab-running">
             <Stack grow>
               <Text
                 variant="label"
@@ -611,11 +614,13 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
           </Row>
         ) : null}
         {props.runs.length === 0 && !props.running ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={text('plugins.seo.ui.noLabRunsYetRun', 'No lab runs yet. Run one to see how a page loads under the same conditions every time.')}
-          />
+          <Stack style={SECTION_INSET}>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={text('plugins.seo.ui.noLabRunsYetRun', 'No lab runs yet. Run one to see how a page loads under the same conditions every time.')}
+            />
+          </Stack>
         ) : (
           props.runs.map((run) => (
             <RunRow
