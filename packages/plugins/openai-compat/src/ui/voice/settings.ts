@@ -54,8 +54,8 @@ const OPENAI_COMPAT_TTS_SETTINGS = Object.freeze({
     }),
     Object.freeze({
       fieldId: 'maxInputCharacters',
-      titleKey: 'Endpoint input limit (characters)',
-      subtitleKey: 'OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.',
+      titleKey: 'plugins.openaiCompat.text.endpointInputLimitCharacters',
+      subtitleKey: 'plugins.openaiCompat.text.openaiAccepts4096CharactersForA',
     }),
     Object.freeze({
       fieldId: 'model',

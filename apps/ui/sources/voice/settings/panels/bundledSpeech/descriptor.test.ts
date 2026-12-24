@@ -30,11 +30,15 @@ describe('bundled speech settings descriptor projection', () => {
     const declaration = entry?.kind === 'voice.speech-engine.v1' ? entry.declaration : null;
     if (declaration?.kind !== 'speech') throw new Error('Expected source TTS declaration');
     const declaredLimit = declaration.settings.fields.find((field) => field.id === 'maxInputCharacters');
-    expect(declaredLimit?.schema).toMatchObject({ type: 'integer', minimum: 1, maximum: 200_000 });
+    // The panel shows the field in the App's language through the plugin's own translation keys.
+    const titleKey = 'plugins.openaiCompat.text.endpointInputLimitCharacters';
+    const subtitleKey = 'plugins.openaiCompat.text.openaiAccepts4096CharactersForA';
+    expect(declaredLimit).toMatchObject({ title: { key: titleKey }, description: { key: subtitleKey },
+      schema: { type: 'integer', minimum: 1, maximum: 200_000 } });
     expect(descriptor?.fields.find((field) => field.key === 'maxInputCharacters')).toMatchObject({
       kind: 'number',
-      titleKey: declaredLimit?.title,
-      subtitleKey: declaredLimit?.description,
+      titleKey,
+      subtitleKey,
       min: 1,
       max: 200_000,
       step: 1,
