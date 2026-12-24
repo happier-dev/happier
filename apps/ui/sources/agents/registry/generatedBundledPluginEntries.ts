@@ -806,8 +806,15 @@ const DROID_CORE: AgentCoreConfig = {
   "default": "normal",
   "plan": "spec",
   "read-only": "normal",
-  "safe-yolo": "auto-low",
-  "yolo": "auto-high"
+  "safe-yolo": [
+    "auto-low",
+    "normal"
+  ],
+  "yolo": [
+    "auto-high",
+    "auto-medium",
+    "auto-low"
+  ]
 },
     },
     sessionModes: {

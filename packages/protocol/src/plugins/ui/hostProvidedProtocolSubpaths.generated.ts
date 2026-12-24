@@ -3410,6 +3410,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/teams/teamRolesV1',
     '@happier-dev/protocol/teams/teamSeatsV1',
     '@happier-dev/protocol/teams/teamShareableResourceKindV1',
+    '@happier-dev/protocol/teams/teamUsageBudgetV1',
     '@happier-dev/protocol/teams/teamUsageNamesV1',
     '@happier-dev/protocol/teams/teamUsageSharingV1',
     '@happier-dev/protocol/telemetryRequestOrigin',

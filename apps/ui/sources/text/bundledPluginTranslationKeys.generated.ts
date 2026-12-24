@@ -3471,7 +3471,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.arrow'
     | 'plugins.design.ui.arrowKeysMoveBetweenParts'
     | 'plugins.design.ui.artifactTransferIsUnavailableOn'
-    | 'plugins.design.ui.asADetachedRun'
     | 'plugins.design.ui.asDrawn'
     | 'plugins.design.ui.ask'
     | 'plugins.design.ui.askAgentToFillRows'
@@ -3760,6 +3759,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.designWorksCouldNotBe'
     | 'plugins.design.ui.designWorksCouldNotBeListed'
     | 'plugins.design.ui.designs'
+    | 'plugins.design.ui.designsAppearOnTheNewSessions'
     | 'plugins.design.ui.designsCreated'
     | 'plugins.design.ui.desktop'
     | 'plugins.design.ui.detach'
@@ -3900,7 +3900,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.folderSvgs'
     | 'plugins.design.ui.folders'
     | 'plugins.design.ui.followShape'
-    | 'plugins.design.ui.followTheResultsInWorkflow'
     | 'plugins.design.ui.followingThisDesignPanelRequires'
     | 'plugins.design.ui.followingThisDesignPanelWas'
     | 'plugins.design.ui.followsShape'
@@ -4018,6 +4017,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.importingFigma'
     | 'plugins.design.ui.in'
     | 'plugins.design.ui.in2'
+    | 'plugins.design.ui.inANewSession'
     | 'plugins.design.ui.inEveryFormat'
     | 'plugins.design.ui.inRepo'
     | 'plugins.design.ui.inRepository'
@@ -15154,7 +15154,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.arrow",
   "plugins.design.ui.arrowKeysMoveBetweenParts",
   "plugins.design.ui.artifactTransferIsUnavailableOn",
-  "plugins.design.ui.asADetachedRun",
   "plugins.design.ui.asDrawn",
   "plugins.design.ui.ask",
   "plugins.design.ui.askAgentToFillRows",
@@ -15443,6 +15442,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.designWorksCouldNotBe",
   "plugins.design.ui.designWorksCouldNotBeListed",
   "plugins.design.ui.designs",
+  "plugins.design.ui.designsAppearOnTheNewSessions",
   "plugins.design.ui.designsCreated",
   "plugins.design.ui.desktop",
   "plugins.design.ui.detach",
@@ -15583,7 +15583,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.folderSvgs",
   "plugins.design.ui.folders",
   "plugins.design.ui.followShape",
-  "plugins.design.ui.followTheResultsInWorkflow",
   "plugins.design.ui.followingThisDesignPanelRequires",
   "plugins.design.ui.followingThisDesignPanelWas",
   "plugins.design.ui.followsShape",
@@ -15701,6 +15700,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.importingFigma",
   "plugins.design.ui.in",
   "plugins.design.ui.in2",
+  "plugins.design.ui.inANewSession",
   "plugins.design.ui.inEveryFormat",
   "plugins.design.ui.inRepo",
   "plugins.design.ui.inRepository",
