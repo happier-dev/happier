@@ -1,4 +1,5 @@
 import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { ConnectedAccountQuotaFailureRequestV1 } from '@happier-dev/protocol';
 import type { ProviderBrokerApplicationFailure, SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
 import { logger } from '@/ui/logger';
 import type { MachineCarrierFailureDiagnostic } from '@/daemon/peer/iroh/machineCarrier';
@@ -27,16 +28,24 @@ export type SessionBrokerApplicationFailureEvidence = Readonly<{
   denial: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
   carrierFailure?: MachineCarrierFailureDiagnostic;
   managedGatewayFailure?: ManagedGatewayFailure;
+  /** The limit the Provider named when it refused this turn's request through the gateway. */
+  providerLimit?: ProviderLimit;
 }>;
+
+type ProviderLimit = ConnectedAccountQuotaFailureRequestV1['normalizedFailure']['evidence'];
 
 type ManagedGatewayFailure = Readonly<{
   code: Extract<ProviderBrokerApplicationFailure['reasonCode'], 'broker_unavailable' | 'resource_unavailable'>;
   actionCause?: ProviderBrokerApplicationFailure['failureCause'];
 }>;
 
+type SessionManagedGatewayFailure =
+  | Readonly<{ kind: 'managed_gateway'; refusal: ManagedGatewayFailure }>
+  | Readonly<{ kind: 'provider_limit'; limit: ProviderLimit }>;
+
 type SessionBrokerFailure =
   | Readonly<{ kind: 'team'; denial: SessionRuntimeTeamCredentialDenialDetailsV1 }>
-  | Readonly<{ kind: 'managed_gateway'; refusal: ManagedGatewayFailure }>;
+  | SessionManagedGatewayFailure;
 
 /** In-memory evidence owned by one host Session lifetime, never Agent state. */
 export function createSessionBrokerApplicationEvidence(input: Readonly<{
@@ -80,9 +89,8 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
       const capture = beginFailureCapture();
       return denial => capture(denial ? { kind: 'team', denial } : null);
     },
-    beginManagedGatewayRequest(): (code: ManagedGatewayFailure | null) => void {
-      const capture = beginFailureCapture();
-      return refusal => capture(refusal ? { kind: 'managed_gateway', refusal } : null);
+    beginManagedGatewayRequest(): (failure: SessionManagedGatewayFailure | null) => void {
+      return beginFailureCapture();
     },
     async readFailureEvidence(turnId: string): Promise<SessionBrokerApplicationFailureEvidence> {
       const current = input.isCurrent();
@@ -102,6 +110,7 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
       return {
         denial: failure?.kind === 'team' ? failure.denial : null,
         ...(failure?.kind === 'managed_gateway' ? { managedGatewayFailure: failure.refusal } : {}),
+        ...(failure?.kind === 'provider_limit' ? { providerLimit: failure.limit } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
       };
     },

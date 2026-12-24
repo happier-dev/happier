@@ -257,6 +257,9 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 			CredentialContext: lease.CredentialContext,
 			NormalizedFailure: failure,
 		})
+		// Clients read a 403 as a failed sign-in. The vendor also answers a spent key with 402.
+		response.StatusCode = http.StatusPaymentRequired
+		response.Status = "402 Payment Required"
 	default:
 		if status >= http.StatusInternalServerError && status <= 599 {
 			_, _ = t.broker.ReportQuotaFailure(request.Context(), ConnectedAccountQuotaFailureRequest{

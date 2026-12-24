@@ -590,8 +590,13 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 			}
 			body, err := io.ReadAll(response.Body)
 			_ = response.Body.Close()
-			if err != nil || response.StatusCode != testCase.status || string(body) != testCase.body {
-				t.Fatalf("client saw %d %q (%v), want the refusal unchanged", response.StatusCode, body, err)
+			wantStatus := testCase.status
+			if testCase.wantReported && wantStatus == http.StatusForbidden {
+				// A 403 reads as a failed sign-in to every client.
+				wantStatus = http.StatusPaymentRequired
+			}
+			if err != nil || response.StatusCode != wantStatus || string(body) != testCase.body {
+				t.Fatalf("client saw %d %q (%v), want %d and the vendor's words", response.StatusCode, body, err, wantStatus)
 			}
 			if !testCase.wantReported {
 				if len(broker.quotaFailures) != 0 {

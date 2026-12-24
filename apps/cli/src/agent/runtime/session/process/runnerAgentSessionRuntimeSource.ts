@@ -1307,7 +1307,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 async readTeamCredentialFailureEvidence(params) {
                     if (params.sessionId === expectedAuthority.sessionId && managedGatewayEvidence) {
                         const evidence = await managedGatewayEvidence.readFailureEvidence(params.turnId);
-                        if (evidence.managedGatewayFailure || !hasSessionTeamCredentialBinding) return evidence;
+                        if (evidence.managedGatewayFailure || evidence.providerLimit || !hasSessionTeamCredentialBinding) return evidence;
                     }
                     if (!hasSessionTeamCredentialBinding || params.sessionId !== expectedAuthority.sessionId) {
                         recordRunnerTeamCredentialRefusalRead({ authority: expectedAuthority,

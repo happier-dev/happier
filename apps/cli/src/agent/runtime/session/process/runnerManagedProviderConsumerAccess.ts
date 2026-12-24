@@ -14,6 +14,7 @@ import {
 import { openPinnedHttpStream } from '@/network/pinnedHttp';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
+import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
 import type { SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { renderProviderProbeCredential } from '@/providers/spawn/runtimeCredential';
 import { RunnerDaemonSharedGatewayHttpBindingV1Schema, type RunnerDaemonSharedGatewayHttpBindingV1 } from './agentRuntimeDaemonPluginServicesProtocol';
@@ -196,10 +197,21 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
         request: async request => {
             const record = input.beginRequest?.();
             const result = await forward(request);
-            record?.(!result.ok && (result.reasonCode === 'broker_unavailable' || result.reasonCode === 'resource_unavailable')
-                ? { code: result.reasonCode, actionCause: result.failureCause }
-                : null);
-            return result;
+            if (!result.ok) {
+                record?.(result.reasonCode === 'broker_unavailable' || result.reasonCode === 'resource_unavailable'
+                    ? { kind: 'managed_gateway', refusal: { code: result.reasonCode, actionCause: result.failureCause } }
+                    : null);
+                return result;
+            }
+            const { response } = result;
+            let refusal: ArrayBuffer | undefined;
+            const failure = record && await readProviderLimitFailure({ status: response.status, headers: response.headers,
+                readBody: async () => {
+                    refusal = await new Response(response.body).arrayBuffer();
+                    return new TextDecoder().decode(refusal);
+                } });
+            record?.(failure ? { kind: 'provider_limit', limit: failure.evidence } : null);
+            return refusal ? { ok: true, response: { ...response, body: new Response(refusal).body } } : result;
         },
     });
     try {

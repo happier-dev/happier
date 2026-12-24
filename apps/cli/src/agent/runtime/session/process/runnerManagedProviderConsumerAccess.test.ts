@@ -9,6 +9,8 @@ import { startProviderBrokerApplicationServer } from '@/providers/broker/provide
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
+import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { createSessionTurnLifecycle } from '../turn/lifecycle';
 
 describe('runner shared Provider consumer access', () => {
     it.each([
@@ -207,6 +209,56 @@ describe('runner shared Provider consumer access', () => {
             expect(accessReads).toBe(2); // Initial binding plus one read for the refused request.
         } finally { await consumer.cleanup(); }
     });
+    it.each([
+        ['a spent key', 403, { error: { code: 403, message: 'Key limit exceeded', metadata: {
+            scope: 'key_limit', limit_source: 'openrouter_key_limit', resets_at: '2026-10-12T00:00:00.000Z' } } },
+            { source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', resetAtMs: Date.UTC(2026, 9, 12) } }],
+        ['spent credits in the Messages format', 402, { type: 'error', error: { type: 'billing_error', message: 'Insufficient credits' } },
+            { source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit' } }],
+        ['a refused permission', 403, { error: { code: 403, message: 'Forbidden' } }, { source: 'auth_error' }],
+    ] as const)('tells the person about %s behind the gateway, whatever the Agent reports', async (_name, status, body, expected) => {
+        const text = JSON.stringify(body);
+        const gateway = createServer((_request, response) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(text); });
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const address = gateway.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a gateway port');
+        const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
+            readActiveTurnId: () => 'turn-1', isCurrent: () => true });
+        const consumer = await createRunnerManagedProviderConsumerAccess({
+            signal: new AbortController().signal,
+            credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+            beginRequest: evidence.beginManagedGatewayRequest,
+            readAccess: async () => ({ endpointUrl: `http://127.0.0.1:${address.port}/v1`, headers: {} }),
+            materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
+                { name: 'URL', value: endpointUrl, source: 'provider' },
+                { name: 'TOKEN', value: credentialPlaceholder, source: 'provider' },
+            ] }),
+        });
+        try {
+            const environment = consumer.transformLaunchEnvironment(Object.fromEntries(
+                consumer.materialization.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])));
+            const response = await fetch(`${environment.URL}/messages`, { method: 'POST',
+                headers: { authorization: `Bearer ${environment.TOKEN}` }, body: '{}' });
+            expect([response.status, await response.text()]).toEqual([status, text]);
+
+            const issues: unknown[] = [];
+            const lifecycle = createSessionTurnLifecycle({
+                session: { sessionId: 'session-1', enqueueSessionTurnMutation: async mutation => {
+                    if (mutation.action === 'fail') issues.push(mutation.issue);
+                } },
+                readTeamCredentialFailureEvidence: turnId => evidence.readFailureEvidence(turnId),
+            });
+            const turn = { sessionId: 'session-1', turnId: 'turn-1' };
+            lifecycle.observeRuntimeEvent({ ...turn, kind: 'turn-start', sequence: 1, emittedAtMs: 1, startedBy: 'host' });
+            lifecycle.observeRuntimeEvent({ ...turn, kind: 'turn-failed', sequence: 2, emittedAtMs: 2, diagnostic: {
+                code: 'provider.auth', severity: 'error', message: 'Authentication failed', details: { v: 1, source: 'auth_error' } } });
+            await lifecycle.drainAcceptedLifecycle();
+            expect(issues).toEqual([expect.objectContaining({ source: expected.source,
+                ...('usageLimit' in expected ? { sanitizedPreview: 'Usage limit reached', usageLimit: expect.objectContaining(expected.usageLimit) } : {}) })]);
+            lifecycle.dispose();
+        } finally { await consumer.cleanup(); gateway.close(); }
+    });
+
     it('cancels one consumer stream without closing another consumer of the same gateway', async () => {
         const streams: ServerResponse[] = [];
         const requests: IncomingHttpHeaders[] = [];

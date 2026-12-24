@@ -47,11 +47,17 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     },
                     occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
                 });
+                // Agents word a refused request differently, often as a failed sign-in.
+                // One that already names the limit keeps its own report.
+                else if (evidence?.providerLimit && issue.source !== 'usage_limit') issue = classifyPrimarySessionRuntimeIssue({
+                    provider: params.agentId, cause: 'usage_limit', error: { data: evidence.providerLimit },
+                    occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
+                });
                 if (evidence?.carrierFailure) issue = { ...issue, failureCause: {
                     phase: 'turn', failureReason: 'unknown', ...issue.failureCause,
                     carrierFailure: evidence.carrierFailure,
                 } };
-                const applied = !!denial || !!evidence?.managedGatewayFailure || !!evidence?.carrierFailure;
+                const applied = !!denial || !!evidence?.managedGatewayFailure || !!evidence?.providerLimit || !!evidence?.carrierFailure;
                 recordEnrichment(applied ? 'applied' : 'skipped', applied ? undefined : 'evidence_absent');
             } catch {
                 logger.debug('[session-turn] Broker refusal evidence unavailable');
