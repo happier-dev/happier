@@ -22,7 +22,7 @@ import type {
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { resolveSessionComposerSuggestions } from '@/components/sessions/agentInput/sessionComposerSuggestions';
-import { AgentInput } from '@/components/sessions/agentInput';
+import { ParticipantAgentInput } from './ParticipantAgentInput';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import {
@@ -184,6 +184,8 @@ type SessionParticipantComposerProps = Readonly<{
     /** The destination’s rich expression admission. Session input supports a separate send. */
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
+    /** On an Execution Run's own page: the Run whose requests wait in this composer, whoever the message goes to. */
+    requestsOfRunId?: string;
     executionRunRequestedAction?: PendingRequestedActionV1;
     /** The draft was taken with this choice; a refused draft keeps it. */
     onExecutionRunRequestedActionSent?: (sent: PendingRequestedActionV1) => void;
@@ -1037,7 +1039,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}
-            <AgentInput
+            <ParticipantAgentInput
+                requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
                 statusRegions={participantComposerPresentation.statusRegions}
                 composerRef={composerRef}
                 composerReferenceHost={props.sessionId === null ? null : participantComposerDropHost}

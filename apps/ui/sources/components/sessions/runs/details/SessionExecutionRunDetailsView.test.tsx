@@ -49,6 +49,7 @@ import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readComposerText } from '@/dev/testkit/readComposerText';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { projectSessionEffectiveAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -1635,6 +1636,54 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'runPage.machineNotShared'));
         expect(readComposerText(screen.findByType(AgentInput))).toBe('Also check the links');
         expect(sentMessages).toHaveLength(1);
+    });
+
+    /** What the Session waits for: this Run's question, another Run's, and its own Agent's. */
+    async function publishRequests() {
+        const ask = (command: string) => ({ tool: 'Bash', kind: 'permission' as const, arguments: { command }, createdAt: 1 });
+        const session = getStorage().getState().sessions.s1!;
+        await act(async () => getStorage().getState().applySessions([{ ...session, agentState: { requests: {
+            [runRequestId]: ask('sleep 4'),
+            'execution-run:run_2:occurrence:ask': ask('sleep 5'),
+            'lead-ask': ask('sleep 6'),
+        } } }]));
+    }
+    const runRequestId = 'execution-run:run_1:occurrence:ask';
+
+    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
+        'asks on the Run’s own page, once, and sends the answer to the Session’s own decision (opened %s)', async opened => {
+        runState = liveRun({ intent: 'delegate', turnInFlight: true });
+        if (opened === 'from its transcript marker') publishMarker();
+        await mount(); await loaded();
+        await publishRequests();
+        await vi.waitFor(() => expect(screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id)).toEqual([runRequestId]));
+        await screen.pressByTestIdAsync('permission-footer.allow');
+        await vi.waitFor(() => expect(calls(RPC_METHODS.SESSION_PERMISSION_RESPOND)).toEqual([[RPC_METHODS.SESSION_PERMISSION_RESPOND,
+            expect.objectContaining({ id: runRequestId, approved: true })]]));
+    });
+
+    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
+        'asks once where the page has no composer, and takes the answer (opened %s)', async opened => {
+        // A working Run that takes no messages.
+        runState = createRun();
+        if (opened === 'from its transcript marker') publishMarker();
+        await mount(); await loaded();
+        await publishRequests();
+        await vi.waitFor(() => expect(screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id)).toEqual([runRequestId]));
+        expect(screen.findAllByType(AgentInput)).toHaveLength(0);
+        await screen.pressByTestIdAsync('permission-footer.allow');
+        await vi.waitFor(() => expect(calls(RPC_METHODS.SESSION_PERMISSION_RESPOND)).toEqual([[RPC_METHODS.SESSION_PERMISSION_RESPOND,
+            expect.objectContaining({ id: runRequestId, approved: true })]]));
+    });
+
+    it('shows a guest who may not approve the question without a decision', async () => {
+        runState = liveRun({ intent: 'delegate', turnInFlight: true });
+        shareWithGuest('m1');
+        await mount(); await loaded();
+        await publishRequests();
+        await vi.waitFor(() => expect(screen.findAllByType(PermissionPromptCard)).toHaveLength(1));
+        expect(screen.findByType(PermissionPromptCard).props).toMatchObject({ canApprovePermissions: false, disabledReason: 'notGranted' });
+        expect(screen.findByTestId('permission-footer.allow')).toBeNull();
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {

@@ -77,6 +77,8 @@ import { useSessionBrowserContextRuntimeContext } from '@/components/sessions/br
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
+import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
+import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
@@ -199,6 +201,15 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
         <SessionExecutionRunDetailsContent {...props} ref={ref} />
     </AppSessionTranscriptSourceProvider>;
 }));
+
+/** What the Run asks, where no composer holds it: the Session's own request cards and decision. */
+const RunPendingPrompts = React.memo(function RunPendingPrompts(props: Readonly<{ sessionId: string; serverId: string; runId: string }>) {
+    const { session, prompts } = useSessionPendingPrompts(props, props.runId);
+    return session && prompts ? (
+        <SessionPendingPromptCards testID="session-run-details-prompts" chrome="card" sessionId={props.sessionId} serverId={props.serverId}
+            session={session} permissions={prompts.permissions} userActions={prompts.userActions} />
+    ) : null;
+});
 
 const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     const source = useOptionalSessionTranscriptSource();
@@ -678,6 +689,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
+    const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed);
     // Said in place of the composer, wherever the Run itself would take a message.
     const showMachineNotShared = machineNotShared && props.showSendComposer !== false
         && (interactionAffordances.canSend || interactionAffordances.canResume);
@@ -1296,7 +1308,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             canPreviewMedia={interaction.canPreviewMedia === true}
                         />
                     ) : null}
-                    {canShowSendComposer && (!structuredCard || keptDraftClosed) ? (
+                    {composerShown ? (
                         <SessionParticipantComposer
                             key={JSON.stringify([
                                 props.serverId ?? session?.serverId ?? '',
@@ -1315,6 +1327,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                                 ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
                                 : undefined}
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
+                            requestsOfRunId={props.runId}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
                                 && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
                             expressionAttachmentDelivery={expressionAttachmentDelivery}
@@ -1343,6 +1356,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         </Text>
                     ) : null}
                 </View>
+            ) : null}
+            {props.sessionId !== null && pendingScopeServerId && !composerShown ? (
+                <RunPendingPrompts sessionId={props.sessionId} serverId={pendingScopeServerId} runId={props.runId} />
             ) : null}
             </View>
         </View>

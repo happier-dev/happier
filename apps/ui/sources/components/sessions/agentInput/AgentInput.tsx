@@ -870,6 +870,8 @@ interface AgentInputProps {
     approvalRequests?: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     canApprovePermissions?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
+    /** The Session behind the requests, for a host whose composer takes no controls from its metadata. */
+    permissionRequestMetadata?: Metadata | null;
 }
 
 type AgentInputPermissionRequestsProps = React.ComponentProps<typeof AgentInputPermissionRequests>;
@@ -2962,7 +2964,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             approvalRequests: composerApprovalRequests,
             confidentialSendInProgress,
             onConfidentialSend,
-            metadata: props.metadata || null,
+            metadata: props.metadata || props.permissionRequestMetadata || null,
             canApprovePermissions,
             disabledReason: props.permissionDisabledReason,
             maxHeightPx: permissionRequestsMaxHeightPx,
@@ -2992,6 +2994,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         permissionRequestsMaxHeightCeilingPx,
         permissionRequestsMaxHeightPx,
         props.metadata,
+        props.permissionRequestMetadata,
         props.permissionDisabledReason,
         props.questionRequests,
         attentionRequestSessionId,

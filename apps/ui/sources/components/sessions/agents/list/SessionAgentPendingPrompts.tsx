@@ -16,7 +16,7 @@ import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/
  * transcript are read only when someone looks. It draws each prompt through the canonical prompt
  * owners — the same Allow / Deny and answer controls the composer and the Inbox show — so the
  * roster adds no second way to answer a prompt. When none of the waiting prompts can be answered
- * here (an Execution Run answers its own prompts on its page) it renders the host's `fallback`,
+ * here it renders the host's `fallback`,
  * which offers to open the work instead.
  */
 export const SessionAgentPendingPrompts = React.memo((props: Readonly<{
