@@ -41,14 +41,12 @@ import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCurrentSessionPresentationService } from '@/session/presentation/currentSessionPresentationService';
-import { listBuiltInHappierTools } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { buildHappierToolsPromptAppendix } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
 import { parseTrustedHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
-import { z } from 'zod/mini';
 import type { ApprovalRequest } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
@@ -99,6 +97,13 @@ const rawSession: RawSessionRecord = {
   responsibleAccount: null,
 };
 
+/** `action_execute` answers with the Action result as text, the one shape every connected Agent reads. */
+function readToolResult(result: unknown): unknown {
+  const block = CallToolResultSchema.parse(result).content[0];
+  if (block?.type !== 'text') throw new Error('Expected a text tool result');
+  return JSON.parse(block.text);
+}
+
 describe('CLI Board Action family', () => {
   let app = fastify();
   let restore = () => {};
@@ -114,7 +119,7 @@ describe('CLI Board Action family', () => {
       sources: [{ kind: 'owner' }],
       capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }),
     };
-    restore = installAxiosFastifyAdapter({ app, origin: 'http://board.test' });
+    restore = installAxiosFastifyAdapter({ app, origin: 'http://board.test', restoreSignedRequests: true });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
       features: {
         sessions: { enabled: true, board: { enabled: true } },
@@ -313,7 +318,8 @@ describe('CLI Board Action family', () => {
     };
     const options = await runWithServerHttpBaseUrl('http://board.test', () => executor.execute('action.options.resolve', optionsInput, optionsContext));
     expect(options, JSON.stringify({ options, signedRequests })).toMatchObject({ ok: true, result: { options: [{ value: 'files' }, { value: 'folders' }] } });
-    expect(signedRequests).toEqual([]);
+    // The daemon opens the hosting Session for the person who asked, under the options read's own signature.
+    expect(signedRequests).toEqual(native ? ['/v1/account/encryption/currentness', `/v2/sessions/${sessionId}`] : []);
     for (const owner of ['sessionBoard', 'companion'] as const) {
       const selectedInput = { ...optionsInput, consumer: { ...optionsInput.consumer,
         surface: { ...surface, owner: { kind: owner, sessionId } }, selectedSession: { serverId: serverIdentityId, sessionId: selectedSessionId } } };
@@ -454,17 +460,18 @@ describe('CLI Board Action family', () => {
       await runtime.mcp.connect(hostTransport);
       await client.connect(agentTransport);
       await client.listTools();
-      const result = await client.callTool({ name: 'session_board_item_upsert', arguments: {
+      const result = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input: {
         itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item: { ...item, destination: 'transcript' },
-      } });
+      } } });
       if (status === 500) {
         expect(result.isError).toBe(true);
-        expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ errorCode: 'server_error', error: 'server_error' }) }]);
+        expect(result.content).toEqual([{ type: 'text', text: expect.any(String) }]);
+        expect(readToolResult(result)).toEqual({ errorCode: 'server_error', error: 'server_error', requestId: expect.any(String) });
         expect(writes).toEqual([]);
         return;
       }
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({ serverId: 'srv_board_runtime', sessionId: 'runtime-session', result: { itemId: 'visual', outcome: 'created' } });
+      expect(readToolResult(result)).toMatchObject({ serverId: 'srv_board_runtime', sessionId: 'runtime-session', result: { itemId: 'visual', outcome: 'created' } });
       expect(writes).toEqual([expect.objectContaining({ itemId: 'visual', destination: 'transcript' })]);
     } finally { await client.close(); await runtime.mcp.close(); }
   });
@@ -510,31 +517,30 @@ describe('CLI Board Action family', () => {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     try {
-      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'session_board_item_upsert', arguments: {
+      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input: {
         itemId: 'invalid-html', expectedItemRevision: null, destination: 'transcript',
         item: { ...item, destination: 'transcript', source: { kind: 'hostedHtml', requestedCapabilities: {}, source: {
           v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html',
             contentBase64: Buffer.from('<script src="missing.js"></script>').toString('base64') } },
         } } },
-      } }));
+      } } }));
       expect(refused.isError).toBe(true);
-      const refusalContent = refused.content[0];
-      if (refusalContent?.type !== 'text') throw new Error('Expected typed Action refusal');
-      expect(JSON.parse(refusalContent.text)).toMatchObject({ errorCode: 'invalid_parameters',
+      expect(readToolResult(refused)).toMatchObject({ errorCode: 'invalid_parameters',
         details: { reason: 'source_invalid', field: 'item.source' } });
       expect(approval).toBeNull();
       expect(committed).toBeNull();
       const input = { itemId: 'visual', expectedItemRevision: null, destination: 'transcript',
         item: { ...item, destination: 'transcript' } };
-      const pending = await client.callTool({ name: 'session_board_item_upsert', arguments: input });
-      expect(pending).toMatchObject({ isError: false, structuredContent: {
+      const pending = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input } });
+      expect(pending.isError).toBe(false);
+      expect(readToolResult(pending)).toMatchObject({
         kind: 'approval_request_created', artifactId: 'approval', actionId: 'session.board.item.upsert',
-      } });
+      });
       expect(committed).toBeNull();
-      expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'session_board_item_upsert',
-        state: 'completed', input, result: pending, address: { serverId: 'home-a', sessionId: 'session-one' } })).toBeNull();
+      expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'mcp__happier__action_execute',
+        state: 'completed', input: { actionId: 'session.board.item.upsert', input }, result: pending, address: { serverId: 'home-a', sessionId: 'session-one' } })).toBeNull();
       const decision = await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' },
-        { surface: 'ui', authority: 'present_user', serverId: 'home-a' });
+        { surface: 'ui', authority: 'present_user', serverId: 'home-a', runtimeAccountId: 'account' });
       expect(decision).toMatchObject({ ok: true });
       expect(approval).toMatchObject({ status: 'executed', execution: { ok: true, result: {
         sessionId: 'session-one', result: { itemId: 'visual', outcome: 'created', itemRevision: revision },
@@ -542,23 +548,18 @@ describe('CLI Board Action family', () => {
       expect(committed).toMatchObject({ itemId: 'visual', itemContent: { t: 'plain', v: {
         destination: 'transcript', source: item.source,
       } } });
-      const readback = await client.callTool({ name: 'session_board_get', arguments: { itemIds: ['visual'] } });
-      expect(readback).toMatchObject({ isError: false, structuredContent: { sessionId: 'session-one',
-        items: [{ itemId: 'visual', revision, item: { destination: 'transcript', source: item.source } }] } });
+      const readback = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.get', input: { itemIds: ['visual'] } } });
+      expect(readback.isError).toBe(false);
+      expect(readToolResult(readback)).toMatchObject({ sessionId: 'session-one',
+        items: [{ itemId: 'visual', revision, item: { destination: 'transcript', source: item.source } }] });
     } finally { await client.close(); await server.close(); }
   });
-  it('executes the projected visual example as an agent and emits a placement-free transcript reference', async () => {
-    const tool = listBuiltInHappierTools({ surface: 'agent', actionsSettings: null, isActionEnabled: () => true })
-      .find(candidate => candidate.actionId === 'session.board.item.upsert');
-    const example = tool?.examples as { mcp?: { argsExample?: string } } | undefined;
-    expect(example?.mcp?.argsExample).toBeTypeOf('string');
-    const input = { ...JSON.parse(example!.mcp!.argsExample!), sessionId: 'session-one' };
-    expect((tool!.inputSchema as z.ZodMiniType).safeParse(input).success).toBe(true);
+  it('executes the described visual example as an agent and emits a placement-free transcript reference', async () => {
     app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
     let committed: unknown;
     app.put('/v2/sessions/session-one/board', async request => {
       committed = request.body;
-      return { operation: 'upsert_item', itemId: input.itemId, outcome: 'created', itemRevision: revision };
+      return { operation: 'upsert_item', itemId: (committed as { itemId: string }).itemId, outcome: 'created', itemRevision: revision };
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
@@ -568,32 +569,34 @@ describe('CLI Board Action family', () => {
         actionsSettings: normalizeActionsSettingsV1(allowedVisualPolicy.actionsSettingsV1),
         actionCaller: { kind: 'session', sessionId: 'session-one', starterDepth: 0, turnDepth: 0 } }),
     } });
-    const result = await tools.executeActionByToolName(tool!.name, input, 'session-one');
+    // An Agent has no Board tool of its own by default: it reads the Action's description, then executes it.
+    const described = await tools.executeActionByToolName('action_spec_get', { id: 'session.board.item.upsert' }, 'session-one');
+    if (!described.ok) throw new Error(JSON.stringify(described));
+    const example = (described.result as { actionSpec: { examples?: { mcp?: { argsExample?: string } } } }).actionSpec.examples?.mcp?.argsExample;
+    expect(example).toBeTypeOf('string');
+    const input = { ...JSON.parse(example!), sessionId: 'session-one' };
+    const execute = { actionId: 'session.board.item.upsert', input };
+    const result = await tools.executeActionByToolName('action_execute', execute, 'session-one');
     expect(result).toMatchObject({ ok: true });
     expect(committed).toMatchObject({ itemContent: { t: 'plain', v: {
       destination: 'transcript', source: input.item.source,
     } } });
     expect(committed).not.toHaveProperty('placement');
-    expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: tool!.name, state: 'completed', input,
+    expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'mcp__happier__action_execute', state: 'completed', input: execute,
       result, address: { serverId: 'home-a', sessionId: 'session-one' } })).toMatchObject({
       itemId: input.itemId, itemRevision: revision, itemDestination: 'transcript',
     });
   });
-  it('shows the guided Daily usage widget through the projected agent tool and saves its native definition', async () => {
+  it('shows the guided Daily usage widget through the agent tools offered by default and saves its native definition', async () => {
     accountSettingsBody = allowedVisualPolicy;
-    const tool = listBuiltInHappierTools({ surface: 'agent', actionsSettings: null, isActionEnabled: () => true })
-      .find(candidate => candidate.actionId === 'session.board.item.upsert');
-    expect(tool).toBeDefined();
     const prompt = buildHappierToolsPromptAppendix({ sessionId: 'session-one', directory: '/workspace' });
     const command = [...prompt.matchAll(/`([^`\n]+)`/g)]
       .map(match => parseTrustedHappierToolsShellBridgeCommand(match[1]!))
-      .find(value => value?.kind === 'call' && value.tool === tool!.name
-        && value.argsJson && JSON.parse(value.argsJson).itemId === 'daily-usage');
-    expect(command).toMatchObject({ kind: 'call', tool: tool!.name, sessionId: 'session-one' });
+      .find(value => value?.kind === 'call' && value.argsJson?.includes('"itemId":"daily-usage"'));
+    expect(command).toMatchObject({ kind: 'call', sessionId: 'session-one' });
     if (command?.kind !== 'call' || !command.argsJson) throw new Error('Missing Daily usage command');
-    const input = JSON.parse(command.argsJson);
-    const projected = tool!.inputSchema as z.ZodMiniType;
-    expect(projected.safeParse(input).success).toBe(true);
+    const execute = JSON.parse(command.argsJson);
+    const input = execute.input;
     let committed: unknown;
     app.get('/v2/sessions/session-one/system-records/record', async request => {
       const mutation = committed ? SessionBoardMutationV1Schema.parse(committed) : null;
@@ -625,8 +628,9 @@ describe('CLI Board Action family', () => {
     const [agentTransport, hostTransport] = InMemoryTransport.createLinkedPair();
     let result;
     try {
-      await runtime.mcp.connect(hostTransport); await client.connect(agentTransport); await client.listTools();
-      result = await client.callTool({ name: tool!.name, arguments: input });
+      await runtime.mcp.connect(hostTransport); await client.connect(agentTransport);
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain(command.tool);
+      result = await client.callTool({ name: command.tool, arguments: execute });
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
     } finally { await client.close(); await runtime.mcp.close(); }
     expect(committed).toMatchObject({ itemId: 'daily-usage', itemContent: { t: 'plain', v: {
@@ -635,7 +639,7 @@ describe('CLI Board Action family', () => {
       } },
     } } });
     expect(committed).not.toHaveProperty('placement');
-    expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: tool!.name, state: 'completed', input,
+    expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'mcp__happier__action_execute', state: 'completed', input: execute,
       result, address: { serverId: 'home-a', sessionId: 'session-one' } })).toMatchObject({
       itemId: 'daily-usage', itemRevision: revision, itemDestination: 'transcript',
     });
@@ -845,8 +849,8 @@ describe('CLI Board Action family', () => {
     expect(committed).toBeUndefined();
     removed = true;
     const decided = await executor.execute('approval.request.decide', { artifactId: 'copy-approval', decision: 'approve' },
-      { surface: 'ui', authority: 'present_user', serverId: 'home-a' });
-    expect(decided).toMatchObject({ ok: true });
+      { surface: 'ui', authority: 'present_user', serverId: 'home-a', runtimeAccountId: 'account' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
     expect(committed, JSON.stringify(decided)).toBeDefined();
     expect(committed).toMatchObject({ itemContent: { t: 'plain', v: { source: sourceItem.source, destination: 'transcript' } } });
     expect(await executor.execute('session.board.item.upsert', { sessionId: 'session-one', itemId: 'forged',
@@ -981,15 +985,15 @@ describe('CLI Board Action family', () => {
         const [agentTransport, hostTransport] = InMemoryTransport.createLinkedPair();
         try {
           await runtime.mcp.connect(hostTransport); await client.connect(agentTransport);
-          const result = await client.callTool({ name: 'session_board_item_upsert', arguments: input });
+          const result = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input } });
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
-          expect(result.structuredContent).toMatchObject({ itemDestination: 'transcript', result: { outcome: 'created' } });
-          if (networkPolicy === 'off') expect(result.structuredContent).toMatchObject({
+          expect(readToolResult(result)).toMatchObject({ itemDestination: 'transcript', result: { outcome: 'created' } });
+          if (networkPolicy === 'off') expect(readToolResult(result)).toMatchObject({
             effectiveNetwork: { network: 'none', networkOrigins: [] }, notices: [{ code: 'agent_html_network_off' }],
           });
-          const retargeted = await client.callTool({ name: 'session_board_item_upsert', arguments: {
+          const retargeted = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input: {
             ...input, sessionId: 'c222222222222222222222222',
-          } });
+          } } });
           expect(retargeted.isError).toBe(true);
           expect(writes).toHaveLength(1);
         } finally { await client.close(); await runtime.mcp.close(); }

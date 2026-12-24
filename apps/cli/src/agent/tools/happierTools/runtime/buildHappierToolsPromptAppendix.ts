@@ -3,11 +3,9 @@ import { buildHappierCompactVisualPromptGuidance } from '@/agent/tools/happierTo
 import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1, type CodingPromptSessionTitleUpdatesModeV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { buildHappierSessionTitleGuidanceV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { SESSION_BOARD_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/boards';
-import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
 
 let cachedVisualPromptBinding: Readonly<{
   actionId: 'session.board.item.upsert';
-  mcpToolName: string;
   visualExample: Readonly<Record<string, unknown>>;
 }> | undefined;
 
@@ -19,7 +17,6 @@ function getVisualPromptBinding() {
     }
     cachedVisualPromptBinding = Object.freeze({
       actionId: 'session.board.item.upsert' as const,
-      mcpToolName: SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1['session.board.item.upsert'],
       visualExample: Object.freeze(JSON.parse(spec.examples.mcp.argsExample) as Record<string, unknown>),
     });
   }
@@ -160,7 +157,7 @@ Do not use provider-native memory files or ad-hoc workspace search as a substitu
   const renameCommandGuidance = titleGuidance
     ? `Use \`${renameCommand}\` to perform a title update when the title guidance above permits it.`
     : '';
-  const { actionId: visualActionId, mcpToolName: visualMcpToolName, visualExample } = getVisualPromptBinding();
+  const { actionId: visualActionId, visualExample } = getVisualPromptBinding();
   const visualCommand = buildHappierToolsShellBridgeCommand([
     'call', '--session-id', params.sessionId, '--directory', params.directory,
     '--source', 'happier', '--tool', 'action_execute',
@@ -168,8 +165,8 @@ Do not use provider-native memory files or ad-hoc workspace search as a substitu
   ]);
   const usageCommand = buildHappierToolsShellBridgeCommand([
     'call', '--session-id', params.sessionId, '--directory', params.directory,
-    '--source', 'happier', '--tool', visualMcpToolName,
-    '--args-json', JSON.stringify({
+    '--source', 'happier', '--tool', 'action_execute',
+    '--args-json', JSON.stringify({ actionId: visualActionId, input: { sessionId: params.sessionId,
       itemId: 'daily-usage', expectedItemRevision: null, destination: 'transcript',
       item: { v: 1, title: 'Daily usage', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
         source: { kind: 'widget', instance: { v: 1, id: 'daily-usage',
@@ -180,7 +177,7 @@ Do not use provider-native memory files or ad-hoc workspace search as a substitu
             session: { kind: 'value', value: params.sessionId },
             costBasis: { kind: 'value', value: 'auto' }, metric: { kind: 'value', value: 'tokens' },
           } } } },
-    }), '--json',
+    } }), '--json',
   ]);
 
   return `Happier tools are available through the CLI bridge for this provider. They are not exposed as native tools in the provider tool inventory.
