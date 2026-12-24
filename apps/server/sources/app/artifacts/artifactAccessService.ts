@@ -45,7 +45,7 @@ import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAc
     resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
-    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
+    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
 import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
@@ -1695,8 +1695,9 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
             coveredAccountIds: resolveArtifactOwnerAudienceFromFacts(admittedRow), requestedAudience: input.requestedAudience,
         });
     const inheritedAudienceAccess = ownerWithFolder ? resolveArtifactInheritedAudienceAccessFromFacts(admittedRow) : undefined;
+    const memberTeamIds = resolveArtifactMemberTeamIdsFromFacts(admittedRow, input.actorAccountId);
     return { ok: true, value: { artifactId: input.artifactId, ...projectArtifactHttpAuthority(projectArtifactCallerAuthority(access)),
-        ...(access.memberTeamIds?.length ? { memberTeamIds: [...access.memberTeamIds] } : {}),
+        ...(memberTeamIds.length ? { memberTeamIds } : {}),
         writtenByOthers: row.writtenByOthers,
         ...(inheritedAudienceAccess === undefined ? {} : { inheritedAudienceAccess }),
         ...(missingAudience === undefined ? {} : { missingAudience }),

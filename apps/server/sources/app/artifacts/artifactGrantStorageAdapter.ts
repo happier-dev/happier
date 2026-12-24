@@ -166,8 +166,6 @@ export type ArtifactAccess = Readonly<{
     canManageGrants: boolean;
     /** A Team manager, never a content grant, may delete a Team-owned Artifact. */
     canDelete: boolean;
-    /** On a Team's Artifact, the owning Team and the Teams it is shared with that have the caller as a member, not a guest. */
-    memberTeamIds?: readonly string[];
 }>;
 
 export function resolveArtifactOwnerFromFacts(row: Pick<StoredArtifactAudienceFacts, 'accountId' | 'ownerTeamId'>): ArtifactOwnerV1 | null {
@@ -248,9 +246,18 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
     const manager = membership?.capabilities.manageSettings === true;
     const level = manager ? 'admin' : row.ownerTeam?.archivedAt ? 'view' : contributed?.level ?? 'view';
     return { owner, ownerAccountId: null, level, encryptionMode: resolveArtifactTeamEncryptionMode(row),
-        canManageGrants: manager, canDelete: manager,
-        memberTeamIds: [...(membership ? [owner.teamId] : []),
-            ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(row.grants), actorAccountId)] };
+        canManageGrants: manager, canDelete: manager };
+}
+
+/**
+ * The Teams that may see Runs of a Team's Artifact and have the caller as a member, not a guest: its owner and
+ * those it is shared with directly. A folder's Teams reach the Artifact but not its Runs, so they aren't named.
+ */
+export function resolveArtifactMemberTeamIdsFromFacts(row: ArtifactAccessFacts, actorAccountId: string): string[] {
+    const owner = resolveArtifactOwnerFromFacts(row);
+    if (owner?.kind !== 'team') return [];
+    return [...(!row.ownerTeamCredentialRefused && resolveArtifactOwnerTeamMembership(row, actorAccountId) ? [owner.teamId] : []),
+        ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(row.grants), actorAccountId)];
 }
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */
