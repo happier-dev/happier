@@ -325,7 +325,7 @@ describe('SecretsList', () => {
         await pressTestInstanceAsync(findTestInstanceByTypeWithProps(screen, 'Pressable', {
             accessibilityLabel: 'common.save',
         }), 'save');
-        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure');
+        expect(vi.mocked(Modal.alert).mock.calls.map(call => call.slice(0, 2))).toEqual([['common.error', 'approvals.conflictFailure']]);
         expect(name?.props.value).toBe('Workspace token');
         expect(onAfterAddSelectId).not.toHaveBeenCalled();
     });

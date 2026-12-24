@@ -51,9 +51,10 @@ describe('EncryptedContentRow', () => {
 
     it('waits while a change saves, and says when it was not saved', async () => {
         const screen = await renderScreen(<EncryptedContentRow computerReach="none" presentation="manage" resource="https://home.example/mcp" home="h"
-            value onValueChange={() => {}} pending failed />);
+            value onValueChange={() => {}} pending failureMessage="The change was refused" />);
         expect(screen.findByTestId('encrypted-content:switch')!.props.disabled).toBe(true);
         expect(screen.findByTestId('encrypted-content:failed')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('The change was refused');
     });
 });
 

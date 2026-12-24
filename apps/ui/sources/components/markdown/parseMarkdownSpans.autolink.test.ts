@@ -34,10 +34,12 @@ describe('parseMarkdownSpans (auto-link)', () => {
     ]);
   });
 
-  it('does not auto-link inside inline code spans', () => {
-    const spans = plainSpanTexts(parseMarkdownSpans('`https://example.com`', false));
-    expect(spans).toEqual([
-      { text: 'https://example.com', url: null, styles: ['code'] },
+  it('links inline code only when its whole text is a URL', () => {
+    expect(plainSpanTexts(parseMarkdownSpans('`https://example.com`', false))).toEqual([
+      { text: 'https://example.com', url: 'https://example.com', styles: ['code'] },
+    ]);
+    expect(plainSpanTexts(parseMarkdownSpans('`curl https://example.com`', false))).toEqual([
+      { text: 'curl https://example.com', url: null, styles: ['code'] },
     ]);
   });
 });

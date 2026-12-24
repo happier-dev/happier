@@ -126,7 +126,7 @@ describe('openPluginContributedAction', () => {
 
         await openPluginContributedAction({ controller, action: descriptor });
 
-        expect(controller.open).toHaveBeenCalledWith(descriptor, undefined);
+        expect(controller.open).toHaveBeenCalledWith(descriptor, undefined, undefined);
         expect(Modal.show).not.toHaveBeenCalled();
         expect(Modal.alert).toHaveBeenCalledWith(
             t('common.error'),

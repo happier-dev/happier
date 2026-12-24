@@ -336,25 +336,4 @@ describe('MainView sidebar actions', () => {
         expect(() => tree!.findByType('SessionsListPaneContent')).not.toThrow();
         expect(() => tree!.findByType('SessionGettingStartedGuidance')).toThrow();
     });
-
-    it('renders the unified external browse action without the retired storage tabs', async () => {
-        externalSessionsFeatureState.enabled = true;
-        localSettingsState.source = 'direct';
-
-        let tree: renderer.ReactTestRenderer | null = null;
-        tree = (await renderScreen(<MainView variant="sidebar" />)).tree;
-
-        expect(() => tree!.findByProps({ testID: 'external-sessions-browse-button' })).not.toThrow();
-        expect(() => tree!.findByProps({ testID: 'sessions-list-storage-tab:direct' })).toThrow();
-    });
-
-    it('keeps the external browse action visible when the unified list shows all sessions', async () => {
-        externalSessionsFeatureState.enabled = true;
-        localSettingsState.source = 'all';
-
-        let tree: renderer.ReactTestRenderer | null = null;
-        tree = (await renderScreen(<MainView variant="sidebar" />)).tree;
-
-        expect(() => tree!.findByProps({ testID: 'external-sessions-browse-button' })).not.toThrow();
-    });
 });

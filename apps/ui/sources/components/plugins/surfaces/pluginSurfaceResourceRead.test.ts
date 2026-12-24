@@ -107,7 +107,7 @@ describe('mounted plugin surface resource snapshot read (§3.6)', () => {
             const error = await adapter.api.readResource('review-summary').catch((failure: unknown) => failure);
             expect(error).toBeInstanceOf(PluginError);
             expect((error as PluginError).data).toEqual({ name: 'PluginError', code: 'permission_denied',
-                message: 'Capture refused', retryable: false, failureCause,
+                message: 'Capture refused', retryable: false, failureCause, effectAttempted: false,
                 details: { effectAttempted: false, requestId: withRequestId ? 'capture-request' : transportRequestId },
             });
             expect(transportRequestId).toBeTypeOf('string');
