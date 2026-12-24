@@ -8538,7 +8538,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               no_trusted_machine_online: "你的機器當時都不在線上，無法核准此雲端機器。請在其中一台上開啟 Happier，然後再試一次。",
               terms_acceptance_required: "請接受 Happier Cloud 條款，然後再試一次。",
               insufficient_credits: "本月已沒有可用於這台雲端電腦的時數。下月初會有新的時數。",
-              spend_limit_reached: "此 Home 已達到雲端電腦的支出上限。請稍後再試，或聯絡管理員。",
+              spend_limit_reached: "此 Home 已達到雲端電腦的使用上限。請稍後再試，或聯絡管理員。",
               plan_lapsed: "為此雲端機器付費的方案已結束。請續訂後再試一次。",
               lease_unavailable: "為此雲端機器預留的時間在它準備好之前已用完。請再試一次。",
               resource_mismatch: "請求與目前資源不符。請在重試前檢查選擇。",

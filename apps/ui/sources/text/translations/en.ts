@@ -10816,7 +10816,7 @@ const enSession = {
       no_trusted_machine_online: "None of your own computers was online to approve this cloud computer. Open Happier on one, then try again.",
       terms_acceptance_required: "Accept the Happier Cloud Terms, then try again.",
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
-      spend_limit_reached: "This Home has reached its spending limit for cloud computers. Try again later or ask its admin.",
+      spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",
       resource_mismatch: "The request does not match the current resource. Review the selection before retrying.",

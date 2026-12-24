@@ -19,6 +19,8 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { admitUiManagedAccountHome, createUiManagedAccountHome } from './managedMachineAccountHome';
 
 // Load the Account transport with the suite so source transformation time is outside the action assertions.
@@ -141,6 +143,18 @@ describe('Account managed admission boundary', () => {
         await expect(admitUiManagedAccountHome({
             account: accountResponding(fullWire), requestId: 'request',
         }, presetInput, 'a'.repeat(43))).rejects.toMatchObject({ code: 'managed_response_invalid' });
+    });
+
+    it.each([
+        ['insufficient_credits', 'session.startFailure.cause.insufficient_credits'],
+        ['provider_unavailable', 'session.startFailure.cause.provider_unavailable'],
+        ['spend_limit_reached', 'session.startFailure.cause.spend_limit_reached'],
+        ['acquisition_disabled', 'session.startFailure.cause.acquisition_disabled'],
+    ] as const)('says why the Home starts no computer: %s', async (code, sentence) => {
+        const refused = await admitUiManagedAccountHome({
+            account: { request: async () => Response.json({ code }, { status: 409 }) }, requestId: 'request',
+        }, presetInput, 'a'.repeat(43)).catch((error: unknown) => error);
+        expect(resolveActionExecutionErrorMessage(refused, 'fallback')).toBe(t(sentence));
     });
 
     it('refuses an opaque snapshot whose revision differs from the signed selection', async () => {

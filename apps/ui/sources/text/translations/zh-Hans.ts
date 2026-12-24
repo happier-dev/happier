@@ -9828,7 +9828,7 @@ export const zhHans: TranslationStructure = {
         no_trusted_machine_online: "你的机器当时都不在线，无法批准此云机器。请在其中一台上打开 Happier，然后重试。",
         terms_acceptance_required: "请接受 Happier Cloud 条款，然后重试。",
         insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
-        spend_limit_reached: "此 Home 已达到云电脑的支出上限。请稍后再试，或联系管理员。",
+        spend_limit_reached: "此 Home 已达到云电脑的使用上限。请稍后再试，或联系管理员。",
         plan_lapsed: "为此云机器付费的套餐已结束。请续订后重试。",
         lease_unavailable: "为此云机器预留的时间在它准备好之前已用完。请重试。",
         resource_mismatch: "请求与当前资源不匹配。请在重试前检查选择。",

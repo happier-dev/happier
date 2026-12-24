@@ -17,6 +17,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',
   'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',
+  'insufficient_credits', 'spend_limit_reached', 'lease_unavailable',
   // Happier only works on this computer; it was made elsewhere and is changed and deleted there.
   'native_intent_unsupported',
 ]));
