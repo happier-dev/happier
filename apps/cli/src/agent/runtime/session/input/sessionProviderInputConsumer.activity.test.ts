@@ -120,6 +120,9 @@ describe('Session input live-work observation', () => {
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
     tail = { ...tail, custody: { identity: { mutationKey: 'runtime-activity:s1', admissionOrder: 2 },
       value: { state: 'idle', activeCount: 0 } } };
+    // Custody beside a settlement repeats the settled value; custody alone is not settled yet.
+    await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
+    tail = { ...tail, settlement: null };
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'unknown', input: 'settled' });
     tail = { ...idleTail(), settlement: { ...idleTail().settlement!, committedRevision: 3 } };
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'unknown', input: 'settled' });

@@ -14043,7 +14043,10 @@ export async function startDaemonSessionControlRuntime(
         }
         // The runner names its own Session. Its pushed live work applies without a read;
         // a content-free push rereads only that runner.
-        sessionLiveWorkProducer.notifySessionChanged(sessionId, liveWork);
+        // That it accepts input again, as after every reconnect, is no change of its work.
+        if (sessionId && providerInputAdmissionReady === true && !liveWork && !occurrence && !executionRunId) {
+          sessionLiveWorkProducer.notifySessionReachable(sessionId);
+        } else sessionLiveWorkProducer.notifySessionChanged(sessionId, liveWork);
         if (executionRunId && sessionId === null) params.getApiMachineForSessions()?.emitExecutionRunSourceUpdated(executionRunId, executionAuthorizationToken);
         let result: Awaited<ReturnType<typeof dispatchSessionFollowOccurrence>> = undefined;
         if (occurrence) {

@@ -206,6 +206,7 @@ export type RuntimeActivitySnapshotTail = Readonly<{
         }>;
         value: SessionRuntimeActivitySnapshot;
     }> | null;
+    /** The last settled value. Beside custody only while custody repeats exactly that value. */
     settlement: Readonly<{
         identity: Readonly<{
             mutationKey: string;
@@ -1625,7 +1626,13 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             && current.value.activeCount === custody.value.activeCount
             && sessionRuntimeScheduledWakesEqual(current.value.scheduledWake, custody.value.scheduledWake)
         ) return;
-        publishRuntimeActivityTail({ custody, settlement: null });
+        // Saying the settled value again (after every reconnect) leaves it settled meanwhile.
+        const settled = runtimeActivityTail.settlement;
+        const repeatsSettled = settled !== null
+            && settled.desiredValue.state === custody.value.state
+            && settled.desiredValue.activeCount === custody.value.activeCount
+            && sessionRuntimeScheduledWakesEqual(settled.desiredValue.scheduledWake, custody.value.scheduledWake);
+        publishRuntimeActivityTail({ custody, settlement: repeatsSettled ? settled : null });
     }
 
     function allocateRegisteredFieldAdmissionOrder(): number {

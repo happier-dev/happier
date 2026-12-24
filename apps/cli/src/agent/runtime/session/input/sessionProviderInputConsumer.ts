@@ -137,8 +137,11 @@ function buildMaterializeOptions(
 function readExactIdleRuntimeActivityRevision(
   tail: RuntimeActivitySnapshotTail,
 ): number | undefined {
-  const settlement = tail.settlement;
-  if (tail.custody !== null || settlement === null) return undefined;
+  return tail.custody === null ? readSettledIdleRevision(tail.settlement) : undefined;
+}
+
+function readSettledIdleRevision(settlement: RuntimeActivitySnapshotTail['settlement']): number | undefined {
+  if (settlement === null) return undefined;
   if (
     typeof settlement.identity.mutationKey !== 'string'
     || settlement.identity.mutationKey.trim().length === 0
@@ -248,7 +251,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     hasAcceptedInputCustody() || (pending && countMaterializablePendingRows(pending) > 0)
       ? 'active' : pending?.known ? 'settled' : 'unknown';
   const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
-    const session = tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
+    // Repeating a settled idle to the Home is no work and no doubt about it.
+    const session = tail && readSettledIdleRevision(tail.settlement) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
     const nativeState = opts.session.readNativeRuntimeActivitySnapshot?.().state;

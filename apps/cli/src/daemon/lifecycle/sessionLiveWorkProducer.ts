@@ -41,6 +41,8 @@ export function createSessionLiveWorkProducer(params: Readonly<{
    * the daemon cannot attribute to the tracked runner process, is a gap that rereads that runner.
    */
   notifySessionChanged(sessionId: string | null, pushed?: PushedSessionLiveWork): void;
+  /** A runner can be asked again. That is no work: only a runner without a report is read. */
+  notifySessionReachable(sessionId: string): void;
   subscribe(listener: LiveWorkListenerV1, sessionId?: string): () => void;
 }> {
   const listeners = new Set<Readonly<{ listener: LiveWorkListenerV1; sessionId?: string }>>();
@@ -104,10 +106,10 @@ export function createSessionLiveWorkProducer(params: Readonly<{
     });
     return items;
   };
-  const notifyListeners = (sessionId: string | null) => {
+  const notifyListeners = (sessionId: string | null, change?: 'observation') => {
     for (const subscription of listeners) {
       if (sessionId === null || subscription.sessionId === undefined || subscription.sessionId === sessionId) {
-        subscription.listener();
+        subscription.listener(change);
       }
     }
   };
@@ -221,6 +223,7 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       invalidatedAll = true;
       for (const { listener } of listeners) listener(change);
     },
+    notifySessionReachable(sessionId) { notifyListeners(sessionId, 'observation'); },
     notifySessionChanged(sessionId, pushed) {
       const tracked = pushed && sessionId !== null ? params.readSessions().find(candidate =>
         candidate.happySessionId === sessionId
