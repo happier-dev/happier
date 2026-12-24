@@ -29,7 +29,7 @@ import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionPresentationContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
@@ -137,8 +137,11 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       step = 'target.session';
       if (!rawSession || rawSession.id !== sessionId) throw unavailable('target.session');
       step = 'target.metadata';
-      const metadata = tryDecryptSessionOwnerMetadataView({ credentials: args.credentials,
-        accountEncryptionMode: currentness.mode, rawSession });
+      const content = { credentials: args.credentials, accountEncryptionMode: currentness.mode, rawSession };
+      // The Home gives a Session's owner part to its owner only; anybody else it lets in reads the shared part.
+      // That part names no computer or folder, so it serves only the Session this caller itself runs in.
+      const metadata = tryDecryptSessionOwnerMetadataView(content)
+        ?? (rawSession.ownerMetadata == null && sessionId === input.sessionId ? readSessionPresentationContent(content).metadata : null);
       if (!metadata) throw unavailable('target.metadata');
       args.signal?.throwIfAborted();
       assertAccountCurrent();

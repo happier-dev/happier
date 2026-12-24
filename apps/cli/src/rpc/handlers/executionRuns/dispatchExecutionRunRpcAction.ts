@@ -1164,6 +1164,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const ensured = await params.manager.ensure(parsed.runId, {
         admittedRun,
         actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, 'execution.run.ensure'),
+        ...(actionOptions?.externalActionExecutionAuthorization
+          ? { executionAuthorization: actionOptions.externalActionExecutionAuthorization } : {}),
         resume: parsed.resume,
         ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
@@ -1196,6 +1198,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         const ensured = await params.manager.ensure(runId, {
           admittedRun,
           actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, 'execution.run.ensure_or_start'),
+          ...(actionOptions?.externalActionExecutionAuthorization
+            ? { executionAuthorization: actionOptions.externalActionExecutionAuthorization } : {}),
           resume: parsed.resume,
           ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
           ...(projectLaunchContext ? { projectLaunchContext } : {}),

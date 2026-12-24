@@ -483,6 +483,8 @@ export function registerSessionClientRuntimeHandlers(
                 if (!authorization || !requester || !await requester.savedSecretOperationContext.isCurrent(signal)) throw unavailable();
                 const { resolveCliVoicePromptPreparation } = await import('@/agent/prompts/library/resolveCliVoicePromptStackBlocks');
                 return await resolveCliVoicePromptPreparation({ sessionId, signal,
+                    // The shared part of a Session doesn't name its computer and folder; this process runs there.
+                    machineId: params.metadata.machineId, directory: params.metadata.path,
                     serverId: authorization.binding.serverIdentityId, serverUrl: requester.serverHttpBaseUrl,
                     credentials: requester.credentials, operationContext: requester.savedSecretOperationContext });
             }

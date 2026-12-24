@@ -4318,6 +4318,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{
       actionInvocation?: ExecutionRunState['actionInvocation'];
+      executionAuthorization?: ExecutionRunState['executionAuthorization'];
       resume?: boolean | 'if_running';
       signal?: AbortSignal;
       /** Host-only coupling used by bounded `send({ resume: true })`. */
@@ -4360,7 +4361,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}) }),
     );
     try {
-      return await ensureExecutionRun({
+      const ensured = await ensureExecutionRun({
         runId,
         params,
         runs: this.runs,
@@ -4384,6 +4385,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }),
         registerRunOccurrence: (occurrenceParams) => this.registerRunOccurrence(occurrenceParams),
       });
+      const notReopened = ensured.ok ? undefined : this.runs.get(runId);
+      // Like a settled Run, one that did not reopen keeps nobody's sign-in.
+      if (notReopened?.executionAuthorization && notReopened.status !== 'running') {
+        const { executionAuthorization: _executionAuthorization, ...ended } = notReopened;
+        this.runs.set(runId, ended);
+      }
+      return ensured;
     } finally {
       await runtimeSnapshot.releaseOwner();
     }

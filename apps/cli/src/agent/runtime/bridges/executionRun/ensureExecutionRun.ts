@@ -24,6 +24,7 @@ import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRu
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 
@@ -46,6 +47,8 @@ export async function ensureExecutionRun(args: Readonly<{
   params: Readonly<{
     projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];
+    /** The present request's own admission. The Run's record never keeps it. */
+    executionAuthorization?: ExecutionRunState['executionAuthorization'];
     resume?: boolean | 'if_running';
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
@@ -135,6 +138,15 @@ export async function ensureExecutionRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_not_allowed', error, resumeFailureKind: 'permanent' };
   }
 
+  // As at its start, a Run works with its own requester's admission, never with somebody else's who reopens it.
+  const holdRequesterAdmission = (reopened: ExecutionRunState): ExecutionRunState => {
+    const { executionAuthorization } = args.params;
+    if (!executionAuthorization || executionAuthorization.binding.accountId !== resolveExecutionRunRequesterAccountId(reopened)) return reopened;
+    const admitted = { ...reopened, executionAuthorization };
+    args.runs.set(args.runId, admitted);
+    return admitted;
+  };
+
   if (run.intent === 'voice_agent') {
     await args.voiceAgentManager.waitForRetirement(args.runId);
     run = args.runs.get(args.runId);
@@ -153,6 +165,7 @@ export async function ensureExecutionRun(args: Readonly<{
       run = { ...run, actionInvocation: args.params.actionInvocation };
       args.runs.set(args.runId, run);
     }
+    run = holdRequesterAdmission(run);
     const resumeHandle = run.resumeHandle!;
 
     const voiceRun = run;
@@ -347,6 +360,7 @@ export async function ensureExecutionRun(args: Readonly<{
     }
   }
 
+  run = holdRequesterAdmission(run);
   const resumed = await resumeBackendControllerForResumableRun({
     runId: args.runId,
     run,
