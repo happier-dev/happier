@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { readHappierActionExecuteActionId } from '@happier-dev/protocol/actions/happierActionToolResult';
-import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 
 import {
     readCurrentAppShellPluginUiProjection,
@@ -15,12 +16,12 @@ import { getPreferredLanguage } from '@/text';
 
 /** The plugin Action a call runs: named to `action_execute` directly, or inside `action.invoke`. */
 function readContributedActionCall(toolName: string, input: unknown): PluginContributionIdentityV1 | null {
-    let actionId: unknown = readHappierActionExecuteActionId(toolName, input, (id): id is string => id.includes('/'));
+    let actionId: unknown = readHappierActionExecuteActionId(toolName, input, (id): id is string => parseQualifiedPluginActionId(id) !== null);
     if (!actionId && readHappierActionCallId(toolName, input) === 'action.invoke') {
         const invoked = readHappierActionCallInput(toolName, input);
         actionId = invoked && typeof invoked === 'object' && 'actionId' in invoked ? invoked.actionId : null;
     }
-    return parseQualifiedPluginContributionKey(actionId);
+    return parseQualifiedPluginActionId(actionId);
 }
 
 function readTitle(identity: PluginContributionIdentityV1): string | null {
