@@ -24,6 +24,7 @@ import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/tr
 import { randomUUID } from 'node:crypto';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { isUncertainManagedControllerRequest, ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
 import { canManagedControllerAcquirePresetForRequesterV1, ManagedIntentResultSchema, readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -391,9 +392,15 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         preparePreset: (async request => {
             const shutdown = params.preparationShutdownSignal;
             const signal = shutdown && request.signal ? AbortSignal.any([shutdown, request.signal]) : shutdown ?? request.signal;
-            return await withBoundDriver(params, signal, async (_driver, _credentials, host) =>
+            try {
+                return await withBoundDriver(params, signal, async (_driver, _credentials, host) =>
                     await prepareMachinePresetOnHost({ ...request, signal, context: { ...request.context, signal } },
                         { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl }));
+            } catch (error) {
+                // The generic executor hides a thrown error's code; this owner's typed failure keeps it, as its siblings do.
+                if (error instanceof ManagedMachineControllerError) return error.toActionFailure(MACHINE_PRESET_PREPARE_ACTION_ID_V1);
+                throw error;
+            }
         }) satisfies NonNullable<ActionExecutorDeps['machinePresetPrepare']>,
         acquireSessionIsolationSandbox: Object.assign((async request => {
             const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal);

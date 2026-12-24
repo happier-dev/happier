@@ -21,7 +21,7 @@ const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent'
 } as const;
 const confirmation = { title: 'Manage this E2B sandbox?', body: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
-const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.signal);
+const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.services.http, context.signal);
 const errorCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'e2b_unavailable';
 
 export const MACHINE_PROVISIONER = {

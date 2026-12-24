@@ -53,7 +53,7 @@ export function describeManagedActionFailureDiagnostic(code: string, details?: u
 export function describeManagedNativeCause(cause: MachineProvisionerNativeCauseV1): string {
     if ('localCause' in cause && cause.localCause === 'native_command_failed') {
         const failure = cause.failureCause ? presentActionExecutionFailure({ ok: false,
-            errorCode: cause.failureCause.errorCode ?? 'action_failed', failureCause: cause.failureCause }) : undefined;
+            errorCode: 'action_failed', failureCause: cause.failureCause }) : undefined;
         return [cause.command, cause.exitCode === null ? 'interrupted' : `exit ${cause.exitCode}`, cause.stderr,
             ...(failure?.technicalDetails.filter(detail => detail.key !== 'code').map(detail => detail.value) ?? []),
             cause.stderrTruncated ? 'stderr truncated' : null].filter(Boolean).join(' · ');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { completeSpawnActionResult, normalizeActionExecutorThrownError, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { ManagedMachineControllerError } from './controllerErrors.js';
 
@@ -111,5 +111,10 @@ describe('ManagedMachineControllerError native Action projection', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'vercel_resource_stopped',
             failureCause: { phase, errorCode: 'vercel_resource_stopped' },
             details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' } } });
+    });
+    it('writes its authored code to the private log diagnostic too', () => {
+        const result = new ManagedMachineControllerError('native_build_not_started').toActionFailure('machines.presets.prepare');
+        expect(readActionOutputDiagnostic(result)?.failureCause).toMatchObject({
+            errorClass: 'ManagedMachineControllerError', errorCode: 'native_build_not_started' });
     });
 });

@@ -1,4 +1,6 @@
-import { isMachineProvisionerCreateRefusal, buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isMachineProvisionerCreateRefusal, buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { HOSTED_COMPUTE_SIZES, createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_API_ORIGIN } from '../api.js';
@@ -41,20 +43,41 @@ const sizedTemplatesSchema = defineProtocolArray(defineProtocolObject({ template
 const sized = (launch: E2bLaunch): E2bLaunch & { size: E2bTemplateSize } => ({ ...launch, size: launch.size ?? 'small' });
 const named = (names: readonly string[], name: string) => names.some(value => value === name || value.split('/').length === 2 && value.split('/')[1] === name);
 class PreparationError extends E2bNativeError {
-  constructor(code: string, readonly status?: number) { super({ code }); }
+  constructor(code: string, readonly status?: number, readonly nativeCause?: MachineProvisionerNativeCauseV1) { super({ code }); }
 }
+const httpCause = (status: number): MachineProvisionerNativeCauseV1 => ({
+  httpStatusClass: status >= 500 ? '5xx' : status >= 400 ? '4xx' : status >= 300 ? '3xx' : 'other' });
 
 // E2B OpenAPI 0.1.0 + JS template SDK, retrieved 2026-11-16:
 // https://github.com/e2b-dev/E2B/blob/main/packages/js-sdk/src/template/buildApi.ts
 // Reserve once, upload COPY files, then start a clean fromTemplate build.
 // No enrolled sandbox, vendor logs, or Account material enters the image.
-export function createE2bPreparationClient(request: typeof fetch, signal?: AbortSignal) {
+export function createE2bPreparationClient(request: typeof fetch, storage: Pick<HttpService, 'request'>, signal?: AbortSignal) {
   async function http(path: string, method = 'GET', body?: unknown) {
     signal?.throwIfAborted();
     const response = await request(E2B_API_ORIGIN + path, { method, signal, redirect: 'error', headers: { 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    if (!response.ok && response.status !== 404) throw new PreparationError('e2b_http_' + response.status, response.status);
+    if (!response.ok && response.status !== 404) {
+      // A definitely refused reservation or build start is the cause; a later status read only says the build never started.
+      throw new PreparationError('e2b_http_' + response.status, response.status,
+        method === 'POST' && isMachineProvisionerCreateRefusal(response.status, [409]) ? httpCause(response.status) : undefined);
+    }
     return response;
+  }
+  /** Vendor-issued signed storage URL: no API key goes there. The host transport sends the byte body's exact
+   * Content-Length, as S3 requires, and lets a slow upload finish; Node's own fetch drops it after 300 s. */
+  async function upload(url: string, headers: Readonly<Record<string, string>> | undefined, body: Uint8Array) {
+    signal?.throwIfAborted();
+    let status: number;
+    try { ({ status } = await storage.request({ url, method: 'PUT', redirect: 'error', headers, body }, { signal })); }
+    catch (error) {
+      signal?.throwIfAborted();
+      return projectMachineProvisionerActionFailure(error, (): never => {
+        throw new PreparationError('e2b_template_upload_failed', undefined, { localCause: 'native_command_failed', command: 'create',
+          exitCode: null, failureCause: projectActionFailureCauseV1(error, 'e2b.template_upload') });
+      });
+    }
+    if (status < 200 || status >= 300) throw new PreparationError('e2b_template_upload_http_' + status, status, httpCause(status));
   }
   async function json(response: Response): Promise<unknown> {
     if (!response.ok) throw new PreparationError('e2b_http_' + response.status, response.status);
@@ -91,14 +114,15 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
     return { template, operation: { ...resolved, buildId } };
   }
   function failure(error: unknown, operation: Operation, fallback: string, mayOwn = true) {
-    return projectE2bNativeFailure(error, (): { kind: 'refused'; code: string }
-      | { kind: 'unknown'; code: string; nativeOperationRef: ReturnType<typeof reference<Operation>> } => {
+    const cause = error instanceof PreparationError && error.nativeCause ? { nativeCause: error.nativeCause } : {};
+    return projectE2bNativeFailure(error, (): { kind: 'refused'; code: string; nativeCause?: MachineProvisionerNativeCauseV1 }
+      | { kind: 'unknown'; code: string; nativeCause?: MachineProvisionerNativeCauseV1; nativeOperationRef: ReturnType<typeof reference<Operation>> } => {
       const code = error instanceof E2bNativeError ? error.code
         : error instanceof Error && (error.message === 'credential_unavailable' || error.message === 'provider_unavailable') ? error.message : fallback;
       if (!mayOwn && code === 'credential_unavailable') return { kind: 'refused', code };
       if (error instanceof PreparationError && (error.code === 'e2b_template_identity_mismatch'
-        || !mayOwn && isMachineProvisionerCreateRefusal(error.status, [409]))) return { kind: 'refused', code };
-      return { kind: 'unknown', code, nativeOperationRef: reference(operation) };
+        || !mayOwn && isMachineProvisionerCreateRefusal(error.status, [409]))) return { kind: 'refused', code, ...cause };
+      return { kind: 'unknown', code, ...cause, nativeOperationRef: reference(operation) };
     });
   }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: E2bLaunch }): Promise<InspectResult> {
@@ -169,15 +193,11 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
       const scripts = [scriptFile('prepare.sh', prepareScript), scriptFile('install.sh', definition.cli.installScript)];
       if (setupScript !== undefined) scripts.push(scriptFile('setup.sh', setupScript));
       const context = await createE2bBuildContext([...scripts, ...definition.cli.files.map(file => ({ ...file, path: 'payload/' + file.path }))]);
-      const upload = uploadSchema.safeParse(await json(await http('/templates/' + encodeURIComponent(operation.templateId!) + '/files/' + context.hash)));
-      if (!upload.success) throw new PreparationError('e2b_template_invalid_response');
-      if (!upload.data.present) {
-        if (!upload.data.url || URL.parse(upload.data.url)?.protocol !== 'https:') throw new PreparationError('e2b_template_invalid_response');
-        signal?.throwIfAborted();
-        // Vendor-issued signed storage URL: no API-key materialization here.
-        // A byte body supplies its exact Content-Length, as required by S3.
-        const uploaded = await fetch(upload.data.url, { method: 'PUT', redirect: 'error', signal, headers: upload.data.headers, body: context.bytes });
-        if (!uploaded.ok) throw new PreparationError('e2b_template_upload_http_' + uploaded.status, uploaded.status);
+      const target = uploadSchema.safeParse(await json(await http('/templates/' + encodeURIComponent(operation.templateId!) + '/files/' + context.hash)));
+      if (!target.success) throw new PreparationError('e2b_template_invalid_response');
+      if (!target.data.present) {
+        if (!target.data.url || URL.parse(target.data.url)?.protocol !== 'https:') throw new PreparationError('e2b_template_invalid_response');
+        await upload(target.data.url, target.data.headers, context.bytes);
       }
       const started = await http('/v2/templates/' + encodeURIComponent(operation.templateId!) + '/builds/' + encodeURIComponent(operation.buildId!), 'POST', {
         fromTemplate: operation.launch.templateId,

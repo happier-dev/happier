@@ -2178,7 +2178,8 @@ WebSockets close when their bound access is withdrawn.
 
 In 0.3 development, the E2B build upload and Maritime sandbox data transport
 require HTTPS for endpoints returned by the vendor. E2B sends the build archive
-and signed upload headers to object storage. Maritime sends only the sandbox
+and signed upload headers to object storage through the host HTTP service, so a
+slow upload is not cut at five minutes. Maritime sends only the sandbox
 token on its command and file exchanges. Both refuse redirects. An invalid
 data endpoint leaves any allocated resource available for control-plane cleanup.
 

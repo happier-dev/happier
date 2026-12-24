@@ -265,7 +265,7 @@ function adapter(withAuthority = true, executeSessionStart?: Parameters<typeof c
 }
 
 describe('daemon managed Machine Action factory', () => {
-    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
+    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';
         const distinctRequester = outcome === 'custody-granted' || outcome === 'custody-denied';
@@ -446,6 +446,7 @@ describe('daemon managed Machine Action factory', () => {
                     markBuildStarted();
                     builds++;
                     if (outcome === 'native-failed') return { kind: 'unknown', code: 'setup_failed', nativeCause, nativeOperationRef };
+                    if (outcome === 'native-failed-code-only') return { kind: 'pending', nativeOperationRef };
                     return completesDuringBuild || interrupted ? { kind: 'ready', artifact } : { kind: 'pending', nativeOperationRef };
                 }
                 if (action.id === 'prepare-inspect') {
@@ -454,6 +455,7 @@ describe('daemon managed Machine Action factory', () => {
                         expect(nativeGuestAllocated).toBe(true);
                     }
                     if (outcome === 'native-failed') return { kind: 'failed', code: 'preparation_interrupted', nativeOperationRef };
+                    if (outcome === 'native-failed-code-only') return { kind: 'failed', code: 'native_build_not_started', nativeOperationRef };
                     if (interrupted) expect(body).toEqual({ operationId: 'lost-original-operation', launch: launch.choices });
                     return outcome === 'inspected' || interrupted ? { kind: 'ready', artifact } : { kind: 'pending', nativeOperationRef };
                 }
@@ -633,6 +635,12 @@ describe('daemon managed Machine Action factory', () => {
             expect(openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared)
                 .toMatchObject({ status: 'failed', code: 'setup_failed', nativeCause, nativeOperationRef });
             expect(roots).toHaveLength(1);
+            return;
+        }
+        if (outcome === 'native-failed-code-only') {
+            // A provider that names only a code must still reach the person as that code.
+            expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'failed',
+                error: { errorCode: 'native_build_not_started', failureCause: { errorCode: 'native_build_not_started' } } } });
             return;
         }
         if (outcome === 'trust-declined') {

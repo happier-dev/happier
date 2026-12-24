@@ -29,14 +29,16 @@ export class ManagedMachineControllerError extends Error {
         let publicChild: ActionExecuteFailure | null = null;
         try { publicChild = parseActionExecuteFailure(this.cause); }
         catch { /* A private cause accessor must not replace the original failure. */ }
-        const normalized = normalizeActionExecutorThrownError(this, phase);
-        if (publicChild) return { ok: false, ...normalized };
+        if (publicChild) return { ok: false, ...normalizeActionExecutorThrownError(this, phase) };
+        // Carry the authored code as the cause, so the private log diagnostic names it as the public failure does.
+        const failureCause = this.failureCause
+            ?? readActionFailureCauseV1({ ...projectActionFailureCauseV1(this, phase), errorCode: this.code });
+        const normalized = normalizeActionExecutorThrownError(
+            new ManagedMachineControllerError(this.code, this.status, this.details, failureCause, this.cause), phase);
         return { ok: false, ...normalized, errorCode: this.code,
             ...(phase === MANAGED_POWER_SET_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409
                 ? { error: 'Power control needs an available controller. Re-attach a controller to this managed Machine and retry.' } : {}),
-            failureCause: this.failureCause === undefined
-                ? readActionFailureCauseV1({ ...normalized.failureCause, errorCode: this.code })
-                : normalized.failureCause };
+        };
     }
 
     /** Reporting failure must not erase a native cause or turn uncertainty into refusal. */

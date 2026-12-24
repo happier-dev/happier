@@ -68,19 +68,22 @@ function vendor(uploadUrl = 'https://storage.example/context?signed=private') {
     return Response.json(template());
   };
   const uploads: { bytes: Uint8Array; headers: Headers }[] = [];
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_value, init) => {
-    uploads.push({ bytes: new Uint8Array(await new Response(init?.body).arrayBuffer()), headers: new Headers(init?.headers) });
-    return new Response(null, { status: 200 });
-  });
+  let answerUpload = async (): Promise<number> => 200;
+  // Node's own fetch drops a slow upload after 300 s; the archive must use the host transport, which has no such cutoff.
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
   const services = {
     connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { 'x-api-key': 'private-api-key' } }) },
     http: { request: async (req: { url: string; method: string; headers: Record<string, string>; body?: Uint8Array; signal?: AbortSignal }) => {
+      if (req.method === 'PUT') {
+        uploads.push({ bytes: req.body!, headers: new Headers(req.headers) });
+        return { finalUrl: req.url, status: await answerUpload(), headers: {}, body: new Uint8Array() };
+      }
       const response = await request(req.url, { method: req.method, headers: req.headers, signal: req.signal,
         ...(req.body ? { body: new TextDecoder().decode(req.body) } : {}) });
       return { finalUrl: req.url, status: response.status, headers: Object.fromEntries(response.headers), body: new Uint8Array(await response.arrayBuffer()) };
     } },
   } as unknown as PluginTestServicesFixture;
-  return { calls, uploads, services, setState(value: string) { exists = true; state = value; },
+  return { calls, uploads, services, answerUpload(answer: () => Promise<number>) { answerUpload = answer; }, setState(value: string) { exists = true; state = value; },
     loseReservation() { loseReservation = true; }, loseStart() { loseStart = true; }, deferDelete() { deferredDelete = true; },
     identity(value: string, valueNames = names) { templateId = value; names = valueNames; },
     makePublic() { publicTemplate = true; }, disappear() { exists = false; },
@@ -212,12 +215,31 @@ describe('E2B native preparation through admitted public Actions', () => {
     } finally { await kit.dispose(); }
   });
 
+  it.each([
+    { name: 'dropped connection', code: 'e2b_template_upload_failed',
+      answer: async () => { throw Object.assign(new TypeError('fetch failed: private-vendor-detail'), { cause: Object.assign(new Error('private-vendor-detail'), { code: 'ECONNRESET' }) }); },
+      nativeCause: { localCause: 'native_command_failed', command: 'create', exitCode: null,
+        failureCause: { phase: 'e2b.template_upload', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } } },
+    { name: 'storage refusal', code: 'e2b_template_upload_http_403', answer: async () => 403, nativeCause: { httpStatusClass: '4xx' } },
+  ])('names a failed archive upload ($name) as the cause and keeps the reservation, because E2B only reports a build that never started', async ({ code, answer, nativeCause }) => {
+    const v = vendor(); v.answerUpload(answer);
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
+    try {
+      const result = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
+      expect(result).toEqual({ kind: 'unknown', code, nativeCause, nativeOperationRef: reference(prepared) });
+      expect(JSON.stringify(result)).not.toContain('private-vendor-detail');
+      // The later reading names no cause of its own, so the preparation owner keeps the upload's.
+      expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(prepared) }, { surface: 'plugin' }))
+        .toEqual({ kind: 'failed', code: 'e2b_template_build_not_started', nativeOperationRef: reference(prepared) });
+    } finally { await kit.dispose(); }
+  });
+
   it('retains a reserved template after a definite build-start refusal so it can be cleaned up', async () => {
     const v = vendor(); v.failStart(400);
     const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
     try {
       expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }))
-        .toEqual({ kind: 'unknown', code: 'e2b_http_400', nativeOperationRef: reference(prepared) });
+        .toEqual({ kind: 'unknown', code: 'e2b_http_400', nativeCause: { httpStatusClass: '4xx' }, nativeOperationRef: reference(prepared) });
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: reference(prepared) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
     } finally { await kit.dispose(); }
   });
@@ -226,7 +248,7 @@ describe('E2B native preparation through admitted public Actions', () => {
     const v = vendor(); v.httpStatus(401);
     const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
     try {
-      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({ kind: 'refused', code: 'e2b_http_401' });
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({ kind: 'refused', code: 'e2b_http_401', nativeCause: { httpStatusClass: '4xx' } });
       expect(v.calls).toEqual([{ path: '/v3/templates', method: 'POST', body: { name, cpuCount: 2, memoryMB: 4096 } }]);
     } finally { await kit.dispose(); }
   });

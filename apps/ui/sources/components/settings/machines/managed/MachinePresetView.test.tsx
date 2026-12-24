@@ -929,6 +929,36 @@ describe('reachable preset detail', () => {
       restorePopoverGlobals();
     }
   });
+  it.each([
+    { name: 'dropped connection', reason: 'machinePresets.prepareFailedConnection', code: 'fixture_upload_failed', shown: 'ECONNRESET',
+      nativeCause: { localCause: 'native_command_failed', command: 'create', exitCode: null,
+        failureCause: { phase: 'fixture.upload', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } } },
+    { name: 'provider refusal', reason: 'machinePresets.prepareFailedRefused', code: 'fixture_http_400', shown: 'HTTP 4xx',
+      nativeCause: { httpStatusClass: '4xx' } },
+    { name: 'setup command', reason: 'machinePresets.prepareFailedCommand', code: 'fixture_setup_failed', shown: 'npm: not found',
+      nativeCause: { localCause: 'native_command_failed', command: 'run', exitCode: 127, stderr: 'npm: not found' } },
+    { name: 'code only', reason: 'machinePresets.prepareFailedStopped', code: 'fixture_build_not_started', shown: 'fixture_build_not_started' },
+  ] as const)('says why a kept image failed to build ($name), with the technical cause one press away', async ({ reason, code, shown, ...cause }) => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { replaceManagedMachinePresetPreparationV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    const failed = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content, expectedOperationId: null,
+      prepared: { operationId: 'failed-build', status: 'failed', code, ...('nativeCause' in cause ? { nativeCause: cause.nativeCause } : {}),
+        binding: { machineId: 'prepare-host', cliIdentity: 'supplier-identity', credentialConfigurations: [], configuration: {
+          launch: { provider: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, choices: preset.launch.choices } } } } });
+    if (!failed) throw new Error('Expected the failed preparation report');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: { ...stored, content: failed.content } } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(reason)));
+      expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull();
+      expect(screen.getTextContent()).not.toContain(code);
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain(code);
+      expect(screen.getTextContent()).toContain(shown);
+    } finally { await screen.unmount(); }
+  });
   it('offers the existing in-place Review when preset preparation Stop awaits approval and cancels its actual builder after confirmation', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);

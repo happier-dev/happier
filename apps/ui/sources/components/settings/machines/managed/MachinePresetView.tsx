@@ -36,7 +36,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { MachinePresetDetail, managedPresetLimitRow, type MachinePresetDetailModel } from './MachinePresetDetail';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
 import { MachinePresetProjectFilesSection } from './MachinePresetProjectFilesSection';
-import { describePreparedImageBuilt, describePresetImage, projectPresetPreparationSteps } from './presetPreparationPresentation';
+import { describePreparedImageBuilt, describePresetImage, describePresetPreparationFailure, projectPresetPreparationSteps } from './presetPreparationPresentation';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
 import { resolvePresetSharedSections } from './managedPresetReach';
@@ -125,6 +125,9 @@ function MachinePresetPrepareSection(props: Readonly<{
     const startedAt = operation?.snapshot.startedAt ?? operation?.snapshot.createdAt;
     const statusLine = building ? startedAt != null ? t('machinePresets.prepareStarted', { time: formatAsOfTime(startedAt) }) : null
         : describePreparedImageBuilt(summary);
+    // A failed build says why in one line, with its typed cause behind Details and Retry in the same place.
+    const failure = active || preparation.interrupted || preparation.error ? null
+        : describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null);
     const steps = building || retry ? projectPresetPreparationSteps(preparation.steps) : [];
     return <ItemGroup testID="machine-preset.prepare" title={t('machinePresets.prepareSection')}
         description={t(props.bills ? 'machinePresets.prepareSectionHelp' : 'machinePresets.prepareSectionHelpLocal')}>
@@ -135,7 +138,11 @@ function MachinePresetPrepareSection(props: Readonly<{
                 value={enabled} disabled={!onChange} onValueChange={next => onChange?.({ ...props.preparation, enabled: next })} />} />
         {/* A ready image says when and from which revision it was built (lab scene 5 `ready`), then the storage it keeps
             when the builder measured it; an unknown fact stays unsaid (S1). */}
-        {showsImage ? <Item testID="machine-preset.preparation" title={building ? t('machinePresets.prepareBuilding') : status}
+        {showsImage && failure ? <SurfaceStateCard testID="machine-preset.preparation" kind="error" size="line"
+            title={t('inbox.actionOperations.status.failed')} reason={failure.reason} diagnosticCode={failure.detail ?? undefined}
+            action={{ label: t('common.retry'), testID: 'machine-preset.preparation.retry', disabled: disabled || machineId === null,
+                busy: preparation.pending, onPress: () => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' }) }} />
+        : showsImage ? <Item testID="machine-preset.preparation" title={building ? t('machinePresets.prepareBuilding') : status}
             {...(statusLine ? { subtitle: statusLine } : {})}
             subtitleLines={0} mode="info" showChevron={false}
             loading={active && steps.length === 0} rightElement={action ?? undefined} /> : null}

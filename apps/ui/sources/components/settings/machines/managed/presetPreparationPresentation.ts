@@ -1,5 +1,5 @@
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
-import type { ActionOperationProgressStepV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ManagedNativeFailureDetailsV1Schema, type ActionOperationProgressStepV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -7,6 +7,7 @@ import type { SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { describeManagedAcquisitionRefusal, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
 
 const STEP_STATE = {
   pending: 'upcoming',
@@ -90,6 +91,43 @@ export function readPresetPreparedSummary(
     storageBytes: prepared.artifactSizeBytes ?? null,
     stale: decision.kind === 'cold' && decision.reason === 'stale',
   };
+}
+
+/**
+ * Why the last build failed, in one sentence, with its typed cause for Details. The preset's own record keeps the
+ * builder's original cause, so it wins over its operation's error; a newer operation speaks for itself. `null` when
+ * nothing failed: a build the person stopped or that lost its computer has its own word.
+ */
+export function describePresetPreparationFailure(
+  prepared: PresetPreparedImage | null,
+  operation: Pick<ActionOperationSnapshotV1, 'operationId' | 'state' | 'error'> | null,
+): Readonly<{ reason: string; detail: string | null }> | null {
+  if (prepared?.status === 'failed' && (operation === null || operation.operationId === prepared.operationId)) {
+    return {
+      reason: describePreparationCause(prepared.code, prepared.nativeCause),
+      detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause) : null,
+    };
+  }
+  if (operation?.state !== 'failed') return null;
+  const native = ManagedNativeFailureDetailsV1Schema.safeParse(operation.error?.details);
+  return {
+    reason: describePreparationCause(operation.error?.errorCode, native.success ? native.data.nativeCause : undefined),
+    detail: operation.error ? describeManagedOperationDiagnostic(operation.error) : null,
+  };
+}
+
+function describePreparationCause(
+  code: string | undefined,
+  cause: PresetPreparedImage['nativeCause'],
+): string {
+  const refusal = code ? describeManagedAcquisitionRefusal(code) : null;
+  if (refusal) return refusal;
+  if (cause && 'localCause' in cause && cause.localCause === 'native_command_failed') {
+    if (cause.exitCode === null && cause.failureCause) return t('machinePresets.prepareFailedConnection');
+    if (cause.exitCode !== null && cause.command === 'run') return t('machinePresets.prepareFailedCommand');
+  }
+  return cause && 'httpStatusClass' in cause && cause.httpStatusClass === '4xx'
+    ? t('machinePresets.prepareFailedRefused') : t('machinePresets.prepareFailedStopped');
 }
 
 /** The image's state as one word in the page's own words, with its tone and its one next step. */
