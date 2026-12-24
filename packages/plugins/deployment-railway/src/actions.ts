@@ -7,6 +7,7 @@ import {
   DeploymentTargetTeardownVolumePreviewV1ProtocolSchema,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { ActionInputHints, PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RAILWAY_PROJECT_KEY } from '@happier-dev/railway-api';
@@ -44,7 +45,7 @@ type ServiceInput = SelectionInput & { serviceId: string };
 type Runner<T> = (input: T, context: PluginAccountActionContext) => Promise<JsonValue>;
 type AccountAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 
-function action<T>(title: string, description: string, fields: Record<string, PluginJsonSchema>, resultSchema: PluginJsonSchema,
+function action<T>(title: PluginLocalizedStringV2, description: string, fields: Record<string, PluginJsonSchema>, resultSchema: PluginJsonSchema,
   run: Runner<T>, options: { fields?: ActionInputHints['fields']; write?: true; optional?: string[] } = {}): AccountAction {
   return {
     ...common, title, description, resultSchema, readOnly: !options.write,
@@ -81,7 +82,7 @@ function removalAction(observeOnly: boolean): AccountAction {
       : 'Delete the selected Railway database service and keep its attached storage volume.',
     readOnly: observeOnly, dangerLevel: observeOnly ? 'safe' as const : 'destructive' as const,
     ...(observeOnly ? { returnsContent: 'none' as const } : {}),
-    ...(!observeOnly ? { changesAccount: true as const, confirmation: { title: 'Delete this Railway database service?' } } : {}),
+    ...(!observeOnly ? { changesAccount: true as const, confirmation: { title: { key: 'bundledPlugins.deploymentRailway.text.deleteThisRailwayDatabaseServiceQuestion', fallback: 'Delete this Railway database service?' } } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema, nativeSelectorSchema),
     resultSchema: (observeOnly ? DeploymentTargetRoleResultV1ProtocolSchema : DeploymentTargetDataRemovalResultV1ProtocolSchema).jsonSchema,
     run: async (input: JsonValue, context: PluginAccountActionContext) => {
@@ -94,7 +95,7 @@ export const deleteAction: AccountAction = removalAction(false);
 export const observeRemovalAction: AccountAction = removalAction(true);
 export const teardownPreviewAction: AccountAction = {
   ...common,
-  title: 'Check Railway database volume removal',
+  title: { key: 'bundledPlugins.deploymentRailway.text.checkRailwayDatabaseVolumeRemoval', fallback: 'Check Railway database volume removal' },
   description: 'Identify the storage volume the selected Railway database service will leave behind.',
   readOnly: true, returnsContent: 'none',
   dangerLevel: 'safe',
@@ -106,44 +107,45 @@ export const teardownPreviewAction: AccountAction = {
 export function engineActions(engine: Engine): Record<string, AccountAction> {
   const ids = actionIds(engine);
   const label = engines[engine].label;
+  const name = (part: string, fallback: string) => ({ key: `bundledPlugins.deploymentRailway.${engine}.${part}`, fallback });
   const fields = [
-    { path: 'workspaceId', title: 'Railway workspace', inputType: { pluginId, localId: engine + '-workspace' }, widget: 'select', required: true },
-    { path: 'providerAccountId', title: 'Railway project', inputType: { pluginId, localId: engine + '-project' }, widget: 'select', required: true, optionsDraftDependencies: ['workspaceId'],
+    { path: 'workspaceId', title: { key: 'bundledPlugins.shared.railwayWorkspace', fallback: 'Railway workspace' }, inputType: { pluginId, localId: engine + '-workspace' }, widget: 'select', required: true },
+    { path: 'providerAccountId', title: { key: 'bundledPlugins.shared.railwayProject', fallback: 'Railway project' }, inputType: { pluginId, localId: engine + '-project' }, widget: 'select', required: true, optionsDraftDependencies: ['workspaceId'],
       visibleWhen: { op: 'truthy', path: 'workspaceId' },
       createNew: {
         action: { pluginId: railwayDeploymentPlugin, localId: 'project-create' },
         initialInput: { workspaceId: { path: 'workspaceId', required: true } },
         result: { valuePath: 'project.id', labelPath: 'project.name' },
         alsoSelect: { railwayEnvironmentId: { valuePath: 'environment.id', labelPath: 'environment.name' } },
-        duplicateName: { path: 'name', message: { key: 'plugins.railway.picker.duplicateProject',
+        duplicateName: { path: 'name', message: { key: 'bundledPlugins.deploymentRailway.picker.duplicateProject',
           fallback: 'A project with that name already exists.' }, source: { kind: 'railway-workspace', inputPath: 'workspaceId' } },
       } },
-    { path: 'railwayEnvironmentId', title: 'Railway environment', inputType: { pluginId, localId: engine + '-environment' },
+    { path: 'railwayEnvironmentId', title: { key: 'bundledPlugins.shared.railwayEnvironment', fallback: 'Railway environment' }, inputType: { pluginId, localId: engine + '-environment' },
       widget: 'select', required: true, optionsDraftDependencies: ['providerAccountId'],
       visibleWhen: { op: 'truthy', path: 'providerAccountId' },
       createNew: {
         action: { pluginId: railwayDeploymentPlugin, localId: 'environment-create' },
         initialInput: { projectId: { path: 'providerAccountId', required: true } },
         result: { valuePath: 'id', labelPath: 'name' },
-        duplicateName: { path: 'name', message: { key: 'plugins.railway.picker.duplicateEnvironment',
+        duplicateName: { path: 'name', message: { key: 'bundledPlugins.deploymentRailway.picker.duplicateEnvironment',
           fallback: 'An environment with that name already exists.' } },
       } },
-    { path: 'serviceId', title: label + ' service', inputType: { pluginId, localId: engine + '-service' },
+    { path: 'serviceId', title: name('service', label + ' service'), inputType: { pluginId, localId: engine + '-service' },
       widget: 'select', required: true, optionsDraftDependencies: ['providerAccountId', 'railwayEnvironmentId'],
       visibleWhen: { op: 'truthy', path: 'railwayEnvironmentId' } },
   ] as const;
   return {
-    [ids.list]: action<SelectionInput & { cursor?: string }>(`Find Railway ${label} databases`,
+    [ids.list]: action<SelectionInput & { cursor?: string }>(name('find', `Find Railway ${label} databases`),
       `List ${label} services in the selected Railway project and environment, using the cursor to continue a previous page.`, { ...scope, cursor: text }, listResult,
       async (input, context) => {
         const page = await railway(context).project.readEnvironmentServicesPage(input.providerAccountId, input.railwayEnvironmentId,
           input.cursor ?? null, engines[engine].template).catch(readFailure);
         return { databases: page.choices, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
       }, { fields: fields.slice(0, 3), optional: ['cursor'] }),
-    [ids.provision]: action<SelectionInput>(`Create Railway ${label} database`,
+    [ids.provision]: action<SelectionInput>(name('create', `Create Railway ${label} database`),
       `Provision a ${label} database service in the reviewed Railway project and environment.`, scope, provisionResult,
       (input, context) => provision(engine, coordinates(input), context), { write: true, fields: fields.slice(0, 3) }),
-    [ids.link]: action<ServiceInput>(`Inspect Railway ${label} database for adoption`,
+    [ids.link]: action<ServiceInput>(name('inspect', `Inspect Railway ${label} database for adoption`),
       `Verify the selected ${label} service and return the identity required to link it to an Environment.`, selection, linkResult, async (input, context) => {
       const service = await inspect(engine, serviceCoordinates(input), context);
       const project = encodeURIComponent(input.providerAccountId);
@@ -158,14 +160,14 @@ export function engineActions(engine: Engine): Record<string, AccountAction> {
     }, { fields }),
     [ids.reference]: action<Scope & { runtimeProviderIdentity: NonNullable<Scope['providerIdentity']>;
       runtimeProviderEnvironment: Scope['providerEnvironment'] }>(
-      `Read a Railway app variable reference for ${label}`,
+      name('reference', `Read a Railway app variable reference for ${label}`),
       `Read the provider reference a linked Railway application uses to reach the ${label} service.`,
       { runtimeProviderIdentity: providerIdentity, runtimeProviderEnvironment: nativeEnvironment }, closed({ reference: text }),
       (input, context) => connectionReference(engine, selectedService(input), selectedService({
         providerIdentity: input.runtimeProviderIdentity, providerEnvironment: input.runtimeProviderEnvironment,
       }), context)),
     [ids.options]: {
-      ...common, title: `List Railway ${label} picker options`,
+      ...common, title: name('options', `List Railway ${label} picker options`),
       description: `List choices for one ${label} setup field within the selected Railway workspace, project or environment.`, readOnly: true, returnsContent: 'none' as const, dangerLevel: 'safe' as const,
       inputSchema: closed({ credentialRef: base.properties!.credentialRef!, credentialPrincipal: base.properties!.credentialPrincipal!,
         fieldPath: status('workspaceId', 'providerAccountId', 'railwayEnvironmentId', 'serviceId'), ...scope, cursor: text, query: { type: 'string' } },

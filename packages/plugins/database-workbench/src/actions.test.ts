@@ -36,6 +36,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { pluginActionDeclarationIsReadOnlyForInput, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
 import { plugin as workbenchPlugin } from './manifest.js';
@@ -91,9 +92,9 @@ describe('producer-backed database Action declarations', () => {
             label: 'Reporting',
             savedSecretRef: 'saved-url',
         }, connect.secretInputPaths));
-        expect(String(teamSave?.title)).toMatch(/database login.*privileges/i);
-        expect(String(teamSave?.body)).toMatch(/Workbench.*access level.*Workbench/i);
-        expect(String(privateSave?.title)).not.toMatch(/database login.*privileges/i);
+        expect(resolvePluginLocalizedStringV2Text(teamSave?.title)).toMatch(/database login.*privileges/i);
+        expect(resolvePluginLocalizedStringV2Text(teamSave?.body)).toMatch(/Workbench.*access level.*Workbench/i);
+        expect(resolvePluginLocalizedStringV2Text(privateSave?.title)).not.toMatch(/database login.*privileges/i);
         expect(String(privateSave?.body)).not.toMatch(/Workbench.*access level.*Workbench/i);
         expect(saveForTeam.surfaces).toContain('agent');
         expect(saveForTeam.personOnly).not.toBe(true);

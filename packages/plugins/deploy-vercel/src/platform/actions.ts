@@ -34,12 +34,12 @@ async function deploy(input: DeployInput, ctx: VercelAccountIo) {
     ...input.preparedNative, sourceIntent: input.sourceIntent }, io));
 }
 export const lifecycleActions = {
-  deploy: { ...common, title: 'Deploy the reviewed Vercel commit', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Deploy this reviewed commit to Vercel?' },
+  deploy: { ...common, title: { key: 'plugins.deployVercel.text.deployTheReviewedVercelCommit', fallback: 'Deploy the reviewed Vercel commit' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.deployThisReviewedCommitToVercelQuestion', fallback: 'Deploy this reviewed commit to Vercel?' } },
     inputSchema: vercelRoleSchema(inputs.deploy.jsonSchema),
     // Ordinary Action admission already validated this exact canonical schema.
     run: (input: JsonValue, ctx: VercelAccountIo) => deploy(input as unknown as DeployInput, ctx) },
-  observe: { ...common, title: 'Observe the selected Vercel deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  observe: { ...common, title: { key: 'plugins.deployVercel.text.observeTheSelectedVercelDeployment', fallback: 'Observe the selected Vercel deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs.observe.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => {
       const selection = input as unknown as DeploymentTargetObserveInputV1;
@@ -50,22 +50,22 @@ export const lifecycleActions = {
           selection.credentialPrincipal.kind === 'account' && selection.credentialPrincipal.target.kind === 'hosted'
             ? { hosted: true } : undefined));
     } },
-  'find-preview': { ...common, title: 'Find a matching Vercel preview deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'find-preview': { ...common, title: { key: 'plugins.deployVercel.text.findAMatchingVercelPreviewDeployment', fallback: 'Find a matching Vercel preview deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs.findPreview.jsonSchema),
     resultSchema: findPreviewOutput.jsonSchema,
     run: async (input: JsonValue, ctx: VercelAccountIo) =>
       result(await findVercelPreviewDeployment(input as unknown as DeploymentTargetFindPreviewInputV1, context(ctx))) },
-  promote: { ...common, title: 'Promote the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Send production traffic to this Vercel deployment?' }, inputSchema: vercelRoleSchema(inputs.promote.jsonSchema),
+  promote: { ...common, title: { key: 'plugins.deployVercel.text.promoteTheSelectedVercelDeployment', fallback: 'Promote the selected Vercel deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.sendProductionTrafficToThisVercelDeploymentQuestion', fallback: 'Send production traffic to this Vercel deployment?' } }, inputSchema: vercelRoleSchema(inputs.promote.jsonSchema),
     run: async (input: JsonValue, ctx: PluginAccountActionContext) => result(await changeVercelTraffic(input as unknown as VercelRoleInput<DeploymentTargetRollbackInputV1>, 'promote', context(ctx))) },
-  rollback: { ...common, title: 'Restore the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Restore production traffic to this Vercel deployment?' }, inputSchema: vercelRoleSchema(inputs.rollback.jsonSchema),
+  rollback: { ...common, title: { key: 'plugins.deployVercel.text.restoreTheSelectedVercelDeployment', fallback: 'Restore the selected Vercel deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.restoreProductionTrafficToThisVercelDeploymentQuestion', fallback: 'Restore production traffic to this Vercel deployment?' } }, inputSchema: vercelRoleSchema(inputs.rollback.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => result(await changeVercelTraffic(input as unknown as VercelRoleInput<DeploymentTargetRollbackInputV1>, 'rollback', context(ctx))) },
-  teardown: { ...common, title: 'Delete the selected Vercel project', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: 'Delete this Vercel project and its deployments?' }, inputSchema: vercelRoleSchema(inputs.teardown.jsonSchema),
+  teardown: { ...common, title: { key: 'plugins.deployVercel.text.deleteTheSelectedVercelProject', fallback: 'Delete the selected Vercel project' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
+    confirmation: { title: { key: 'plugins.deployVercel.text.deleteThisVercelProjectAndItsDeploymentsQuestion', fallback: 'Delete this Vercel project and its deployments?' } }, inputSchema: vercelRoleSchema(inputs.teardown.jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => teardownVercelProject(input as unknown as DeploymentTargetTeardownInputV1, context(ctx)) },
-  cancel: { ...common, title: 'Cancel the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Cancel this Vercel deployment?' },
+  cancel: { ...common, title: { key: 'plugins.deployVercel.text.cancelTheSelectedVercelDeployment', fallback: 'Cancel the selected Vercel deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.cancelThisVercelDeploymentQuestion', fallback: 'Cancel this Vercel deployment?' } },
     inputSchema: vercelRoleSchema(inputs.cancel.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => result(await cancelVercelDeployment(input as unknown as DeploymentTargetCancelInputV1, context(ctx))) },
 } as const;

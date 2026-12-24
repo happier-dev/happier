@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "Vistas de dados",
   "plugin.analyticsViews.description": "Lê consultas guardadas e coloca os resultados nos seus quadros.",
   "plugin.analyticsViews.savedView": "Vista de dados",
-  "plugin.analyticsViews.widget": "Vista de dados"
+  "plugin.analyticsViews.widget": "Vista de dados",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "Criar esta visualização de dados?",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "Atualizar esta visualização de dados?",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Permitir que o Happier Cloud leia a origem desta visualização de dados e qualquer login de banco de dados que você aprovar?",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Adicionar esta visualização de dados ao quadro?"
 }

@@ -62,7 +62,7 @@ export async function readSelectedZone(value: JsonValue, context: PluginAccountA
 
 export const zoneActions = {
   'cloudflare-named/zone-read': {
-    title: 'Read selected Cloudflare tunnel zone', description: 'Read whether the explicitly selected zone can supply an automatic public tunnel DNS route.',
+    title: { key: 'bundledPlugins.deployCloudflare.text.readSelectedCloudflareTunnelZone', fallback: 'Read selected Cloudflare tunnel zone' }, description: 'Read whether the explicitly selected zone can supply an automatic public tunnel DNS route.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
     dangerLevel: 'safe', readOnly: true, returnsContent: 'none',

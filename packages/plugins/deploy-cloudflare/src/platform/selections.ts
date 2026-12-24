@@ -191,7 +191,7 @@ const readWorkerZones: SelectionHandler = async (input, context) => {
 
 export const selectionActions = {
   'workers-domain-zones-read': {
-    title: 'Read Workers Domain zones', description: 'List the linked Account zones or read the explicitly selected zone for this address.',
+    title: { key: 'bundledPlugins.deployCloudflare.text.readWorkersDomainZones', fallback: 'Read Workers Domain zones' }, description: 'List the linked Account zones or read the explicitly selected zone for this address.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: selectionsInput, resultSchema: selectionsResult,
@@ -200,7 +200,7 @@ export const selectionActions = {
     run: readWorkerZones,
   },
   'cloudflare-named/selections-read': {
-    title: 'Read named Cloudflare tunnel choices',
+    title: { key: 'bundledPlugins.deployCloudflare.text.readNamedCloudflareTunnelChoices', fallback: 'Read named Cloudflare tunnel choices' },
     description: 'List Account zones or read complete tunnel choices using connected Account and connector defaults with optional overrides. Connector discovery is unavailable.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',

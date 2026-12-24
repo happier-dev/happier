@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "数据视图",
   "plugin.analyticsViews.description": "读取已保存的查询，并把结果放到你的看板上。",
   "plugin.analyticsViews.savedView": "数据视图",
-  "plugin.analyticsViews.widget": "数据视图"
+  "plugin.analyticsViews.widget": "数据视图",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "创建此数据视图？",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "更新此数据视图？",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "允许 Happier Cloud 读取此数据视图的来源以及你批准的任何数据库登录信息？",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "将此数据视图添加到看板？"
 }

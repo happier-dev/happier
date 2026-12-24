@@ -26,28 +26,28 @@ import { cloudflareDeploymentStatusIntervalMs } from './platform/hostedDeploymen
 import { inspect, productInspectActions } from './platform/inspect.js';
 
 const accountConfiguration = {
-  scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'accountId', title: 'Account ID',
-    description: 'The Cloudflare account that owns your resources.',
+  scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'accountId', title: { key: 'bundledPlugins.deployCloudflare.text.accountId', fallback: 'Account ID' },
+    description: { key: 'bundledPlugins.deployCloudflare.text.theCloudflareAccountThatOwnsYourResources', fallback: 'The Cloudflare account that owns your resources.' },
     schema: { type: 'string', pattern: '^[a-fA-F0-9]{32}$' }, required: true, secret: false }],
 } as const;
 
 const oauthConfiguration = { scope: 'account', changeBehavior: 'reconnect', fields: [
   { ...accountConfiguration.fields[0], required: false },
   // How to register the client is the browser mode's `setup` guide; the fields say only what they hold.
-  { id: 'clientId', title: 'OAuth client ID', presentation: { advanced: true },
+  { id: 'clientId', title: { key: 'bundledPlugins.shared.oauthClientId', fallback: 'OAuth client ID' }, presentation: { advanced: true },
     schema: { type: 'string', minLength: 1 }, required: false, secret: false },
-  { id: 'registeredScopes', title: 'Registered API scope IDs', presentation: { advanced: true },
-    description: 'The scope IDs you registered, separated by spaces.',
+  { id: 'registeredScopes', title: { key: 'bundledPlugins.deployCloudflare.text.registeredApiScopeIds', fallback: 'Registered API scope IDs' }, presentation: { advanced: true },
+    description: { key: 'bundledPlugins.deployCloudflare.text.theScopeIdsYouRegisteredSeparatedBy', fallback: 'The scope IDs you registered, separated by spaces.' },
     schema: { type: 'string', minLength: 1 }, required: false, secret: false },
 ] } as const;
 
 const tokenConfiguration = { ...accountConfiguration, fields: [...accountConfiguration.fields,
-  { id: 'features', title: 'Features', description: 'Check read access for the features you plan to use. Cloudflare checks write permissions when you use each feature.',
+  { id: 'features', title: { key: 'bundledPlugins.deployCloudflare.text.features', fallback: 'Features' }, description: { key: 'bundledPlugins.deployCloudflare.text.checkReadAccessForTheFeaturesYou', fallback: 'Check read access for the features you plan to use. Cloudflare checks write permissions when you use each feature.' },
     schema: { type: 'array', items: { type: 'string', enum: cloudflareFeatureNames } },
     default: [], required: false, secret: false },
-  { id: 'tokenOwner', title: 'Token owner', description: 'Account tokens support Pages, Tunnel and DNS. Workers Builds requires a user token.',
+  { id: 'tokenOwner', title: { key: 'bundledPlugins.deployCloudflare.text.tokenOwner', fallback: 'Token owner' }, description: { key: 'bundledPlugins.deployCloudflare.text.accountTokensSupportPagesTunnelAndDns', fallback: 'Account tokens support Pages, Tunnel and DNS. Workers Builds requires a user token.' },
     schema: { type: 'string', enum: ['user', 'account'] }, default: 'user', required: false, secret: false },
-  { id: 'zoneId', title: 'DNS zone ID', presentation: { advanced: true }, description: 'Optional zone for DNS record changes.',
+  { id: 'zoneId', title: { key: 'bundledPlugins.deployCloudflare.text.dnsZoneId', fallback: 'DNS zone ID' }, presentation: { advanced: true }, description: { key: 'bundledPlugins.deployCloudflare.text.optionalZoneForDnsRecordChanges', fallback: 'Optional zone for DNS record changes.' },
     schema: { type: 'string', pattern: '^[a-fA-F0-9]{32}$' }, required: false, secret: false },
 ] } as const;
 
@@ -67,7 +67,7 @@ const actions: Readonly<{
 
 const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentStatusIntervalMs, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
     createResourceField: workersCreateResourceField,
-    description: 'Runs at the edge on Cloudflare’s network',
+    description: { key: 'bundledPlugins.deployCloudflare.text.runsAtTheEdgeOnCloudflaresNetwork', fallback: 'Runs at the edge on Cloudflare’s network' },
     plans: [
       {
         "id": "workers-free",
@@ -150,7 +150,7 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
       createResourceField: pagesCreateResourceField,
       accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },
-      description: 'Static sites',
+      description: { key: 'bundledPlugins.deployCloudflare.text.staticSites', fallback: 'Static sites' },
       plans: [
         {
           "id": "free",
@@ -228,11 +228,11 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
   deploymentTargets,
   connectedAccountDescriptors: { [CLOUDFLARE_ACCOUNT_ID]: {
     declaration: { title: 'Cloudflare',
-      description: 'Connect Cloudflare to deploy Workers and Pages or manage tunnels and DNS.',
+      description: { key: 'bundledPlugins.deployCloudflare.text.connectCloudflareToDeployWorkersAndPages', fallback: 'Connect Cloudflare to deploy Workers and Pages or manage tunnels and DNS.' },
       capabilities: ['usage'],
       authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [
         // No callbackUrl: the attempt uses the Home's Connected Account relay.
-        { id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Cloudflare',
+        { id: 'oauth', kind: 'oauthAuthorizationCode', title: { key: 'bundledPlugins.deployCloudflare.text.signInWithCloudflare', fallback: 'Sign in with Cloudflare' },
           clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'registeredScopes' },
           postAuthenticationFieldIds: ['accountId'],
           setup: { url: 'https://dash.cloudflare.com/?to=/:account/oauth-clients',
@@ -240,7 +240,7 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
               'Add the redirect URL below, grant the scopes below, then paste the client ID and scope IDs.'],
             permissions: cloudflareClientPermissionGuide },
           pkce: 'required', outcomeReconciliation: 'none', configuration: oauthConfiguration },
-        { id: 'token', kind: 'manual', title: 'API token', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
+        { id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, credentialOrigin: 'authentication', outcomeReconciliation: 'none',
           // Cloudflare token verification returns HTTP 400 without allow-origin on browser preflight (2026-12-18 zero-Machine web QA).
           browserReachability: 'unreachable',
           credentialFieldKeys: { token: 'token' },
@@ -248,8 +248,8 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
           setup: { url: 'https://dash.cloudflare.com/profile/api-tokens',
             checklist: ['Open [API tokens in Cloudflare]', 'Create a token with the permissions below for what you’ll use.', 'Copy it, then paste it below.'],
             permissions: cloudflarePermissionGuide },
-          fields: [{ id: 'token', title: 'API token', secret: true, schema: { type: 'string', minLength: 1 },
-            description: 'Happier checks the selected account and read access for the features you choose.' }],
+          fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, secret: true, schema: { type: 'string', minLength: 1 },
+            description: { key: 'bundledPlugins.deployCloudflare.text.happierChecksTheSelectedAccountAndRead', fallback: 'Happier checks the selected account and read access for the features you choose.' } }],
         },
       ] },
     }, runtime: cloudflareConnectedAccountRuntime, accountRuntime: cloudflarePortableAuthentication,

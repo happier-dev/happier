@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Passez à l’accès en lecture seule du fournisseur pour exécuter des requêtes. Le compte sera dissocié de cet environnement. Structure et Lignes nécessitent un compte vérifié.",
   "plugins.database.capture.executionsInRequest": "{count} exécutions dans cette requête",
   "plugins.database.filter.emptyString": "Chaîne vide",
-  "plugins.database.console.historyScope": "Sur cet appareil · instructions uniquement"
+  "plugins.database.console.historyScope": "Sur cet appareil · instructions uniquement",
+  "plugins.databaseWorkbench.text.databaseSize": "Taille de la base de données",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Partager l’accès à la base de données et ses privilèges actuels avec l’équipe ?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Le niveau d’accès de Workbench détermine ce que tu peux faire dans Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Créer un accès en lecture seule à la base de données et le partager avec l’équipe ?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench crée un nouvel accès que la base de données limite à la lecture, et ne partage que cet accès avec l’équipe. Ton propre accès reste privé.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Ne plus partager cette connexion avec l’équipe ?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Les membres de l’équipe perdent la connexion, et la base de données n’accepte plus l’accès en lecture seule de l’équipe.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Suivre les constats de la base de données",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Constat observé dans la base de données",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Une observation terminée de la base de données contient des éléments à l’appui d’un constat.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Enregistrer cette révision de la requête ?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Vérifier cette révision de la requête ?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Marquer cette révision de la requête comme obsolète ?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Partager cette requête enregistrée en consultation ?",
+  "plugins.databaseWorkbench.text.audience": "Public",
+  "plugins.databaseWorkbench.text.database": "Base de données",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "切换到提供方的只读访问权限以运行查询。这将解除此环境与已保存登录的绑定。查看结构和数据行需要已验证的登录。",
   "plugins.database.capture.executionsInRequest": "此请求中执行了 {count} 次",
   "plugins.database.filter.emptyString": "空字符串",
-  "plugins.database.console.historyScope": "此设备上 · 仅语句"
+  "plugins.database.console.historyScope": "此设备上 · 仅语句",
+  "plugins.databaseWorkbench.text.databaseSize": "数据库大小",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "与团队共享该数据库登录及其当前权限？",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Workbench 访问级别决定你在 Workbench 中可以做什么。",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "创建只读数据库登录并与团队共享？",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench 会创建一个由数据库限制为只读的新登录，并且只与团队共享这个登录。你自己的登录保持私密。",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "停止与团队共享此连接？",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "团队成员将失去连接，数据库也不再接受团队的只读登录。",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "监测数据库发现的问题",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "已观察到数据库发现的问题",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "已完成的数据库观察包含发现问题的证据。",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "保存此查询修订版？",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "验证此查询修订版？",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "弃用此查询修订版？",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "共享此已保存的查询供查看？",
+  "plugins.databaseWorkbench.text.audience": "访问对象",
+  "plugins.databaseWorkbench.text.database": "数据库",
+  "plugins.databaseWorkbench.text.insights": "洞察"
 }

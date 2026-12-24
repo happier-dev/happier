@@ -218,7 +218,7 @@ export const saveSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' }, changesAccount: true,
     dangerLevel: 'writesRemote',
-    confirmation: { title: 'Save this query revision?' },
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion', fallback: 'Save this query revision?' } },
     confirmationWhen: { presentUserUi: false },
     inputSchema: saveQueryInput,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
@@ -256,7 +256,7 @@ export function createVerifySavedDatabaseQueryAction(
         ...queryAction,
         title: { key: 'plugins.database.actions.queries.verify', fallback: 'Verify saved query revision' }, changesAccount: true,
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Verify this query revision?' },
+        confirmation: { title: { key: 'plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion', fallback: 'Verify this query revision?' } },
         inputSchema: SavedDatabaseQueryRefV1Schema,
         resultSchema: SavedDatabaseQueryReadResultV1Schema,
         async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
@@ -272,7 +272,7 @@ export const deprecateSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.deprecate', fallback: 'Deprecate a query revision' }, changesAccount: true,
     dangerLevel: 'writesRemote',
-    confirmation: { title: 'Deprecate this query revision?' },
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion', fallback: 'Deprecate this query revision?' } },
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
@@ -293,7 +293,7 @@ const shareQueryInput = defineProtocolObject({
 export const shareSavedDatabaseQueryAction = {
     ...queryAction, changesAccount: true,
     title: { key: 'plugins.database.actions.queries.share', fallback: 'Share saved query for viewing' }, dangerLevel: 'writesRemote',
-    confirmation: { title: 'Share this saved query for viewing?', inputFields: [{ path: 'audience', title: 'Audience' }] },
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: [{ path: 'audience', title: { key: 'plugins.databaseWorkbench.text.audience', fallback: 'Audience' } }] },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(input: JsonValue, context: PluginInvocationContext) {

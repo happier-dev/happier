@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "切換為供應商的唯讀存取權以執行查詢。這會解除此環境與已儲存登入的繫結。檢視結構和資料列需要已驗證的登入。",
   "plugins.database.capture.executionsInRequest": "此請求中執行了 {count} 次",
   "plugins.database.filter.emptyString": "空字串",
-  "plugins.database.console.historyScope": "此裝置上 · 僅陳述式"
+  "plugins.database.console.historyScope": "此裝置上 · 僅陳述式",
+  "plugins.databaseWorkbench.text.databaseSize": "資料庫大小",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "與團隊共用該資料庫登入及其目前的權限？",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Workbench 存取層級決定你在 Workbench 中可以做什麼。",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "建立唯讀的資料庫登入並與團隊共用？",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench 會建立一個由資料庫限制為唯讀的新登入，並且只與團隊共用這個登入。你自己的登入維持私密。",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "停止與團隊共用此連線？",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "團隊成員將失去連線，資料庫也不再接受團隊的唯讀登入。",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "監測資料庫發現的問題",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "已觀察到資料庫發現的問題",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "已完成的資料庫觀察包含發現問題的證據。",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "儲存此查詢修訂版？",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "驗證此查詢修訂版？",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "將此查詢修訂版標示為已淘汰？",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "共用此已儲存的查詢供檢視？",
+  "plugins.databaseWorkbench.text.audience": "存取對象",
+  "plugins.databaseWorkbench.text.database": "資料庫",
+  "plugins.databaseWorkbench.text.insights": "洞察"
 }

@@ -95,7 +95,7 @@ async function openRuntimePages(raw: JsonValue, context: PluginAccountActionCont
 
 /** Vercel OpenAPI getRuntimeLogs, application/stream+json (2026-11-12). */
 export const runtimeLogsAction: PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>> = {
-  title: 'Read the selected Vercel runtime logs',
+  title: { key: 'plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs', fallback: 'Read the selected Vercel runtime logs' },
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],

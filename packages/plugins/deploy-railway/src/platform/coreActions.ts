@@ -32,7 +32,7 @@ type Coordinates = ReturnType<typeof readRailwayCoordinates>;
 // Railway accepts display names with spaces and documents a 32-character maximum.
 // https://docs.railway.com/services#constraints
 // https://docs.railway.com/infrastructure-as-code/reference#services
-export const serviceCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Service',
+export const serviceCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.service', fallback: 'Service' },
   nameRule: { maxLength: 32, description: 'Use a service name of 32 characters or fewer.' } } as const;
 type CreateInput = Omit<DeploymentTargetCreateInputV1, 'providerEnvironment'> & { providerEnvironment: RailwayCreateEnvironment };
 const createService = `mutation CreateGitService($input: ServiceCreateInput!) {
@@ -311,15 +311,15 @@ async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccou
 }
 
 export const railwayLifecycleActions = {
-  deploy: { ...railwayAccountAction, title: 'Deploy the reviewed commit to Railway', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Deploy this reviewed commit to Railway?' },
+  deploy: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.deployTheReviewedCommitToRailway', fallback: 'Deploy the reviewed commit to Railway' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.deployThisReviewedCommitToRailwayQuestion', fallback: 'Deploy this reviewed commit to Railway?' } },
     inputSchema: railwayRoleInput(inputs.deploy.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => deploy(value as unknown as DeploymentTargetDeployInputV1, context) },
-  observe: { ...railwayAccountAction, title: 'Observe the selected Railway deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  observe: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.observeTheSelectedRailwayDeployment', fallback: 'Observe the selected Railway deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: railwayRoleInput(inputs.observe.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => observe(value as unknown as DeploymentTargetObserveInputV1, context) },
-  rollback: { ...railwayAccountAction, title: 'Roll back the selected Railway deployment', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Roll back to this Railway deployment?' },
+  rollback: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.rollBackTheSelectedRailwayDeployment', fallback: 'Roll back the selected Railway deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.rollBackToThisRailwayDeploymentQuestion', fallback: 'Roll back to this Railway deployment?' } },
     inputSchema: railwayRoleInput(inputs.rollback.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => rollback(value as unknown as DeploymentTargetRollbackInputV1, context) },
 } as const;
@@ -329,7 +329,7 @@ type RailwayInspectAction = Omit<Extract<PluginActionDeclaration, { execution: {
   run(value: JsonValue, context: RailwayAccountIo): Promise<JsonValue>;
 };
 
-export const railwayInspectAction: RailwayInspectAction = { ...railwayAccountAction, title: 'Check the selected Railway service',
+export const railwayInspectAction: RailwayInspectAction = { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.checkTheSelectedRailwayService', fallback: 'Check the selected Railway service' },
   description: "Read the selected Railway service and verify its repository and environment before linking it for deploys.",
   surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
   dangerLevel: 'safe', readOnly: true, returnsContent: 'none', inputSchema: { ...preparation, properties: {
@@ -343,29 +343,29 @@ export const coreActions: Readonly<Record<
   PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>
 >> = {
   ...railwayLifecycleActions,
-  'service-create': { ...railwayAccountAction, title: 'Create a Railway service',
+  'service-create': { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.createARailwayService', fallback: 'Create a Railway service' },
   description: "Create a Git-connected service for the reviewed repository in the selected Railway project and environment.", surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
     dangerLevel: 'writesRemote', changesAccount: true, readOnly: false, confirmation: {
-      title: 'Create this Git-connected Railway service?',
-      body: 'Railway creates this service in every non-fork environment if the selected environment is a non-fork. Selecting a fork keeps the service in that fork.',
+      title: { key: 'plugins.deployRailway.text.createThisGitConnectedRailwayServiceQuestion', fallback: 'Create this Git-connected Railway service?' },
+      body: { key: 'plugins.deployRailway.text.railwayCreatesThisServiceInEveryNon', fallback: 'Railway creates this service in every non-fork environment if the selected environment is a non-fork. Selecting a fork keeps the service in that fork.' },
     },
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, railwayCreateSelectorSchema, serviceCreateResourceField.nameRule),
     resultSchema: railwayLinkContentSchema,
     inputHints: createOptionsInputHints,
     run: (value: JsonValue, context: PluginAccountActionContext) => create(value as unknown as CreateInput, context) },
   'targets-inspect-v1': railwayInspectAction,
-  'service-link': { ...railwayAccountAction, title: 'Link the prepared Railway service', dangerLevel: 'writesLocal', readOnly: false,
-    confirmation: { title: 'Link this Railway service?' }, inputSchema: preparation, resultSchema: railwayLinkContentSchema,
+  'service-link': { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.linkThePreparedRailwayService', fallback: 'Link the prepared Railway service' }, dangerLevel: 'writesLocal', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.linkThisRailwayServiceQuestion', fallback: 'Link this Railway service?' } }, inputSchema: preparation, resultSchema: railwayLinkContentSchema,
     async run(value: JsonValue) {
       const input = value as unknown as Preparation;
       return linkedContent({ ...input, providerIdentity: selectedScope(input).providerIdentity }, input);
     } },
-  cancel: { ...railwayAccountAction, title: 'Cancel the selected Railway deployment', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Cancel this Railway deployment?' },
+  cancel: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.cancelTheSelectedRailwayDeployment', fallback: 'Cancel the selected Railway deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion', fallback: 'Cancel this Railway deployment?' } },
     inputSchema: railwayRoleInput(inputs.cancel.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => cancel(value as unknown as DeploymentTargetCancelInputV1, context) },
-  teardown: { ...railwayAccountAction, title: 'Remove the selected Railway service', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: 'Delete this Railway service and its deployments?' },
+  teardown: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.removeTheSelectedRailwayService', fallback: 'Remove the selected Railway service' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
+    confirmation: { title: { key: 'plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion', fallback: 'Delete this Railway service and its deployments?' } },
     inputSchema: railwayRoleInput(inputs.teardown.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => removeServiceInstance(value as unknown as DeploymentTargetObserveInputV1, context, false) },
 };

@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Aby uruchamiać zapytania, przełącz się na dostęp tylko do odczytu u dostawcy. Spowoduje to odłączenie danych logowania od tego środowiska. Struktura i Wiersze wymagają zweryfikowanych danych logowania.",
   "plugins.database.capture.executionsInRequest": "Liczba wykonań w tym żądaniu: {count}",
   "plugins.database.filter.emptyString": "Pusty ciąg",
-  "plugins.database.console.historyScope": "Na tym urządzeniu · tylko instrukcje"
+  "plugins.database.console.historyScope": "Na tym urządzeniu · tylko instrukcje",
+  "plugins.databaseWorkbench.text.databaseSize": "Rozmiar bazy danych",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Udostępnić Zespołowi login do bazy danych i jego bieżące uprawnienia?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Poziom dostępu Workbench określa, co możesz robić w Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Utworzyć login do bazy danych tylko do odczytu i udostępnić go Zespołowi?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench tworzy nowy login, który baza danych ogranicza do odczytu, i udostępnia Zespołowi tylko ten login. Twój własny login pozostaje prywatny.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Przestać udostępniać to połączenie Zespołowi?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Członkowie Zespołu tracą połączenie, a baza danych przestaje akceptować login Zespołu tylko do odczytu.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Obserwuj ustalenia dotyczące bazy danych",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Zaobserwowano ustalenie dotyczące bazy danych",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Zakończona obserwacja bazy danych zawiera dowody ustalenia.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Zapisać tę wersję zapytania?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Zweryfikować tę wersję zapytania?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Oznaczyć tę wersję zapytania jako wycofaną?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Udostępnić to zapisane zapytanie do wyświetlania?",
+  "plugins.databaseWorkbench.text.audience": "Odbiorcy",
+  "plugins.databaseWorkbench.text.database": "Baza danych",
+  "plugins.databaseWorkbench.text.insights": "Analizy"
 }

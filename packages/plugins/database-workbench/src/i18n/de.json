@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Wechsle zum schreibgeschützten Anbieterzugriff, um Abfragen auszuführen. Dadurch wird der Anmeldezugang von dieser Umgebung getrennt. Struktur und Zeilen erfordern einen verifizierten Anmeldezugang.",
   "plugins.database.capture.executionsInRequest": "{count} Ausführungen in dieser Anfrage",
   "plugins.database.filter.emptyString": "Leere Zeichenfolge",
-  "plugins.database.console.historyScope": "Auf diesem Gerät · nur Anweisungen"
+  "plugins.database.console.historyScope": "Auf diesem Gerät · nur Anweisungen",
+  "plugins.databaseWorkbench.text.databaseSize": "Datenbankgröße",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Den Datenbankzugang mit seinen aktuellen Berechtigungen für das Team freigeben?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Die Zugriffsstufe der Workbench bestimmt, was du in der Workbench tun kannst.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Einen schreibgeschützten Datenbankzugang erstellen und für das Team freigeben?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench erstellt einen neuen Zugang, den die Datenbank auf Lesen beschränkt, und gibt nur diesen Zugang für das Team frei. Dein eigener Zugang bleibt privat.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Diese Verbindung nicht mehr für das Team freigeben?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Teammitglieder verlieren die Verbindung, und die Datenbank akzeptiert den schreibgeschützten Zugang des Teams nicht mehr.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Datenbankbefunde beobachten",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Datenbankbefund erkannt",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Eine abgeschlossene Datenbankprüfung enthält Belege für einen Befund.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Diese Version der Abfrage speichern?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Diese Version der Abfrage verifizieren?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Diese Version der Abfrage als veraltet markieren?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Diese gespeicherte Abfrage zum Ansehen freigeben?",
+  "plugins.databaseWorkbench.text.audience": "Zielgruppe",
+  "plugins.databaseWorkbench.text.database": "Datenbank",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

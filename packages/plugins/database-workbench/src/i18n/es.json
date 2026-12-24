@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Cambia al acceso de solo lectura del proveedor para ejecutar consultas. Esto desvincula el acceso guardado de este entorno. Estructura y Filas requieren un acceso verificado.",
   "plugins.database.capture.executionsInRequest": "{count} ejecuciones en esta solicitud",
   "plugins.database.filter.emptyString": "Cadena vacía",
-  "plugins.database.console.historyScope": "En este dispositivo · solo sentencias"
+  "plugins.database.console.historyScope": "En este dispositivo · solo sentencias",
+  "plugins.databaseWorkbench.text.databaseSize": "Tamaño de la base de datos",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "¿Compartir con el equipo el acceso a la base de datos y sus privilegios actuales?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "El nivel de acceso de Workbench determina lo que puedes hacer en Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "¿Crear un acceso de solo lectura a la base de datos y compartirlo con el equipo?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench crea un nuevo acceso que la base de datos limita a lectura y comparte solo ese acceso con el equipo. Tu propio acceso sigue siendo privado.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "¿Dejar de compartir esta conexión con el equipo?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Los miembros del equipo pierden la conexión y la base de datos deja de aceptar el acceso de solo lectura del equipo.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Observar hallazgos de la base de datos",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Hallazgo de la base de datos observado",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Una observación de base de datos completada contiene la evidencia de un hallazgo.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "¿Guardar esta revisión de la consulta?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "¿Verificar esta revisión de la consulta?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "¿Marcar esta revisión de la consulta como obsoleta?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "¿Compartir esta consulta guardada para que se pueda ver?",
+  "plugins.databaseWorkbench.text.audience": "Público",
+  "plugins.databaseWorkbench.text.database": "Base de datos",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

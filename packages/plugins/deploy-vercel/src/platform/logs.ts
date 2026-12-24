@@ -9,7 +9,7 @@ import { vercelEndpoint, vercelRequest } from './operations.js';
  * https://vercel.com/docs/rest-api/deployments/get-deployment-events (v3, 2026-11-07).
  */
 export const buildLogsAction = {
-  title: 'Read the selected Vercel build logs',
+  title: { key: 'plugins.deployVercel.text.readTheSelectedVercelBuildLogs', fallback: 'Read the selected Vercel build logs' },
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],

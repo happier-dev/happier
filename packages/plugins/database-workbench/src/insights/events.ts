@@ -30,7 +30,7 @@ export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEven
 
 /** Arming observes future completed reads; setup performs no database operation. */
 export const databaseFindingEventSetupAction = {
-    title: 'Observe database findings', execution: { target: 'daemon' as const },
+    title: { key: 'plugins.databaseWorkbench.text.observeDatabaseFindings', fallback: 'Observe database findings' }, execution: { target: 'daemon' as const },
     scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
     dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: DatabaseFindingEventSourceV1Schema,
@@ -46,8 +46,8 @@ export const databaseFindingEventSetupAction = {
 };
 
 export const databaseFindingEvent = {
-    declaration: { kind: 'event' as const, title: 'Database finding observed',
-        description: 'A completed database observation contains finding evidence.',
+    declaration: { kind: 'event' as const, title: { key: 'plugins.databaseWorkbench.text.databaseFindingObserved', fallback: 'Database finding observed' },
+        description: { key: 'plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence', fallback: 'A completed database observation contains finding evidence.' },
         payloadSchema: DatabaseFindingEventPayloadV1Schema.jsonSchema,
         automation: { v: 1 as const, eligible: true as const, subjectKinds: ['database' as const], source: {
             sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,

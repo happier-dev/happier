@@ -91,7 +91,7 @@ async function options(input: OptionsInput, context: VercelAccountIo,
 }
 
 export const targetOptionsAction: PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>> = {
-  title: 'Read Vercel target options', execution, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
+  title: { key: 'plugins.deployVercel.text.readVercelTargetOptions', fallback: 'Read Vercel target options' }, execution, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
@@ -140,15 +140,15 @@ const runtime = createDeploymentTargetOptionsResource({ pluginId, localId: 'targ
 export const targetOptionsResources = { 'target-options': { source: 'dynamic', kind: 'config', scope: 'global', execution,
   optionsAction: 'target-options-read', contentType: 'application/json', runtime } } satisfies NonNullable<DefinePluginInput['resources']>;
 export const targetInputTypes = {
-  'new-project-environment': { title: 'Vercel project environment', semantic: 'vercelNewProjectEnvironment', valueSchema: base.providerEnvironment! },
-  'provider-account': { title: 'Vercel account or Team', semantic: 'vercelAccount', valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'target-options' } },
-  'provider-project': { title: 'Vercel project', semantic: 'vercelProject', valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'target-options' } },
-  'provider-environment': { title: 'Vercel environment', semantic: 'vercelEnvironment', valueSchema: base.providerEnvironment!, options: { resource: 'target-options' } },
+  'new-project-environment': { title: { key: 'plugins.deployVercel.text.vercelProjectEnvironment', fallback: 'Vercel project environment' }, semantic: 'vercelNewProjectEnvironment', valueSchema: base.providerEnvironment! },
+  'provider-account': { title: { key: 'plugins.deployVercel.text.vercelAccountOrTeam', fallback: 'Vercel account or Team' }, semantic: 'vercelAccount', valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'target-options' } },
+  'provider-project': { title: { key: 'plugins.deployVercel.text.vercelProject', fallback: 'Vercel project' }, semantic: 'vercelProject', valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'target-options' } },
+  'provider-environment': { title: { key: 'plugins.deployVercel.text.vercelEnvironment', fallback: 'Vercel environment' }, semantic: 'vercelEnvironment', valueSchema: base.providerEnvironment!, options: { resource: 'target-options' } },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;
 export const targetInputHints = { fields: [
-  { path: paths[0], title: 'Vercel account or Team', widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-account' } },
-  { path: paths[1], title: 'Vercel project', widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-project' } },
-  { path: paths[2], title: 'Environment', widget: 'select', required: true, defaultValue: productionEnvironment,
+  { path: paths[0], title: { key: 'plugins.deployVercel.text.vercelAccountOrTeam', fallback: 'Vercel account or Team' }, widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-account' } },
+  { path: paths[1], title: { key: 'plugins.deployVercel.text.vercelProject', fallback: 'Vercel project' }, widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-project' } },
+  { path: paths[2], title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' }, widget: 'select', required: true, defaultValue: productionEnvironment,
     optionsDraftDependencies: ['projectId', 'providerIdentity.providerResourceId', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.gitBranch'],
     inputType: { pluginId, localId: 'provider-environment' } },
 ] } as const;

@@ -161,8 +161,8 @@ export const workersUpload: Extract<PluginActionDeclaration, { execution?: { tar
   run(value: JsonValue, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1>;
 } = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-workers', 'deploy.manage', workersAddressAccessId], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  title: 'Upload the reviewed compiled Cloudflare Worker', dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: 'Build and upload this reviewed commit to Cloudflare Workers?' },
+  title: { key: 'bundledPlugins.deployCloudflare.text.uploadTheReviewedCompiledCloudflareWorker', fallback: 'Upload the reviewed compiled Cloudflare Worker' }, dangerLevel: 'writesRemote', readOnly: false,
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion2', fallback: 'Build and upload this reviewed commit to Cloudflare Workers?' } },
   inputSchema: cloudflareRoleSchema(inputs.uploadDeploy.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
   run: (value: JsonValue, context: PluginInvocationContext) => upload(value as unknown as CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, WorkerSelection>, context),
 };

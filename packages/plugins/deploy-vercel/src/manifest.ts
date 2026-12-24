@@ -17,7 +17,7 @@ export const plugin = definePlugin({
   ui: {
     views: [{
       id: 'environment-provider', container: 'appPage', target: { kind: 'deploymentEnvironment' },
-      title: 'Vercel project', renderer: 'environment-provider-native',
+      title: { key: 'plugins.deployVercel.text.vercelProject', fallback: 'Vercel project' }, renderer: 'environment-provider-native',
     }],
     renderers: [{
       id: 'environment-provider-native', kind: 'reactNative', artifact: 'environment-provider',
@@ -42,7 +42,7 @@ export const plugin = definePlugin({
   inputTypes: targetInputTypes,
   deploymentTargets: { [runtimeTargetId]: { statusIntervalMs: vercelDeploymentStatusIntervalMs, role: 'runtime', title: 'Vercel', targetKind: 'vercel', icon: 'server-outline',
     createResourceField: projectCreateResourceField,
-    description: 'Hosting from the makers of Next.js',
+    description: { key: 'plugins.deployVercel.text.hostingFromTheMakersOfNextJs', fallback: 'Hosting from the makers of Next.js' },
     plans: [
       {
         "id": "hobby",

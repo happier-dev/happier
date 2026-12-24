@@ -66,7 +66,7 @@ async function options(input: OptionsInput, context: RailwayAccountIo,
 }
 
 export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>> = {
-  ...railwayAccountAction, title: 'Read Railway target options', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.readRailwayTargetOptions', fallback: 'Read Railway target options' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   inputSchema: { type: 'object', additionalProperties: false, properties: { credentialRef: base.credentialRef!,
     credentialPrincipal: base.credentialPrincipal!, fieldPath: { type: 'string', enum: [...paths] },
     providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true },
@@ -121,14 +121,18 @@ export const optionsResources = {
 const types = ['railway-project', 'railway-environment', 'railway-service'] as const;
 const titles = ['Railway project', 'Railway environment', 'Railway service'] as const;
 // A field sits under Railway's own name (Setup's place card, the sheet's "On Railway"), so it says only what it is.
-const fieldTitles = ['Project', 'Environment', 'Service'] as const;
+const fieldTitles = [
+  { key: 'plugins.railway.picker.project', fallback: 'Project' },
+  { key: 'plugins.railway.picker.environment', fallback: 'Environment' },
+  { key: 'plugins.railway.picker.service', fallback: 'Service' },
+] as const;
 export const optionsInputTypes = {
-  'railway-workspace': { title: 'Railway workspace', semantic: 'railway-workspace', valueSchema: id,
+  'railway-workspace': { title: { key: 'bundledPlugins.shared.railwayWorkspace', fallback: 'Railway workspace' }, semantic: 'railway-workspace', valueSchema: id,
     options: { resource: 'target-options' } },
-  [types[0]]: { title: titles[0], semantic: types[0], valueSchema: id, options: { resource: 'target-options' } },
-  [types[1]]: { title: titles[1], semantic: types[1], valueSchema: id, options: { resource: 'target-options' } },
-  [types[2]]: { title: titles[2], semantic: types[2], valueSchema: base.providerEnvironment!, options: { resource: 'target-options' } },
-  'railway-create-environment': { title: titles[1], semantic: 'railway-create-environment',
+  [types[0]]: { title: { key: 'plugins.railway.picker.type.project', fallback: titles[0] }, semantic: types[0], valueSchema: id, options: { resource: 'target-options' } },
+  [types[1]]: { title: { key: 'plugins.railway.picker.type.environment', fallback: titles[1] }, semantic: types[1], valueSchema: id, options: { resource: 'target-options' } },
+  [types[2]]: { title: { key: 'plugins.railway.picker.type.service', fallback: titles[2] }, semantic: types[2], valueSchema: base.providerEnvironment!, options: { resource: 'target-options' } },
+  'railway-create-environment': { title: { key: 'plugins.railway.picker.type.environment', fallback: titles[1] }, semantic: 'railway-create-environment',
     valueSchema: base.providerEnvironment!, options: { resource: 'create-options' } },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;
 
@@ -174,6 +178,6 @@ export const createOptionsInputHints = { fields: [
       { op: 'truthy' as const, path: 'providerAccountId' },
       { op: 'not' as const, predicate: creatingProject },
     ] } },
-  { path: 'resourceName', title: 'Service name', widget: 'text' as const, required: true },
-  { path: 'productionBranch', title: 'GitHub branch', widget: 'text' as const, required: true },
+  { path: 'resourceName', title: { key: 'plugins.deployRailway.text.serviceName', fallback: 'Service name' }, widget: 'text' as const, required: true },
+  { path: 'productionBranch', title: { key: 'plugins.deployRailway.text.githubBranch', fallback: 'GitHub branch' }, widget: 'text' as const, required: true },
 ] };

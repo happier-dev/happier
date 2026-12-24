@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "データビュー",
   "plugin.analyticsViews.description": "保存したクエリを読み取り、結果をボードに配置します。",
   "plugin.analyticsViews.savedView": "データビュー",
-  "plugin.analyticsViews.widget": "データビュー"
+  "plugin.analyticsViews.widget": "データビュー",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "このデータビューを作成しますか？",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "このデータビューを更新しますか？",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Happier Cloudに、このデータビューのソースと、承認したデータベースのログインの読み取りを許可しますか？",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "このデータビューをボードに追加しますか？"
 }

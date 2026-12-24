@@ -463,9 +463,9 @@ async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIn
 function action(product: Product, operation: 'read' | 'sync') {
   const write = operation === 'sync';
   return { ...pagesCommon, hostAccess: [`cloudflare-${product}`, 'deploy.manage'],
-    title: `${write ? 'Synchronize' : 'List'} Cloudflare ${product} variables`,
+    title: { key: `bundledPlugins.deployCloudflare.variables.${product}.${operation}`, fallback: `${write ? 'Synchronize' : 'List'} Cloudflare ${product} variables` },
     dangerLevel: write ? 'writesRemote' as const : 'safe' as const, readOnly: !write, ...(write ? { changesAccount: true as const } : {}),
-    ...(write ? { confirmation: { title: 'Synchronize these Cloudflare variables?' } } : { returnsContent: 'none' as const }),
+    ...(write ? { confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.synchronizeTheseCloudflareVariablesQuestion', fallback: 'Synchronize these Cloudflare variables?' } } } : { returnsContent: 'none' as const }),
     inputSchema: cloudflareRoleSchema(inputs[`variables.${operation}`].jsonSchema, product),
     resultSchema: (write ? syncOutput : readOutput).jsonSchema,
     async run(raw: JsonValue, context: VariablesContext): Promise<JsonValue> {

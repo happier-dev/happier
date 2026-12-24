@@ -179,7 +179,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
             ...write, title: { key: 'plugins.analytics-views.actions.update', fallback: 'Update Data View' },
-            confirmation: { title: 'Update this Data View?' }, confirmationWhen: { presentUserUi: false },
+            confirmation: { title: { key: 'plugins.analyticsViews.text.updateThisDataViewQuestion', fallback: 'Update this Data View?' } }, confirmationWhen: { presentUserUi: false },
             inputSchema: AnalyticsViewUpdateInputV1Schema,
             resultSchema: AnalyticsViewUpdateResultV1Schema,
             run(input: AnalyticsViewUpdateInputV1, context: PluginInvocationContext) {
@@ -189,7 +189,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
             ...common, surfaces: ['ui'] as const, personOnly: true as const,
             dangerLevel: 'externalSideEffect' as const, title: { key: 'plugins.analytics-views.actions.hosted-consent', fallback: 'Consent to host Data View' },
-            confirmation: { title: 'Let Happier Cloud read this Data View’s source and any database login you approve?' },
+            confirmation: { title: { key: 'plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion', fallback: 'Let Happier Cloud read this Data View’s source and any database login you approve?' } },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
             resultSchema: AnalyticsViewHostedConsentResultV1Schema,
             run(input: AnalyticsViewHostedConsentInputV1, context: PluginInvocationContext) {
@@ -198,7 +198,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         },
         [ANALYTICS_VIEW_ACTION_IDS.place]: {
             ...write, title: { key: 'plugins.analytics-views.actions.board-place', fallback: 'Add Data View to Board' },
-            confirmation: { title: 'Add this Data View to the Board?' }, inputSchema: placeInput,
+            confirmation: { title: { key: 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion', fallback: 'Add this Data View to the Board?' } }, inputSchema: placeInput,
             async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 const placed = await context.services.actions.execute('widgets.item.add', {

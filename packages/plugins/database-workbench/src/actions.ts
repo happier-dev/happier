@@ -111,7 +111,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             ...common, ...metadata, ...accountStorage, inputSchema,
             resultSchema: databaseAbi.DatabaseOperationResultV1Schema,
             ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { widgetMetric: {
-                template: 'figure' as const, title: 'Database size', unit: { kind: 'bytes' as const },
+                template: 'figure' as const, title: { key: 'plugins.databaseWorkbench.text.databaseSize', fallback: 'Database size' }, unit: { kind: 'bytes' as const },
                 dataPath: 'observation.data.bytes', asOfPath: 'observation.observedAtMs',
             } } : {}),
             // All entries come from the P1 operation union; the SDK has already parsed the input.

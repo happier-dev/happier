@@ -27,7 +27,7 @@ function unknownOutcome(): never {
 
 // https://vercel.com/docs/project-configuration/general-settings#project-name
 // https://vercel.com/docs/errors/error-list#project-name-validation
-export const projectCreateResourceField = { existingPath: 'projectId', namePath: 'resourceName', label: 'Project',
+export const projectCreateResourceField = { existingPath: 'projectId', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.project', fallback: 'Project' },
   nameRule: { maxLength: 100, pattern: String.raw`^(?!.*---)[a-z0-9._](?:[a-z0-9._-]*[a-z0-9._])?(?![\s\S])`,
     description: 'Use up to 100 lowercase letters, digits, periods, underscores or dashes. Avoid dashes at either end and three consecutive dashes.' } } as const;
 
@@ -36,25 +36,25 @@ export const projectCreateResourceField = { existingPath: 'projectId', namePath:
  * No documented idempotency key: the host owns persisted request-key recovery.
  */
 export const projectCreateAction: AccountAction = {
-  title: 'Create a Vercel project',
+  title: { key: 'plugins.deployVercel.text.createAVercelProject', fallback: 'Create a Vercel project' },
   description: "Create a project in the selected Vercel account or Team with the reviewed source method and branch.",
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
-  confirmation: { title: 'Create this Vercel project? Provider billing may apply.' },
+  confirmation: { title: { key: 'plugins.deployVercel.text.createThisVercelProjectProviderBillingMay', fallback: 'Create this Vercel project? Provider billing may apply.' } },
   inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, vercelSelectorSchema, projectCreateResourceField.nameRule),
   resultSchema: vercelRoleSchema(output.jsonSchema),
   inputHints: { fields: [targetInputHints.fields[0],
-    { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
-    { path: 'sourceMethod', title: 'Source method', widget: 'select',
-      options: [{ value: 'upload', label: 'Upload' }, { value: 'gitIntegration', label: 'Git integration' }] },
-    { path: 'productionBranch', title: 'Production branch', widget: 'text',
+    { path: 'resourceName', title: { key: 'bundledPlugins.shared.projectName', fallback: 'Project name' }, widget: 'text', required: true },
+    { path: 'sourceMethod', title: { key: 'bundledPlugins.shared.sourceMethod', fallback: 'Source method' }, widget: 'select',
+      options: [{ value: 'upload', label: { key: 'bundledPlugins.shared.upload', fallback: 'Upload' } }, { value: 'gitIntegration', label: { key: 'bundledPlugins.shared.gitIntegration', fallback: 'Git integration' } }] },
+    { path: 'productionBranch', title: { key: 'bundledPlugins.shared.productionBranch', fallback: 'Production branch' }, widget: 'text',
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } },
-    { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
+    { path: 'providerEnvironment', title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' }, widget: 'select', required: true,
       inputType: { pluginId: pluginIdentity.id, localId: 'new-project-environment' },
-      defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: 'Production', icon: 'globe' }] },
+      defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: { key: 'bundledPlugins.shared.production', fallback: 'Production' }, icon: 'globe' }] },
   ] },
   async run(value, context) {
     const input = value as unknown as CreateInput;

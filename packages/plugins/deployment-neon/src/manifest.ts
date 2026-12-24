@@ -26,7 +26,7 @@ export const plugin = definePlugin({
   ], optional: [] },
   connectedAccountDescriptors: { neon: {
     declaration: { title: 'Neon',
-      description: 'Create a management API key at https://console.neon.tech: open Settings > API keys in your profile or selected organization. Choose its organization and optionally one existing project. Project-scoped keys cannot create organization projects. Setup verifies the selected scope; Neon checks permission for each operation.',
+      description: { key: 'bundledPlugins.deploymentNeon.text.createAManagementApiKeyAtHttps', fallback: 'Create a management API key at https://console.neon.tech: open Settings > API keys in your profile or selected organization. Choose its organization and optionally one existing project. Project-scoped keys cannot create organization projects. Setup verifies the selected scope; Neon checks permission for each operation.' },
       authentication: { account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', title: 'Management API key', apiKey: true,
         // 2026-12-18: Chromium blocked the organization verification GET. Neon
         // returned 204 to OPTIONS without Access-Control-Allow-Origin.
@@ -38,10 +38,10 @@ export const plugin = definePlugin({
         },
         credentialOrigin: 'authentication', outcomeReconciliation: 'none', directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },
-        fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'organizationId', title: 'Organization ID', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
-          { id: 'projectId', title: 'Project ID', description: 'Optional exact project for a project-scoped key.', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'organizationId', title: { key: 'bundledPlugins.shared.organizationId', fallback: 'Organization ID' }, required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'projectId', title: { key: 'bundledPlugins.shared.projectId', fallback: 'Project ID' }, description: { key: 'bundledPlugins.deploymentNeon.text.optionalExactProjectForAProjectScoped', fallback: 'Optional exact project for a project-scoped key.' }, required: false, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
       }] } }, runtime: neonConnectedAccountRuntime, accountRuntime: neonPortableRuntime,
   } },

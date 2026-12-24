@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "資料檢視",
   "plugin.analyticsViews.description": "讀取已儲存的查詢，並把結果放到你的看板上。",
   "plugin.analyticsViews.savedView": "資料檢視",
-  "plugin.analyticsViews.widget": "資料檢視"
+  "plugin.analyticsViews.widget": "資料檢視",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "建立此資料檢視？",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "更新此資料檢視？",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "允許 Happier Cloud 讀取此資料檢視的來源，以及你核准的任何資料庫登入資訊？",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "將此資料檢視新增到看板？"
 }

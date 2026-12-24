@@ -22,7 +22,7 @@ export const runViewStatement = {
 const createViewAction = {
     ...accountAction,
     dangerLevel: 'writesRemote', title: { key: 'plugins.analytics-views.actions.create', fallback: 'Create Data View' },
-    confirmation: { title: 'Create this Data View?' }, confirmationWhen: { presentUserUi: false },
+    confirmation: { title: { key: 'plugins.analyticsViews.text.createThisDataViewQuestion', fallback: 'Create this Data View?' } }, confirmationWhen: { presentUserUi: false },
     inputSchema: AnalyticsViewDefinitionInputV1Schema,
     async run(input: AnalyticsViewDefinitionInputV1, { services, signal }: PluginAccountActionContext) {
         return projectNativeJsonValueForTransport(await services.actions.execute(

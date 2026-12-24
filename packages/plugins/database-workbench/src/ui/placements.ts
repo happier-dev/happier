@@ -11,7 +11,7 @@ export function createDatabaseWorkbenchPlacements(renderers: Readonly<{
             for (const container of ['rightSidebarTab', 'detailsTab'] as const) {
                 // Local ids are lowercase kebab (the manifest's contribution-id pattern).
                 const common = { id: `${name}-${kind}-${container === 'rightSidebarTab' ? 'rail' : 'details'}`, renderer,
-                    title: name === 'database' ? 'Database' : 'Insights',
+                    title: name === 'database' ? { key: 'plugins.databaseWorkbench.text.database', fallback: 'Database' } : { key: 'plugins.databaseWorkbench.text.insights', fallback: 'Insights' },
                     // The tab strip, its overflow menu and the Details tab show this mark (lab dbRail/tab).
                     icon: name === 'database' ? 'database' : 'chart' } as const;
                 if (container === 'rightSidebarTab') {

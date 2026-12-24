@@ -208,9 +208,9 @@ export const saveDatabaseConnectionForTeamAction = {
     title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: 'Share the database login and its current privileges with the Team?', mountedReview: 'exact_input',
-        body: 'The Workbench access level governs what you can do in Workbench.',
-        inputFields: [{ path: 'audience.teamGrants', title: 'Team' }],
+        title: { key: 'plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion', fallback: 'Share the database login and its current privileges with the Team?' }, mountedReview: 'exact_input',
+        body: { key: 'plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou', fallback: 'The Workbench access level governs what you can do in Workbench.' },
+        inputFields: [{ path: 'audience.teamGrants', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
@@ -305,9 +305,9 @@ export const shareDatabaseConnectionReadOnlyAction = {
     title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: 'Create a read-only database login and share it with the Team?', mountedReview: 'exact_input',
-        body: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. Your own login stays private.',
-        inputFields: [{ path: 'audience.teamGrants', title: 'Team' }],
+        title: { key: 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion', fallback: 'Create a read-only database login and share it with the Team?' }, mountedReview: 'exact_input',
+        body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. Your own login stays private.' },
+        inputFields: [{ path: 'audience.teamGrants', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
@@ -342,8 +342,8 @@ export const unshareDatabaseConnectionAction = {
     title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: 'Stop sharing this connection with the Team?',
-        body: 'Team members lose the connection, and the database stops accepting the Team’s read-only login.',
+        title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
+        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection, and the database stops accepting the Team’s read-only login.' },
     },
     inputSchema: defineProtocolObject({ target: DatabaseConnectionRefV1Schema }, closed),
     resultSchema: defineProtocolObject({

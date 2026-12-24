@@ -64,7 +64,7 @@ function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAc
   return {
     [previewId]: {
       ...common, readOnly: true, returnsContent: 'none', dangerLevel: 'safe',
-      title: `Preview Railway ${kind} deletion`,
+      title: { key: `plugins.railway.scopeDelete.${kind}.preview`, fallback: `Preview Railway ${kind} deletion` },
       description: `List the Railway resources affected by deleting this ${kind}. Happier Links using it are not checked. Then invoke ${railwayIdentity.id}/actions/${deleteId} with the returned scope and lists.`,
       inputSchema: actionObject(inputFields),
       resultSchema: actionObject(reviewFields),
@@ -79,15 +79,15 @@ function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAc
     },
     [deleteId]: {
       ...common, readOnly: false, dangerLevel: 'destructive', changesAccount: true,
-      title: `Delete Railway ${kind}`,
+      title: { key: `plugins.railway.scopeDelete.${kind}.delete`, fallback: `Delete Railway ${kind}` },
       description: `Run ${railwayIdentity.id}/actions/${previewId} first. Submit its scope and lists unchanged to review and delete the selected Railway ${kind}.`,
       confirmation: {
-        title: `Delete this Railway ${kind} and its data?`,
+        title: { key: `plugins.railway.scopeDelete.${kind}.confirm`, fallback: `Delete this Railway ${kind} and its data?` },
         // The body says once that Links were not checked; the `happierLinks` operand stays in the input, not as a review row.
         body: { key: 'plugins.railway.scopeDelete.confirm.body',
           fallback: 'Railway will remove the listed resources. This can’t be undone. Happier could not check which of its Environments and Links use this scope. Any that do will stop working and remain in Happier.' },
-        inputFields: [{ path: 'scope.name', title: `Railway ${kind}` },
-          ...Object.entries(vendorLists).map(([key, title]) => ({ path: `${key}.[].name`, title }))],
+        inputFields: [{ path: 'scope.name', title: { key: `plugins.railway.scopeDelete.${kind}.name`, fallback: `Railway ${kind}` } },
+          ...Object.entries(vendorLists).map(([key, title]) => ({ path: `${key}.[].name`, title: { key: `plugins.railway.scopeDelete.${key}`, fallback: title } }))],
       },
       inputSchema: actionObject({ ...inputFields, ...reviewFields }),
       resultSchema: actionObject({ status: { type: 'string' as const, enum: ['removed', 'kept-unchecked'] } }),

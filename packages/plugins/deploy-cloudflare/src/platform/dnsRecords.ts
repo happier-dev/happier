@@ -68,11 +68,11 @@ async function records(input: DeploymentDomainDnsRecordInputV1, context: PluginA
 
 function action(write: boolean) {
   return { ...pagesCommon, hostAccess: ['cloudflare-dns', 'deploy.manage'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'] as const,
-    title: write ? 'Create reviewed Cloudflare DNS records' : 'Check Cloudflare DNS records',
+    title: write ? { key: 'bundledPlugins.deployCloudflare.text.createReviewedCloudflareDnsRecords', fallback: 'Create reviewed Cloudflare DNS records' } : { key: 'bundledPlugins.deployCloudflare.text.checkCloudflareDnsRecords', fallback: 'Check Cloudflare DNS records' },
     description: write ? 'Create the reviewed records in the selected Cloudflare zone.'
       : 'Compare DNS records in the selected Cloudflare zone with the reviewed domain requirements.',
     dangerLevel: write ? 'writesRemote' as const : 'safe' as const, readOnly: !write,
-    ...(write ? { changesAccount: true as const, confirmation: { title: 'Create these Cloudflare DNS records?' } } : { returnsContent: 'none' as const }),
+    ...(write ? { changesAccount: true as const, confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.createTheseCloudflareDnsRecordsQuestion', fallback: 'Create these Cloudflare DNS records?' } } } : { returnsContent: 'none' as const }),
     inputSchema: inputSchema.jsonSchema, resultSchema: resultSchema.jsonSchema,
     run(raw: JsonValue, context: PluginAccountActionContext) {
       return records(raw as unknown as DeploymentDomainDnsRecordInputV1, context, write);

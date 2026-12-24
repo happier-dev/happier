@@ -166,7 +166,7 @@ async function read(input: Input, context: DeploymentContext) {
 }
 
 export const targetOptionsRead = {
-  title: 'Read Cloudflare target choices', execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+  title: { key: 'bundledPlugins.deployCloudflare.text.readCloudflareTargetChoices', fallback: 'Read Cloudflare target choices' }, execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   hostAccess: ['cloudflare-workers', 'cloudflare-pages', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }], inputSchema,
@@ -245,33 +245,33 @@ export const targetOptionResources = {
 
 const choiceSchema: PluginJsonSchema = { anyOf: [{ type: 'string' }, { type: 'object' }] };
 export const targetOptionInputTypes = {
-  'new-pages-environment': { title: 'Cloudflare Pages environment', semantic: 'cloudflare-new-pages-environment',
+  'new-pages-environment': { title: { key: 'bundledPlugins.deployCloudflare.text.cloudflarePagesEnvironment', fallback: 'Cloudflare Pages environment' }, semantic: 'cloudflare-new-pages-environment',
     valueSchema: cloudflareRoleSchema(base, 'pages').properties!.providerEnvironment! },
-  'target-choice': { title: 'Cloudflare target choice', semantic: 'cloudflare-target-choice',
+  'target-choice': { title: { key: 'bundledPlugins.deployCloudflare.text.cloudflareTargetChoice', fallback: 'Cloudflare target choice' }, semantic: 'cloudflare-target-choice',
     valueSchema: choiceSchema, options: { resource: 'target-options' } },
-  'workers-target-choice': { title: 'Cloudflare Workers choice', semantic: 'cloudflare-workers-choice',
+  'workers-target-choice': { title: { key: 'bundledPlugins.deployCloudflare.text.cloudflareWorkersChoice', fallback: 'Cloudflare Workers choice' }, semantic: 'cloudflare-workers-choice',
     valueSchema: choiceSchema, options: { resource: 'workers-target-options' } },
-  'pages-target-choice': { title: 'Cloudflare Pages choice', semantic: 'cloudflare-pages-choice',
+  'pages-target-choice': { title: { key: 'bundledPlugins.deployCloudflare.text.cloudflarePagesChoice', fallback: 'Cloudflare Pages choice' }, semantic: 'cloudflare-pages-choice',
     valueSchema: choiceSchema, options: { resource: 'pages-target-options' } },
 } as const;
-const accountField = { path: 'providerIdentity.providerAccountId', title: 'Cloudflare Account', optionsDraftDependencies: [],
+const accountField = { path: 'providerIdentity.providerAccountId', title: { key: 'bundledPlugins.deployCloudflare.text.cloudflareAccount', fallback: 'Cloudflare Account' }, optionsDraftDependencies: [],
   required: true, widget: 'select', inputType: { pluginId, localId: 'target-choice' } } as const;
-const environmentField = { path: 'providerEnvironment', title: 'Environment',
+const environmentField = { path: 'providerEnvironment', title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' },
   optionsDraftDependencies: ['product', 'resourceName', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.scriptName'],
   required: true, widget: 'select', inputType: { pluginId, localId: 'target-choice' } } as const;
-const projectField = { path: 'preparedNative.projectName', title: 'Pages project name', widget: 'select',
+const projectField = { path: 'preparedNative.projectName', title: { key: 'bundledPlugins.deployCloudflare.text.pagesProjectName', fallback: 'Pages project name' }, widget: 'select',
   optionsDraftDependencies: ['product', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.scriptName'],
   inputType: { pluginId, localId: 'target-choice' } } as const;
 // Which Workers Builds trigger a push runs is a rare choice (one trigger is chosen for the person): it sits in More
 // settings beside the build token, never as a row at rest under the Worker (DESIGN-ACCEPT-WIZARD-1201 #5).
-const workerTriggerField = { path: 'triggerUuid', title: 'Build trigger', widget: 'select', visibleWhenContextSlot: 'moreSettings',
+const workerTriggerField = { path: 'triggerUuid', title: { key: 'bundledPlugins.deployCloudflare.text.buildTrigger', fallback: 'Build trigger' }, widget: 'select', visibleWhenContextSlot: 'moreSettings',
   optionsDraftDependencies: ['providerIdentity.providerResourceId', 'providerEnvironment.selection.scriptName', 'providerEnvironment.selection.workerTag'], inputType: { pluginId, localId: 'target-choice' },
   // Inspect prepares the sole live trigger itself; several ask for this choice, none declares the trigger Create.
   visibleWhen: { op: 'and', all: [{ op: 'eq', path: 'providerEnvironment.selection.kind', value: 'script' },
     { op: 'not', predicate: { op: 'eq', path: 'sourceMethod', value: 'upload' } }] } } as const;
 export const targetOptionInputHints = { fields: [
   accountField,
-  { path: 'providerIdentity.providerResourceId', title: 'Project or Worker', required: true, widget: 'select',
+  { path: 'providerIdentity.providerResourceId', title: { key: 'bundledPlugins.deployCloudflare.text.projectOrWorker', fallback: 'Project or Worker' }, required: true, widget: 'select',
     optionsDraftDependencies: ['product', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.scriptName'],
     inputType: { pluginId, localId: 'target-choice' } },
   { ...environmentField, optionsDraftDependencies: [...environmentField.optionsDraftDependencies, 'providerEnvironment.selection.gitBranch'] },

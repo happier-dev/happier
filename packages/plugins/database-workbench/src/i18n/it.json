@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Passa all’accesso in sola lettura del fornitore per eseguire le query. L’accesso salvato verrà scollegato da questo ambiente. Struttura e Righe richiedono un accesso verificato.",
   "plugins.database.capture.executionsInRequest": "{count} esecuzioni in questa richiesta",
   "plugins.database.filter.emptyString": "Stringa vuota",
-  "plugins.database.console.historyScope": "Su questo dispositivo · solo istruzioni"
+  "plugins.database.console.historyScope": "Su questo dispositivo · solo istruzioni",
+  "plugins.databaseWorkbench.text.databaseSize": "Dimensione del database",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Condividere con il team l’accesso al database e i suoi privilegi attuali?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Il livello di accesso di Workbench determina cosa puoi fare in Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Creare un accesso al database in sola lettura e condividerlo con il team?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench crea un nuovo accesso che il database limita alla lettura e condivide con il team solo quello. Il tuo accesso personale resta privato.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Smettere di condividere questa connessione con il team?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "I membri del team perdono la connessione e il database non accetta più l’accesso in sola lettura del team.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Segui i rilievi sul database",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Rilievo osservato sul database",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Un’osservazione completata del database contiene elementi a sostegno di un rilievo.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Salvare questa revisione della query?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Verificare questa revisione della query?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Contrassegnare come obsoleta questa revisione della query?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Condividere questa query salvata in visualizzazione?",
+  "plugins.databaseWorkbench.text.audience": "Pubblico",
+  "plugins.databaseWorkbench.text.database": "Database",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

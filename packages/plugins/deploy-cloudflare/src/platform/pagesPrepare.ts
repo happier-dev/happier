@@ -84,8 +84,8 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
         ...(isObject(build) && typeof build.root_dir === 'string' ? { rootDirectory: build.root_dir } : {}) } } });
   } };
 
-export const pagesLink: PreparationAction = { ...pagesPrepare, title: 'Link the prepared Cloudflare Pages project',
-  dangerLevel: 'writesLocal', readOnly: false, confirmation: { title: 'Link this existing Cloudflare Pages project?' },
+export const pagesLink: PreparationAction = { ...pagesPrepare, title: { key: 'bundledPlugins.deployCloudflare.text.linkThePreparedCloudflarePagesProject', fallback: 'Link the prepared Cloudflare Pages project' },
+  dangerLevel: 'writesLocal', readOnly: false, confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.linkThisExistingCloudflarePagesProjectQuestion', fallback: 'Link this existing Cloudflare Pages project?' } },
   inputSchema: base,
   async run(value: JsonValue) {
     const input = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, PagesSelection>;

@@ -83,8 +83,8 @@ async function teardownPages(input: TeardownSelection, context: DeploymentContex
 }
 
 export const pagesLifecycleActions = {
-  'pages-deploy': { ...pagesCommon, title: 'Deploy the Cloudflare Pages Git branch', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Deploy the latest commit on this Cloudflare Pages branch?' }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
+  'pages-deploy': { ...pagesCommon, title: { key: 'bundledPlugins.deployCloudflare.text.deployTheCloudflarePagesGitBranch', fallback: 'Deploy the Cloudflare Pages Git branch' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.deployTheLatestCommitOnThisCloudflareQuestion', fallback: 'Deploy the latest commit on this Cloudflare Pages branch?' } }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, PagesSelection>, io = pagesIo(context);
       if (input.providerDeploymentId) return pagesResult(await observePagesDeployment(input, io));
@@ -93,7 +93,7 @@ export const pagesLifecycleActions = {
       }
       return pagesResult(await createPagesDeployment(input, new FormData(), io));
     } },
-  'pages-observe': { ...pagesCommon, title: 'Observe the selected Cloudflare Pages deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'pages-observe': { ...pagesCommon, title: { key: 'bundledPlugins.deployCloudflare.text.observeTheSelectedCloudflarePagesDeployment', fallback: 'Observe the selected Cloudflare Pages deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, PagesSelection>;
@@ -101,7 +101,7 @@ export const pagesLifecycleActions = {
       if (input.operation === 'teardown') return teardownPages(input, io, true);
       return pagesResult(await observePagesDeployment(input, io));
     } },
-  'pages-find-preview': { ...pagesCommon, title: 'Find a matching Cloudflare Pages preview deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'pages-find-preview': { ...pagesCommon, title: { key: 'bundledPlugins.deployCloudflare.text.findAMatchingCloudflarePagesPreviewDeployment', fallback: 'Find a matching Cloudflare Pages preview deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: cloudflareRoleSchema(inputs.findPreview.jsonSchema, 'pages'), resultSchema: findPreviewOutput.jsonSchema,
     async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetFindPreviewInputV1, PagesSelection>;
@@ -109,8 +109,8 @@ export const pagesLifecycleActions = {
       if ('code' in outcome) refuseCloudflareRole(outcome);
       return outcome;
     } },
-  'pages-teardown': { ...pagesCommon, title: 'Delete the linked Cloudflare Pages project', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: 'Delete this Cloudflare Pages project and all of its deployments?' },
+  'pages-teardown': { ...pagesCommon, title: { key: 'bundledPlugins.deployCloudflare.text.deleteTheLinkedCloudflarePagesProject', fallback: 'Delete the linked Cloudflare Pages project' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.deleteThisCloudflarePagesProjectAndAllQuestion', fallback: 'Delete this Cloudflare Pages project and all of its deployments?' } },
     inputSchema: cloudflareRoleSchema(inputs.teardown.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => teardownPages(value as unknown as TeardownSelection, pagesIo(context)) },
 } as const;

@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "Datenansichten",
   "plugin.analyticsViews.description": "Liest gespeicherte Abfragen und legt Ergebnisse auf vorhandene Boards.",
   "plugin.analyticsViews.savedView": "Datenansicht",
-  "plugin.analyticsViews.widget": "Datenansicht"
+  "plugin.analyticsViews.widget": "Datenansicht",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "Diese Datenansicht erstellen?",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "Diese Datenansicht aktualisieren?",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Darf Happier Cloud die Quelle dieser Datenansicht und jeden von dir freigegebenen Datenbankzugang lesen?",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Diese Datenansicht zum Board hinzufügen?"
 }

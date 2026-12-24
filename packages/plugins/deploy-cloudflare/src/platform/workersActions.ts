@@ -139,8 +139,8 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
 };
 
 /** The host owns the association and admits saved-trigger updates through Environment settings. */
-const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflare Worker', dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: 'Link this Cloudflare Worker?' }, inputSchema: { ...base, properties: { ...base.properties,
+const link: PreparationAction = { ...common, title: { key: 'bundledPlugins.deployCloudflare.text.linkThePreparedCloudflareWorker', fallback: 'Link the prepared Cloudflare Worker' }, dangerLevel: 'writesRemote', readOnly: false,
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.linkThisCloudflareWorkerQuestion', fallback: 'Link this Cloudflare Worker?' } }, inputSchema: { ...base, properties: { ...base.properties,
     buildTokenChoice: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } } }, resultSchema: workerLinkSchema,
   async run(value: JsonValue, context: CloudflareAccountIo) {
     const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection>
@@ -185,10 +185,10 @@ async function deploy(input: CloudflareRoleInput<DeploymentTargetDeployInputV1, 
 
 export const workerActions = {
   'workers-link': link,
-  'workers-deploy': { ...workersAddressCommon, title: 'Deploy the reviewed commit to Cloudflare Workers', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Deploy this reviewed commit to Cloudflare Workers?' }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
+  'workers-deploy': { ...workersAddressCommon, title: { key: 'bundledPlugins.deployCloudflare.text.deployTheReviewedCommitToCloudflareWorkers', fallback: 'Deploy the reviewed commit to Cloudflare Workers' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.deployThisReviewedCommitToCloudflareWorkersQuestion', fallback: 'Deploy this reviewed commit to Cloudflare Workers?' } }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: CloudflareAccountIo) => deploy(value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context) },
-  'workers-observe': { ...workersAddressCommon, title: 'Observe the selected Cloudflare Worker deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'workers-observe': { ...workersAddressCommon, title: { key: 'bundledPlugins.deployCloudflare.text.observeTheSelectedCloudflareWorkerDeployment', fallback: 'Observe the selected Cloudflare Worker deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: async (value: JsonValue, context: CloudflareAccountIo) => {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, WorkerSelection>;
@@ -202,12 +202,12 @@ export const workerActions = {
       const preview = previewDeployment(input);
       return result(await (preview ? observePreview(input, preview, contextIo) : observeWorker(input, contextIo)));
     } },
-  'workers-teardown': { ...common, title: 'Delete the linked Cloudflare Worker or Preview', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: 'Delete this Cloudflare Worker or Preview and its associated resources?' },
+  'workers-teardown': { ...common, title: { key: 'bundledPlugins.deployCloudflare.text.deleteTheLinkedCloudflareWorkerOrPreview', fallback: 'Delete the linked Cloudflare Worker or Preview' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.deleteThisCloudflareWorkerOrPreviewAndQuestion', fallback: 'Delete this Cloudflare Worker or Preview and its associated resources?' } },
     inputSchema: cloudflareRoleSchema(inputs.teardown.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => teardownWorker(value as unknown as CloudflareRoleInput<DeploymentTargetTeardownInputV1, WorkerSelection>, io(context)) },
-  'workers-cancel': { ...workersAddressCommon, title: 'Cancel the selected Cloudflare Worker build', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Cancel this Cloudflare Worker build?' }, inputSchema: cloudflareRoleSchema(inputs.cancel.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
+  'workers-cancel': { ...workersAddressCommon, title: { key: 'bundledPlugins.deployCloudflare.text.cancelTheSelectedCloudflareWorkerBuild', fallback: 'Cancel the selected Cloudflare Worker build' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.cancelThisCloudflareWorkerBuildQuestion', fallback: 'Cancel this Cloudflare Worker build?' } }, inputSchema: cloudflareRoleSchema(inputs.cancel.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: async (value: JsonValue, context: PluginAccountActionContext) => {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetCancelInputV1, WorkerSelection>;
       if (isUploadedWorkerReference(input.providerDeploymentId) || isUploadedPreviewReference(input.providerDeploymentId)) {

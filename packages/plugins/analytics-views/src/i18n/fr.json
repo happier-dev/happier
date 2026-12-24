@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "Vues de données",
   "plugin.analyticsViews.description": "Lit les requêtes enregistrées et place les résultats sur vos tableaux.",
   "plugin.analyticsViews.savedView": "Vue de données",
-  "plugin.analyticsViews.widget": "Vue de données"
+  "plugin.analyticsViews.widget": "Vue de données",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "Créer cette vue de données ?",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "Mettre à jour cette vue de données ?",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Autoriser Happier Cloud à lire la source de cette vue de données et les accès aux bases de données que tu approuves ?",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Ajouter cette vue de données au tableau ?"
 }

@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "Data Views",
   "plugin.analyticsViews.description": "Read saved queries and place results on existing work boards.",
   "plugin.analyticsViews.savedView": "Data View",
-  "plugin.analyticsViews.widget": "Data View"
+  "plugin.analyticsViews.widget": "Data View",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "Create this Data View?",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "Update this Data View?",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Let Happier Cloud read this Data View’s source and any database login you approve?",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Add this Data View to the Board?"
 }

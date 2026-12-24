@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "クエリを実行するには、プロバイダーの読み取り専用アクセスに切り替えてください。この環境から保存済みログインの関連付けが解除されます。構造と行を表示するには、確認済みのログインが必要です。",
   "plugins.database.capture.executionsInRequest": "このリクエストで {count} 回実行",
   "plugins.database.filter.emptyString": "空文字列",
-  "plugins.database.console.historyScope": "このデバイス上 · ステートメントのみ"
+  "plugins.database.console.historyScope": "このデバイス上 · ステートメントのみ",
+  "plugins.databaseWorkbench.text.databaseSize": "データベースのサイズ",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "データベースのログインと現在の権限をチームと共有しますか？",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Workbenchでできることは、Workbenchのアクセスレベルによって決まります。",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "読み取り専用のデータベースログインを作成してチームと共有しますか？",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbenchは、データベース側で読み取りのみに制限した新しいログインを作成し、そのログインだけをチームと共有します。あなた自身のログインは非公開のままです。",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "この接続のチームとの共有を停止しますか？",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "チームメンバーは接続できなくなり、データベースはチームの読み取り専用ログインを受け付けなくなります。",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "データベースの検出結果を監視",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "データベースの検出結果を検知しました",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "完了したデータベースの観測に、検出結果の根拠が含まれています。",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "このクエリのリビジョンを保存しますか？",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "このクエリのリビジョンを検証しますか？",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "このクエリのリビジョンを非推奨にしますか？",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "この保存済みクエリを閲覧用に共有しますか？",
+  "plugins.databaseWorkbench.text.audience": "公開対象",
+  "plugins.databaseWorkbench.text.database": "データベース",
+  "plugins.databaseWorkbench.text.insights": "インサイト"
 }

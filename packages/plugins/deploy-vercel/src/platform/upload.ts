@@ -185,8 +185,8 @@ export const uploadAction: Extract<PluginActionDeclaration, { execution?: { targ
 } = {
   execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  title: 'Upload the reviewed Vercel source', dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: 'Upload this reviewed commit to Vercel?' },
+  title: { key: 'plugins.deployVercel.text.uploadTheReviewedVercelSource', fallback: 'Upload the reviewed Vercel source' }, dangerLevel: 'writesRemote', readOnly: false,
+  confirmation: { title: { key: 'plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion', fallback: 'Upload this reviewed commit to Vercel?' } },
   inputSchema: vercelRoleSchema(uploadInputSchema.jsonSchema),
   resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
   async run(input: JsonValue, context: PluginInvocationContext) {

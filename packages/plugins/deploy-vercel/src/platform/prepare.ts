@@ -29,7 +29,7 @@ type ProjectAccountAction = Omit<Extract<PluginActionDeclaration, { execution: {
 
 /** Connect and Check again consume this same finite provider preparation. */
 export const projectPrepareAction: ProjectAccountAction = {
-  title: 'Prepare the selected Vercel project',
+  title: { key: 'plugins.deployVercel.text.prepareTheSelectedVercelProject', fallback: 'Prepare the selected Vercel project' },
   description: "Verify the selected Vercel project and environment and prepare their link to this Happier Environment.",
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
@@ -69,8 +69,8 @@ export const projectPrepareAction: ProjectAccountAction = {
 /** Linking consumes the existing Connect observation; only the host writes the association. */
 const { inputHints: _inspectHints, ...preparedLinkBase } = projectPrepareAction;
 export const projectLinkAction: ProjectAccountAction = {
-  ...preparedLinkBase, surfaces: ['cli', 'plugin'], title: 'Link the prepared Vercel project', dangerLevel: 'writesLocal', readOnly: false,
-  confirmation: { title: 'Link this Vercel project?' },
+  ...preparedLinkBase, surfaces: ['cli', 'plugin'], title: { key: 'plugins.deployVercel.text.linkThePreparedVercelProject', fallback: 'Link the prepared Vercel project' }, dangerLevel: 'writesLocal', readOnly: false,
+  confirmation: { title: { key: 'plugins.deployVercel.text.linkThisVercelProjectQuestion', fallback: 'Link this Vercel project?' } },
   inputSchema: base,
   async run(input: JsonValue) {
     // Ordinary Action admission validated the shared custody input once.

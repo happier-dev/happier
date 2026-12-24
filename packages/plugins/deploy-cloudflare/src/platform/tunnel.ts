@@ -146,24 +146,24 @@ export const tunnelActions: Readonly<{
   'cloudflare-named/disable': TunnelAction<typeof tunnelDisableInput, typeof tunnelDisableResult>;
 }> = {
   'cloudflare-named/configure': {
-    title: 'Prepare the reviewed Cloudflare tunnel',
+    title: { key: 'bundledPlugins.deployCloudflare.text.prepareTheReviewedCloudflareTunnel', fallback: 'Prepare the reviewed Cloudflare tunnel' },
     description: 'Create or adopt the exact remote tunnel, reconcile owned routes and seal its connector token for the admitted Machine.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
     dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Prepare this Cloudflare tunnel?' },
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.prepareThisCloudflareTunnelQuestion', fallback: 'Prepare this Cloudflare tunnel?' } },
     inputSchema: tunnelConfigureInput, resultSchema: tunnelConfigureResult,
     hostAccess: ['tunnel.manage', 'cloudflare-tunnel'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'tunnel.manage' }],
     run: configureTunnel,
   },
   'cloudflare-named/disable': {
-    title: 'Retire owned Cloudflare tunnel resources',
+    title: { key: 'bundledPlugins.deployCloudflare.text.retireOwnedCloudflareTunnelResources', fallback: 'Retire owned Cloudflare tunnel resources' },
     description: 'Remove reviewed routes and DNS; retire the exact created tunnel only for the captured final consumer, retaining adopted and shared resources.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
     dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Remove these Cloudflare tunnel routes?' },
+    confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.removeTheseCloudflareTunnelRoutesQuestion', fallback: 'Remove these Cloudflare tunnel routes?' } },
     inputSchema: tunnelDisableInput, resultSchema: tunnelDisableResult,
     hostAccess: ['tunnel.manage', 'cloudflare-tunnel'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'tunnel.manage' }],

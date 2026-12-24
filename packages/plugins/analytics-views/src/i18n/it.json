@@ -11,5 +11,9 @@
   "plugin.analyticsViews.name": "Viste dati",
   "plugin.analyticsViews.description": "Legge le query salvate e mette i risultati sulle tue bacheche.",
   "plugin.analyticsViews.savedView": "Vista dati",
-  "plugin.analyticsViews.widget": "Vista dati"
+  "plugin.analyticsViews.widget": "Vista dati",
+  "plugins.analyticsViews.text.createThisDataViewQuestion": "Creare questa vista dati?",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion": "Aggiornare questa vista dati?",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Consentire a Happier Cloud di leggere l’origine di questa vista dati e gli eventuali accessi ai database che approvi?",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Aggiungere questa vista dati alla bacheca?"
 }

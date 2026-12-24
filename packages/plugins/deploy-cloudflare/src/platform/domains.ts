@@ -126,8 +126,8 @@ async function workers(input: CloudflareRoleInput<DeploymentTargetDomainInputV1>
 function action(product: 'pages' | 'workers', operation: Operation): DomainAction {
   const write = operation === 'add' || operation === 'remove';
   return { ...pagesCommon, hostAccess: [`cloudflare-${product}`, 'deploy.manage'],
-    title: `${operation} Cloudflare ${product} Domain`, dangerLevel: write ? 'writesRemote' as const : 'safe' as const,
-    readOnly: !write, ...(write ? { changesAccount: true as const, confirmation: { title: `${operation} this Cloudflare Domain?` } } : { returnsContent: 'none' as const }),
+    title: { key: `bundledPlugins.deployCloudflare.domains.${product}.${operation}`, fallback: `${operation} Cloudflare ${product} Domain` }, dangerLevel: write ? 'writesRemote' as const : 'safe' as const,
+    readOnly: !write, ...(write ? { changesAccount: true as const, confirmation: { title: { key: `bundledPlugins.deployCloudflare.domains.confirm.${operation}`, fallback: `${operation} this Cloudflare Domain?` } } } : { returnsContent: 'none' as const }),
     inputSchema: cloudflareRoleSchema(inputs[`domains.${operation}`].jsonSchema, product), resultSchema: output.jsonSchema,
     async run(raw: JsonValue, context: PluginAccountActionContext): Promise<JsonValue> {
       const input = raw as unknown as CloudflareRoleInput<DeploymentTargetDomainInputV1>;

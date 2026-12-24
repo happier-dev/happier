@@ -137,14 +137,14 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
 type Input = VercelRoleInput<DeploymentTargetDomainInputV1>;
 type DomainAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 export const domainActions: Readonly<Record<`domains-${'add' | 'read' | 'verify' | 'remove'}`, DomainAction>> = {
-  'domains-add': { ...common, title: 'Add the reviewed Vercel Domain', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
-    confirmation: { title: 'Add this Domain to Vercel?' }, inputSchema: vercelRoleSchema(inputs['domains.add'].jsonSchema),
+  'domains-add': { ...common, title: { key: 'plugins.deployVercel.text.addTheReviewedVercelDomain', fallback: 'Add the reviewed Vercel Domain' }, dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.addThisDomainToVercelQuestion', fallback: 'Add this Domain to Vercel?' } }, inputSchema: vercelRoleSchema(inputs['domains.add'].jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'add') },
-  'domains-read': { ...common, title: 'Read the selected Vercel Domain', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'domains-read': { ...common, title: { key: 'plugins.deployVercel.text.readTheSelectedVercelDomain', fallback: 'Read the selected Vercel Domain' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs['domains.read'].jsonSchema), run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'read') },
-  'domains-verify': { ...common, title: 'Verify the selected Vercel Domain', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'domains-verify': { ...common, title: { key: 'plugins.deployVercel.text.verifyTheSelectedVercelDomain', fallback: 'Verify the selected Vercel Domain' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs['domains.verify'].jsonSchema), run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'read') },
-  'domains-remove': { ...common, title: 'Remove the selected Vercel Domain', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: 'Remove this Domain from Vercel?' }, inputSchema: vercelRoleSchema(inputs['domains.remove'].jsonSchema),
+  'domains-remove': { ...common, title: { key: 'plugins.deployVercel.text.removeTheSelectedVercelDomain', fallback: 'Remove the selected Vercel Domain' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
+    confirmation: { title: { key: 'plugins.deployVercel.text.removeThisDomainFromVercelQuestion', fallback: 'Remove this Domain from Vercel?' } }, inputSchema: vercelRoleSchema(inputs['domains.remove'].jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'remove') },
 } as const;

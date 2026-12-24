@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Canvia a l’accés només de lectura del proveïdor per executar consultes. Això desvincula el compte d’aquest entorn. Estructura i Files requereixen un compte verificat.",
   "plugins.database.capture.executionsInRequest": "{count} execucions en aquesta sol·licitud",
   "plugins.database.filter.emptyString": "Cadena buida",
-  "plugins.database.console.historyScope": "En aquest dispositiu · només sentències"
+  "plugins.database.console.historyScope": "En aquest dispositiu · només sentències",
+  "plugins.databaseWorkbench.text.databaseSize": "Mida de la base de dades",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Vols compartir amb l’equip l’accés a la base de dades i els seus privilegis actuals?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "El nivell d’accés de Workbench determina el que pots fer a Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Vols crear un accés de només lectura a la base de dades i compartir-lo amb l’equip?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench crea un accés nou que la base de dades limita a lectura i comparteix només aquest accés amb l’equip. El teu propi accés continua sent privat.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Vols deixar de compartir aquesta connexió amb l’equip?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Els membres de l’equip perden la connexió i la base de dades deixa d’acceptar l’accés de només lectura de l’equip.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Observa les troballes de la base de dades",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Troballa de la base de dades observada",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Una observació de base de dades completada conté l’evidència d’una troballa.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Vols desar aquesta revisió de la consulta?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Vols verificar aquesta revisió de la consulta?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Vols marcar aquesta revisió de la consulta com a obsoleta?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Vols compartir aquesta consulta desada perquè es pugui veure?",
+  "plugins.databaseWorkbench.text.audience": "Públic",
+  "plugins.databaseWorkbench.text.database": "Base de dades",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

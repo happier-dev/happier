@@ -24,21 +24,21 @@ export const plugin = definePlugin({
     scope: { serviceRefs: ['supabase'], operations: ['use'], materializationKinds: ['httpHeaders'] } }], optional: [] },
   connectedAccountDescriptors: { supabase: {
     declaration: { title: 'Supabase',
-      description: 'Create and manage Supabase projects and preview branches.',
+      description: { key: 'bundledPlugins.deploymentSupabase.text.createAndManageSupabaseProjectsAndPreview', fallback: 'Create and manage Supabase projects and preview branches.' },
       authentication: { account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'oauth', modes: [
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The
       // client fields are written by the runtime's own registration, never typed.
       // Supabase's DCR and token preflights omit allow-origin (2026-12-20 live web QA).
-      { id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Supabase',
+      { id: 'oauth', kind: 'oauthAuthorizationCode', title: { key: 'bundledPlugins.deploymentSupabase.text.signInWithSupabase', fallback: 'Sign in with Supabase' },
         browserReachability: 'unreachable',
         scopes: [...SUPABASE_OAUTH_SCOPES], pkce: 'required', outcomeReconciliation: 'none', postAuthenticationFieldIds: ['organizationSlug'],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'organizationSlug', title: 'Organization slug', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
-          { id: 'oauthClientId', title: 'OAuth client', required: false, secret: false, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
-          { id: 'oauthRedirectUri', title: 'OAuth redirect URL', required: false, secret: false, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
-          { id: 'oauthClientSecret', title: 'OAuth client secret', required: false, secret: true, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
+          { id: 'organizationSlug', title: { key: 'bundledPlugins.deploymentSupabase.text.organizationSlug', fallback: 'Organization slug' }, required: false, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'oauthClientId', title: { key: 'bundledPlugins.deploymentSupabase.text.oauthClient', fallback: 'OAuth client' }, required: false, secret: false, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
+          { id: 'oauthRedirectUri', title: { key: 'bundledPlugins.deploymentSupabase.text.oauthRedirectUrl', fallback: 'OAuth redirect URL' }, required: false, secret: false, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
+          { id: 'oauthClientSecret', title: { key: 'bundledPlugins.shared.oauthClientSecret', fallback: 'OAuth client secret' }, required: false, secret: true, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
         ] } },
-      { id: 'token', kind: 'manual', title: 'Personal access token', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
+      { id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, credentialOrigin: 'authentication', outcomeReconciliation: 'none',
         // Supabase's organization lookup preflight omits allow-origin (2026-12-18 zero-Machine web QA).
         browserReachability: 'unreachable',
         setup: {
@@ -48,10 +48,10 @@ export const plugin = definePlugin({
         },
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },
-        fields: [{ id: 'token', title: 'Personal access token', description: 'A management token from your Supabase account, not a project’s anon or service-role key.', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, description: { key: 'bundledPlugins.deploymentSupabase.text.aManagementTokenFromYourSupabaseAccount', fallback: 'A management token from your Supabase account, not a project’s anon or service-role key.' }, secret: true, schema: { type: 'string', minLength: 1 } }],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'organizationSlug', title: 'Organization slug', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
-          { id: 'projectRef', title: 'Project reference', description: 'Only for a project-scoped token, which can’t create new projects.', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'organizationSlug', title: { key: 'bundledPlugins.deploymentSupabase.text.organizationSlug', fallback: 'Organization slug' }, required: false, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'projectRef', title: { key: 'bundledPlugins.deploymentSupabase.text.projectReference', fallback: 'Project reference' }, description: { key: 'bundledPlugins.deploymentSupabase.text.onlyForAProjectScopedTokenWhich', fallback: 'Only for a project-scoped token, which can’t create new projects.' }, required: false, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
       }] } }, runtime: supabaseConnectedAccountRuntime, accountRuntime: supabasePortableRuntime,
   } },
@@ -71,7 +71,7 @@ export const plugin = definePlugin({
         purpose: { kind: 'literal', value: 'data.connection' },
         audience: { kind: 'input', name: 'preview', path: ['audience'] },
         secrets: { kind: 'literal', value: {
-          DATABASE_URL: { label: 'Preview application database' }, DIRECT_URL: { label: 'Preview migration database' },
+          DATABASE_URL: { label: { key: 'bundledPlugins.deploymentSupabase.text.previewApplicationDatabase', fallback: 'Preview application database' } }, DIRECT_URL: { label: { key: 'bundledPlugins.deploymentSupabase.text.previewMigrationDatabase', fallback: 'Preview migration database' } },
         } },
       } } },
   } },

@@ -117,8 +117,8 @@ export const pagesUpload: Extract<PluginActionDeclaration, { execution?: { targe
   run(value: JsonValue, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1>;
 } = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-pages', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  title: 'Upload the reviewed prepared Cloudflare Pages output', dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: 'Build and upload this reviewed commit to Cloudflare Pages?' },
+  title: { key: 'bundledPlugins.deployCloudflare.text.uploadTheReviewedPreparedCloudflarePagesOutput', fallback: 'Upload the reviewed prepared Cloudflare Pages output' }, dangerLevel: 'writesRemote', readOnly: false,
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion', fallback: 'Build and upload this reviewed commit to Cloudflare Pages?' } },
   inputSchema: cloudflareRoleSchema(inputs.uploadDeploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
   run: (value: JsonValue, context: PluginInvocationContext) => upload(value as unknown as CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context),
 };

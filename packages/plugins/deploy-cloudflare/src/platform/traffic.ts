@@ -11,8 +11,8 @@ import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } f
  * Contract inspected 2026-11-10. A lost write response is retained as unknown, never repeated.
  */
 export const pagesTrafficActions = {
-  'pages-rollback': { ...pagesCommon, title: 'Restore the selected Cloudflare Pages deployment',
-    dangerLevel: 'writesRemote', readOnly: false, confirmation: { title: 'Restore this Cloudflare Pages deployment?' },
+  'pages-rollback': { ...pagesCommon, title: { key: 'bundledPlugins.deployCloudflare.text.restoreTheSelectedCloudflarePagesDeployment', fallback: 'Restore the selected Cloudflare Pages deployment' },
+    dangerLevel: 'writesRemote', readOnly: false, confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.restoreThisCloudflarePagesDeploymentQuestion', fallback: 'Restore this Cloudflare Pages deployment?' } },
     inputSchema: cloudflareRoleSchema(inputs.rollback.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     async run(raw: JsonValue, context: CloudflareAccountIo) {
       const input = raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, PagesSelection>;

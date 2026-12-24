@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { BackupDestinationOpenV1ProtocolSchema, definePlugin, SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString, defineProtocolUniqueArray } from '@happier-dev/plugin-sdk/protocol';
 import { prepareS3Destination, S3DestinationConfigSchema, S3DestinationCredentialRoleSchema,
@@ -7,7 +8,7 @@ import { LOCAL_DESTINATION_CREDENTIAL_ROLES, LocalDestinationConfigSchema, Local
 
 type S3Addressing = NonNullable<ReturnType<typeof prepareS3Destination>['config']['addressing']>;
 
-function s3Destination(title: string, endpoint?: string, region?: string, addressing?: S3Addressing, description?: string) {
+function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region?: string, addressing?: S3Addressing, description?: PluginLocalizedStringV2) {
   return {
     title, configSchema: S3DestinationConfigSchema.jsonSchema,
     fieldHints: { fields: [
@@ -38,7 +39,7 @@ export const plugin = definePlugin({
   activation: { events: [] },
   hostAccess: { required: [], optional: [] },
   backupDestinations: {
-    s3: s3Destination('S3 object storage'),
+    s3: s3Destination({ key: 'bundledPlugins.backupDestinations.s3', fallback: 'S3 object storage' }),
     // Account/jurisdiction endpoint and auto region: https://developers.cloudflare.com/r2/api/s3/api/
     // Path addressing: https://developers.cloudflare.com/basin-catalog/config-examples/trino/
     'cloudflare-r2': s3Destination('Cloudflare R2', 'https://<account-id>.r2.cloudflarestorage.com', 'auto', 'path',
@@ -47,7 +48,7 @@ export const plugin = definePlugin({
     'backblaze-b2': s3Destination('Backblaze B2', 'https://s3.us-east-005.backblazeb2.com', 'us-east-005', 'path',
       'Use the endpoint and region shown for your bucket. This example uses us-east-005.'),
     'happier-vault': {
-      title: 'Happier Backup Vault', configSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
+      title: { key: 'bundledPlugins.backupDestinations.text.happierBackupVault', fallback: 'Happier Backup Vault' }, configSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
       credentialRoles: [],
       resticTransport: 's3', locality: 'offHost',
       actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' },
@@ -61,7 +62,7 @@ export const plugin = definePlugin({
     hetzner: s3Destination('Hetzner Object Storage', 'https://fsn1.your-objectstorage.com', 'fsn1', 'dns',
       'Use your bucket location for both endpoint and region. This example uses Falkenstein (fsn1).'),
     [SFTP_BACKUP_DESTINATION_REF_V1.localId]: {
-      title: 'SFTP server', configSchema: SftpDestinationConfigSchema.jsonSchema,
+      title: { key: 'bundledPlugins.backupDestinations.text.sftpServer', fallback: 'SFTP server' }, configSchema: SftpDestinationConfigSchema.jsonSchema,
       fieldHints: { fields: [{ path: 'hostKey', title: 'Server host key', widget: 'text',
         description: 'The verified OpenSSH known-host entry for this server and port.' },
         { path: 'path', title: 'Repository directory', widget: 'text', description: 'An absolute path on the server, or a path relative to the remote login’s home.' }] },
@@ -70,7 +71,7 @@ export const plugin = definePlugin({
       actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' }, open: { pluginId, localId: sftpOpenLocalId } },
     },
     local: {
-      title: 'Local directory', configSchema: LocalDestinationConfigSchema.jsonSchema,
+      title: { key: 'bundledPlugins.backupDestinations.text.localDirectory', fallback: 'Local directory' }, configSchema: LocalDestinationConfigSchema.jsonSchema,
       fieldHints: { fields: [{ path: 'path', title: 'Repository directory', widget: 'text',
         description: 'A directory on the executing Machine.' }] },
       credentialRoles: LOCAL_DESTINATION_CREDENTIAL_ROLES, resticTransport: 'local', locality: 'local',

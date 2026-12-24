@@ -174,11 +174,11 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
 }
 
 export const variableActions = {
-  'variables-read': { ...railwayAccountAction, title: 'Read Railway variable metadata', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'variables-read': { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.readRailwayVariableMetadata', fallback: 'Read Railway variable metadata' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: railwayRoleInput(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
     run: (input: JsonValue, context: RailwayAccountIo) => read(input as unknown as Read, context) },
-  'variables-sync': { ...railwayAccountAction, title: 'Synchronize the reviewed Railway variables', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
-    confirmation: { title: 'Save these variables to Railway?' },
+  'variables-sync': { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.synchronizeTheReviewedRailwayVariables', fallback: 'Synchronize the reviewed Railway variables' }, dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.saveTheseVariablesToRailwayQuestion', fallback: 'Save these variables to Railway?' } },
     inputSchema: railwayRoleInput(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
     run: (input: JsonValue, context: VariablesContext) => sync(input as unknown as Sync, context) },
 } as const;

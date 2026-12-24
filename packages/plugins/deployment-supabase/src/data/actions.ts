@@ -6,7 +6,8 @@ import { run } from './operations.js';
 import { dataActionInputHints } from './inputs.js';
 
 export const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
-function action(operation: Operation, title: string, description: string, readOnly: boolean) {
+function action(operation: Operation, name: string, description: string, readOnly: boolean) {
+  const title = { key: `bundledPlugins.deploymentSupabase.actions.${operation}`, fallback: name };
   return { title, description, surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'] as const, placementBindings: [], execution: accountExecution,
     inputSchema: actionSchema(operation), resultSchema: resultSchema(operation), readOnly,
     inputHints: dataActionInputHints[operation],

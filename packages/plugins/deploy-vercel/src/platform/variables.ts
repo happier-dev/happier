@@ -159,11 +159,11 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], hostAccess: ['vercel-api', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }] } as const;
 export const variableActions = {
-  'variables-read': { ...common, title: 'Read Vercel variable metadata', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  'variables-read': { ...common, title: { key: 'plugins.deployVercel.text.readVercelVariableMetadata', fallback: 'Read Vercel variable metadata' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
     run: (input: JsonValue, ctx: VercelAccountIo) => read(input as unknown as Read, ctx) },
-  'variables-sync': { ...common, title: 'Synchronize the reviewed Vercel variables', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
-    confirmation: { title: 'Save these variables to Vercel?' },
+  'variables-sync': { ...common, title: { key: 'plugins.deployVercel.text.synchronizeTheReviewedVercelVariables', fallback: 'Synchronize the reviewed Vercel variables' }, dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
+    confirmation: { title: { key: 'plugins.deployVercel.text.saveTheseVariablesToVercelQuestion', fallback: 'Save these variables to Vercel?' } },
     inputSchema: vercelRoleSchema(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
     run: (input: JsonValue, ctx: VariablesContext) => sync(input as unknown as Sync, ctx) },
 } as const;

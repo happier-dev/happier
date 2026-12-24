@@ -732,5 +732,22 @@
   "plugins.database.savedQuery.openViewToEdit": "Open a saved chart to edit it",
   "plugins.database.savedQuery.editViewChart": "Edit chart",
   "plugins.database.readSetup.providerReadRefusal": "The saved login could not be verified as read-only.",
-  "plugins.database.readSetup.providerReadNext": "Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login."
+  "plugins.database.readSetup.providerReadNext": "Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login.",
+  "plugins.databaseWorkbench.text.databaseSize": "Database size",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Share the database login and its current privileges with the Team?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "The Workbench access level governs what you can do in Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Create a read-only database login and share it with the Team?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench creates a new login that the database limits to reading, and shares only that login with the Team. Your own login stays private.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Stop sharing this connection with the Team?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Team members lose the connection, and the database stops accepting the Team’s read-only login.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Observe database findings",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Database finding observed",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "A completed database observation contains finding evidence.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Save this query revision?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Verify this query revision?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Deprecate this query revision?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Share this saved query for viewing?",
+  "plugins.databaseWorkbench.text.audience": "Audience",
+  "plugins.databaseWorkbench.text.database": "Database",
+  "plugins.databaseWorkbench.text.insights": "Insights"
 }

@@ -22,7 +22,7 @@ function logsAction(kind: 'build' | 'runtime', field: 'buildLogs' | 'deploymentL
   }`;
   return {
     ...railwayAccountAction,
-    title: `Read the selected Railway ${kind} logs`,
+    title: { key: `plugins.railway.logs.${kind}`, fallback: `Read the selected Railway ${kind} logs` },
     dangerLevel: 'safe',
     readOnly: true, returnsContent: 'files',
     inputSchema: railwayRoleInput(schema.jsonSchema),

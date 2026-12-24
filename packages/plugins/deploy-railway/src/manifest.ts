@@ -33,10 +33,10 @@ export const plugin = definePlugin({
   deploymentTargets: { runtime: {
     role: 'runtime', targetKind: 'railway', title: 'Railway', icon: 'server-outline',
     createResourceField: { ...serviceCreateResourceField, parent: {
-      existingPath: 'providerAccountId', namePath: railwayProjectNamePath, label: 'Project', scopeLabel: 'Workspace',
+      existingPath: 'providerAccountId', namePath: railwayProjectNamePath, label: { key: 'bundledPlugins.shared.project', fallback: 'Project' }, scopeLabel: 'Workspace',
       defaults: { 'providerEnvironment.kind': 'native', [railwayProjectModePath]: railwayNewProject },
     } },
-    description: 'Runs your app as a long-running service',
+    description: { key: 'plugins.deployRailway.text.runsYourAppAsALongRunning', fallback: 'Runs your app as a long-running service' },
     accepts: ['static', 'server', 'container'], needs: ['repository'],
     sources: { gitIntegration: ['github'], upload: false },
     gitSource: { guarantee: 'exactCommit', requiresPublishedCheckout: true, create: 'branchHead' },

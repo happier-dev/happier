@@ -732,5 +732,22 @@
   "plugins.database.readSetup.providerReadNext": "Для выполнения запросов переключитесь на доступ поставщика только для чтения. Сохранённая учётная запись будет отвязана от этой среды. Для структуры и строк нужна проверенная учётная запись.",
   "plugins.database.capture.executionsInRequest": "Выполнений в этом запросе: {count}",
   "plugins.database.filter.emptyString": "Пустая строка",
-  "plugins.database.console.historyScope": "На этом устройстве · только инструкции"
+  "plugins.database.console.historyScope": "На этом устройстве · только инструкции",
+  "plugins.databaseWorkbench.text.databaseSize": "Размер базы данных",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion": "Поделиться с командой логином к базе данных и его текущими правами?",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou": "Уровень доступа Workbench определяет, что вы можете делать в Workbench.",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion": "Создать логин к базе данных только для чтения и поделиться им с командой?",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe": "Workbench создаёт новый логин, который база данных ограничивает чтением, и делится с командой только им. Ваш собственный логин остаётся приватным.",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion": "Прекратить делиться этим подключением с командой?",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe": "Участники команды потеряют подключение, а база данных перестанет принимать логин команды только для чтения.",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings": "Следить за замечаниями по базе данных",
+  "plugins.databaseWorkbench.text.databaseFindingObserved": "Замечание по базе данных обнаружено",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence": "Завершённое наблюдение за базой данных содержит доказательства замечания.",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion": "Сохранить эту версию запроса?",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion": "Проверить эту версию запроса?",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion": "Пометить эту версию запроса как устаревшую?",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Открыть этот сохранённый запрос для просмотра?",
+  "plugins.databaseWorkbench.text.audience": "Аудитория",
+  "plugins.databaseWorkbench.text.database": "База данных",
+  "plugins.databaseWorkbench.text.insights": "Аналитика"
 }

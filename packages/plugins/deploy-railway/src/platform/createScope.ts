@@ -34,14 +34,14 @@ export async function createRailwayProject(input: Readonly<{ name: string; works
 
 export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> = {
   'project-create': {
-    ...common, title: 'Create Railway project',
+    ...common, title: { key: 'plugins.deployRailway.text.createRailwayProject', fallback: 'Create Railway project' },
     description: 'Create a Railway project in the selected workspace and return its default environment.',
-    confirmation: { title: 'Create this Railway project?', body: 'Railway billing may apply.',
-      inputFields: [{ path: 'name', title: 'Project name' }, { path: 'workspaceId', title: 'Railway workspace' }] },
+    confirmation: { title: { key: 'plugins.deployRailway.text.createThisRailwayProjectQuestion', fallback: 'Create this Railway project?' }, body: { key: 'plugins.deployRailway.text.railwayBillingMayApply', fallback: 'Railway billing may apply.' },
+      inputFields: [{ path: 'name', title: { key: 'bundledPlugins.shared.projectName', fallback: 'Project name' } }, { path: 'workspaceId', title: { key: 'bundledPlugins.shared.railwayWorkspace', fallback: 'Railway workspace' } }] },
     inputHints: { fields: [
-      { path: 'name', title: 'Project name', widget: 'text', required: true,
+      { path: 'name', title: { key: 'bundledPlugins.shared.projectName', fallback: 'Project name' }, widget: 'text', required: true,
         placeholder: { key: 'plugins.railway.picker.projectNamePlaceholder', fallback: 'e.g. Orders API' } },
-      { path: 'workspaceId', title: 'Railway workspace', widget: 'select', required: true,
+      { path: 'workspaceId', title: { key: 'bundledPlugins.shared.railwayWorkspace', fallback: 'Railway workspace' }, widget: 'select', required: true,
         optionsDraftDependencies: [],
         inputType: { pluginId: railwayIdentity.id, localId: 'railway-workspace' } },
     ] },
@@ -56,13 +56,13 @@ export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> 
     },
   },
   'environment-create': {
-    ...common, title: 'Create Railway environment',
+    ...common, title: { key: 'plugins.deployRailway.text.createRailwayEnvironment', fallback: 'Create Railway environment' },
     description: 'Create an environment in the selected Railway project.',
-    confirmation: { title: 'Create this Railway environment?', body: 'Railway billing may apply.',
-      inputFields: [{ path: 'name', title: 'Environment name' }, { path: 'projectId', title: 'Railway project' }] },
+    confirmation: { title: { key: 'plugins.deployRailway.text.createThisRailwayEnvironmentQuestion', fallback: 'Create this Railway environment?' }, body: { key: 'plugins.deployRailway.text.railwayBillingMayApply', fallback: 'Railway billing may apply.' },
+      inputFields: [{ path: 'name', title: { key: 'plugins.deployRailway.text.environmentName', fallback: 'Environment name' } }, { path: 'projectId', title: { key: 'bundledPlugins.shared.railwayProject', fallback: 'Railway project' } }] },
     inputHints: { fields: [
-      { path: 'projectId', title: 'Railway project', widget: 'text', required: true },
-      { path: 'name', title: 'Environment name', widget: 'text', required: true,
+      { path: 'projectId', title: { key: 'bundledPlugins.shared.railwayProject', fallback: 'Railway project' }, widget: 'text', required: true },
+      { path: 'name', title: { key: 'plugins.deployRailway.text.environmentName', fallback: 'Environment name' }, widget: 'text', required: true,
         placeholder: { key: 'plugins.railway.picker.environmentNamePlaceholder', fallback: 'e.g. staging' } },
     ] },
     inputSchema: { type: 'object', additionalProperties: false, properties: { ...accountFields, name: text, projectId: text },

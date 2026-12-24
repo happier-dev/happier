@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { deploymentCreateOutputDirectoryPath as outputDirectoryPath, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output, type DeploymentTargetCreateInputV1, type DeploymentTargetRepositoryAccessV1, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -245,18 +246,18 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'writesRemote', readOnly: false,
 } as const;
-const accountHint = { path: 'providerAccountId', title: 'Cloudflare Account', widget: 'select', required: true,
+const accountHint = { path: 'providerAccountId', title: { key: 'bundledPlugins.deployCloudflare.text.cloudflareAccount', fallback: 'Cloudflare Account' }, widget: 'select', required: true,
   optionsDraftDependencies: [],
   inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'target-choice' } } as const;
-const sourceMethodHint = { path: 'sourceMethod', title: 'Source method', widget: 'select',
-  options: [{ value: 'upload', label: 'Upload' }, { value: 'gitIntegration', label: 'Git integration' }] } as const;
+const sourceMethodHint = { path: 'sourceMethod', title: { key: 'bundledPlugins.shared.sourceMethod', fallback: 'Source method' }, widget: 'select',
+  options: [{ value: 'upload', label: { key: 'bundledPlugins.shared.upload', fallback: 'Upload' } }, { value: 'gitIntegration', label: { key: 'bundledPlugins.shared.gitIntegration', fallback: 'Git integration' } }] } as const;
 const gitOnly = { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } as const;
 const explicitRepositoryIds = { op: 'and', all: [gitOnly,
   { op: 'not', predicate: { op: 'eq', path: 'repository.kind', value: 'github' } }] } as const;
 // The Pages Create API documents the alphabet. Its invalid-name response (8000003) specifies the length and dash placement.
 // https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/create/
 // https://github.com/cloudflare/workers-sdk/issues/3222
-export const pagesCreateResourceField = { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: 'Project',
+export const pagesCreateResourceField = { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.project', fallback: 'Project' },
   nameRule: { maxLength: 58, pattern: String.raw`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\s\S])`,
     description: 'Use up to 58 lowercase letters, digits or dashes. Start and end with a letter or digit.' } } as const;
 // New Workers enable workers.dev. An existing Worker's name identifies the Worker that receives a build trigger.
@@ -265,50 +266,50 @@ export const workersCreateResourceField = { existingPath: 'providerEnvironment',
   nameRule: { maxLength: 63, pattern: String.raw`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?![\s\S])`,
     description: 'Use up to 63 letters, digits or dashes. Start and end with a letter or digit.' } } as const;
 
-export const pagesCreate: AccountAction = { ...common, changesAccount: true, title: 'Create a Cloudflare Pages project',
+export const pagesCreate: AccountAction = { ...common, changesAccount: true, title: { key: 'bundledPlugins.deployCloudflare.text.createACloudflarePagesProject', fallback: 'Create a Cloudflare Pages project' },
   description: "Create a Pages project in the selected Cloudflare account with the reviewed source method and production branch.",
   hostAccess: ['cloudflare-pages', 'deploy.manage'],
   inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'pages', pagesCreateResourceField.nameRule),
   resultSchema: cloudflareRoleSchema(output.jsonSchema, 'pages'),
-  confirmation: { title: 'Create this Cloudflare Pages project? Provider billing may apply.' },
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.createThisCloudflarePagesProjectProviderBilling', fallback: 'Create this Cloudflare Pages project? Provider billing may apply.' } },
   inputHints: { fields: [accountHint,
-    { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
-    { path: 'productionBranch', title: 'Production branch', widget: 'text', required: true },
+    { path: 'resourceName', title: { key: 'bundledPlugins.shared.projectName', fallback: 'Project name' }, widget: 'text', required: true },
+    { path: 'productionBranch', title: { key: 'bundledPlugins.shared.productionBranch', fallback: 'Production branch' }, widget: 'text', required: true },
     sourceMethodHint,
-    { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
+    { path: 'providerEnvironment', title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' }, widget: 'select', required: true,
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'new-pages-environment' },
       defaultValue: { kind: 'native', selection: { kind: 'production' } },
-      options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }] },
-    { path: outputDirectoryPath, title: 'Output folder', widget: 'text', required: true,
+      options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: { key: 'bundledPlugins.shared.production', fallback: 'Production' }, icon: 'globe' }] },
+    { path: outputDirectoryPath, title: { key: 'bundledPlugins.deployCloudflare.text.outputFolder', fallback: 'Output folder' }, widget: 'text', required: true,
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'upload' } },
   ] },
   run: (value, context) => create(value as unknown as CreateInput, context, 'pages'),
 };
-function nativeDiscriminator(path: string, title: string, value: string) {
+function nativeDiscriminator(path: string, title: PluginLocalizedStringV2, value: string) {
   return { path, title, widget: 'select', defaultValue: value, options: [{ value, label: title }],
     visibleWhen: { op: 'not', predicate: { op: 'eq', path, value } } } as const;
 }
 
-export const workersCreate: AccountAction = { ...common, changesAccount: true, title: 'Create a Cloudflare Worker',
+export const workersCreate: AccountAction = { ...common, changesAccount: true, title: { key: 'bundledPlugins.deployCloudflare.text.createACloudflareWorker', fallback: 'Create a Cloudflare Worker' },
   description: "Create a Worker in the selected Cloudflare account and configure Git builds if the reviewed source method uses them.",
   hostAccess: ['cloudflare-workers', 'deploy.manage'],
   inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'workers', workersCreateResourceField.nameRule),
   resultSchema: cloudflareRoleSchema(output.jsonSchema, 'workers'),
-  confirmation: { title: 'Create this Cloudflare Worker? Provider billing may apply.' },
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.createThisCloudflareWorkerProviderBillingMay', fallback: 'Create this Cloudflare Worker? Provider billing may apply.' } },
   inputHints: { fields: [accountHint,
-    { path: 'resourceName', title: 'Worker name', widget: 'text', required: true },
+    { path: 'resourceName', title: { key: 'bundledPlugins.deployCloudflare.text.workerName', fallback: 'Worker name' }, widget: 'text', required: true },
     sourceMethodHint,
-    { path: 'productionBranch', title: 'Production branch', widget: 'text', requiredWhen: gitOnly, visibleWhen: gitOnly },
-    nativeDiscriminator('providerEnvironment.kind', 'Native environment', 'native'),
-    nativeDiscriminator('providerEnvironment.selection.kind', 'Worker script', 'script'),
-    { path: 'providerEnvironment.selection.scriptName', title: 'Worker script', widget: 'select', required: true,
+    { path: 'productionBranch', title: { key: 'bundledPlugins.shared.productionBranch', fallback: 'Production branch' }, widget: 'text', requiredWhen: gitOnly, visibleWhen: gitOnly },
+    nativeDiscriminator('providerEnvironment.kind', { key: 'bundledPlugins.deployCloudflare.create.nativeEnvironment', fallback: 'Native environment' }, 'native'),
+    nativeDiscriminator('providerEnvironment.selection.kind', { key: 'bundledPlugins.deployCloudflare.create.workerScript', fallback: 'Worker script' }, 'script'),
+    { path: 'providerEnvironment.selection.scriptName', title: { key: 'bundledPlugins.deployCloudflare.text.workerScript', fallback: 'Worker script' }, widget: 'select', required: true,
       optionsDraftDependencies: ['resourceName'],
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-target-choice' } },
-    { path: 'providerEnvironment.selection.builds.repositoryId', title: 'Git repository ID', widget: 'text',
+    { path: 'providerEnvironment.selection.builds.repositoryId', title: { key: 'bundledPlugins.deployCloudflare.text.gitRepositoryId', fallback: 'Git repository ID' }, widget: 'text',
       requiredWhen: explicitRepositoryIds, visibleWhen: explicitRepositoryIds },
-    { path: 'providerEnvironment.selection.builds.namespaceId', title: 'Git repository owner or namespace ID', widget: 'text',
+    { path: 'providerEnvironment.selection.builds.namespaceId', title: { key: 'bundledPlugins.deployCloudflare.text.gitRepositoryOwnerOrNamespaceId', fallback: 'Git repository owner or namespace ID' }, widget: 'text',
       requiredWhen: explicitRepositoryIds, visibleWhen: explicitRepositoryIds },
-    { path: workerBuildTokenChoicePath, title: 'Build token', widget: 'select', visibleWhen: gitOnly, visibleWhenContextSlot: 'moreSettings',
+    { path: workerBuildTokenChoicePath, title: { key: 'bundledPlugins.deployCloudflare.text.buildToken', fallback: 'Build token' }, widget: 'select', visibleWhen: gitOnly, visibleWhenContextSlot: 'moreSettings',
       optionsDraftDependencies: ['providerAccountId'],
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-target-choice' } },
   ] },

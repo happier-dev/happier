@@ -13,7 +13,7 @@ const config = {
 describe('installed S3 destination Actions', () => {
   it('contributes a managed Backup Vault destination using the S3 restic transport without stored credential bindings', async () => {
     const descriptor = destinations.manifest.contributes?.backupDestinations?.find(item => item.id === 'happier-vault');
-    expect(descriptor).toMatchObject({ title: 'Happier Backup Vault', resticTransport: 's3',
+    expect(descriptor).toMatchObject({ title: { fallback: 'Happier Backup Vault' }, resticTransport: 's3',
       credentialRoles: [] });
     if (!descriptor) throw new Error('Missing Backup Vault destination');
     const fixture = await createPluginTestkit({ manifest: destinations.manifest, module: destinations });
