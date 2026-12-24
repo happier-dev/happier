@@ -57,6 +57,7 @@ describe('MultiTextInput', () => {
     afterEach(() => {
         localSettingState.uiFontScale = 1;
         recordLargeTextInputDiagnosticMock.mockReset();
+        vi.unstubAllGlobals();
     });
 
     it('forwards testID to the TextInput', async () => {
@@ -2255,6 +2256,7 @@ describe('MultiTextInput', () => {
         const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' });
         const pasteEvent = {
             preventDefault,
+            currentTarget: { isConnected: true, readOnly: false },
             clipboardData: {
                 items: [{
                     kind: 'file',
@@ -2267,6 +2269,105 @@ describe('MultiTextInput', () => {
 
         expect(preventDefault).toHaveBeenCalledTimes(1);
         expect(onFilesPasted).toHaveBeenCalledWith([file]);
+    });
+
+    it.each([
+        { name: 'screenshot', types: [] },
+        { name: 'browser image', types: ['text/uri-list', 'text/html'] },
+    ])('attaches a $name from a trusted Linux desktop paste when WebKitGTK exposes no files', async ({ types }) => {
+        const { MultiTextInput } = await import('./MultiTextInput.web');
+        const bytes = new Uint8Array([1, 2, 3]);
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('navigator', {
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15',
+            clipboard: {
+                read: async () => [{
+                    types: ['image/png'],
+                    getType: async () => new Blob([bytes], { type: 'image/png' }),
+                }],
+            },
+        });
+        const pastedFiles: File[] = [];
+        const { tree } = await renderScreen(<MultiTextInput
+            value="Inspect this image"
+            onChangeText={() => {}}
+            onFilesPasted={(files) => pastedFiles.push(...files)}
+        />);
+
+        await act(async () => {
+            tree.findByType('textarea').props.onPaste({
+                isTrusted: true,
+                clipboardData: { items: [], files: [], types },
+                currentTarget: { isConnected: true, readOnly: false },
+                preventDefault: vi.fn(),
+            });
+        });
+
+        expect(pastedFiles).toHaveLength(1);
+        expect(pastedFiles[0]).toMatchObject({ name: 'image.png', type: 'image/png' });
+        expect(new Uint8Array(await pastedFiles[0].arrayBuffer())).toEqual(bytes);
+    });
+
+    it('discards an asynchronous paste if the composer stops accepting attachments', async () => {
+        const { MultiTextInput } = await import('./MultiTextInput.web');
+        let finishRead!: (items: Pick<ClipboardItem, 'types' | 'getType'>[]) => void;
+        const pendingRead = new Promise<Pick<ClipboardItem, 'types' | 'getType'>[]>((resolve) => {
+            finishRead = resolve;
+        });
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('navigator', {
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15',
+            clipboard: { read: () => pendingRead },
+        });
+        const onFilesPasted = vi.fn();
+        const onChangeText = () => {};
+        const { tree } = await renderScreen(<MultiTextInput value="" onChangeText={onChangeText} onFilesPasted={onFilesPasted} />);
+
+        tree.findByType('textarea').props.onPaste({
+            isTrusted: true,
+            clipboardData: { items: [], files: [], types: [] },
+            currentTarget: { isConnected: true, readOnly: false },
+            preventDefault: vi.fn(),
+        });
+        await act(async () => {
+            tree.update(<MultiTextInput value="" onChangeText={onChangeText} />);
+        });
+        await act(async () => {
+            finishRead([{
+                types: ['image/png'],
+                getType: async () => new Blob(['image'], { type: 'image/png' }),
+            }]);
+        });
+
+        expect(onFilesPasted).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'plain text', isTauri: true, isTrusted: true, types: ['text/plain'] },
+        { name: 'synthetic events', isTauri: true, isTrusted: false, types: [] },
+        { name: 'the browser', isTauri: false, isTrusted: true, types: [] },
+    ])('leaves $name to normal paste handling without reading the clipboard', async ({ isTauri, isTrusted, types }) => {
+        const { MultiTextInput } = await import('./MultiTextInput.web');
+        const read = vi.fn();
+        const onFilesPasted = vi.fn();
+        const preventDefault = vi.fn();
+        vi.stubGlobal('isTauri', isTauri);
+        vi.stubGlobal('navigator', {
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15',
+            clipboard: { read },
+        });
+        const { tree } = await renderScreen(<MultiTextInput value="" onChangeText={() => {}} onFilesPasted={onFilesPasted} />);
+
+        tree.findByType('textarea').props.onPaste({
+            isTrusted,
+            clipboardData: { items: [], files: [], types },
+            currentTarget: { isConnected: true, readOnly: false },
+            preventDefault,
+        });
+
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(onFilesPasted).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
     });
 
     it('attaches a clipboard file once when items and files expose different objects for the same image', async () => {
@@ -2293,6 +2394,7 @@ describe('MultiTextInput', () => {
 
         input.props.onPaste({
             preventDefault,
+            currentTarget: { isConnected: true, readOnly: false },
             clipboardData: {
                 items: [{
                     kind: 'file',
@@ -2322,6 +2424,7 @@ describe('MultiTextInput', () => {
         const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' });
         const pasteEvent = {
             preventDefault,
+            currentTarget: { isConnected: true, readOnly: false },
             clipboardData: {
                 items: [{
                     kind: 'file',
