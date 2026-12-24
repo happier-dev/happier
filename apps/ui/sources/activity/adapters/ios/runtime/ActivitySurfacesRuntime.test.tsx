@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -18,7 +19,11 @@ import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySn
 
 import { createSessionFixture as createBaseSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, renderScreen as renderActivityScreen, standardCleanup } from '@/dev/testkit';
-import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
+import {
+    ActivityPersonalSessionMembershipProvider,
+    useActivityPersonalSessionMembership,
+    type ActivityPersonalSessionMembership,
+} from '@/activity/source/activityPersonalSessionMembership';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -164,7 +169,7 @@ function createFeatureToggleState(overrides: Partial<{
     return {
         ...base,
         attentionDeliveryPolicyV1: {
-            v: 1,
+            ...PREVIEWS_ALLOWED,
             liveActivityRemoteUpdates: {
                 enabled: true,
                 preferredMode: 'direct_apns',
@@ -339,6 +344,10 @@ vi.mock('expo-constants', () => ({
     default: constantsState,
 }));
 
+// The background wake reads the native config through `require`, which `vi.mock` does not intercept.
+const requiredConstants = createRequire(import.meta.url)('expo-constants') as { expoConfig: unknown };
+Object.defineProperty(requiredConstants, 'expoConfig', { configurable: true, get: () => constantsState.expoConfig });
+
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
     .createExpoRouterMock({ router: { push: routerPush } }).module);
 
@@ -359,7 +368,8 @@ vi.mock('expo-widgets', async (importOriginal) => {
 
 vi.mock('expo-modules-core', () => ({
     requireNativeModule: () => ({}),
-    requireOptionalNativeModule: () => liveActivityAuthorizationState.module,
+    // Only the module under test answers; the network path module, for one, is absent here.
+    requireOptionalNativeModule: (name: string) => name === 'HappierLiveActivityAuthorization' ? liveActivityAuthorizationState.module : null,
     // Native view managers (the composer input) are resolved at import; none render in this runtime.
     requireNativeViewManager: () => () => null,
 }));
@@ -412,16 +422,30 @@ for (const fixture of [sessionsState, sessionIndexServerOverridesState, dataRead
 
 const ACTIVITY_TEST_HOME_SERVER_IDS = ['server-a', 'server-b', 'local'] as const;
 const activityHomes = createHomeGovernanceHarness();
-function AccountDeliveryFixture({ children }: React.PropsWithChildren) {
-    return <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>;
+let mountedDeliveryMutes: ActivityPersonalSessionMembership['accountDeliveryMutesByServerId'];
+function DeliveryMutesObserver() {
+    mountedDeliveryMutes = useActivityPersonalSessionMembership().accountDeliveryMutesByServerId;
+    return null;
 }
-function renderScreen(element: Parameters<typeof renderActivityScreen>[0]) {
-    return renderActivityScreen(element, { wrapper: AccountDeliveryFixture });
+function AccountDeliveryFixture({ children }: React.PropsWithChildren) {
+    return <ActivityPersonalSessionMembershipProvider enabled={false}><DeliveryMutesObserver />{children}</ActivityPersonalSessionMembershipProvider>;
+}
+// A turn of the real event loop, also while a case holds the clock.
+const nextTurn = (resolve => () => new Promise<void>(done => { resolve(done); }))(globalThis.setImmediate);
+/** Nothing is delivered before every Home has said which Sessions the person muted, so a mount waits for those answers. */
+async function renderScreen(element: Parameters<typeof renderActivityScreen>[0]) {
+    mountedDeliveryMutes = undefined;
+    const screen = await renderActivityScreen(element, { wrapper: AccountDeliveryFixture });
+    const answered = () => ACTIVITY_TEST_HOME_SERVER_IDS.every(serverId => mountedDeliveryMutes?.[serverId]);
+    for (let turn = 0; turn < 500 && !answered(); turn += 1) await act(nextTurn);
+    return screen;
 }
 
+/** Each Account lets its content reach these surfaces; a device can only be stricter than its Account. */
+const PREVIEWS_ALLOWED = { v: 1, privacy: { defaultPreviewBehavior: 'include_preview' } } as const;
 function persistDefaultActivityHomeAccountSettings(): void {
     for (const serverId of ACTIVITY_TEST_HOME_SERVER_IDS) {
-        saveAccountSettings({ serverId, accountId: `account-${serverId}` }, settingsParse({}), 1);
+        saveAccountSettings({ serverId, accountId: `account-${serverId}` }, settingsParse({ attentionDeliveryPolicyV1: PREVIEWS_ALLOWED }), 1);
     }
 }
 
@@ -482,7 +506,7 @@ async function configureHostedRelayRemoteUpdatesForServer(serverId: string): Pro
             'app.ui.homeScreenWidgets': true,
         },
         attentionDeliveryPolicyV1: {
-            v: 1,
+            ...PREVIEWS_ALLOWED,
             liveActivityRemoteUpdates: {
                 enabled: true,
                 preferredMode: 'hosted_happier_relay',
@@ -531,7 +555,7 @@ async function configureBackgroundWakeRemoteUpdatesForServer(serverId: string): 
             'app.ui.homeScreenWidgets': true,
         },
         attentionDeliveryPolicyV1: {
-            v: 1,
+            ...PREVIEWS_ALLOWED,
             liveActivityRemoteUpdates: {
                 enabled: true,
                 preferredMode: 'background_wake_best_effort',
@@ -622,7 +646,7 @@ describe('ActivitySurfacesRuntime', () => {
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             const serverId = url.hostname;
-            if (url.pathname === '/v1/features') {
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
                 const remoteUpdates = serverFeaturesMainSelectionState.value.snapshotsByServerId[serverId]
                     ?.features.capabilities.liveActivities.remoteUpdates;
                 return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
@@ -657,13 +681,14 @@ describe('ActivitySurfacesRuntime', () => {
     });
 
     afterEach(async () => {
+        // The Homes disconnect on the real clock, so the next case starts connected.
+        vi.useRealTimers();
         setScreenSharingPrivacyActive(false);
         standardCleanup();
         const { stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
         stopConcurrentSessionCacheSync();
         const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
         await disconnectActiveServerConnection();
-        vi.useRealTimers();
         vi.unstubAllEnvs();
         platformState.os = 'ios';
         appStateState.currentState = 'active';
