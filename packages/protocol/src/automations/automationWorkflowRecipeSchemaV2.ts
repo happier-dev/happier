@@ -144,6 +144,11 @@ export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.st
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,
+  /** Preview Environment selected when this Trigger was saved, including whose it is. */
+  deploymentPreview: z.optional(z.strictObject({
+    ...DeploymentPreviewTemplateRefV1Schema.shape,
+    owner: z.optional(ArtifactOwnerV1Schema),
+  })),
   /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
   approvalProfileChosen: z.optional(z.literal(true)),
   workspace: z.optional(z.strictObject({

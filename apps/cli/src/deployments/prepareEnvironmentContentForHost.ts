@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     applyDeploymentServiceDefinitionEditV1,
@@ -65,8 +66,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
         try {
             const { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput } = await import('@/workspaces/projectSetup/nativeComposeSource');
             request.context.signal?.throwIfAborted();
-            const open = (id: string) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
-                signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false,
+            const open = (id: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
+                signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false, ...(expectedOwner ? { expectedOwner } : {}),
                 authorizationHeaders: async transport => {
                     const headers = await host.resolveRequestHeaders(request.context, request.actionId, transport);
                     if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
@@ -107,10 +108,12 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 && request.input.purpose === 'preview') {
                 const preview = request.input.preview;
                 if (!preview) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                const expectedOwner = candidate.content.previewTemplateOwner;
                 await admitPreviewEnvironmentForHost({ content: candidate.content,
                     templateEnvironmentId: preview.templateEnvironmentId, expectedTemplateRevision: preview.expectedTemplateRevision }, {
-                    readTemplate: environmentId => readDeploymentEnvironmentForHost({ environmentId, context: request.context }, {
-                        open: id => open(id), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
+                    readTemplate: environmentId => readDeploymentEnvironmentForHost({ environmentId, context: request.context,
+                        ...(expectedOwner ? { expectedOwner } : {}) }, {
+                        open: id => open(id, expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
                         readMetadata: () => readMetadata(environmentId),
                     }),
                 });

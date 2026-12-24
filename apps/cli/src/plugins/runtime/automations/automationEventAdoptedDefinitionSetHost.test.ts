@@ -1003,7 +1003,7 @@ describe('Automation Event adopted-definition host factory', () => {
     const enrollment = { automationId: 'preview-automation', triggerId, triggerRevision: 2, sourceSelectorId };
     const account = { service, accountId: 'preview-connection' };
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption });
-    const stored = {
+    const storedWith = (sealedPreview: typeof templateRef | undefined) => ({
       ...durablePushStoredDefinition(), ...enrollment, eventRef, deploymentPreview: templateRef, managedRepositoryHook: true,
       observationTransport: { kind: 'durablePush', webhookEndpointId: durableWebhookInvocationReference.endpoint.webhookEndpointId,
         endpointMaterializationRef: materialization, observationStartsAt: 1 },
@@ -1012,10 +1012,12 @@ describe('Automation Event adopted-definition host factory', () => {
         binding: { v: 1, ...enrollment, triggerKind: 'pluginEvent', eventRef },
         definition: { v: 1, displayLabel: 'Preview repository', sourceInstanceId: 'github:repository:77', filter: null,
           maximumObservationAgeMs: null, sourceConfig: { v: 1, credentialRef: account,
-            repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } } },
+            repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } },
+          ...(sealedPreview ? { deploymentPreview: sealedPreview } : {}) },
         randomBytes: length => new Uint8Array(length).fill(5),
       }),
-    } as const satisfies AutomationEventStoredDefinitionProjectionV1;
+    } as const satisfies AutomationEventStoredDefinitionProjectionV1);
+    let stored = storedWith(templateRef);
     const before: Parameters<typeof readAutomationEventPreviewEnrollmentForHost>[0]['caller'] = {
       ...actionCaller, pluginId: service.pluginId, materialization,
     };
@@ -1049,6 +1051,11 @@ describe('Automation Event adopted-definition host factory', () => {
       await expect.soft(read(before, credentials)).rejects.toMatchObject({ errorCode: 'caller_materialization_not_current' });
       await expect.soft(read(after, { ...reboundCredentials, encryption: null })).rejects.toMatchObject({ errorCode: 'client_required' });
       expect(prepareGithubPreviewSourceRead(source)).toMatchObject({ credentialRef: account });
+      // The Home's readable copy alone never chooses the Environment of an encrypted Account.
+      for (const sealedPreview of [{ ...templateRef, environmentId: 'another-template' }, undefined]) {
+        stored = storedWith(sealedPreview);
+        await expect.soft(read(after, reboundCredentials)).rejects.toMatchObject({ errorCode: 'workflow_trigger_target_save_required' });
+      }
     });
   });
 

@@ -43,6 +43,14 @@ opens that context and requires the same Preset from the same owner. If an
 older Trigger has no saved owner, open the Trigger and save it. A webhook
 delivery has no Trigger, so it can only use a Preset the Account itself owns.
 
+A preview enrollment keeps its template Environment and that Environment's owner
+the same way. The computer compares both before it opens the Environment, when
+the preview starts and again when it is created, and accepts only content
+encrypted by the Account. The pull request watcher uses only the Environment
+named in its own encrypted definition; turning encryption on copies it there. If
+an older enrollment has no saved owner, open the Environment and change a
+Previews setting, for example turn Previews off and on.
+
 Hosted plugin loading also requires an authenticated SELF envelope for E2EE
 and compares the opened archive kind and logical graph ID with the selected
 link. An older genuine version of an item can be shown again.

@@ -9100,6 +9100,7 @@ const enErrors = {
   clientRequired: 'Open this action on a signed-in device, then retry.',
   workflowAuthorshipRequired: "Happier can't confirm that you saved this Workflow. Copy it (Copy to → Yours) and use the copy.",
   workflowTriggerTargetSaveRequired: "Open the Trigger and save it.",
+  workflowPreviewSaveRequired: "Open the Environment and change a Previews setting, for example turn Previews off and on.",
   environmentAuthorshipRequired: "Happier can't confirm that you saved this Environment. Create it again.",
   presetAuthorshipRequired: "Happier can't confirm that you saved this Preset. Open it and save it once.",
   pluginArchiveAuthorshipRequired: "Happier can't confirm that you published this plugin archive. Publish it again from your updated device.",

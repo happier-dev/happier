@@ -1898,10 +1898,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (!deps.resolveRunSource) refuse('target_unavailable');
         await deps.resolveRunSource(input.trigger.source, caller);
       }
-      const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }) }, target, targetProject, caller);
+      const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
+      const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }),
+        ...(deploymentEnvironment?.previewRole === 'preview_admission' ? { deploymentPreview: {
+          serverId: deploymentEnvironment.serverId, environmentId: deploymentEnvironment.environmentId } } : {}) }, target, targetProject, caller);
       assertHostedWorkflowSiteInput(cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : undefined, context.inputs);
       const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
-      const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const canAddToExistingSet = target.kind === 'workflow' && !privateGsc && input.cloudGrowth?.jobKind !== 'workflow_template'
         && !('armingIssuer' in input && input.armingIssuer);
       const scopeSessionId = scope?.sessionId ?? null;

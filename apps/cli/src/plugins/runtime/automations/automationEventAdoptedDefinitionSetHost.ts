@@ -2,6 +2,7 @@ import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 } from '@happier-dev/
 import axios from '@/api/client/credentialAxios';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
@@ -208,9 +209,14 @@ async function projectStoredDefinition(params: Readonly<{
     return unavailableDefinition;
   }
   if (params.transport.kind !== params.storedDefinition.observationTransport.kind) return unavailableDefinition;
+  // On an encrypted Account the Home's readable copy only selects the preview Environment the sealed definition names.
+  const selectedPreview = params.storedDefinition.deploymentPreview;
+  const deploymentPreview = accountEncryption.witness.mode === 'plain' || (selectedPreview !== undefined
+    && payload.data.deploymentPreview?.serverId === selectedPreview.serverId
+    && payload.data.deploymentPreview.environmentId === selectedPreview.environmentId) ? selectedPreview : undefined;
   const projected = AutomationEventSourceDefinitionV1Schema.safeParse({
     ...(params.storedDefinition.observationOnly ? { observationOnly: params.storedDefinition.observationOnly } : {}),
-    ...(params.storedDefinition.deploymentPreview ? { deploymentPreview: params.storedDefinition.deploymentPreview } : {}),
+    ...(deploymentPreview ? { deploymentPreview } : {}),
     automationId: params.storedDefinition.automationId,
     triggerId: params.storedDefinition.triggerId,
     triggerRevision: params.storedDefinition.triggerRevision,
@@ -295,6 +301,7 @@ export async function readAutomationEventPreviewEnrollmentForHost(input: Readonl
   input.signal.throwIfAborted();
   if (!projected) return refusePreviewEnrollment('definition_content_unavailable');
   if ('reason' in projected) return refusePreviewEnrollment(projected.reason);
+  if (!projected.value.definition.deploymentPreview) return refusePreviewEnrollment(WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1);
   return projected.value.definition;
 }
 

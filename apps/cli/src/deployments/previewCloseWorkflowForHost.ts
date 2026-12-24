@@ -17,7 +17,8 @@ import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForH
 export type PreviewCloseWorkflowHost = Readonly<{
     readEnvironments(): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
     readCompanions?(environmentId: string): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
-    readEnvironment(environmentId: string): Promise<DeploymentEnvironmentDetailV1>;
+    /** Null when the Environment's own content does not name this pull request. */
+    readEnvironment(environmentId: string): Promise<DeploymentEnvironmentDetailV1 | null>;
     readInvocations(input: Readonly<{ runId: string; cursor?: string }>): Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
 }>;
 
@@ -59,8 +60,10 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         }
         return inflight;
     };
-    const candidateReads = await mapWithConcurrency(candidates, 6, async candidate => {
-        const child = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment(candidate.id));
+    const candidateReads = (await mapWithConcurrency(candidates, 6, async candidate => {
+        const detail = await host.readEnvironment(candidate.id);
+        if (!detail) return null;
+        const child = requireOpenedDeploymentEnvironmentForHost(detail);
         const header = child.environment;
         const runId = child.content.previewCreationRunId;
         let nativeCleanup: DeploymentPreviewCleanupV1 | undefined;
@@ -98,7 +101,10 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
             }
         }
         return { child, header, nativeCleanup, captures };
-    });
+    })).filter(read => read !== null);
+    // None of the listed Environments is this pull request's preview: remove nothing and say so in the failed Run.
+    if (candidates.length && !candidateReads.length)
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
     for (const { child, header, nativeCleanup, captures } of candidateReads) {
         const teardownIds: string[] = [];
         for (const capture of captures) {

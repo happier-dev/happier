@@ -230,6 +230,18 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
         definition: { kind: 'repository', ref: 'a'.repeat(40), compose: template.content.definition.compose } } });
     if (!opened.ok) throw new Error(opened.error);
     for (const key of ['backup', 'ingress', 'previewTemplate']) expect(opened.content).not.toHaveProperty(key);
+    // An automatic Create takes the data link from content protected like its Account.
+    const automatic = () => resolveEnvironmentCreatePreviewForHost({ input, context: { authority: 'account_automation' } }, host);
+    await expect(automatic()).resolves.toMatchObject({ dataTargetLinks: [{ content: providerContent }] });
+    const savedLink = artifacts.get(sourceDataArtifact.artifactId)!;
+    const { provenance: _provenance, provenanceDataEncryptionKey: _provenanceKey, ...linkRow } = savedLink;
+    artifacts.set(sourceDataArtifact.artifactId, { ...linkRow, encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Parent data' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(providerContent) }) });
+    const unprotected = await automatic();
+    expect(unprotected, JSON.stringify(unprotected)).toMatchObject(mode === 'plain'
+        ? { dataTargetLinks: [{ content: providerContent }] } : { ok: false, errorCode: 'artifact_account_mode_mismatch' });
+    artifacts.set(sourceDataArtifact.artifactId, savedLink);
     const templateBuildMachineId = template.environment.buildMachineId;
     delete template.environment.buildMachineId;
     await expect(materialize()).resolves.toMatchObject({ buildMachineId: 'resolved-build' });

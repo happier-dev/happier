@@ -1,3 +1,4 @@
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '../automations/automationEventAdmissionSelectorV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -47,6 +48,8 @@ const environmentContentShape = () => ({
     previewProvenance: z.optional(DeploymentPreviewProvenanceV1Schema),
     /** The fork Create's admitted Event source, retained with its exact head for approval replay. */
     previewSourceEnrollment: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
+    /** Whose template an automatic Create was admitted for, retained for its later reads and approval replay. */
+    previewTemplateOwner: z.optional(ArtifactOwnerV1Schema),
     /** Existing Workflow custody locates the authenticated branch-create captures on PR close. */
     previewCreationRunId: z.optional(WorkflowRunIdV1Schema),
 });

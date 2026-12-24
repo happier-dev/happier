@@ -1,5 +1,5 @@
 import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
@@ -375,12 +375,14 @@ export async function executeClaimedRun(params: {
         });
         await settleUninitializedRun(result);
         if ('admission' in result && result.admission === 'refused') {
+          const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
             : result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
               ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
               : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
-                ? 'Open the Trigger and save it.'
+                ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
+                  : 'Open the Trigger and save it.'
                 : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
           const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
@@ -390,6 +392,8 @@ export async function executeClaimedRun(params: {
           } : result.workflowInputReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
             workflowInputReason: result.workflowInputReason,
+          } : previewSaveRequired ? {
+            phase: WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, errorClass: 'Error', errorCode: result.reason, httpStatus: null,
           } : undefined;
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,

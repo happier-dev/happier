@@ -2656,8 +2656,16 @@ describe('Account source watcher assignment', () => {
     const incumbent = listed.sets[0];
     const reference = { ...deploymentPreview, projectSourceId: 'preview-source', previewRole: 'preview_admission' };
     expect(incumbent).toMatchObject({ automationId: saved.set.automationId, deploymentEnvironment: reference });
-    expect(incumbent?.context?.deploymentPreview).toBeUndefined();
+    // The person's choice, including whose Environment it is, stays in the private context.
+    expect(incumbent?.context?.deploymentPreview).toEqual({ ...deploymentPreview, owner: environment.owner });
     if (!incumbent) throw new Error('Preview enrollment must find its saved Environment');
+    const sealedPreview = () => {
+      const row = f.rows.get(incumbent.automationId)!;
+      const trigger = row.triggers[0]!;
+      if (trigger.kind !== 'pluginEvent') throw new Error('Expected the saved Event');
+      return readAccountStoredPluginEventTriggerV1(row, trigger.id, encryption).definition.deploymentPreview;
+    };
+    if (mode === 'e2ee') expect(sealedPreview()).toEqual(deploymentPreview);
     await reloaded.update({ automationId: incumbent.automationId, expectedRevision: incumbent.revision,
       triggerId: saved.triggerId, patch: { project: { ...project, directory: '/changed' } } });
     expect(f.rows.get(saved.set.automationId)?.executionRecipe).toMatchObject({ deploymentEnvironment: {
@@ -2666,6 +2674,15 @@ describe('Account source watcher assignment', () => {
     expect(await createAccountWorkflowTriggerActions(previewParams).list(selector))
       .toMatchObject({ sets: [{ automationId: incumbent.automationId, deploymentEnvironment: reference }] });
     expect(environmentReads).toBe(1);
+    // Saving previews again reads the owner again, for example after a move to a Team.
+    environment.owner = { kind: 'team', teamId: 'team' };
+    const latest = WorkflowTriggerListResultV1Schema.parse(await reloaded.list(selector)).sets[0]!;
+    const { enabled: _enabled, ...observedEvent } = deploymentEventTrigger;
+    await reloaded.update({ automationId: latest.automationId, expectedRevision: latest.revision,
+      triggerId: saved.triggerId, patch: { deploymentPreview, trigger: observedEvent } }, { surface: 'ui' });
+    expect(WorkflowTriggerListResultV1Schema.parse(await reloaded.list(selector)).sets[0]?.context?.deploymentPreview).toEqual({ ...deploymentPreview, owner: environment.owner });
+    if (mode === 'e2ee') expect(sealedPreview()).toEqual(deploymentPreview);
+    expect(environmentReads).toBe(2);
     expect(f.rows.size).toBe(1);
   });
 

@@ -698,6 +698,8 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
+  /** Preview Environment chosen for this Event. The Home's readable copy must name the same one. */
+  deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
 }));
 export type AutomationEventTriggerDefinitionStoredPayloadV1 = z.infer<
   typeof AutomationEventTriggerDefinitionStoredPayloadV1Schema

@@ -487,8 +487,10 @@ function projectionMatchesStoredDefinition(
     || definition.sourceSelectorId !== storedDefinition.sourceSelectorId
     || definition.sourceContractVersion !== storedDefinition.sourceContractVersion
     || definition.observationOnly?.kind !== storedDefinition.observationOnly?.kind
-    || definition.deploymentPreview?.serverId !== storedDefinition.deploymentPreview?.serverId
-    || definition.deploymentPreview?.environmentId !== storedDefinition.deploymentPreview?.environmentId
+    // The opener leaves out a preview Environment the sealed definition does not name.
+    || (definition.deploymentPreview !== undefined
+      && (definition.deploymentPreview.serverId !== storedDefinition.deploymentPreview?.serverId
+        || definition.deploymentPreview.environmentId !== storedDefinition.deploymentPreview.environmentId))
   ) {
     return false;
   }

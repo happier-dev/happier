@@ -56,6 +56,7 @@ import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAu
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { createDeploymentPreparationContentArtifactIdV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { z } from 'zod/mini';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -396,10 +397,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return { artifactId };
     };
     const open = async (id: string, context: ActionExecutorContext,
-        authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context)) => {
+        authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context), expectedOwner?: ArtifactOwnerV1) => {
         await assertCurrent(context);
         const artifact = await atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
-            includeSharedAudience: false, authorizationHeaders,
+            includeSharedAudience: false, authorizationHeaders, ...(expectedOwner ? { expectedOwner } : {}),
             allowHostedDeploymentRead: context.authority !== 'account_automation' }));
         return artifact?.encryptionMode === 'e2ee' && !hasResourceContentRoot(host.credentials.encryption)
             ? { ...artifact, finishDeviceUpdate: true as const }
@@ -1239,8 +1240,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     function previewCreateHost(context: ActionExecutorContext) {
         const defaultsHost = atHome(() => creationDefaultsHost(context));
         return { ...host, assertCurrent: defaultsHost.assertCurrent, resolveRequestHeaders: headers,
-            readPreviewTemplate: (request: Readonly<{ environmentId: string; context: ActionExecutorContext }>) =>
-                readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }) };
+            readPreviewTemplate: (request: Readonly<{ environmentId: string; context: ActionExecutorContext; expectedOwner?: ArtifactOwnerV1 }>) =>
+                readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, assertCurrent,
+                    open: (id, current) => open(id, current, undefined, request.expectedOwner) }) };
     }
     function prepareEnvironmentCreate(request: CreatePreparationRequest & { nativeOrigin: import('@happier-dev/deployments/contracts/v1').DeploymentNativeComposeOriginV1 }): Promise<NativeCreatePreparation>;
     function prepareEnvironmentCreate(request: CreatePreparationRequest & { nativeOrigin?: undefined }): Promise<CreatePreparation>;
@@ -2684,6 +2686,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 ...(prepared.previewCompanionOfEnvironmentId === undefined ? {} : {
                                     previewCompanionOfEnvironmentId: prepared.previewCompanionOfEnvironmentId }),
                                 preview: { ...prepared.preview, provenance: opened.content.previewProvenance,
+                                    templateOwner: opened.content.previewTemplateOwner,
                                     headSha: previewDefinition.ref } });
                             const preview = await resolveEnvironmentCreatePreviewForHost({ input, context: request.context }, previewHost);
                             if ('errorCode' in preview) return preview;

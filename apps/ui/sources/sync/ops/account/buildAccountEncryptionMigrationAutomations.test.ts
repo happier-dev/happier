@@ -218,6 +218,39 @@ describe('Account transition Automation recovery', () => {
         expect(migratedTrigger.v).toMatchObject({ definition: { automationDisplay: eventDisplay } });
     });
 
+    it('keeps a preview enrollment working by copying its Environment into the encrypted Event definition', async () => {
+        const targetCredentials = { token: 'target', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const convert = async (previewRole?: 'preview_admission') => {
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 4,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                    deploymentPreview: { serverId: 'home', environmentId: 'template', owner: { kind: 'account', accountId: 'account-a' } } } },
+                ...(previewRole ? { deploymentEnvironment: { serverId: 'home', environmentId: 'template', projectSourceId: 'source', previewRole } } : {}),
+                triggerEvidence: null });
+            if (recipe.kind !== 'available') throw new Error('expected current recipe');
+            const definition = { v: 1, sourceInstanceId: 'github:repository:42', displayLabel: 'owner/app' };
+            const directive = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
+                inventory: { templates: [{ ...row(recipe.serialized), triggerDefinitionEnvelopes: [{
+                    triggerId: AutomationTriggerIdSchema.parse('trigger-preview'), triggerRevision: 1,
+                    envelope: JSON.stringify({ t: 'plain', v: { v: 1, binding: { v: 1, automationId: 'automation-old', triggerId: 'trigger-preview',
+                        triggerRevision: 1, triggerKind: 'pluginEvent', eventRef: { pluginId: 'com.example.events', localId: 'changed' },
+                        sourceSelectorId: '11111111-1111-4111-8111-111111111111' }, definition } }) }] }], runs: [] },
+                sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials,
+                targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }), sourceEncryption: null, targetEncryption: null });
+            if (directive.action !== 'migrate') throw new Error('expected migration directive');
+            const opened = openAccountScopedBlobCiphertext({ kind: 'automation_trigger_definition',
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) },
+                ciphertext: JSON.parse(directive.templates[0]!.triggerDefinitionEnvelopes[0]!.envelope).c });
+            return { definition, stored: opened?.value };
+        };
+        const enrolled = await convert('preview_admission');
+        expect(enrolled.stored).toMatchObject({ definition: { ...enrolled.definition,
+            deploymentPreview: { serverId: 'home', environmentId: 'template' } } });
+        expect(enrolled.stored).not.toHaveProperty('definition.deploymentPreview.owner');
+        const other = await convert();
+        expect(other.stored).toMatchObject({ definition: other.definition });
+        expect(other.stored).not.toHaveProperty('definition.deploymentPreview');
+    });
+
     it.each([AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
         AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_RAW_ENCRYPTED])
         ('recovers exact predecessor bytes to canonical plain content and is idempotent', async (templateCiphertext) => {

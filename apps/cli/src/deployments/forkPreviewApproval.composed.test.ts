@@ -334,6 +334,26 @@ it('refuses an approved fork Create when the retained head moves before executio
     expect(native).not.toHaveBeenCalled();
 });
 
+it('refuses an approved fork Create when its template moved to another owner after the review', async () => {
+    const { executor, root, forkContent, context, stored, mutations, native, template } = fixture({ inventory: 'complete',
+        productionPage: 0, allowCreate: true });
+    template.environment.owner = { kind: 'account', accountId: 'owner' };
+    const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: root.serverId,
+        projectSourceId: root.projectSourceId, requestKey: root.requestKey, mode: 'apply',
+        purpose: root.purpose, protection: root.protection, deployerMode: root.deployerMode,
+        preview: { ...root.preview, provenance: forkContent.previewProvenance, headSha: forkContent.definition.ref,
+            templateOwner: template.environment.owner } });
+    const proposed = await executor.execute('deployments.environments.create', authored, context);
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const published = [...mutations];
+    template.environment.owner = { kind: 'team', teamId: 'team' };
+    await executor.execute('approval.request.decide', { artifactId: 'fork-approval', decision: 'approve' },
+        { ...context, surface: 'ui' });
+    expect(stored.get('fork-approval')?.execution).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+    expect(mutations).toEqual(published);
+    expect(native).not.toHaveBeenCalled();
+});
+
 it('opens legacy protected preview content and refuses a prepared fork with no retained enrollment', async () => {
     const { executor, root, context, approvals, mutations, enrollmentReads } = fixture({ inventory: 'complete',
         productionPage: 0, omitEnrollment: true });

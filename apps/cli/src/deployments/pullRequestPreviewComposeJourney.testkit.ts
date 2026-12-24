@@ -33,6 +33,9 @@ import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActio
 import { DeploymentPreviewProvenanceV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
+/** The identity Create prepares, which the child's protected content names. */
+export const preparedPreviewEnvironmentId = '2f0f5f0e-7c1b-4c55-9f0e-6d5f7d0b7a11';
+
 /** Shared fixture content for the accepted PR's reviewed Environment-create. */
 export function createPullRequestPreviewEnvironmentContent(request: Readonly<{
     baseContent: DeploymentEnvironmentContentV1;
@@ -120,7 +123,7 @@ export async function createPullRequestPreviewDataCreationJourneyFixture(options
         name: pullRequest.branchName, gitBranch: pullRequest.headSha, withData: false });
     const parent = { actionId: 'deployments.environments.create' as const,
         input: WorkflowApprovedOperationV1Schema.shape.parent.shape.input.parse(DeploymentEnvironmentCreateInputV1Schema.parse({
-            serverId: 'home', requestKey: 'preview-create', contentArtifactId: 'preview-content',
+            serverId: 'home', requestKey: 'preview-create', contentArtifactId: 'preview-content', preparedEnvironmentId: preparedPreviewEnvironmentId,
             contentHeaderVersion: 1, contentBodyVersion: 1, projectSourceId: 'repository-source',
             protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers', controllerMachineId: 'host',
             preview: { templateEnvironmentId: 'template-A', expectedTemplateRevision: 1,

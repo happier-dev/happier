@@ -1,7 +1,7 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
+import { createPreviewEnrollmentSourceV1, type DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { DeploymentEnvironmentUpdateResultV1Schema, type DeploymentEnvironmentUpdateInputV1, type DeploymentPreviewEnrollmentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -240,18 +240,13 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                         const written = existing && current
                             ? await invoke({ action: 'workflow.trigger.update', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                 automationId: existing.automationId, triggerId: current.id, expectedRevision: existing.revision,
-                                patch: { enabled: true, trigger, ...managedWebhook } }) })
+                                patch: { enabled: true, trigger, deploymentPreview: address, ...managedWebhook } }) })
                             : await invoke({ action: 'workflow.trigger.add', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                 project: { machineId: host.machineId, directory: '~' }, executionTarget: { kind: 'detached_run' },
                                 deploymentEnvironment: { ...deploymentEnvironment, previewRole: 'preview_admission' },
                                 // Claim substitutes the current preview program. This released read-only
                                 // Action keeps the stored source parseable across development reloads.
-                                target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
-                                    kind: 'action', id: 'preview-source', actionId: 'deployments.environments.get', input: {
-                                        serverId: { kind: 'literal', value: host.serverId },
-                                        environmentId: { kind: 'literal', value: input.environmentId },
-                                    },
-                                }] } },
+                                target: { kind: 'inline', definition: createPreviewEnrollmentSourceV1(address) },
                                 ...managedWebhook, trigger: { ...trigger, enabled: true } }) });
                         if (!written.ok) return refused(written);
                         const statusActionRef = source.scmPullRequestLifecycle?.previewStatusActionRef;

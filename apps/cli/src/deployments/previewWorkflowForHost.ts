@@ -2,6 +2,7 @@ import { deploymentUnavailableDiagnostic } from './deploymentFailure';
 import { createHash } from 'node:crypto';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowBlock, type WorkflowCondition, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
@@ -30,6 +31,8 @@ export type PreviewWorkflowForHostInput = Readonly<{
     sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1;
     occurrenceKey: string;
     expectedHeadSha?: string;
+    /** Whose template the person saved; Create compares it again when it reads the template. */
+    expectedOwner?: ArtifactOwnerV1;
     readEnvironment(reference: PreviewTemplateRefForHost): Promise<Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content' | 'targetLinks'>>;
     readTargetLink(reference: PreviewTemplateRefForHost & Readonly<{ targetLinkId: string }>): ReturnType<PreviewManagedDataAdmissionHost['readTargetLink']>;
     readTargetDeclaration: PreviewManagedDataAdmissionHost['readTargetDeclaration'];
@@ -178,6 +181,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             preview: { templateEnvironmentId: template.environment.id, expectedTemplateRevision: template.environment.revision,
                 runtimeTargetLinkId: policy.runtimeTargetLinkId, pullRequestId: effectiveEvent.id, headSha,
                 provenance, ...(fork ? { sourceEnrollment } : {}),
+                ...(input.expectedOwner ? { templateOwner: input.expectedOwner } : {}),
                 ...(effectiveEvent.title ? { pullRequestTitle: effectiveEvent.title } : {}) },
         });
     const blocks: WorkflowBlock[] = [{ id: createId, kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,

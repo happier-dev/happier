@@ -17,7 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import * as supabase from '../../../../packages/plugins/deployment-supabase/src/index';
 import { createWorkflowDataPluginRuntimeFixture } from './targets/workflowDataPluginRuntime.testkit';
 import { WorkflowDataCreationResultSchema } from './targets/workflowDataCreationResult';
-import { createPullRequestPreviewDataCreationJourneyFixture, createPullRequestPreviewEnvironmentContent } from './pullRequestPreviewComposeJourney.testkit';
+import { createPullRequestPreviewDataCreationJourneyFixture, createPullRequestPreviewEnvironmentContent, preparedPreviewEnvironmentId } from './pullRequestPreviewComposeJourney.testkit';
 
 describe('accepted preview Workflow data-create composition', () => {
     let mounted: Awaited<ReturnType<typeof createWorkflowDataPluginRuntimeFixture>>;
@@ -33,7 +33,7 @@ describe('accepted preview Workflow data-create composition', () => {
         const mode = encrypted ? 'e2ee' : 'plain';
         const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-A' })).toString('base64url')}.signature`,
             encryption: encrypted ? { type: 'legacy', secret: new Uint8Array(32).fill(23) } : null };
-        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+        const key = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
         const repository = normalizeScmHostingRepositoryIdentity({ kind: 'github', deployment: 'https://forge.example/enterprise', repository: 'owner/app' });
@@ -69,7 +69,8 @@ describe('accepted preview Workflow data-create composition', () => {
             expect(path).toBe(`/v1/artifacts/${id}`);
             return { status: 200, data: { id, ownerAccountId: 'account-A', access: 'owner', publicAudience: 'none', encryptionMode: mode,
                 dataEncryptionKey: key.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey,
-                header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Preview' }),
+                header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Preview',
+                    environmentId: id === 'preview-content' ? preparedPreviewEnvironmentId : 'template-A' }),
                 body: encode({ body: JSON.stringify(id === 'preview-content' ? content : templateContent) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
         });
@@ -114,7 +115,7 @@ describe('accepted preview Workflow data-create composition', () => {
         const mode = encrypted ? 'e2ee' : 'plain';
         const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-A' })).toString('base64url')}.signature`,
             encryption: encrypted ? { type: 'legacy', secret: new Uint8Array(32).fill(23) } : null };
-        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+        const key = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
         let content = createDeploymentEnvironmentDetailV1().content;
@@ -136,7 +137,8 @@ describe('accepted preview Workflow data-create composition', () => {
             expect(path).toBe(`/v1/artifacts/${id}`);
             return { status: 200, data: { id, ownerAccountId: 'account-A', access: 'owner', publicAudience: 'none',
                 encryptionMode: mode, dataEncryptionKey: key.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey,
-                header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'PR 17' }),
+                header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'PR 17',
+                    environmentId: id === 'preview-content' ? preparedPreviewEnvironmentId : 'template-A' }),
                 body: encode({ body: JSON.stringify(id === 'preview-content' ? content : templateContent) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
         });

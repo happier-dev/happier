@@ -8,6 +8,24 @@ import { DeploymentTextV1Schema as text, DeploymentTemplateRefV1Schema,
 import { DeploymentBackupRestoreRepositorySourceV1Schema, DeploymentBackupRestoreTargetReferenceV1Schema } from './deploymentBackupRestoreReferenceV1.js';
 import { DeploymentBackupConfigurationV1Schema } from './deploymentBackupActionsV1.js';
 import { BackupVaultPreviewConsentSchema } from '../auth/hostedTermsAcceptance.js';
+import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
+
+const PREVIEW_ENROLLMENT_ACTION_ID = 'deployments.environments.get';
+
+/** The stored source of a preview enrollment. The claim replaces it with the Environment's current preview program. */
+export function createPreviewEnrollmentSourceV1(template: Readonly<{ serverId: string; environmentId: string }>): WorkflowDefinitionV1 {
+    return { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'preview-source', actionId: PREVIEW_ENROLLMENT_ACTION_ID, input: {
+        serverId: { kind: 'literal', value: template.serverId }, environmentId: { kind: 'literal', value: template.environmentId } } }] };
+}
+
+/** The Environment named by a stored preview enrollment source, or undefined for any other Workflow. */
+export function readPreviewEnrollmentSourceV1(definition: WorkflowDefinitionV1): Readonly<{ serverId: string; environmentId: string }> | undefined {
+    const [block] = definition.blocks;
+    if (definition.blocks.length !== 1 || block?.kind !== 'action' || block.id !== 'preview-source' || block.actionId !== PREVIEW_ENROLLMENT_ACTION_ID) return undefined;
+    const { serverId, environmentId } = block.input;
+    return serverId?.kind === 'literal' && typeof serverId.value === 'string' && environmentId?.kind === 'literal' && typeof environmentId.value === 'string'
+        ? { serverId: serverId.value, environmentId: environmentId.value } : undefined;
+}
 
 /** Private selections reuse the exact template and managed-data references. */
 export const DeploymentPreviewDataSelectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

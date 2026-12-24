@@ -14,8 +14,11 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
     readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { AccountScopedBlobKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { AccountEncryptionAutomationTemplatesRecoverResultV1 } from '@happier-dev/protocol/auth/accountSecurity';
@@ -170,6 +173,18 @@ export async function recoverAccountEncryptionMigrationAutomations(params: Reado
     return results;
 }
 
+/** On an encrypted Account the preview observer takes its Environment from its own private Event definition. */
+function addSavedPreviewEnvironment(templateCiphertext: string, triggerPayload: unknown): unknown {
+    const definition = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
+    if (definition.kind !== 'available' || definition.recipe.workflow.t !== 'plain'
+        || definition.recipe.deploymentEnvironment?.previewRole !== 'preview_admission') return triggerPayload;
+    const saved = definition.recipe.workflow.v.deploymentPreview;
+    const trigger = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(triggerPayload);
+    if (!saved || !trigger.success || trigger.data.binding.triggerKind !== 'pluginEvent' || !isRecord(trigger.data.definition)) return triggerPayload;
+    return { ...trigger.data, definition: { ...trigger.data.definition,
+        deploymentPreview: { serverId: saved.serverId, environmentId: saved.environmentId } } };
+}
+
 export async function buildAccountEncryptionMigrationAutomations(params: Readonly<{
     accountId: string; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     inventory: AccountEncryptionMigrateAutomationsInventoryResponse;
@@ -264,7 +279,9 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             });
             const triggers: typeof templates[number]['triggerDefinitionEnvelopes'] = [];
             for (const trigger of row.triggerDefinitionEnvelopes) {
-                triggers.push({ ...trigger, envelope: (await convert(trigger.envelope, 'automation_trigger_definition'))! });
+                const payload = await open(trigger.envelope, 'automation_trigger_definition');
+                triggers.push({ ...trigger, envelope: seal(params.fromMode === 'plain'
+                    ? addSavedPreviewEnvironment(row.templateCiphertext, payload) : payload, 'automation_trigger_definition') });
             }
             templates.push({ automationId: row.automationId, expectedTemplateVersion: row.expectedTemplateVersion,
                 templateCiphertext, triggerDefinitionEnvelopes: triggers });

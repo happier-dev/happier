@@ -76,6 +76,7 @@ export type AutomationTriggerDefinitionBindingV1 = z.infer<
 /** The private payload compared before sealing and persisted by the Event writer. */
 export function createAutomationPluginEventTriggerDefinitionV1(
   definition: AutomationPluginEventDefinitionTrigger,
+  deploymentPreview?: AutomationEventTriggerDefinitionStoredPayloadV1['deploymentPreview'],
 ): AutomationEventTriggerDefinitionStoredPayloadV1 {
   return {
     v: 1,
@@ -91,6 +92,7 @@ export function createAutomationPluginEventTriggerDefinitionV1(
     ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
     maximumObservationAgeMs: definition.maximumObservationAgeMs,
     ...(definition.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: definition.defaultApprovalProfileId }),
+    ...(deploymentPreview === undefined ? {} : { deploymentPreview }),
   };
 }
 
@@ -98,13 +100,14 @@ export function createAutomationPluginEventTriggerDefinitionV1(
 export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
   binding: Extract<AutomationTriggerDefinitionBindingV1, { triggerKind: 'pluginEvent' }>;
   trigger: AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>;
+  deploymentPreview?: AutomationEventTriggerDefinitionStoredPayloadV1['deploymentPreview'];
   seal: (params: Readonly<{
     binding: Extract<AutomationTriggerDefinitionBindingV1, { triggerKind: 'pluginEvent' }>;
     definition: AutomationEventTriggerDefinitionStoredPayloadV1;
   }>) => AutomationEncryptedTriggerDefinitionEnvelopeV1;
 }>): AutomationPluginEventEncryptedDefinitionTrigger & Readonly<{ enabled: boolean }> {
   const definition = params.trigger;
-  const storedDefinition = createAutomationPluginEventTriggerDefinitionV1(definition);
+  const storedDefinition = createAutomationPluginEventTriggerDefinitionV1(definition, params.deploymentPreview);
   const managedSource = definition.observationTransport.kind === 'durablePush'
     ? null : readSep3415ManagedWebhookSourceV1(definition.eventRef, definition.sourceConfig);
   return {

@@ -56,8 +56,27 @@ import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflow
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DeploymentReceiptChangedEventV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { x25519 } from '@noble/curves/ed25519';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { resolveDeploymentPreviewWorkflowSourceForHost } from './previewWorkflowSourceForHost';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import type { StoredCredentials } from '@/persistence';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encryptWithDataKey } from '@/api/encryption';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -325,6 +344,9 @@ it('enrolls from the saved template, reuses its exact trigger, and retains PR-cl
         const first = await f.save(true);
         expect(first, JSON.stringify({ first, responses: f.responses })).toMatchObject({ ok: true, revision: 4, previewEnrollment: { status: 'enrolled' } });
         expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
+        // Saving previews again names the Environment again, so an older enrollment is completed.
+        expect(f.calls.filter(call => call.actionId === 'workflow.trigger.update')[0]?.input)
+            .toMatchObject({ patch: { deploymentPreview: { serverId: 'home', environmentId: f.environment.environment.id } } });
         expect(f.calls.filter(call => call.actionId === 'workflow.trigger.add')).toHaveLength(2);
         expect(f.saved).toHaveLength(2);
         const reference = { serverId: 'home', environmentId: f.environment.environment.id,
@@ -370,6 +392,255 @@ it.each([false, null])('detaches the managed hook, retains the terminal listener
             trigger: { kind: 'pluginEvent', observationTransport: { kind: 'checkpointedPull' } },
         } });
     } finally { await f.app.close(); }
+});
+
+/** Saves the enrollment the Previews settings write, then claims the pull request event it was saved for. */
+async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
+    const f = await fixture();
+    f.environment.environment.owner = { kind: 'account', accountId: 'owner' };
+    expect(await f.save(true)).toMatchObject({ previewEnrollment: { status: 'enrolled' } });
+    await f.app.close();
+    const authored = WorkflowTriggerAddRequestV1Schema.parse(f.calls.find(call => call.actionId === 'workflow.trigger.add')?.input);
+    const { environment } = f.environment;
+    const template = structuredClone(f.environment);
+    const machineKey = new Uint8Array(32).fill(7);
+    const contentRoot = new Uint8Array(32).fill(9);
+    const artifacts = createPlainAccountArtifactHttpBoundary();
+    const { token } = artifacts.credentials;
+    const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
+        : { type: 'dataKey', publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot } };
+    const material = createCliAccountScopedCryptoMaterialSnapshot({ token: 'token',
+        encryption: { type: 'dataKey', publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot } });
+    if (!material?.contentPublicKeyFingerprint) throw new Error('Expected the Account key snapshot');
+    const recipient = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const randomBytes = (size: number) => new Uint8Array(size).fill(3);
+    const encryption = mode === 'plain'
+        ? { kind: 'available' as const, witness: { mode, version: 1, contentKeyFingerprint: null } }
+        : { kind: 'available' as const, witness: { mode, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint }, writePolicy, material };
+    const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) => JSON.stringify(mode === 'plain'
+        ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, payload, writePolicy,
+            material: material.material, randomBytes }) });
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation storage operation'); };
+    let written: AutomationDefinitionCreateRequest | undefined;
+    // The Home write is the boundary: the sealed request is what a later claim receives back.
+    await createAccountWorkflowTriggerActions({ automations: { get: unavailable, list: async () => ({ automations: [], nextCursor: null }),
+        listDetails: unavailable, reconcile: unavailable, delete: unavailable,
+        create: async request => { written = request; throw new Error('Home write captured'); } },
+        resolveEncryption: async () => encryption, randomBytes, resolveWorkflow: unavailable, newId: () => crypto.randomUUID(),
+        deploymentAction: async () => ({ ok: true, environment, targetLinks: [] }),
+    }).add(authored, { surface: 'cli' }).catch(() => undefined);
+    if (written?.executionRecipe?.v !== 2) throw new Error('Expected the saved preview Trigger');
+    const savedEnvelope = JSON.stringify(written.executionRecipe.workflow);
+    const contentReads: string[] = [];
+    const artifactGet = vi.mocked(axios.get).getMockImplementation()!;
+    const contentKey = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode });
+    type Detail = typeof f.environment;
+    /** Content as the Account itself saved it, or as unprotected content the Home could answer with. */
+    const store = (detail: Detail, protectedContent = true) => {
+        const encode = (value: unknown) => contentKey.mode === 'plain' || !protectedContent ? encodePlainArtifactStoredContent(value)
+            : encodeBase64(encryptWithDataKey(value, contentKey.dataKey));
+        artifacts.rows.set(detail.environment.contentArtifactId, { id: detail.environment.contentArtifactId, ownerAccountId: 'owner',
+            access: 'owner', publicAudience: 'none', encryptionMode: protectedContent ? mode : 'plain',
+            dataEncryptionKey: contentKey.mode === 'plain' || !protectedContent ? ARTIFACT_PLAIN_DATA_KEY_MARKER : contentKey.dataEncryptionKey,
+            header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name, environmentId: detail.environment.id }),
+            body: encode({ body: JSON.stringify(detail.content) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    };
+    template.content.definition = { kind: 'repository', ref: 'main' };
+    template.content.previewTemplate!.runtimeTargetLinkId = environment.runtimeTargetLinkId!;
+    store(template);
+    /** What the Home lists as this pull request's previews. */
+    const children: Detail[] = [];
+    const addChild = (id: string, previewProvenance?: Detail['content']['previewProvenance']) => {
+        const child = structuredClone(template);
+        Object.assign(child.environment, { id, contentArtifactId: `${id}-content`, runtimeTargetLinkId: `${id}-runtime` });
+        for (const { targetLink } of child.targetLinks) Object.assign(targetLink, { id: `${id}-runtime`, environmentId: id });
+        const { previewTemplate: _previewTemplate, ...content } = child.content;
+        child.content = { ...content, ...(previewProvenance ? { previewProvenance } : {}) };
+        store(child);
+        children.push(child);
+    };
+    const environmentReads: (string | undefined)[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const { pathname, searchParams } = new URL(request.url!);
+        if (pathname.endsWith('/environments')) return { status: 200, data: { ok: true, nextCursor: null, coverage: 'complete',
+            items: searchParams.has('previewCompanionOfEnvironmentId') ? [] : children.map(child => child.environment) } };
+        environmentReads.push(request.url);
+        const child = children.find(row => pathname.endsWith(`/environments/${row.environment.id}`));
+        if (child) return { status: 200, data: { ok: true, environment: child.environment, targetLinks: child.targetLinks.map(row => row.targetLink) } };
+        return { status: 200, data: { ok: true, environment: template.environment, targetLinks: template.targetLinks.map(row => row.targetLink) } };
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+        if (url.includes('/v1/artifacts/')) contentReads.push(url);
+        else if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+        return artifactGet(url);
+    });
+    const repository = template.content.previewTemplate!.repository;
+    const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
+    const evidence = { v: 1 as const, kind: 'pluginEvent' as const,
+        eventRef: { pluginId: PLUGIN_MANIFEST.id, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+        occurrenceId: 'pull-request-77-opened', occurredAt: 1, payload: { pullRequest: { id: '77', number: 17, action: 'opened',
+            headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository, headRepository: repository,
+            author: { id: '19', login: 'alice', kind: 'human' }, authorAssociation: 'internal' } } };
+    const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const claim = async (definitionEnvelope = savedEnvelope, action: 'opened' | 'closed' = 'opened') => {
+        const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
+            serverIdentityId: 'home', serverHttpBaseUrl: 'https://preview.test' }, createUnavailableActionTransportDeps());
+        const programs: WorkflowBlock[] = [];
+        const accepted: WorkflowBlock[] = [];
+        const coordinate = createProductionWorkflowRunCoordinator({ token, accountId: 'owner', machineId: 'controller',
+            resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+            resolveAccountEncryption: async () => encryption, isAcceptedAuthorizationCurrent: async () => true,
+            execution: { credentials, serverId: 'home',
+                machineAdmissionTransport: async () => { throw new Error('No Session effect before acceptance'); },
+                resolveExistingSessionConversation: async () => { throw new Error('No conversation effect before acceptance'); },
+                detachedRun: { actionExecutor: { execute: async () => { throw new Error('No detached effect before acceptance'); } },
+                    buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) } },
+            resolveMaterializationHost: async () => { throw new Error('The claim must settle before materialization'); },
+            storage: createWorkflowRunStorageTestkit({ accountId: 'owner', runId, machineId: 'controller',
+                origin: { kind: 'automation', automationId: 'preview-automation' },
+                keyCensus: { runId, ownerAccountId: 'owner', access: 'owner', visibleTeamId: null, ownerAccountCurrentness: encryption.witness,
+                    encryptionMode: mode, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+                    ...(mode === 'plain' ? {} : { ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient),
+                        bindingFingerprint: computeContentPublicKeyFingerprint(recipient) } }) } }),
+            prepareAcceptedWorkspaceTarget: async input => { programs.push(input.definition.blocks[0]!); accepted.push(...input.definition.blocks); return { ok: false, code: 'workspace_unavailable' }; },
+            resolveDeploymentPreviewWorkflow: request => resolveDeploymentPreviewWorkflowSourceForHost({ ...request, occurrenceKey: request.runId,
+                executor, credentials, serverHttpBaseUrl: 'https://preview.test', contributes: createResolvedContributionRegistry({}),
+                readCurrentPullRequest: async ({ event }) => event }),
+        });
+        const outcome = await coordinate({ runId, attempt: 0, expectedRevision: 0,
+            automationId: 'preview-automation', scopeSessionId: null, causeWorkDepth: 0, accountCurrentness: encryption.witness,
+            automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt: 1,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } },
+            automationEvidenceEnvelope: seal('automation_trigger_evidence', { ...evidence,
+                payload: { pullRequest: { ...evidence.payload.pullRequest, action } } }), definitionEnvelope });
+        return { outcome, programs, accepted };
+    };
+    const provenance = { v: 1 as const, templateEnvironmentId: environment.id, runtimeTargetLinkId: environment.runtimeTargetLinkId!,
+        repository, headRepository: repository, pullRequestId: '77', pullRequestNumber: 17, author: { id: '19', login: 'alice' } };
+    /** The daemon preparation of the Create step an accepted preview program carries. */
+    const prepareCreate = async (step: WorkflowBlock | undefined) => {
+        if (step?.kind !== 'action') throw new Error('Expected the preview Create step');
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse(Object.fromEntries(Object.entries(step.input).map(([name, binding]) => {
+            if (!binding || typeof binding !== 'object' || !('kind' in binding) || binding.kind !== 'literal') throw new Error('Expected literal Create operands');
+            return [name, binding.value];
+        })));
+        const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://preview.test', machineId: 'controller',
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            runtime: { async acquire() { throw new Error('Preparation has no native effect'); } } });
+        return { input, result: await deps.prepareDeploymentEnvironmentCreate({ input, context: { surface: 'cli', authority: 'account_automation',
+            runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home', actionCaller: { kind: 'host' },
+            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'controller',
+                installationId: 'installation', role: 'manage', encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true } }) };
+    };
+    return { claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
+}
+
+it.each(['plain', 'e2ee'] as const)('starts the preview an enrollment was saved for (%s)', async mode => {
+    const f = await savedPreviewClaim(mode);
+    const { outcome, programs } = await f.claim();
+    expect(f.environmentReads[0]).toContain(`/environments/${f.template.environment.id}?serverId=home`);
+    expect(f.contentReads).not.toEqual([]);
+    expect(programs, JSON.stringify(outcome)).toEqual([expect.objectContaining({ actionId: 'deployments.environments.create' })]);
+});
+
+it('builds nothing when the Home gives the saved Environment to a Team between the claim and Create', async () => {
+    const f = await savedPreviewClaim('e2ee');
+    const { programs, outcome } = await f.claim();
+    expect(programs, JSON.stringify(outcome)).toHaveLength(1);
+    f.contentReads.length = 0;
+    // Unchanged, the same Create opens the template it was admitted for.
+    const unchanged = await f.prepareCreate(programs[0]);
+    expect(unchanged.result).not.toMatchObject({ errorCode: 'source_unavailable' });
+    expect(f.contentReads).toHaveLength(1);
+    f.contentReads.length = 0;
+    f.writes.mockClear();
+    Object.assign(f.template.environment, { owner: { kind: 'team', teamId: 'team' } });
+    const { result, input } = await f.prepareCreate(programs[0]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+    expect(f.contentReads).toEqual([]);
+    expect(f.writes).not.toHaveBeenCalled();
+    expect(input.preview).toMatchObject({ templateOwner: { kind: 'account', accountId: 'owner' } });
+});
+
+it.each(['plain', 'e2ee'] as const)('starts a preview only from content protected like its Account (%s)', async mode => {
+    const f = await savedPreviewClaim(mode);
+    f.store(f.template, false);
+    const { outcome, programs } = await f.claim();
+    if (mode === 'plain') return expect(programs).toHaveLength(1);
+    expect(outcome).toMatchObject({ state: 'failed', admission: 'refused' });
+    expect(programs).toEqual([]);
+});
+
+it.each(['plain', 'e2ee'] as const)('updates only the preview whose content names this pull request (%s)', async mode => {
+    const f = await savedPreviewClaim(mode);
+    f.addChild('my-own-environment');
+    f.addChild('other-pull-request', { ...f.provenance, pullRequestId: '78' });
+    f.addChild('other-template', { ...f.provenance, templateEnvironmentId: 'other-template-environment' });
+    f.addChild('other-repository', { ...f.provenance, repository: { ...f.provenance.repository, repository: 'owner/other' } });
+    // Without a preview of its own, the pull request gets a new one.
+    expect((await f.claim()).programs).toEqual([expect.objectContaining({ actionId: 'deployments.environments.create' })]);
+    f.addChild('genuine', f.provenance);
+    const { outcome, programs } = await f.claim();
+    expect(programs, JSON.stringify(outcome)).toEqual([expect.objectContaining({ actionId: 'deployments.deploy',
+        input: expect.objectContaining({ environmentId: { kind: 'literal', value: 'genuine' } }) })]);
+});
+
+it.each(['plain', 'e2ee'] as const)('removes only the preview whose content names the closed pull request (%s)', async mode => {
+    const f = await savedPreviewClaim(mode);
+    f.addChild('my-own-environment');
+    f.addChild('other-pull-request', { ...f.provenance, pullRequestId: '78' });
+    const none = await f.claim(f.savedEnvelope, 'closed');
+    expect(none.accepted).toEqual([]);
+    expect(none.outcome).toMatchObject({ state: 'failed', reason: 'target_mismatch', admission: 'refused' });
+    f.addChild('genuine', f.provenance);
+    const { outcome, accepted } = await f.claim(f.savedEnvelope, 'closed');
+    expect(accepted.map(block => block.kind === 'action' && [block.actionId, block.input.environmentId]), JSON.stringify(outcome)).toEqual([
+        ['deployments.teardown', { kind: 'literal', value: 'genuine' }],
+        ['deployments.environments.delete', { kind: 'literal', value: 'genuine' }],
+    ]);
+});
+
+it.each([
+    { name: 'another owner', change: { owner: { kind: 'account' as const, accountId: 'someone-else' } } },
+    { name: 'a Team', change: { owner: { kind: 'team' as const, teamId: 'team' } } },
+])('does not open a preview Environment the Home now gives to $name', async ({ change }) => {
+    const f = await savedPreviewClaim('e2ee');
+    Object.assign(f.template.environment, change);
+    const { outcome, programs } = await f.claim();
+    expect(outcome).toMatchObject({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
+    expect(programs).toEqual([]);
+    expect(f.contentReads).toEqual([]);
+});
+
+it('does not open another Environment answered for the saved one', async () => {
+    const f = await savedPreviewClaim('e2ee');
+    f.template.environment.id = 'another-environment';
+    const { outcome } = await f.claim();
+    expect(outcome).toMatchObject({ state: 'failed', admission: 'refused' });
+    expect(f.environmentReads).toHaveLength(1);
+    expect(f.contentReads).toEqual([]);
+});
+
+it.each(['plain', 'e2ee'] as const)('reads an enrollment saved without its Environment (%s)', async mode => {
+    const f = await savedPreviewClaim(mode);
+    if (f.authored.target?.kind !== 'inline') throw new Error('Expected the stored placeholder');
+    const { outcome, programs } = await f.claim(f.seal('automation_template_payload', AutomationStoredWorkflowDefinitionV2Schema.parse({
+        workspace: { directory: '~' }, executionTarget: { kind: 'detached_run' }, inlineDefinition: f.authored.target.definition })));
+    if (mode === 'e2ee') {
+        expect(programs).toEqual([]);
+        expect(outcome).toMatchObject({ state: 'failed', reason: 'workflow_trigger_target_save_required', admission: 'refused' });
+        expect(f.environmentReads).toEqual([]);
+        return;
+    }
+    // A plain Account keeps working from the Environment its placeholder names.
+    expect(f.environmentReads[0]).toContain(`/environments/${f.template.environment.id}?serverId=home`);
+    expect(programs).toEqual([expect.objectContaining({ actionId: 'deployments.environments.create' })]);
 });
 
 it('requires explicit review before enabling the GitHub hook even with a saved UI waiver', async () => {

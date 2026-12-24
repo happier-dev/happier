@@ -8425,6 +8425,7 @@ export const zhHans: TranslationStructure = {
     clientRequired: '请在已登录的设备上打开此操作，然后重试。',
     workflowAuthorshipRequired: "Happier 无法确认此工作流是由你保存的。请复制它（复制到 → 你的），然后使用副本。",
     workflowTriggerTargetSaveRequired: "打开触发器并保存。",
+    workflowPreviewSaveRequired: "打开环境并更改一项预览设置，例如关闭预览后再开启。",
     environmentAuthorshipRequired: "Happier 无法确认此环境是由你保存的。请重新创建。",
     presetAuthorshipRequired: "Happier 无法确认此预设是由你保存的。请打开并保存一次。",
     pluginArchiveAuthorshipRequired: "Happier 无法确认此插件归档是由你发布的。请从已更新的设备重新发布。",

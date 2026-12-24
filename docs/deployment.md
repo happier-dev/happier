@@ -1329,7 +1329,16 @@ Turning previews off keeps the listeners for existing previews. Removing the
 template withdraws both through the Environment's Automation lifecycle. Retained
 inline enrollments acquire the same attachment when the Account opens their
 existing definitions. Their trigger identities, source checkpoints and private
-Workflow content remain intact.
+Workflow content remain intact. The attachment is for lookups. The enrollment's
+private content also names the template Environment and its owner, and the claim
+starts a preview only from that Environment. On an encrypted Account, Create
+compares the same owner when it reads the template, also when a reviewed Create
+runs later. An enrollment without a saved owner asks the person to change a
+Previews setting, for example to turn Previews off and on.
+The Home lists candidate previews of a pull request. The claim updates or removes
+only an Environment whose own content (`previewProvenance`) names this template,
+repository and pull request. When a closed pull request has candidates and none
+matches, nothing is removed and the Run fails with `target_mismatch`.
 Account labels and references are available during setup. Credential material
 stays with the Connected Account owner. The review explains that a reachable Home
 also receives pull request events for the selected repository. The next reviewed

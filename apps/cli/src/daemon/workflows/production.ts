@@ -61,7 +61,8 @@ import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/wo
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -2096,6 +2097,8 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
   workflowInputReason?: WorkflowValidationIssueCode;
+  /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
+  stage?: 'preview_source';
   /** No accepted snapshot or coordinator effects were committed by this claim. */
   admission: 'refused';
 }>;
@@ -2182,6 +2185,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
+    expectedOwner?: import('@happier-dev/protocol/artifacts/artifactOwnerV1').ArtifactOwnerV1;
     event: ScmHostingPullRequestLifecycleV1; sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1;
     expectedHeadSha?: string;
     runId: string; signal?: AbortSignal;
@@ -2323,6 +2327,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         });
         return {
           ...refuseWorkflowTriggerAdmission(reason, blockId),
+          ...(stage === 'preview_source' ? { stage } : {}),
           ...(diagnostic === undefined ? {} : { targetUnavailableReason: diagnostic.reason }),
           ...(diagnostic?.platformReason === undefined ? {} : { targetUnavailablePlatformReason: diagnostic.platformReason }),
         };
@@ -2553,12 +2558,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           },
         };
       }
+      // Enrollments saved while only the Home kept the Environment still name it in their stored source.
+      const savedPreview: typeof storedDefinition.data.deploymentPreview = storedDefinition.data.deploymentPreview
+        ?? (target.target.kind === 'inline' ? readPreviewEnrollmentSourceV1(target.target.definition) : undefined);
       let source: WorkflowTriggerClaimSource | null;
       try {
         if (restricted) {
-          if (target.target.kind !== 'inline' || storedDefinition.data.deploymentPreview) return refuse('source', 'source_unavailable');
+          if (target.target.kind !== 'inline' || savedPreview) return refuse('source', 'source_unavailable');
           source = { kind: 'inline', definition: target.target.definition };
-        } else if (storedDefinition.data.deploymentPreview) {
+        } else if (savedPreview) {
+          const encrypted = accountEncryption?.witness.mode !== 'plain';
+          if (encrypted && !savedPreview.owner) return refuse('preview_source', WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1);
           if (!params.resolveDeploymentPreviewWorkflow) return refuse('preview_source', 'source_unavailable');
           const payload = matchedOccurrence?.payload;
           const event = ScmHostingPullRequestLifecycleV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.pullRequest : undefined);
@@ -2569,7 +2579,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             triggerId: cause.triggerId, triggerRevision: cause.triggerRevision, sourceSelectorId: cause.evidence.sourceSelectorId });
           if (!sourceEnrollment.success) return refuse('preview_source', 'invalid_input');
           const preview = await params.resolveDeploymentPreviewWorkflow({
-            templateRef: storedDefinition.data.deploymentPreview, event: event.data, sourceEnrollment: sourceEnrollment.data,
+            templateRef: { serverId: savedPreview.serverId, environmentId: savedPreview.environmentId },
+            ...(encrypted ? { expectedOwner: savedPreview.owner } : {}), event: event.data, sourceEnrollment: sourceEnrollment.data,
             ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
             runId: claim.runId, ...(claim.signal ? { signal: claim.signal } : {}),
           });
@@ -2587,7 +2598,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       } catch (error) {
         claim.signal?.throwIfAborted();
-        const previewFailure = storedDefinition.data.deploymentPreview ? parseActionExecuteFailure(error) : null;
+        const previewFailure = savedPreview ? parseActionExecuteFailure(error) : null;
         if (previewFailure) return refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details);
         return refuseSourceRead('source', error);
       }
@@ -2747,7 +2758,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             inputs, machineId: params.machineId,
             ...(subject ? { subject } : {}),
             executionTarget: storedDefinition.data.executionTarget,
-            workspaceTarget: expectedHeadSha !== undefined && !storedDefinition.data.deploymentPreview
+            workspaceTarget: expectedHeadSha !== undefined && !savedPreview
               ? { ...workspace.workspaceTarget, expectedHeadSha }
               : workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },

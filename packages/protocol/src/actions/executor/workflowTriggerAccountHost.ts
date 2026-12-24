@@ -219,11 +219,13 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
 }>) {
-  // An older authoring client can still submit the old operand. Only the Home attachment is written.
-  const { deploymentPreview: preview, ...payload } = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
+  const payload = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
+  const preview = payload.deploymentPreview && { serverId: payload.deploymentPreview.serverId, environmentId: payload.deploymentPreview.environmentId };
   let deploymentEnvironment = input.deploymentEnvironment;
-  if (preview && (!deploymentEnvironment || deploymentEnvironment.serverId !== preview.serverId
-    || deploymentEnvironment.environmentId !== preview.environmentId || deploymentEnvironment.previewRole !== 'preview_admission')) {
+  const attached = preview !== undefined && deploymentEnvironment?.serverId === preview.serverId
+    && deploymentEnvironment.environmentId === preview.environmentId && deploymentEnvironment.previewRole === 'preview_admission';
+  // A maintenance pass has no caller and leaves a missing owner to the next save by a person.
+  if (preview && (!attached || (!payload.deploymentPreview?.owner && input.caller && params.deploymentAction))) {
     if (!input.caller || !params.deploymentAction) unavailable('target_unavailable');
     const loaded = await params.deploymentAction('deployments.environments.get', preview, input.caller);
     const failure = readActionFailureEnvelope(loaded);
@@ -231,8 +233,10 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
     const current = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
     if (!current.success) unavailable('invalid_action_output');
     if (!current.data.ok) unavailable(current.data.error, current.data);
-    deploymentEnvironment = { ...preview, projectSourceId: current.data.environment.projectSourceId,
-      previewRole: 'preview_admission' };
+    const { environment } = current.data;
+    if (environment.id !== preview.environmentId || environment.serverId !== preview.serverId) unavailable('invalid_action_output');
+    if (!attached) deploymentEnvironment = { ...preview, projectSourceId: environment.projectSourceId, previewRole: 'preview_admission' };
+    payload.deploymentPreview = { ...preview, owner: environment.owner };
   }
   const current = await params.resolveEncryption();
   const workflow = isAvailableE2eeAutomationAccountEncryptionV1(current)
@@ -331,7 +335,8 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
         const reference = await withRetainedAccountHistory(async readHistory => {
           const context = await openRetainedAccountDefinition(readHistory, encryption,
             history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(recipe.workflow, encryption, history)));
-          if (context.deploymentPreview) return { ...context.deploymentPreview, kind: 'admission' as const };
+          if (context.deploymentPreview) return { serverId: context.deploymentPreview.serverId,
+            environmentId: context.deploymentPreview.environmentId, kind: 'admission' as const };
           if (!isDeploymentReceiptChangedEventV1(trigger) || context.inlineDefinition?.blocks.length !== 1) return null;
           const block = context.inlineDefinition.blocks[0];
           if (block?.kind !== 'action' || block.id !== 'preview-status') return null;
@@ -883,9 +888,18 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
 
 
+  /** The Environment sealed in this set's private context, repeated in the Event definition its observer opens. */
+  const savedPreview = async (recipe: AutomationDefinitionDetail['executionRecipe'] | AutomationDefinitionCreateRequest['executionRecipe'],
+    current: AdmittedAutomationAccountEncryptionV1 | null) => {
+    if (recipe?.v !== 2 || recipe.deploymentEnvironment?.previewRole !== 'preview_admission'
+      || !current || !isAvailableE2eeAutomationAccountEncryptionV1(current)) return undefined;
+    const { deploymentPreview } = await openRetained(current, history => openWorkflowEnvelope(recipe.workflow, current, history));
+    return deploymentPreview && { serverId: deploymentPreview.serverId, environmentId: deploymentPreview.environmentId };
+  };
   const prepareEvent = (automationId: string, triggerId: string, triggerRevision: number,
     trigger: AutomationTriggerDefinitionInput, current: AdmittedAutomationAccountEncryptionV1,
-    previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>): AutomationTriggerDefinitionInput => {
+    previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>,
+    deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): AutomationTriggerDefinitionInput => {
     if (trigger.kind !== 'pluginEvent') return trigger;
     if ('triggerDefinitionEnvelope' in trigger) {
       openEvent(eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, trigger.sourceSelectorId),
@@ -895,7 +909,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return trigger;
     const sourceSelectorId = previous?.definition.sourceInstanceId === trigger.sourceInstanceId
       ? previous.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse(params.newId());
-    return sealAutomationPluginEventTriggerInputV1({ trigger,
+    return sealAutomationPluginEventTriggerInputV1({ trigger, ...(deploymentPreview === undefined ? {} : { deploymentPreview }),
       binding: eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, sourceSelectorId),
       seal: ({ binding, definition }) => AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
         sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
@@ -952,7 +966,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
   const preparePrivateTrigger = async (automationId: string, triggerId: string, triggerRevision: number,
     trigger: AutomationTriggerDefinitionInput, current: AdmittedAutomationAccountEncryptionV1,
-    previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>, workflowId?: string | null): Promise<AutomationTriggerDefinitionInput> => {
+    previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>, workflowId?: string | null,
+    deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): Promise<AutomationTriggerDefinitionInput> => {
 if (trigger.kind === 'sessionLifecycle') {
     const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId,
         triggerId, triggerRevision, triggerKind: 'sessionLifecycle' });
@@ -1008,7 +1023,7 @@ if (trigger.kind === 'sessionLifecycle') {
               : { mode: 'plain' as const }), binding, definition,
           }) };
     }
-    if (trigger.kind !== 'prComment' && trigger.kind !== 'ciFailed') return prepareEvent(automationId, triggerId, triggerRevision, trigger, current, previous);
+    if (trigger.kind !== 'prComment' && trigger.kind !== 'ciFailed') return prepareEvent(automationId, triggerId, triggerRevision, trigger, current, previous, deploymentPreview);
     const binding = pullRequestBinding(automationId, triggerId, triggerRevision, trigger.kind);
     if ('triggerDefinitionEnvelope' in trigger) {
       openPullRequest(binding, trigger.triggerDefinitionEnvelope, current);
@@ -1023,7 +1038,8 @@ if (trigger.kind === 'sessionLifecycle') {
   };
   const isPrivateTrigger = automationTriggerHasPrivateDefinitionV1;
   const privateTriggerMatches = async (row: AutomationDefinitionDetail, retained: AutomationDefinitionDetail['triggers'][number],
-    requested: AutomationTriggerDefinitionInput, current: AvailableAutomationAccountEncryptionV1): Promise<boolean> => {
+    requested: AutomationTriggerDefinitionInput, current: AvailableAutomationAccountEncryptionV1,
+    deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): Promise<boolean> => {
     if (retained.kind !== requested.kind || retained.enabled !== requested.enabled || 'triggerDefinitionEnvelope' in requested) return false;
     if (requested.kind === 'sessionLifecycle' && retained.kind === 'sessionLifecycle') {
       const { enabled: _enabled, ...definition } = requested;
@@ -1056,7 +1072,7 @@ if (trigger.kind === 'sessionLifecycle') {
       if (!watcher || !arePluginMachineMaterializationRefsEqual(watcher, transport.watcherMaterializationRef)) return false;
     }
     return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
-      createAutomationPluginEventTriggerDefinitionV1(requested));
+      createAutomationPluginEventTriggerDefinitionV1(requested, deploymentPreview));
   };
   const requesterScopes = (row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly' | 'assignments' | 'triggers'>) => projectWorkflowRequesterScopeTargets({ ...row,
     triggers: row.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })),
@@ -1163,9 +1179,10 @@ if (trigger.kind === 'sessionLifecycle') {
         }
         const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId,
           triggers: triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger })) });
+        const deploymentPreview = await savedPreview(input.executionRecipe, current);
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
-            input.workflowDefinitionId) } : item));
+            input.workflowDefinitionId, deploymentPreview) } : item));
         return commitRequesterScopes([], nextScopes, async () => {
           const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }));
           let committed: AutomationDefinitionDetail;
@@ -1247,6 +1264,8 @@ if (trigger.kind === 'sessionLifecycle') {
             || observationDisplayRead.display.name !== observationDisplay.name
             || observationDisplayRead.display.description !== observationDisplay.description);
         let observationDisplayStored = false;
+        const deploymentPreview = hasChangedPluginEvent
+          ? await savedPreview(input.executionRecipe ?? row.executionRecipe, current) : undefined;
         const triggers = await Promise.all(input.triggers.map(async (item) => {
           if (item.kind === 'new') {
             if (!current) return item;
@@ -1254,7 +1273,7 @@ if (trigger.kind === 'sessionLifecycle') {
               ? prepareObservationTrigger(automationId, item.triggerId, 0, item.trigger, observationDisplay, current)
               : item.trigger;
             if (observationDisplay) observationDisplayStored = true;
-            return { ...item, trigger: await preparePrivateTrigger(automationId, item.triggerId, 0, trigger, current, undefined, row.workflowDefinitionId) };
+            return { ...item, trigger: await preparePrivateTrigger(automationId, item.triggerId, 0, trigger, current, undefined, row.workflowDefinitionId, deploymentPreview) };
           }
           const retained = row.triggers.find((trigger) => trigger.id === item.triggerId);
           if (!retained || retained.revision !== item.expectedRevision) unavailable('currentness_conflict');
@@ -1274,7 +1293,7 @@ if (trigger.kind === 'sessionLifecycle') {
           if (requested !== undefined && observationDisplay) observationDisplayStored = true;
           if ((item.trigger === undefined && (item.enabled === undefined || item.enabled === retained.enabled)
             && item.triggerDefinitionEnvelope === undefined)
-            || (requested !== undefined && await privateTriggerMatches(row, retained, requested, current))) {
+            || (requested !== undefined && await privateTriggerMatches(row, retained, requested, current, deploymentPreview))) {
             // An unchanged trigger still carries its hook request (previews off, then on).
             return { kind: 'existing' as const, triggerId: item.triggerId, expectedRevision: item.expectedRevision,
               ...(item.managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId: item.managedGithubRepositoryId }) };
@@ -1282,7 +1301,7 @@ if (trigger.kind === 'sessionLifecycle') {
           if (requested !== undefined) {
             const previous = retained.kind === 'pluginEvent' ? await storedEvent(row, item.triggerId, current) : undefined;
             const { enabled: _enabled, ...trigger } = await preparePrivateTrigger(automationId, item.triggerId, item.expectedRevision + 1,
-              requested, current, previous, row.workflowDefinitionId);
+              requested, current, previous, row.workflowDefinitionId, deploymentPreview);
             return { ...item, trigger: AutomationTriggerDefinitionSchema.parse(trigger) };
           }
           if (item.enabled === undefined || !isPrivateTrigger(retained)) return item;

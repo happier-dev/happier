@@ -50,7 +50,7 @@ export type EnvironmentCreateHost = Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
     resolveRequestHeaders: Parameters<typeof createPrepareEnvironmentContentForHost>[0]['resolveRequestHeaders'];
-    readPreviewTemplate?(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>):
+    readPreviewTemplate?(request: Pick<Parameters<typeof readDeploymentEnvironmentForHost>[0], 'environmentId' | 'context' | 'expectedOwner'>):
         ReturnType<typeof readDeploymentEnvironmentForHost>;
 }>;
 export type EnvironmentCreatePreviewResolution = Readonly<{
@@ -78,7 +78,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
     try {
         await host.assertCurrent(context);
         context.signal?.throwIfAborted();
-        const template = await host.readPreviewTemplate({ environmentId: preview.templateEnvironmentId, context });
+        const expectedOwner = preview.templateOwner ? { expectedOwner: preview.templateOwner } : {};
+        const template = await host.readPreviewTemplate({ environmentId: preview.templateEnvironmentId, context, ...expectedOwner });
         const controllerMachineId = template.environment.controllerMachineId;
         if (!controllerMachineId) return refuse('unsupported_action');
         const admission = await admitPreviewEnvironmentForHost({ content: { previewProvenance: preview.provenance },
@@ -138,7 +139,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
             const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
             const readArtifacts = await Promise.all(managedTargetLinks.map(targetLink =>
                 runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(targetLink.contentArtifactId, {
-                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
+                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false, ...expectedOwner,
+                    allowHostedDeploymentRead: context.authority !== 'account_automation',
                     authorizationHeaders: async transport => {
                         const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
                         if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
@@ -228,6 +230,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
+                    ...(input.preview?.templateOwner ? { previewTemplateOwner: input.preview.templateOwner } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
             const requester = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
             const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;

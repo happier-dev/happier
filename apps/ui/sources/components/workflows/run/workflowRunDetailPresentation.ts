@@ -34,6 +34,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import {
     describeWorkflowRunState,
     isTerminalWorkflowRunState,
@@ -469,6 +470,8 @@ const RECORDED_TRANSPORT_FAILURE_KEYS = {
 } as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
 
 export function formatWorkflowPreExecutionFailure(cause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 | undefined): string | null {
+    if (cause?.errorCode === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1)
+        return t('errors.workflowPreviewSaveRequired');
     if (cause?.errorCode !== 'target_unavailable') return null;
     return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined).message;
 }

@@ -11,6 +11,8 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import type { StoredCredentials } from '@/persistence';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
@@ -23,7 +25,7 @@ import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domain
 
 /** Account reads use the same Action transport and Artifact codecs as native preparation. */
 export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<PreviewWorkflowForHostInput,
-    'templateRef' | 'event' | 'occurrenceKey' | 'sourceEnrollment' | 'readCurrentPullRequest' | 'expectedHeadSha'> & Readonly<{
+    'templateRef' | 'event' | 'occurrenceKey' | 'sourceEnrollment' | 'readCurrentPullRequest' | 'expectedHeadSha' | 'expectedOwner'> & Readonly<{
     executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
     credentials: StoredCredentials; serverHttpBaseUrl: string;
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
@@ -31,17 +33,32 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
         actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(input.signal ? { signal: input.signal } : {}) };
     const artifacts = createCredentialedAccountArtifactStore(input.credentials);
-    const open = (artifactId: string) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => artifacts.read(artifactId,
-        { prepareRecipients: false, includeSharedAudience: false, ...(input.signal ? { signal: input.signal } : {}) }));
-    const readEnvironment = (reference: PreviewTemplateRefForHost) => readDeploymentEnvironmentForHost({ environmentId: reference.environmentId, context }, {
+    const open = (artifactId: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => artifacts.read(artifactId,
+        { prepareRecipients: false, includeSharedAudience: false, allowHostedDeploymentRead: false, ...(expectedOwner ? { expectedOwner } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+    const readEnvironment = (reference: PreviewTemplateRefForHost, expectedOwner?: ArtifactOwnerV1) => readDeploymentEnvironmentForHost({ environmentId: reference.environmentId, context,
+        ...(expectedOwner ? { expectedOwner } : {}) }, {
         readMetadata: async ({ environmentId }) => {
             const result = await input.executor.execute('deployments.environments.get', { serverId: reference.serverId, environmentId }, context);
             if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!detail.ok) throw createActionExecuteFailureError({ ok: false, errorCode: detail.error, error: detail.error });
             return detail;
-        }, open, assertCurrent: async () => { input.signal?.throwIfAborted(); },
+        }, open: artifactId => open(artifactId, expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); },
     });
+    /** The Home lists candidates; only a child whose own content names this template and pull request is its preview. */
+    const readPreviewChild = async (environmentId: string) => {
+        const child = await readEnvironment({ serverId: input.templateRef.serverId, environmentId }, input.expectedOwner);
+        const provenance = child.content.previewProvenance;
+        return provenance?.templateEnvironmentId === input.templateRef.environmentId && provenance.pullRequestId === input.event.id
+            && sameScmHostingRepositoryIdentity(provenance.repository, input.event.baseRepository) ? child : null;
+    };
+    const readFirstPreviewChild = async (candidates: readonly Readonly<{ id: string }>[]) => {
+        for (const candidate of candidates) {
+            const child = await readPreviewChild(candidate.id);
+            if (child) return child;
+        }
+        return null;
+    };
     const readEnvironments = async (selection: Omit<DeploymentEnvironmentListInputV1, 'serverId' | 'cursor'>) => {
         type Page = Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>;
         const environments: Page['items'] = [];
@@ -80,12 +97,13 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
         ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
+        ...(input.expectedOwner ? { expectedOwner: input.expectedOwner } : {}),
         sourceEnrollment: input.sourceEnrollment, readCurrentPullRequest: input.readCurrentPullRequest,
-        readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference); return selectedTemplate; },
+        readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference, input.expectedOwner); return selectedTemplate; },
         readTargetLink: async ({ targetLinkId }) => {
             const header = selectedTemplate?.targetLinks.find(link => link.id === targetLinkId);
             if (!header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-            const opened = readDeploymentTargetLinkForHost(header, await open(header.contentArtifactId), context,
+            const opened = readDeploymentTargetLinkForHost(header, await open(header.contentArtifactId, input.expectedOwner), context,
                 selectedTemplate?.environment.owner);
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
             return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
@@ -109,16 +127,11 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             return deployment?.previewHead?.deployedSha ?? null;
         },
         readExistingPreview: async () => {
-            const existing = (await readChildren())[0];
-            if (!existing) return null;
-            const [child, companion, domains] = await Promise.all([
-                readEnvironment({ serverId: input.templateRef.serverId, environmentId: existing.id }),
-                readCompanions(existing.id).then(async (companions) => {
-                    const companionHeader = companions[0];
-                    return companionHeader
-                        ? await readEnvironment({ serverId: input.templateRef.serverId, environmentId: companionHeader.id })
-                        : null;
-                }),
+            const child = await readFirstPreviewChild(await readChildren());
+            if (!child) return null;
+            const existing = child.environment;
+            const [companion, domains] = await Promise.all([
+                readCompanions(existing.id).then(readFirstPreviewChild),
                 selectedTemplate?.content.previewTemplate?.domain
                     ? readDeploymentDomainInventoryForHost({ serverId: input.templateRef.serverId,
                         environmentId: existing.id, signal: input.signal, list: async query => {
@@ -129,15 +142,15 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             ]);
             if (domains && domains.kind !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: domains.reason, error: domains.reason });
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
-            return { environment: child.environment,
+            return { environment: existing,
                 ...(domain ? { domainRevision: domain.revision } : {}),
                 nativeData: await readPreviewCopyReadinessForHost(child, { readInvocations, readCreationDefinition }, companion) ? 'ready' : 'incomplete' };
         },
         readCloseDefinition: async () => readPreviewCloseWorkflowForHost({
             readEnvironments: () => readChildren(true), readCompanions,
             readEnvironment: async environmentId => {
-                const child = await readEnvironment({ serverId: input.templateRef.serverId, environmentId });
-                return { ...child, targetLinks: child.targetLinks.map(targetLink => ({ targetLink })) };
+                const child = await readPreviewChild(environmentId);
+                return child && { ...child, targetLinks: child.targetLinks.map(targetLink => ({ targetLink })) };
             },
             readInvocations,
         }),

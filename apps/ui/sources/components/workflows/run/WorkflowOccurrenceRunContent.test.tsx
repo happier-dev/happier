@@ -1645,6 +1645,18 @@ describe('canonical Run page occurrence target', () => {
         })).toBeTruthy());
     });
 
+    it('points an older preview enrollment to the Previews settings, not to its Trigger', async () => {
+        const errorCode = 'workflow_trigger_target_save_required';
+        const row = run({ state: 'failed', errorCode, updatedAt: 12 });
+        const screen = await respond(row, {
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain', correspondence: { automationId: 'a1', runId: row.id }, detail: 'Change a Previews setting.',
+                failureCause: { phase: 'workflow.trigger_admission.preview_source', errorClass: 'Error', errorCode, httpStatus: null },
+            })),
+        });
+        await waitForHomeGovernance(() => expect(screen.findByProps({ title: 'errors.workflowPreviewSaveRequired' })).toBeTruthy());
+    });
+
     it('retires Account A private detail when the same route switches to Account B and B reads fail', async () => {
         harness.answer(serverId, DETAIL_PATH, { body: privateDetail(run({ state: 'running', updatedAt: 12, errorCode: 'account-a-direct-status' }), 'Account A') });
         const screen = await open();

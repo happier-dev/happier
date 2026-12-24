@@ -25,6 +25,7 @@ import { DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReference
 import { DeploymentPreviewProvenanceV1Schema } from './deploymentPreviewProvenanceV1.js';
 import { DeploymentEnvironmentCopyFromV1Schema, DeploymentEnvironmentCopySourceV1Schema } from './deploymentEnvironmentCopyV1.js';
 import type { DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailureV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
@@ -277,6 +278,8 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
     provenance: DeploymentPreviewProvenanceV1Schema, headSha: ScmCommitOidSchema,
     pullRequestTitle: z.optional(DeploymentTextV1Schema),
     sourceEnrollment: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
+    /** Whose template the person saved for automatic previews. Create reads no other one. */
+    templateOwner: z.optional(ArtifactOwnerV1Schema),
   })),
   mode: z.optional(z.enum(['preview', 'apply'])),
   /** The platform selected for a draft whose runtime association is a later effect. */

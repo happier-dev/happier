@@ -174,4 +174,40 @@ describe('Automation Run failure detail sealing', () => {
       expect(readAccountScopedCiphertextKindByte(envelope.c)).toBe(22);
     }
   });
+
+  it('sends the person to the Previews settings when an older preview enrollment starts a Run', async () => {
+    const witness = { mode: 'e2ee' as const, version: 41, contentKeyFingerprint: 'content-key-41' };
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(19) } });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const encryption: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness, writePolicy, material };
+    const refuseIo = async (): Promise<never> => { throw new Error('A refused claim has no effect'); };
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId: 'account-1', machineId: 'machine-1',
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => encryption, isAcceptedAuthorizationCurrent: async () => true,
+      execution: { credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineAdmissionTransport: refuseIo,
+        resolveExistingSessionConversation: async () => null,
+        detachedRun: { actionExecutor: { execute: refuseIo }, buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
+      onCommittedTransition: () => {}, storage: { execute: refuseIo, observeChanges: () => ({ async dispose() {} }) } });
+    const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
+    const definition = { workspace: { directory: '~' }, executionTarget: { kind: 'detached_run' },
+      inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'ask',
+        document: { text: 'preview', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+      deploymentPreview: { serverId: 'server-1', environmentId: 'template' } };
+    await executeClaimedRun({ machineId: 'machine-1', heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimClient: { heartbeatRun: async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs, failRun },
+      coordinateWorkflowRun: coordinate, resolveAutomationAccountEncryption: async () => encryption,
+      claimed: { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Previews', enabled: true },
+        run: { id: 'run-older-preview', automationId: 'automation-1', revision: 0, attempt: 1, leaseExpiresAt: Date.now() + 120_000,
+          recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+          executionInputEnvelope: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy,
+            kind: 'automation_template_payload', material: material.material, payload: definition,
+            randomBytes: length => new Uint8Array(length).fill(7) }) }), resultDelivery: { kind: 'none' } } } });
+    const { protocol: _protocol, runId: _runId, ...body } = failRun.mock.calls[0]![0];
+    expect(AutomationV3WorkerFailRequestSchema.safeParse(body).success).toBe(true);
+    expect(body.errorCode).toBe('workflow_trigger_target_save_required');
+    expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'e2ee', envelope: JSON.parse(String(body.errorDetailEnvelope)),
+      material: material.material })).toMatchObject({ kind: 'available', detail: expect.stringContaining('Previews setting'),
+      failureCause: { phase: 'workflow.trigger_admission.preview_source', errorCode: 'workflow_trigger_target_save_required' } });
+  });
 });

@@ -16,6 +16,8 @@ export function isKeepGoingTriggerTargetV1(target: TriggerTargetV1 | undefined):
 }
 
 export const WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 = 'workflow_trigger_target_save_required';
+/** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */
+export const WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1 = 'workflow.trigger_admission.preview_source';
 
 export type ReadTriggerTargetV1Result =
   | Readonly<{ kind: 'available'; target: TriggerTargetV1; expectedOwner?: ArtifactOwnerV1 }>

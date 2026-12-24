@@ -9,6 +9,8 @@ import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } f
 import { deploymentUnavailableError } from './deploymentFailure';
 import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
+import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
 type OpenedEnvironmentArtifact = DeploymentArtifactDocumentV1 & Pick<AccountArtifact, 'authoredBy' | 'encryptionMode'>
     & Partial<Pick<AccountArtifact, 'access'>> & Readonly<{ finishDeviceUpdate?: true }>;
@@ -58,6 +60,8 @@ export async function readDeploymentEnvironmentForHost(
     request: Readonly<{
         environmentId: string;
         context: ActionExecutorContext;
+        /** Whose Environment the person saved. Nothing is opened when the Home answers another owner. */
+        expectedOwner?: ArtifactOwnerV1;
         backupPolicy?: DeploymentBackupPolicyV1;
         linkCoordinatesForPlugin?: string;
     }>,
@@ -75,6 +79,8 @@ export async function readDeploymentEnvironmentForHost(
     if (detail.environment.id !== request.environmentId || !detail.environment.capabilities.read) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
     }
+    if (request.expectedOwner && !sameArtifactOwnerV1(request.expectedOwner, detail.environment.owner))
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
     const opened = await host.open(detail.environment.contentArtifactId, request.context);
     const content = readDeploymentEnvironmentContentForHost(detail.environment, opened, request.context);
     if (!content.ok) return refuseDeploymentArtifactRead(content);
