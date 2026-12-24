@@ -7408,7 +7408,7 @@ export function useSessionComposerController({
                             ? t('tools.askUserQuestion.replyInOwnWords')
                             // An open Session invites a reply to its agent (calm-shell C2); without a known agent it keeps the open question.
                             : embedded?.composerPlaceholder ?? (agentInputAgentType
-                                ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
+                                ? t('agentStart.pane.replyTo', { agent: botWorkHeader?.name ?? currentAgentLabel })
                                 : t('session.inputPlaceholder')))}
                 submitAccessibilityLabel={externalSendUnavailableReason}
                 submitDisabledReason={isReadOnly ? t('session.sharing.viewOnlyMode') : externalSendUnavailableReason}

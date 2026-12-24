@@ -675,6 +675,16 @@ describe('SessionView composer typing', () => {
     }
   });
 
+  it('invites a reply to a Bot by the name its person gave it', async () => {
+    publishSessionOwnerMetadata(metadata => ({ ...metadata, bot: { kind: 'bot' as const }, summary: { text: 'Release Bot', updatedAt: 1 } }));
+    const screen = await renderScreen();
+    try {
+      expect(findAgentInput(screen).props.placeholder).toBe('agentStart.pane.replyTo:Release Bot');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('builds zero walkthrough model profiles across twelve composer renders without a picker', async () => {
     buildSummaryProfiles.mockClear();
     const screen = await renderScreen();
