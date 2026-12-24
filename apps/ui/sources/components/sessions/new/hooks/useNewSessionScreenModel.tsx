@@ -11,6 +11,7 @@ import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelec
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
+import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
 import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1458,8 +1459,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const machinePolicySummary = selectedMachine?.metadata?.organizationPolicySummaryV1;
     const machinePolicyLimits = machinePolicySummary?.status === 'managed' ? machinePolicySummary.limits : undefined;
     // A saved Machine preset is named in the composer, chosen or placed by a default: one record read, only then.
-    const managedPlacementPresetRecord = useMachinePreset(targetServerId ?? '', (managedMachineSelection?.selection.kind === 'preset'
-        ? managedMachineSelection.selection.id : managedPlacementPreset?.presetId) ?? '');
+    const managedPresetId = (managedMachineSelection?.selection.kind === 'preset'
+        ? managedMachineSelection.selection.id : managedPlacementPreset?.presetId) ?? null;
+    const managedPlacementPresetRecord = useMachinePreset(targetServerId ?? '', managedPresetId ?? '');
+    const modelMachineId = useModelCatalogMachineId(targetServerId ?? null, selectedMachineId, managedPresetId);
+    const readsAccountModelCatalog = managedPresetId !== null && modelMachineId === null;
     const machines = useEnhancedSessionWizard ? readPlacementMachines() : EMPTY_PLACEMENT_MACHINES;
     const [managedMachineAcquisition, setManagedMachineAcquisition] = React.useState<ManagedMachineAcquisitionDraft | null>(
         () => !tempSessionData?.managedMachineSelection && persistedTargetMatches ? persistedDraft?.managedMachineAcquisition ?? null : null,
@@ -2105,10 +2109,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         .filter(ref => ref.agentTargetKey === selectedBackendTargetKey), [favoriteModelSelections, selectedBackendTargetKey]);
     const selectedProviderSourceProjection = useProviderModelProjection({
         // Route/default resolution needs only an explicit saved source, never the full catalog.
-        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded && selectedProviderConnectionId !== null,
+        enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded && selectedProviderConnectionId !== null,
         active: modelSurfacePresented,
         open: selectedProviderModel,
-        machineId: selectedMachineId,
+        machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
         sourceConnectionId: selectedProviderConnectionId ?? undefined,
@@ -2123,10 +2127,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         }) : null, [agentOptionState, selectedConnectedAccount]);
     const selectedAccountProjection = useProviderModelProjection({
         // The selected Account's model chip consumes its exact source, even with the picker closed.
-        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded && selectedAccountCatalogBindings !== null,
+        enabled: providersFeatureEnabled && modelMachineId !== null && hostDemanded && selectedAccountCatalogBindings !== null,
         active: modelSurfacePresented,
         open: selectedConnectedAccount,
-        machineId: selectedMachineId,
+        machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
         connectedServices: selectedAccountCatalogBindings ?? undefined,
@@ -2176,14 +2180,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const displayedMachineHomeDir = selectedMachine?.isShared ? selectedMachineHomeDir
         : selectedMachineDisplay?.metadata?.homeDir ?? selectedMachineHomeDir;
     // The "Runs through" popover names the selected Agent's Gateways and Providers from this projection.
-    const newSessionRouteSources = React.useMemo(() => providersFeatureEnabled && selectedMachineId !== null ? {
-        machineId: selectedMachineId,
+    const newSessionRouteSources = React.useMemo(() => providersFeatureEnabled && modelMachineId !== null ? {
+        machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
         shownSources: selectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
         hiddenSources: selectedProviderSourceProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
     } : undefined, [capabilityServerId, selectedProviderSourceProjection.data?.hiddenSources, providersFeatureEnabled,
-        selectedBackendTargetKey, selectedMachineId, selectedRouteProviderSources]);
+        selectedBackendTargetKey, modelMachineId, selectedRouteProviderSources]);
     const hiddenNativeModelKeys = React.useMemo(
         () => hiddenModelVisibilityKeys(
             providerSettingsForProfileIntent,
@@ -2413,20 +2417,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [cloudAccountPickerKey]);
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const providerModelProjection = useProviderModelProjection({
-        enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
+        enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,
         // Selected-model readiness is handled by the exact source while the picker is closed.
         open: modelPickerDemanded,
-        machineId: selectedMachineId,
+        machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        connectedServices: modelCatalogConnectedServices,
-        includeSavedConnections: true,
+        // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
+        ...(readsAccountModelCatalog ? {} : { connectedServices: modelCatalogConnectedServices, includeSavedConnections: true as const }),
         favoriteSelections: favoriteSelectionRefs,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
     const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
         enabled: providersFeatureEnabled,
-        machineId: selectedMachineId,
+        machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
         refresh: providerModelProjection.refresh,
@@ -2510,7 +2514,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedProfileId,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
-        selectedMachineId,
+        selectedMachineId: modelMachineId,
         capabilityServerId,
         cwd: selectedPath,
         includeConfiguredDefaultModel: executionTarget?.kind === 'machine' && directoryKind === 'path'
@@ -2916,9 +2920,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return {
             agentTargetKey: selectedBackendTargetKey,
             declarationContext: teamCredentialCatalog.declarationContext,
-            connectedServices: modelCatalogConnectedServices,
-            includeProviderConnectedAccounts: true,
-            sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: selectedMachineId, serverId: capabilityServerId } : undefined,
+            purpose: !hostCatalog && readsAccountModelCatalog ? 'preference' : undefined,
+            connectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
+            includeProviderConnectedAccounts: !readsAccountModelCatalog,
+            sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
             nativeModels: hostCatalog?.nativeModels ?? modelOptions,
             providerGroups: projection?.groups ?? [],
             hiddenNativeModelKeys,
@@ -2938,7 +2943,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, selectedMachineId, creationProfile, confirmExperimentalProviderModel, hiddenNativeModelKeys, hostBoundMachineId, modelOptions,
+    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, confirmExperimentalProviderModel, hiddenNativeModelKeys, hostBoundMachineId, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.data, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
@@ -3535,6 +3540,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onRememberEngineSelection: rememberEngineSelection,
         onExplicitBackendTargetSelection: clearBackendTargetRouteParamsAfterExplicitSelection,
         refreshProbe: modelCatalogRefreshProbe ?? null,
+        modelMachineId: managedPresetId === null ? undefined : modelMachineId,
         providerProjection: providerModelProjection,
         selectedNativeSourceLabel: connectedServicesNativeSourceLabel,
         teamModels,
@@ -5645,8 +5651,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             modelSelection,
             setModelMode: setDraftModelMode,
             setModelSelection: setDraftModelSelection,
-            modelSourceBrowse: providersFeatureEnabled ? { machineId: selectedMachineId, serverId: capabilityServerId } : undefined,
-            modelCatalogConnectedServices,
+            modelSourceBrowse: providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
+            modelCatalogConnectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
+            modelAccountCatalog: readsAccountModelCatalog,
             selectedProviderModelGroups: selectedRouteProviderSources,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,

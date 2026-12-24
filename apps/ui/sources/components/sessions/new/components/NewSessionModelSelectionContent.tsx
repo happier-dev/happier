@@ -74,6 +74,8 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     declarationContext?: React.ComponentProps<typeof SessionModelPicker>['declarationContext'];
     sourceBrowse?: React.ComponentProps<typeof SessionModelPicker>['sourceBrowse'];
     connectedServices?: React.ComponentProps<typeof SessionModelPicker>['connectedServices'];
+    /** The models are the Account's catalog, read without a computer: a choice to save. */
+    accountCatalog?: boolean;
     selectedProviderGroups?: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
@@ -282,7 +284,8 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             declarationContext={props.declarationContext}
             sourceBrowse={props.sourceBrowse}
             connectedServices={props.connectedServices}
-            includeProviderConnectedAccounts={props.onSelectSelection !== undefined}
+            purpose={props.accountCatalog ? 'preference' : undefined}
+            includeProviderConnectedAccounts={props.onSelectSelection !== undefined && !props.accountCatalog}
             nativeModels={agentTargetKey ? props.modelOptions : []}
             providerGroups={providerGroups}
             teamCredentialResources={props.teamCredentialResources}

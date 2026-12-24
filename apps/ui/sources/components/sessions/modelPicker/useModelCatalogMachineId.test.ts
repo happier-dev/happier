@@ -10,7 +10,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { useWorkflowModelMachineId } from './useWorkflowModelMachineId';
+import { useModelCatalogMachineId } from './useModelCatalogMachineId';
 
 installApprovalCommonModuleMocks();
 
@@ -46,10 +46,9 @@ it('chooses models on the cloud computer of a preset while it is awake, and neve
             machineListByServerId: { [serverId]: list }, machineListStatusByServerId: { [serverId]: 'idle' } });
     };
     present(true);
-    const placement = { kind: 'preset' as const, homeId, presetId: 'preset-one' };
     try {
-        const onPreset = await renderHook(() => useWorkflowModelMachineId(serverId, 'own', placement));
-        const onOwn = await renderHook(() => useWorkflowModelMachineId(serverId, 'own', undefined));
+        const onPreset = await renderHook(() => useModelCatalogMachineId(serverId, 'own', 'preset-one'));
+        const onOwn = await renderHook(() => useModelCatalogMachineId(serverId, 'own', null));
         await waitForHomeGovernance(() => expect(onPreset.getCurrent()).toBe('guest-one'));
         await act(async () => present(false));
         expect(onPreset.getCurrent()).toBeNull();

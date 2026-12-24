@@ -40,7 +40,7 @@ import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
-import { useWorkflowModelMachineId } from '@/components/workflows/screens/useWorkflowModelMachineId';
+import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
@@ -1149,7 +1149,8 @@ export function PromptAgentRows(props: Readonly<{
 }>) {
     const activeScope = useActiveServerAccountScope();
     const serverId = props.serverId ?? activeScope?.serverId ?? null;
-    const modelMachineId = useWorkflowModelMachineId(serverId, props.machineId, props.sessionPlacement);
+    const modelMachineId = useModelCatalogMachineId(serverId, props.machineId,
+        props.sessionPlacement?.kind === 'preset' ? props.sessionPlacement.presetId : null);
     const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, modelMachineId,
         serverId, directory: props.directory, profilesDemanded: false });
     const source = props.then.sourceDefinition;

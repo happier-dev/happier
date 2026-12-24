@@ -428,7 +428,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     // This host owns the saved catalog. An empty source binding is still a real
     // combined picker request: it keeps the nested picker from issuing a second,
     // source-only read while there are no selected connected accounts.
-    const readsAccountCatalog = props.accountCatalog === true && !props.providerProjection;
+    const readsAccountCatalog = props.accountCatalog === true;
     // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
     const combinedPickerConnectedServices = readsAccountCatalog ? undefined : pickerConnectedServices
         ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);

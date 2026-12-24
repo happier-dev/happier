@@ -72,6 +72,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     setSessionConfigOptionOverrides: React.Dispatch<React.SetStateAction<ReturnType<typeof buildAcpConfigOptionOverridesV1> | null>>;
     setEngineSelectionForBackendTarget?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['setEngineSelectionForBackendTarget'];
     selectedMachineId: string | null;
+    modelMachineId?: string | null;
     /** The composer machine's display name (rail group headings: "Not on devbox yet"). */
     selectedMachineName?: string | null;
     /** The composer machine's inventory status (`useMachineAgents`): an offline machine is said once in the pane. */
@@ -256,6 +257,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         getEngineSelectionForTargetKey,
         selectEngineSelection,
         selectedMachineId: params.selectedMachineId,
+        modelMachineId: params.modelMachineId,
         selectBackendTarget,
         capabilityServerId: params.capabilityServerId,
         projectionCurrent: params.projectionCurrent,
@@ -324,6 +326,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.resolvedBackendEntries,
         params.machineAllowedAgentIds,
         params.selectedMachineId,
+        params.modelMachineId,
         params.selectedPath,
         params.selectedProfileId,
         params.setFavoriteBackendTargetKeys,

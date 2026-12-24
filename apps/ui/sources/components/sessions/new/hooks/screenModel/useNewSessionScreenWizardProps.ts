@@ -100,6 +100,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'setModelSelection'
         | 'modelSourceBrowse'
         | 'modelCatalogConnectedServices'
+        | 'modelAccountCatalog'
         | 'selectedProviderModelGroups'
         | 'teamCredentialResources'
         | 'teamCredentialDisplayNames'

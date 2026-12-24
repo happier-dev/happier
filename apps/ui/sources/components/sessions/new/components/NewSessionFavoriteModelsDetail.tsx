@@ -116,6 +116,7 @@ export type NewSessionFavoriteModelsDetailProps = Readonly<{
     selectedModelSelection?: SessionModelSelection | null;
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
+    accountCatalog?: boolean;
     capabilityServerId: string;
     projectionCurrent: boolean;
     cwd?: string | null;
@@ -237,6 +238,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
+    accountCatalog?: boolean;
     capabilityServerId: string;
     projectionCurrent: boolean;
     cwd?: string | null;
@@ -281,7 +283,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     const providerFavoriteRefs = React.useMemo(() => getV1FavoriteModelRefs(matchingFavorites)
         .filter((ref) => ref.providerConnectionId !== null), [matchingFavorites]);
     const providerProjection = useProviderModelProjection({
-        enabled: providersFeatureEnabled && props.selectedMachineId !== null && providerFavoriteRefs.length > 0,
+        enabled: providersFeatureEnabled && (props.selectedMachineId !== null || props.accountCatalog === true) && providerFavoriteRefs.length > 0,
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey: props.entry.backendTargetKey,
@@ -715,6 +717,7 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
                     teamModels={props.teamModels}
                     selectedConfigOverrides={props.selectedConfigOverrides}
                     selectedMachineId={props.selectedMachineId}
+                    accountCatalog={props.accountCatalog}
                     capabilityServerId={props.capabilityServerId}
                     projectionCurrent={props.projectionCurrent}
                     cwd={props.cwd}

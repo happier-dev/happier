@@ -188,6 +188,7 @@ export interface NewSessionWizardAgentProps {
     modelSelection?: SessionModelSelection | null;
     setModelMode: (mode: ModelMode) => void;
     setModelSelection?: (selection: SessionModelSelection | null, binding?: QualifiedConnectedAccountPurposeBindingV1) => void;
+    modelAccountCatalog?: boolean;
     modelSourceBrowse?: React.ComponentProps<typeof NewSessionModelSelectionContent>['sourceBrowse'];
     modelCatalogConnectedServices?: React.ComponentProps<typeof NewSessionModelSelectionContent>['connectedServices'];
     selectedProviderModelGroups?: readonly SessionModelProjectionGroup[];
@@ -513,6 +514,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         setModelMode,
         setModelSelection,
         modelSourceBrowse,
+        modelAccountCatalog,
         modelCatalogConnectedServices,
         selectedProviderModelGroups,
         providerModelGroups,
@@ -1171,6 +1173,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     selectedProviderGroups={selectedProviderModelGroups}
                                                     sourceBrowse={modelSourceBrowse}
                                                     connectedServices={modelCatalogConnectedServices}
+                                                    accountCatalog={modelAccountCatalog}
                                                     declarationContext={props.agent.declarationContext}
                                                     teamCredentialResources={teamCredentialResources}
                                                     teamCredentialDisplayNames={teamCredentialDisplayNames}

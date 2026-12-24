@@ -60,7 +60,9 @@ import { readAccountAgentProviderRequirements } from '@/providers/catalog/accoun
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
-import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import { buildRememberedEngineSelectionScopeKeyForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
@@ -2125,6 +2127,59 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 expect(model.simpleProps.selectedPath).toBe('/authored/retained');
             });
         } finally { await hook.unmount(); }
+    });
+
+    it('offers the saved Providers\' models for a cloud preset with no computer awake, without asking the own computer', async () => {
+        const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_deepseek',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Work', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'preset-models', target: bundledTarget,
+            seedDraft: false, providersEnabled: true,
+            externalActionRequest: async request => request.pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1
+                ? Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: {
+                    ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+                    manualModelsByConnectionId: { [connection.id]: [{ id: 'private-model', name: 'Private', addedAt: 1 }] },
+                    secretBindingsByConnectionId: { [connection.id]: { account: { apiKey: formatSharedSavedSecretRefV1('secret-account') } } },
+                } } })) : null });
+        authoringRoute.machineId = undefined;
+        authoringRoute.directory = undefined;
+        writeNewSessionDraftToRepository({ ...fixture, draft: {
+            input: 'hello', targetServerId: fixture.scope.serverId, selectedMachineId: null, selectedPath: '',
+            agentType: 'claude', backendTarget: bundledTarget, acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null,
+            permissionMode: 'default', updatedAt: 1, managedMachineSelection: createManagedMachineSelectionDraft({
+                selection: { kind: 'preset', homeId: fixture.scope.serverId, id: 'preset-one', revision: 1 },
+                receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
+                    name: 'Guest', choices: {} },
+                    controller: { machineId: 'credential-devbox', installationId: 'installation' }, optionStatus: 'current',
+                    prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
+                    retentionCapabilities: { supportedIntents: ['delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            }),
+        } });
+        const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+        const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+        let current!: ReturnType<typeof useNewSessionScreenModel>;
+        const close = () => {};
+        function PickerHarness() {
+            current = useNewSessionScreenModel({ draftId: fixture.draftId });
+            if (current.variant !== 'simple') throw new Error('Expected simple launcher');
+            return <InjectedAuthProvider credentials={fixture.credentials}><AgentInputChipPickerPanel title="Agent" options={current.simpleProps.agentPickerOptions ?? []}
+                selectedOptionId={current.simpleProps.agentPickerSelectedOptionId}
+                onSelect={current.simpleProps.onAgentPickerSelect ?? close} onRequestClose={close} /></InjectedAuthProvider>;
+        }
+        rpc.mockClear();
+        const screen = await renderScreen(<PickerHarness />);
+        try {
+            await act(async () => { current.variant === 'simple' && current.simpleProps.onAgentPickerVisibilityChange?.(true); });
+            await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${bundledKey}`);
+            const model = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('model-picker-overlay-option:') && node.props.testID.includes('private-model'))[0];
+            await vi.waitFor(() => expect(model()).toBeDefined());
+            await screen.pressByTestIdAsync(model()!.props.testID);
+            await vi.waitFor(() => expect(screen.findByType(SessionModelPicker).props.selected)
+                .toMatchObject({ providerConnectionId: connection.id, modelId: 'private-model' }));
+            expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toEqual([]);
+        } finally { await screen.unmount(); }
     });
 
     it.each([false, true])('keeps a retained launcher local across ticks, heartbeats and resource publications (presented=%s)', async (initiallyPresented) => {

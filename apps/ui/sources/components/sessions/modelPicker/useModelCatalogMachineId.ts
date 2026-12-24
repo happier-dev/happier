@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -9,12 +8,10 @@ const sameReachability = (left: readonly MachinePresenceSummary[], right: readon
     left.length === right.length && left.every((summary, index) => summary.reachability === right[index]?.reachability);
 
 /**
- * The computer whose Agents and models a Workflow's steps choose from. On a saved cloud computer that is one of its own
- * that is awake, or null, which reads the Account's catalog; never the person's own computer the project was opened on.
+ * The computer an Agent's models are chosen from. With a saved cloud computer that is one of its own that is awake, or
+ * null, which reads the Account's catalog; never the person's own computer, which won't run the work.
  */
-export function useWorkflowModelMachineId(serverId: string | null, machineId: string | null,
-    placement: WorkflowProjectTargetV1['sessionPlacement'] | undefined): string | null {
-    const presetId = placement?.kind === 'preset' ? placement.presetId : null;
+export function useModelCatalogMachineId(serverId: string | null, machineId: string | null, presetId: string | null): string | null {
     const homes = React.useMemo(() => presetId !== null && serverId ? [serverId] : NO_HOMES, [presetId, serverId]);
     const { machinesByServerId } = useManagedMachineInventory(homes);
     const rows = presetId !== null && serverId ? machinesByServerId[serverId] : undefined;

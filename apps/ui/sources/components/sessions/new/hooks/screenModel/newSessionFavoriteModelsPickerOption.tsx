@@ -57,6 +57,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
     teamModels?: NewSessionFavoriteModelsDetailProps['teamModels'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
+    accountCatalog?: boolean;
     capabilityServerId: string;
     projectionCurrent: boolean;
     selectedPath: string | null;
@@ -125,6 +126,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
                 } } : undefined}
                 selectedConfigOverrides={params.selectedConfigOverrides}
                 selectedMachineId={params.selectedMachineId}
+                accountCatalog={params.accountCatalog}
                 capabilityServerId={params.capabilityServerId}
                 projectionCurrent={params.projectionCurrent}
                 cwd={params.selectedPath}

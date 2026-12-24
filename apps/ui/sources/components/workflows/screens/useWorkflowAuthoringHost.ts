@@ -9,7 +9,7 @@ import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/doma
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { WorkflowExistingSessionOption } from '@/sync/domains/workflows/workflowAuthoring';
-import { useWorkflowModelMachineId } from './useWorkflowModelMachineId';
+import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
 import { useWorkflowExistingSessionOptions } from './useWorkflowExistingSessionOptions';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { entityDragScopesEqualV1 } from '@happier-dev/protocol/plugins/ui/entityDragDrop';
@@ -66,8 +66,8 @@ export function useWorkflowAuthoringHost(params: Readonly<{
     const machine = useServerScopedMachine(serverId, machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? null;
 
-    const modelMachineId = useWorkflowModelMachineId(serverId, machineId,
-        params.projectTarget && 'sessionPlacement' in params.projectTarget ? params.projectTarget.sessionPlacement : undefined);
+    const placement = params.projectTarget && 'sessionPlacement' in params.projectTarget ? params.projectTarget.sessionPlacement : undefined;
+    const modelMachineId = useModelCatalogMachineId(serverId, machineId, placement?.kind === 'preset' ? placement.presetId : null);
     const authoringFacts = useSessionAuthoringControlFacts({ machineId, modelMachineId, serverId, directory });
 
     const [sessionChooserCount, setSessionChooserCount] = React.useState(0);

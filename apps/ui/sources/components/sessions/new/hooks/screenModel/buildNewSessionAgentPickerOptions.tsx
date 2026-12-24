@@ -47,6 +47,8 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
     selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
     selectedMachineId: string | null;
+    /** Set for a saved cloud computer: where its models come from, null being the Account's catalog. */
+    modelMachineId?: string | null;
     capabilityServerId: string;
     projectionCurrent: boolean;
     selectedPath: string | null;
@@ -188,6 +190,7 @@ export function buildNewSessionAgentPickerOptions(
         refreshProbe: params.refreshProbe,
     });
 
+    const modelMachineId = params.modelMachineId === undefined ? params.selectedMachineId : params.modelMachineId;
     const favoriteOption = params.onSelectFavoriteModel && params.onToggleFavoriteModel
         ? buildNewSessionFavoriteModelsPickerOption({
             favoriteModelSelections: params.favoriteModelSelections ?? [],
@@ -198,7 +201,8 @@ export function buildNewSessionAgentPickerOptions(
             selectedModelSelection: params.selectedModelSelection,
             teamModels: params.teamModels,
             selectedConfigOverrides: params.selectedConfigOverrides,
-            selectedMachineId: params.selectedMachineId,
+            selectedMachineId: modelMachineId,
+            accountCatalog: params.modelMachineId === null,
             capabilityServerId: params.capabilityServerId,
             projectionCurrent: params.projectionCurrent,
             selectedPath: params.selectedPath,
@@ -278,7 +282,8 @@ export function buildNewSessionAgentPickerOptions(
                 entry,
                 disabled: presentation.disabled,
                 preferredPlacement: params.getBackendEntryPlacementAvailability?.(entry).preferred,
-                selectedMachineId: params.selectedMachineId,
+                selectedMachineId: modelMachineId,
+                accountCatalog: params.modelMachineId === null ? true : undefined,
                 capabilityServerId: params.capabilityServerId,
                 selectedPath: params.selectedPath,
                         refreshProbe: params.refreshProbe,

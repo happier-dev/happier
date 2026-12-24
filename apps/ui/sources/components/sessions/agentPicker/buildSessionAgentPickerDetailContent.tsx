@@ -65,6 +65,8 @@ type SessionAgentPickerDetailContentParams = Readonly<{
         onToggle: () => void;
     }>;
     providerProjection?: NewSessionEngineOptionDetailProps['providerProjection'];
+    /** The host's own projection is the Account's catalog; without one, having no computer decides it. */
+    accountCatalog?: boolean;
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
@@ -110,7 +112,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             backendTarget={params.backendTarget}
             runtimeCarrierAgentId={params.runtimeCarrierAgentId ?? null}
             selectedMachineId={!needsDefaults || connectedAccountPurposeBindings ? params.selectedMachineId : null}
-            accountCatalog={params.selectedMachineId === null}
+            accountCatalog={params.accountCatalog ?? (params.selectedMachineId === null && !params.providerProjection)}
             capabilityServerId={params.capabilityServerId}
             cwd={params.cwd}
             capabilityProbeContext={capabilityProbeContext}
