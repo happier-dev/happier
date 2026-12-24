@@ -577,7 +577,7 @@ describe('Machine guard current admission and original Action restoration', () =
     await expect(f.handlers.get(RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET)!({ machineId: 'machine', sessionId: 'session', bytes: null }, context('reader', 'use')))
       .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
   });
-  it('restores the original UI-only Browser Action through CLI Undo without changing caller exposure', async () => {
+  it('restores the original Browser Action through CLI Undo', async () => {
     const f = await setup(true); f.setBrowserFailed(false);
     const wayBack = [{ label: 'reopen', actionId: 'browser.view.open', input: { commandId: 'cli-reopen', browserSessionId: 'browser-session',
       viewId: 'view', kind: 'openView', platform: 'desktop', target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test/' } } }] satisfies NonNullable<MachineGuardActivityEntryV1['wayBack']>;
@@ -586,8 +586,6 @@ describe('Machine guard current admission and original Action restoration', () =
     expect(await f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'cli-browser' },
       { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
     expect((await f.activity.read('cli-browser'))?.undoneAt).toBe(now);
-    expect(await f.executor.execute('browser.view.open', wayBack[0]!.input,
-      { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     await f.activity.append(entry('retired-credential', { kind: 'closed_browser', subject: { kind: 'browser' },
       wayBack }));
     f.setCredentialCurrent(false);

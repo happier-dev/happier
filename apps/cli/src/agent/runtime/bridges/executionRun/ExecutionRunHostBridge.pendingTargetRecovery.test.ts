@@ -2498,7 +2498,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
       await harness.manager.reconcilePendingExecutionRunTarget('run-1');
       expect(nativeOpen).not.toHaveBeenCalled();
-      expect(harness.blockExecutionRunPendingDelivery).toHaveBeenCalledWith('run-1', 'queued-1');
+      // A Run that failed says why beside the waiting message.
+      expect(harness.blockExecutionRunPendingDelivery).toHaveBeenCalledWith('run-1', 'queued-1',
+        ...(status === 'failed' ? [expect.objectContaining({ status: 'failed', code: 'native_process_exited' })] : []));
       expect(await harness.manager.send('run-1', { message: 'Ordinary input', localInputId: 'before-recovery' }))
         .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
       expect(harness.manager.getPublic('run-1')).toMatchObject({ status, lifecycle: { state: 'recoverable' } });

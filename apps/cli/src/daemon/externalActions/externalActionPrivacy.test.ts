@@ -3,7 +3,6 @@ import {
   decodeExternalActionHttpBodyV1,
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolErrorV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -20,7 +19,6 @@ import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema,
-  ExternalActionRequestEnvelopeV2Schema,
   normalizeActionsSettingsV1,
   SessionAwarenessListResultV1Schema,
   wrapApiTokenEncryptionAccessV1,
@@ -49,6 +47,7 @@ import { createCliActionExecutorHarness } from '@/session/actions/createCliActio
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
@@ -466,126 +465,25 @@ describe('private external Action origins with the real CLI executor', () => {
     } finally { executed.mockRestore(); network.mockRestore(); }
   });
 
-  it('relays an encrypted SDK Session spawn through daemon Machine RPC after test authorization', async () => {
+  // An Embed acts in the owner's name, which it can't prove on an encrypted Account. A limited token's own start is
+  // covered in execution.scopedStart.composed.test.ts.
+  it('refuses to start a Session for an Embed of an encrypted Account before anything is sent', async () => {
     const home = fastify();
-    const handlers: RpcHandlerMap = new Map();
-    const spawnMaterial = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, index) => index + 1) };
-    const wrappingSecret = new Uint8Array(32).fill(7);
-    const contentPublicKey = 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=';
-    const bearer = `hap_v1_${credentialId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
-    const token = formatAccountApiTokenCredentialV1({ bearer,
-      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
-      serverIdentityId: binding.serverIdentityId, accountId: principal.accountId, contentPublicKey });
-    const createGrant = ApiTokenGrantV1Schema.parse({
-      v: 1 as const,
-      actions: { families: [], ids: ['session.spawn_new'] },
-      targets: { sessions: [], machines: [target.machineId] },
-      approve: false,
-      origins: [],
-      models: null,
-      permissionModes: ['default'],
-      create: {
-        machineId: target.machineId,
-        agentTargetKey: 'agent:happier.agent.claude/claude',
-        directory: 'managed' as const,
-        placement: { folderId: 'leads', tagIds: ['inbound'] },
-      },
-    });
-    if (!createGrant.create) throw new Error('Expected the fixture create grant');
-    const createPlacement = createGrant.create.placement;
-    const spawnPrincipal = { ...principal, grant: createGrant };
-    const encryptionAccess = wrapApiTokenEncryptionAccessV1({
-      context: { serverIdentityId: binding.serverIdentityId, accountId: principal.accountId,
-        tokenId: credentialId, contentPublicKey },
-      wrappingSecret,
-      contentPrivateKey: spawnMaterial.machineKey,
-      randomBytes: (length) => new Uint8Array(length).fill(3),
-    });
-    const sessionSpawnNew = vi.fn(async () => ({
-      type: 'success' as const,
-      disposition: 'created' as const,
-      sessionId: 'embedded-created-session',
-      executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
-      organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] },
-      initialInput: { status: 'notRequested' as const },
-    }));
-    const executor = createCliActionExecutorHarness({
-      token: 'daemon-boundary-token', sessionId: '', mode: 'plain', ctx: null,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({
-        v: 1, actions: {}, approvalWaivedSurfaces: { 'session.spawn_new': ['api'] },
-      }) },
-    }, { sessionSpawnNew,
-      // Directory inspection crosses the target Machine boundary; keep the
-      // full Action admission beneath it real.
-      sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'not_required' as const }),
-    }).executor;
-    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
-      machineId: target.machineId,
-      currentServerId: binding.serverIdentityId,
-      resolveAccountId: async () => principal.accountId,
-      resolveInstallationId: () => 'machine-installation-1',
-      verifyExecutionAuthorization: async () => true,
-      resolveTarget: async () => target,
-      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: spawnMaterial }),
-      executor,
-      externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
-    });
+    const token = `hap_v1_${credentialId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+    const placement = { folderId: 'leads', tagIds: ['inbound'] };
     home.get('/v1/auth/api-tokens/self', async () => ({
-      accountId: principal.accountId,
-      accountEncryptionMode: 'e2ee',
-      credentialId,
-      parentTokenId: null,
-      expiresAt: null,
-      grant: createGrant,
-      embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: true },
-        organization: createPlacement, style: null },
+      accountId: principal.accountId, accountEncryptionMode: 'e2ee', credentialId, parentTokenId: null, expiresAt: null,
+      grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] },
+        targets: { sessions: [], machines: [target.machineId] }, approve: false, permissionModes: ['default'],
+        create: { machineId: target.machineId, agentTargetKey: 'agent:happier.agent.claude/claude', directory: 'managed', placement } }),
+      embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: true }, organization: placement, style: null },
     }));
-    home.get('/v1/machines', async () => []);
-    home.post('/v1/auth/api-tokens/encryption-access', async () => ({
-      v: 1, accountId: principal.accountId, tokenId: credentialId, encryptionAccess,
-    }));
-    home.post('/v1/actions/session.spawn_new', async (request, reply) => {
-      const envelope = ExternalActionRequestEnvelopeV2Schema.parse(request.body);
-      expect(envelope.sessionSpawnAdmission).toMatchObject({
-        executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
-        organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] },
-      });
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-        v: 1,
-        token: 'home-authorized-session-spawn',
-        binding: {
-          serverIdentityId: binding.serverIdentityId,
-          accountId: principal.accountId,
-          principalId: principal.principalId,
-          credentialId,
-          grant: createGrant,
-          machineId: target.machineId,
-          custodianAccountId: principal.accountId,
-          installationId: 'machine-installation-1',
-          actionId: 'session.spawn_new',
-          requestId: envelope.requestId,
-          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-          target,
-          accountEncryptionMode: 'e2ee',
-        },
-      });
-      const raw = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
-        actionId: 'session.spawn_new', envelope, principal: spawnPrincipal,
-        placement: { machineId: target.machineId, target }, executionAuthorization: authorization,
-      }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal });
-      const dispatched = parseExternalActionDaemonDispatchResult(raw);
-      if (!dispatched || dispatched.kind !== 'response') throw new Error('Expected daemon response');
-      return dispatched.prepared.response;
-    });
-    const endpoint = await home.listen({ host: '127.0.0.1', port: 0 });
-    const client = connect({ endpoint, token });
+    const started = vi.fn(async () => ({}));
+    home.post('/v1/actions/session.spawn_new', started);
+    const client = connect({ endpoint: await home.listen({ host: '127.0.0.1', port: 0 }), token });
     try {
-      const created = await client.embed.createSession({}, { requestId: 'embedded-create' });
-      expect(created).toMatchObject({ id: 'embedded-created-session' });
-      expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
-        organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] },
-        admittedInput: expect.objectContaining({ organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] } }),
-      }));
+      await expect(client.embed.createSession({}, { requestId: 'embedded-create' })).rejects.toMatchObject({ code: 'client_required' });
+      expect(started).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await home.close();
@@ -659,7 +557,7 @@ describe('private external Action origins with the real CLI executor', () => {
     const home = fastify();
     const ingress = fastify();
     const homeUrl = 'http://team-qualification-home.test';
-    const restore = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
+    const restore = installAxiosFastifyAdapter({ app: home, origin: homeUrl, restoreSignedRequests: true });
     const patBearer = `hap_v1_${credentialId}_${patSecret.repeat(43)}`;
     const receivedAuthorizations: Array<string | undefined> = [];
     const receivedExecutionAuthorizations: Array<string | undefined> = [];
@@ -689,13 +587,14 @@ describe('private external Action origins with the real CLI executor', () => {
     // depends solely on the bearer the real daemon adapter actually sends.
     home.post('/v1/actions/teams.policy.set/execution-authorization', async (request) => {
       const body = request.body as { envelope: Parameters<typeof executionAuthorization>[1] };
-      return executionAuthorization(
+      const root = executionAuthorization(
         'teams.policy.set',
         body.envelope,
         request.headers.authorization === `Bearer ${qualifiedBearer}`
           ? 'qualified-invocation'
           : 'unqualified-invocation',
       );
+      return { ...root, binding: { ...root.binding, accountEncryptionMode: 'plain' } };
     });
     home.post('/v1/teams/policy/set', async (request, reply) => {
       receivedAuthorizations.push(request.headers.authorization);
@@ -708,6 +607,7 @@ describe('private external Action origins with the real CLI executor', () => {
     });
     const createExecutor = (token: string) => createCliActionExecutorHarness({
       token,
+      serverHttpBaseUrl: homeUrl,
       sessionId: '',
       mode: 'plain',
       ctx: null,
@@ -718,14 +618,14 @@ describe('private external Action origins with the real CLI executor', () => {
           approvalWaivedSurfaces: { 'teams.policy.set': ['api'] },
         }),
       },
-    }, createAccountServerActionDeps({
+    }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId), ...createAccountServerActionDeps({
       token,
       serverId: binding.serverIdentityId,
       serverHttpBaseUrl: homeUrl,
       serverIdentityId: binding.serverIdentityId,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       externalActionMachineInstallationId: 'machine-installation-1',
-    })).executor;
+    }) }).executor;
     const executor = createExecutor(daemonBearer);
     registerDaemonExternalActionRoute(ingress, {
       ...owner(),
@@ -1053,10 +953,7 @@ describe('private external Action origins with the real CLI executor', () => {
     } satisfies MachinePoolErrorV1;
     let domainRequests = 0;
     // Home HTTP is the system boundary; the transport codec, Action policy and family adapter are real.
-    home.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async (request) => {
-      expect(request.headers.authorization).toBe(`Bearer ${accountToken}`);
-      return { v: 1, rows: [] };
-    });
+    home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 1 }));
     home.post('/v1/machines/pools/update', async (request, reply) => {
       domainRequests += 1;
       expect(request.headers.authorization).toBeUndefined();
@@ -1067,21 +964,22 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(frame?.body).toEqual(update);
       return reply.code(409).send(conflict);
     });
-    const host = { ...owner(), executor: createCliActionExecutorHarness({
+    const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => projectedRoot(rootMaterial), executor: createCliActionExecutorHarness({
       token: accountToken, serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
-    }, createAccountServerActionDeps({
+    }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId), ...createAccountServerActionDeps({
       token: accountToken,
       serverId: binding.serverIdentityId,
       serverHttpBaseUrl,
       serverIdentityId: binding.serverIdentityId,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       externalActionMachineInstallationId: 'machine-installation-1',
-    })).executor };
+    }) }).executor };
     const poolBinding = { ...binding, actionId: 'machines.pools.update', requestId: 'pool-conflict' };
-    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: poolBinding, material, randomBytes: (length) => new Uint8Array(length).fill(4),
+    const request = sealExternalActionRequestV2({ writePolicy: currentWritePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: poolBinding, material: rootMaterial, randomBytes: (length) => new Uint8Array(length).fill(4),
       input: update });
-    const poolAuthorization = executionAuthorization(poolBinding.actionId, request, 'pool-authorization');
+    const poolRoot = executionAuthorization(poolBinding.actionId, request, 'pool-authorization');
+    const poolAuthorization = { ...poolRoot, binding: { ...poolRoot.binding, accountEncryptionMode: 'e2ee' as const } };
     try {
       const envelope = await runWithServerHttpBaseUrl('http://unrelated-home.test', async () => {
         if (origin === 'http') {
@@ -1106,7 +1004,7 @@ describe('private external Action origins with the real CLI executor', () => {
         }, { signal: new AbortController().signal, authorization: ACTION_API_SERVER_ORIGIN }));
         expect(rejected).toEqual({
           kind: 'invalid_request',
-          errorCode: 'target_not_local',
+          errorCode: 'requester_account_context_unavailable',
           phase: 'target_requester_context',
           requestId: 'pool-conflict',
         });
@@ -1120,7 +1018,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       expect(JSON.stringify(envelope)).not.toContain(sentinel);
       expect(JSON.stringify(envelope)).not.toContain('pool_changed');
-      expect(openExternalActionResponseV2({ envelope, binding: poolBinding, request, material })).toMatchObject({
+      expect(openExternalActionResponseV2({ envelope, binding: poolBinding, request, material: rootMaterial })).toMatchObject({
         ok: false, errorCode: 'pool_changed', details: conflict,
       });
       expect(domainRequests).toBe(1);

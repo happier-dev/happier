@@ -11,7 +11,8 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createActionExecutor, type ActionExecutorDeps, type ActionId, type ApprovalRequest } from '@happier-dev/protocol';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import type { TokenOnlyCredentials } from '@/persistence';
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -125,6 +126,7 @@ vi.mock('@/configuration', async () => {
     currentCliVersion: '0.2.10',
     serverUrl: 'https://api.example.test', apiServerUrl: 'https://api.example.test',
     activeServerId: 'home', activeServerDir: join(tmpdir(), 'happier-settings-transport-test'),
+    organizationPolicy: { status: 'absent' },
     happyHomeDir: join(tmpdir(), 'happier-settings-transport-test'),
   } };
 });
@@ -811,7 +813,10 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
         ? retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true })
         : authorization };
   }
-  const beforePat = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
+  // The Account change feed starts on its own once the runtime registry is adopted; the token reads nothing else.
+  const requestCount = () => [...axiosGet.mock.calls, ...axiosPost.mock.calls]
+    .filter(([url]) => new URL(url).pathname !== '/v2/changes').length;
+  const beforePat = requestCount();
   const tokenStatus = await executor.execute(actionId, secretInput, admittedPat('custodian'));
   expect(tokenStatus, JSON.stringify(tokenStatus)).toMatchObject({ ok: true, result: { data: { state: 'configured', custody: 'account' } } });
   if (!ownerSessionStatus.ok || !tokenStatus.ok) throw new Error('Expected both Status reads to settle');
@@ -820,8 +825,8 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
   await expect(executor.execute(actionId, secretInput, admittedPat('custodian', false)))
     .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
-  expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(beforePat);
-  const requests = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
+  expect(requestCount()).toBe(beforePat);
+  const requests = requestCount();
   const socketCount = sockets.length;
   const denied = [await executor.execute('plugins.settings.secret.status', secretInput,
     admittedContext('plugins.settings.secret.status', 'custodian', 'different-custodian'))];
@@ -836,7 +841,7 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     }));
   }
   expect(denied).toMatchObject(Array.from({ length: 5 }, () => ({ ok: false, errorCode: 'permission_denied' })));
-  expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(requests);
+  expect(requestCount()).toBe(requests);
   expect(sockets).toHaveLength(socketCount);
   expect(value).toBe(true);
   expect(secretSettingsVersion).toBe(3);
@@ -981,6 +986,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
     let request: ApprovalRequest | null = null;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), pluginSettingsAdministrationAction: actionPort(),
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.settings.set']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
+      actionAutomations: createEmptyActionAutomationPort('account-1'),
       approvalsCreate: async args => { request = args.request; return { artifactId: 'settings-approval' }; },
       approvalsGet: async () => request,
       approvalsUpdate: async args => { request = args.request; return { ok: true }; },
@@ -1013,13 +1019,25 @@ describe('Plugin Settings Account administration explicit binding', () => {
     const actionsSettingsProvider = createActionSettingsProvider({ accountSettings: accountSettingsParse({
       actionsSettingsV1: { v: 1, actions: { 'plugins.settings.set': { approvalRequiredSurfaces: ['cli'] } } },
     }) });
-    let approvalArtifact: { header: string; body: string } | undefined;
+    let approvalArtifact: { id: string; header: string; body: string } | undefined;
+    const storedApproval = (id: string) => approvalArtifact?.id === id ? { ...approvalArtifact, ownerAccountId: 'account-1', access: 'owner',
+      encryptionMode: 'plain', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } : null;
+    const get = axiosGet.getMockImplementation()!;
+    axiosGet.mockImplementation(async (url: string, ...args: unknown[]) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      const artifactId = /^\/v1\/artifacts\/([^/]+)$/.exec(path)?.[1];
+      if (!artifactId) return await get(url, ...args);
+      const row = storedApproval(artifactId);
+      return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+    });
     const post = axiosPost.getMockImplementation()!;
     axiosPost.mockImplementation(async (url: string, body: { id: string; header: string; body: string }) => {
       if (new URL(url).pathname === '/v1/artifacts') {
         approvalArtifact = body;
         return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
       }
+      if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(body, storedApproval);
       return await post(url, body);
     });
     const output = captureConsoleText();

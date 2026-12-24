@@ -14,7 +14,9 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 
-const http = vi.hoisted(() => ({ defaults: {}, request: vi.fn(), get: vi.fn(), post: vi.fn() }));
+const http = vi.hoisted(() => ({ defaults: {}, interceptors: { request: { use: () => 0 } },
+  getUri: (config?: { url?: string }) => config?.url ?? '',
+  request: vi.fn(), get: vi.fn(), post: vi.fn() }));
 // Only authenticated Home HTTP is replaced. Participant decoding and the
 // Discussion Action dependency retain their production implementations.
 vi.mock('axios', () => ({ default: http }));

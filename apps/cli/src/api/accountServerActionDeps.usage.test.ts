@@ -1,6 +1,5 @@
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
@@ -2550,7 +2549,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const installationId = 'installed-identity';
     const actionId = USAGE_CALENDAR_EXPORT_ACTION_ID_V1;
     const custodian = { accountId: 'installed-account', token: 'installed-bearer', encryption: null };
-    const requester = { accountId: 'agent-requester', token: 'requester-bearer', keys: tweetnacl.box.keyPair() };
+    const requester = { accountId: 'agent-requester', token: 'requester-bearer' };
     const installation = tweetnacl.sign.keyPair();
     const caller = { kind: 'session', sessionId: 'requester-agent-session', starterDepth: 0, turnDepth: 1 } as const;
     const invocation = projectExternalActionRequesterInvocationContextV1({
@@ -2567,14 +2566,10 @@ describe('CLI and MCP personal usage Account transport', () => {
       meters: [{ meterId: 'week', label: 'Weekly', used: 20, limit: 100, utilizationPct: 20, unit: 'requests',
         status: 'ok', resetsAt: Date.UTC(2026, 9, 12, 4, 30) }],
     });
-    const encryption = { type: 'dataKey' as const, machineKey: requester.keys.secretKey, publicKey: requester.keys.publicKey };
-    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
-      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(requester.keys.publicKey) });
-    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
-    const settings = { version: 1, content: sealAccountSettingsV2RawContent({ credentials: { token: requester.token, encryption }, raw: {},
-      writePolicy, envelopeKind: 'encrypted', randomBytes }) };
-    const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, writePolicy, randomBytes });
-    const record = { content: { t: 'encrypted', c: sealed.ciphertext },
+    // Another person's computer never holds an encrypted Account's keys, so this requester's Account is Plain.
+    const currentness = createAccountEncryptionCurrentnessFixture();
+    const settings = { version: 1, content: { t: 'plain', v: {} } };
+    const record = { content: { t: 'plain', v: snapshot },
       metadata: { fetchedAt: 100, staleAfterMs: 1000, status: 'ok' }, sources: [source] };
     const resolutionPath = '/v4/connect/qualified/provider-account-usage/sources/resolve';
     const recordPath = '/v4/connect/qualified/provider-account-usage/record';
@@ -2611,15 +2606,13 @@ describe('CLI and MCP personal usage Account transport', () => {
     const run = async (ref: typeof source.ref, requestId: string) => {
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-agent-action', binding: {
         accountId: requester.accountId, custodianAccountId: custodian.accountId,
-        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
         serverIdentityId, machineId: target.machineId, installationId, target, actionId, requestId, requestEnvelopeDigest: 'A'.repeat(43),
         sessionActionSource: { machineId: target.machineId, installationId },
         sessionActionOrigin: { v: 1, caller, sourceTurnId: 'requester-agent-turn', callerPermissionMode: null, requestId },
       } });
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, invocation,
-        purpose: { kind: 'external_action' }, credentials: { token: requester.token, encryption: {
-          publicKey: encodeBase64(requester.keys.publicKey), machineKey: encodeBase64(requester.keys.secretKey),
-        } }, installationPublicKey: installation.publicKey, randomBytes });
+        purpose: { kind: 'external_action' }, credentials: { token: requester.token }, installationPublicKey: installation.publicKey, randomBytes });
       const prepared = await prepareInstalledRequesterAccountActionContext({
         authorization, purpose: { kind: 'external_action' }, machineId: target.machineId, serverId: 'home', serverHttpBaseUrl: origin,
         ownCredentials: custodian,

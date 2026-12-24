@@ -2,9 +2,8 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { BotTemplateFollowResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1,
   projectSessionSharedMetadataV1, projectSessionOwnerCompatibilityViewV1,
@@ -17,7 +16,7 @@ import { configuration } from '@/configuration';
 afterEach(() => vi.restoreAllMocks());
 
 describe('CLI template private Session transport', () => {
-  it('reads a PAT requester-owned recipient Session through the signed parent without borrowing the daemon Account', async () => {
+  it('refuses another person’s token without their own sign-in here, and never borrows the daemon Account', async () => {
     const serverId = configuration.activeServerId;
     const sessionId = 'c' + '4'.repeat(24);
     const target = { kind: 'machine' as const, machineId: 'writer-machine' };
@@ -37,37 +36,15 @@ describe('CLI template private Session transport', () => {
       serverId, externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },
       externalActionExecutionAuthorization: authorization }, 'custodian');
-    const owner = createSessionOwnerMetadataV1({ metadata: { host: 'host', path: '/repo' } });
-    if (!owner.ok) throw new Error('Invalid owner metadata fixture');
-    const row = createSessionRecordFixture({ ...createSessionNotificationContextFixture(sessionId),
-      id: sessionId, ownerAccountId: 'requester', encryptionMode: 'plain', metadataLayoutVersion: 1,
-      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: { host: 'host', path: '/repo' }, agentState: null })),
-      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) });
-    const assertSigned = (path: string, headers: Readonly<Record<string, string>> | undefined) => {
-      expect(headers).not.toHaveProperty('Authorization');
-      expect(headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
-      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId,
-        target, installationId: 'installation', requestId: envelope.requestId, method: 'GET', path,
-        publicKey: keys.publicKey, signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-    };
-    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-      const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') {
-        assertSigned(path, config?.headers as Readonly<Record<string, string>> | undefined);
-        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      }
-      if (path === `/v2/sessions/${sessionId}`) {
-        assertSigned(path, config?.headers as Readonly<Record<string, string>> | undefined);
-        return { status: 200, data: { session: row } };
-      }
-      throw new Error(`Unexpected GET ${path}`);
-    });
+    const home = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No Home read expected'));
     const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     const deps = createCliActionDeps({ token: daemonToken,
       credentials: { token: daemonToken, encryption: null }, sessionId: 'bound-session', serverId, serverIdentityId: serverId,
       serverHttpBaseUrl: configuration.apiServerUrl, mode: 'plain', ctx: null,
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
-    expect(await deps.botTemplateAction!({ actionId, input, context })).toMatchObject({ ok: false, errorCode: 'template_instance_unavailable' });
+    expect(await deps.botTemplateAction!({ actionId, input, context }))
+      .toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
+    expect(home).not.toHaveBeenCalled();
   });
 
   it('reads an admitted same-Account template recipient Session with the installed Account credential', async () => {

@@ -60,6 +60,7 @@ import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePl
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createCommittedContributedActionInvoker } from '../actions/createCommittedContributedActionDeps';
 import { createHostContributedActionInvoker } from '../actions/hostContributedActionInvoker';
+import { markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { createTargetActionInvocationRegistry } from '../targetActionRegistry';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
@@ -92,6 +93,9 @@ type TestActionExecutorOverrides = Partial<Pick<
     | 'readActionsSettings'
     | 'listContributedActionDefinitions'
 >>;
+
+const emptySessionPage = markSessionListQueryResultV1({ sessions: [], nextCursor: null, hasNext: false,
+    attentionNextCursor: null, attentionHasNext: false });
 
 function createActionExecutorForTest(overrides: TestActionExecutorOverrides = {}) {
     const deps: ActionExecutorDeps = {
@@ -1326,6 +1330,7 @@ describe('plugin invocation ActionsService', () => {
             ['teams.credentials.sources.list', {
                 candidates: [],
                 supportedKinds: ['connected_account', 'connected_pool', 'provider_connection'],
+                unencryptedMembers: [],
                 brokerPresentation: {
                     selectedTarget: null,
                     eligibleTargets: [],
@@ -2137,7 +2142,7 @@ describe('plugin invocation ActionsService', () => {
         const contexts: ActionExecutorContext[] = [];
         const executor = createActionExecutorForTest({
             // Session-list transport is the system boundary; host admission stays real.
-            sessionList: async ({ context }) => { contexts.push(context); return { sessions: [] }; },
+            sessionList: async ({ context }) => { contexts.push(context); return emptySessionPage; },
         });
         let accountId = 'bob';
         const owners = createProductionPluginInvocationServiceOwners({ actionExecutor: executor,
@@ -2202,7 +2207,7 @@ describe('plugin invocation ActionsService', () => {
     it('keeps a finite invocation cause, but never reuses it when an active-turn owner reports no cause', async () => {
         const contexts: ActionExecutorContext[] = [];
         const executor = createActionExecutorForTest({ sessionList: async ({ context }) => {
-            contexts.push(context); return { sessions: [] };
+            contexts.push(context); return emptySessionPage;
         } });
         const owners = createProductionPluginInvocationServiceOwners({ actionExecutor: executor,
             invokeContributedAction: async () => { throw new Error('No contributed effect expected'); } });

@@ -5,7 +5,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindScmRefineSavedSessionV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -101,6 +101,7 @@ describe('saved SCM producer admission', () => {
           encryptionMode: 'plain', metadata: JSON.stringify({ path: cwd }), share: null }) } });
       // Only daemon Run/message transport is replaced; saved-scope admission and child policy stay real.
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort('account'),
         scmActionExecute: async args => executeScmActionOperation({ actionId: args.actionId,
           input: args.input, workingDirectory: cwd, sessionId, actionContext: args.context, executeCanonicalAction: args.executeCanonicalAction,
           authorizeSession: async id => Boolean(id && await fetchSessionById({ reason: 'session-control', token: 'fixture-account', sessionId: id })) }),

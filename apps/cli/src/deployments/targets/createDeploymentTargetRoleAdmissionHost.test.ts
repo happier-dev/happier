@@ -2,7 +2,9 @@ import { expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { API_TOKEN_FULL_GRANT_V1, wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -13,11 +15,14 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from './createDeploymentTargetRoleAdmissionHost';
@@ -504,7 +509,7 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
         }, targetHost);
         if (!envDetail.content) throw new Error('Expected opened Environment content');
         const queryDef = resolveOwnServerDataQueryDefinitionForHost(envDetail.content, 'db', basis.bindings);
-        expect(queryDef).toEqual({ engine: 'postgresql', database: 'deployed', service: 'db' });
+        expect(queryDef).toEqual({ engine: 'postgresql', database: 'deployed', service: 'db', variables: { database: 'DB_NAME' } });
         expect(envDetail.custodianOpenedEnvironmentContent).toBe(true);
         expect(authObservations).toContainEqual({ url: `/v1/artifacts/${header.contentArtifactId}`, authKind: 'custodian-bearer' });
         expect(authObservations).toContainEqual({ url: `/v1/artifacts/${runtimeLink.targetLink.contentArtifactId}`, authKind: 'guest-projection' });
@@ -1266,19 +1271,23 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
     const machineKey = new Uint8Array(32).fill(23);
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(29);
-    const wrappedAccess = wrapApiTokenEncryptionAccessV1({
-        context: { serverIdentityId, accountId, tokenId: credentialId, contentPublicKey },
+    const contentRoot = new Uint8Array(32).fill(51);
+    const encryption = { type: 'dataKey' as const, machineKey, contentRoot,
+        publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+    const wrappedAccess = await wrapApiTokenEncryptionAccessV2({
+        context: { serverIdentityId, accountId, tokenId: credentialId, contentPublicKey, accountXWingPublicKey },
         wrappingSecret,
         contentPrivateKey: machineKey,
+        contentRoot,
         randomBytes: length => new Uint8Array(length).fill(11),
     });
 
     const app = fastify();
-    registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
-    const artifacts = registerAccountArtifactRoutes(app, accountId, {
-        encryptionMode: mode,
-        ...(mode === 'e2ee' ? { encryption: { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } } : {}),
-    });
+    registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId, encryptionMode: mode,
+        ...(mode === 'e2ee' ? { sealRecipient: await createAccountSealCurrentnessFixture({ token, encryption }, serverIdentityId) } : {}) });
+    const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
     const seenHeaders: Array<Record<string, unknown>> = [];
     let recordingHeaders = false;
     app.addHook('preHandler', async request => {
@@ -1306,10 +1315,8 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
     } else {
         const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const seeder = createAccountArtifactStore({
-            accountContent: {
-                accountId,
-                encryption: { type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey },
-            },
+            serverIdentityId,
+            accountContent: { accountId, encryption },
             getAccountEncryptionMode: async () => 'e2ee',
         });
         const restoreSeed = installAxiosFastifyAdapter({ app, origin });
@@ -1339,7 +1346,6 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
     let releaseAccess: (() => void) | undefined;
     let disposeProjection: (() => void) | undefined;
     try {
-        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: `pat-signed-root-${mode}`,
@@ -1376,6 +1382,12 @@ it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['e
             releaseAccess = retainApiTokenDeploymentContentAccess(authorization, {
                 contentPublicKey,
                 wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+            }, {
+                resolveAccountId: () => accountId,
+                contentRoot,
+                requestCiphertext: sealExternalActionTransportCiphertext({ material: { type: 'contentRoot', contentRoot },
+                    framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), payload: {},
+                    randomBytes: tweetnacl.randomBytes }),
             });
         }
         const projected = await prepareApiTokenDeploymentAccountProjection(authorization);
