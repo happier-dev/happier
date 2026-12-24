@@ -602,6 +602,10 @@ export function createCliMachineActionTransport(
         ...(input.context?.operationCancellation ? { operationCancellation: input.context.operationCancellation } : {}),
         ...(input.context?.operationReview ? { operationReview: input.context.operationReview } : {}),
         ...(input.context?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: input.context.requesterWorkAttributionV1 } : {}),
+        // A Session start uses the Preset its admission opened; only this process may hold that result.
+        ...(input.context?.admittedPresetSecretBindingsV1 && (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION
+          || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
+          ? { admittedPresetSecretBindingsV1: input.context.admittedPresetSecretBindingsV1 } : {}),
         // A package-script open/restart spends its reviewed script child in this process.
         ...(input.context?.hostReviewedChild && (input.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE
           || input.method === RPC_METHODS.DAEMON_TERMINAL_RESTART) ? { hostReviewedChild: input.context.hostReviewedChild } : {}),

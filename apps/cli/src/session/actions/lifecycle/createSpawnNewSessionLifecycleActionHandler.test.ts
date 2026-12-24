@@ -1097,6 +1097,13 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
       expect(lost.launched).toEqual([]);
     });
 
+    it('refuses a Full start without its own admission, also when its Preset was opened before', async () => {
+      const refused = await run({ localActionContext: { ...ui, externalActionExecutionAuthorization: admit('full guest'), originalActionEnvelope,
+        admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } } });
+      expect(refused.result).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+      expect(refused.launched).toEqual([]);
+    });
+
     it("keeps the Machine owner's own start unscoped", async () => {
       const own = await run({ localActionContext: { ...ui, externalActionExecutionAuthorization: admit('owner') } });
       expect(own.result).toMatchObject({ type: 'success', sessionId: 'started' });

@@ -463,13 +463,14 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 originalActionEnvelope: undefined,
             }
             : context?.localActionContext;
+        const scopedStart = hasRpcActionPair || hostReviewedChild !== undefined || restrictedLocalActionPair;
         const spawnActionContext = hasRpcActionPair
             ? {
                 ...buildActionExecutorContextForRpc({ ...context, serverId: params.serverId,
                     actionId: 'session.spawn_new', externalActionExecutionAuthorization: context!.callerInputAuthorization }),
                 ...(hostReviewedChild ? { hostReviewedChild } : {}),
             }
-            : hostReviewedChild || restrictedLocalActionPair || localActionContext?.admittedPresetSecretBindingsV1
+            : scopedStart || localActionContext?.admittedPresetSecretBindingsV1
                 ? {
                     ...buildActionExecutorContextForRpc({
                         ...context,
@@ -488,7 +489,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         // start from its scoped pair, a Full start from its own Account context. Never as the owner's own start.
         const admitted = (context?.callerInputAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization)?.binding;
         if (admitted && (admitted.restrictedTarget === true || admitted.accountId !== admitted.custodianAccountId)) {
-            const scoped = spawnActionContext?.externalActionExecutionAuthorization?.binding;
+            // Carrying a Preset opened at admission says nothing about who launches.
+            const scoped = scopedStart ? spawnActionContext?.externalActionExecutionAuthorization?.binding : undefined;
             const launchesAsRequester = (scoped?.accountId === admitted.accountId
                 && (admitted.restrictedTarget !== true || scoped.restrictedTarget === true))
                 || (admitted.restrictedTarget !== true && requesterWorkAttribution?.accountId === admitted.accountId);

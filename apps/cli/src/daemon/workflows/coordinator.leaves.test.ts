@@ -1095,6 +1095,30 @@ describe('workflow Action leaves', () => {
       execution: { kind: 'action', actionId: 'session.goal.set', actionRequestId: expect.any(String) } });
   });
 
+  it('dispatches a Session start with what its Preset filled in at admission and binds only what was still open', async () => {
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'start', actionId: 'session.spawn_new', input: {
+      executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+      directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
+      profileId: { kind: 'literal', value: 'team-start' }, title: { kind: 'input', name: 'topic' },
+      agentTarget: { kind: 'literal', value: agentTarget }, teamCredentialBindings: { kind: 'literal', value: [] },
+    } };
+    const teamCredentialBindings = [{ v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity, purpose: 'auth' } },
+      resourceId: 'team-auth', deliveryMode: 'brokered', expectedResourceRevision: 7 }];
+    const accepted = frozen(leaf);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const completed: WorkflowMaterializedLeafV1 = { ...accepted, admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
+      actionInput: { ...accepted.actionInput, teamCredentialBindings, permissionMode: 'read-only' } };
+    // Only the input the Action is handed matters here; the machine transport beyond it is absent.
+    await createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor: createTestActionExecutor({}), buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        observeRun: async () => { throw new Error('No Run to observe'); } },
+    }).run({ runId: 'completed-by-preset', definition: definition([leaf]), materializedLeaves: [completed], inputs: { topic: 'Goals' }, executionTarget, authorization });
+    expect(store.list().find(row => row.blockId === leaf.id)?.execution).toMatchObject({ kind: 'action',
+      input: { title: 'Goals', permissionMode: 'read-only', teamCredentialBindings } });
+  });
+
   it('substitutes workflow values inside Action text with the encoding its frozen field type declares', async () => {
     const topic = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Topic' };
     const tokenized = { ...topic, token: formatInlineReferenceTokenV1(topic) };

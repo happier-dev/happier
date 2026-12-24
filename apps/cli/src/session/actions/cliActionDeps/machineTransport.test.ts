@@ -828,6 +828,26 @@ describe('Machine capability observation during unsigned approval replay', () =>
 });
 
 
+it.each([
+  { target: 'this Machine', machineId: 'machine', method: RPC_METHODS.SPAWN_HAPPY_SESSION, carried: true },
+  { target: 'this Machine, for another command', machineId: 'machine', method: RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, carried: false },
+  { target: 'another Machine', machineId: 'other-machine', method: RPC_METHODS.SPAWN_HAPPY_SESSION, carried: false },
+])('hands a Preset opened at admission to the Session start on $target only: $carried', async ({ machineId, method, carried }) => {
+  const admittedPresetSecretBindingsV1 = { requirements: [{ name: 'TOKEN', required: true }], bindings: { TOKEN: { ref: 'admitted-secret-reference' } } };
+  const local = vi.fn<MachineActionDirectTargetTransport['invoke']>().mockResolvedValue({ type: 'success', sessionId: 'started' });
+  const remote = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ type: 'success', sessionId: 'started' });
+  const transport = createCliMachineActionTransport({
+    credentials: { token: 'fixture-owner', encryption: null, credentialProvenance: 'stored_session' },
+    serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example.test',
+    externalActionMachineInstallationId: 'installation',
+    machineActionDirectTargetTransport: { machineId: 'machine', invoke: local },
+  });
+  await transport.callMachineAction({ machineId, serverId: 'home', method, effectActionId: 'session.spawn_new', exactMachine: true,
+    context: { surface: 'cli', authority: 'present_user', serverId: 'home', admittedPresetSecretBindingsV1 }, request: { directory: '/repo' } });
+  expect(local.mock.calls[0]?.[2]?.localActionContext?.admittedPresetSecretBindingsV1).toEqual(carried ? admittedPresetSecretBindingsV1 : undefined);
+  expect(JSON.stringify([local.mock.calls.map(call => call[1]), remote.mock.calls])).not.toContain('admitted-secret-reference');
+});
+
 it('does not eagerly re-resolve Action specs on every createCliMachineActionTransport construction', async () => {
   const actionSpecs = await import('@happier-dev/protocol/actions/actionSpecs');
   const getSpecSpy = vi.spyOn(actionSpecs, 'getActionSpec');

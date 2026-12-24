@@ -5,7 +5,7 @@ import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './exec
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -3243,7 +3243,10 @@ async function executeActionBlock(
     const heldInput = setupConsentHold && row.execution?.kind === 'action' ? row.execution.input : undefined;
     let input: Record<string, WorkflowJsonValue> = { ...(heldInput ?? frozen.actionInput) };
     const schema = frozen.actionContract.inputSchema;
+    // A start whose Preset completed the input at admission keeps that input; only what was still open resolves now.
+    const completedByPreset = frozen.admittedPresetSecretBindingsV1 !== undefined && Object.hasOwn(leaf.input, 'profileId');
     for (const [field, binding] of Object.entries(heldInput ? {} : leaf.input)) {
+      if (completedByPreset && !hasUnresolvedWorkflowValueV1(frozen.actionInput?.[field])) continue;
       try {
         input[field] = await resolveWorkflowActionFieldBinding(binding, runtime, context.originSessionId,
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);

@@ -1,3 +1,4 @@
+import { buildSessionSpawnNewArgs } from '../actions/executor/sessionSpawn.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
@@ -175,6 +176,124 @@ describe('accepted Workflow selection bindings', () => {
     } }, replay: { snapshot: accepted.snapshot } });
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: accepted.snapshot.materializedLeaves } });
     expect(reads).toEqual([]);
+  });
+
+  it.each(['its Preset', 'its own input'] as const)('starts a Session from an Action whose Agent %s names, with what its Preset holds', async source => {
+    const purpose = { consumer: agentTarget.identity, purpose: 'auth' };
+    const service = { pluginId: 'test.accounts', localId: 'auth' };
+    const connectedChoice = { source: 'team_resource', resourceId: 'team-auth', deliveryMode: 'brokered' } as const;
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: 'team-auth', teamId: 'team-a', displayName: null, sourceOwnerDisplayName: null, resourceRevision: 7,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+      directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+      connectedServiceSelections: [connectedChoice], sourcePresentation: { kind: 'connected_service', service },
+    });
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const chosen = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const modelSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'preset-model' } };
+    const roleId = 'docs-reviewer';
+    const role = RoleArtifactV1Schema.parse({ name: 'Docs reviewer', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      engine: { agentTargetKey }, runsAs: { kind: 'session' },
+      workspaceWrites: 'deny', secondOpinion: 'off', automations: [afterTurn], enabled: true });
+    const preset = { ...LaunchProfileV2Schema.parse({ ...emptyProfile('team-start'), preferredAgentTargetKey: agentTargetKey,
+      preferredModelSelection: modelSelection,
+      defaultPermissionModeByTargetKey: { [agentTargetKey]: 'yolo' }, startsAs: { kind: 'role', roleId },
+      connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: resource.id } }], toolCalls: 'hidden',
+      envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], approvalProfileId: 'profile:loose',
+    }), secretBindings: { TOKEN: 'admitted-secret-reference' } };
+    const reads: string[] = [];
+    const effects = { resolveTargetAvailability: available,
+      readLaunchProfile: async (id: string) => { reads.push(id); return id === preset.id ? preset : null; },
+      readRoleSelection: async (id?: string) => id === roleId ? { settingsRoles: { [roleId]: role } } : {},
+      readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      readSetupConnectedServiceFacts: async () => ({ purposes: [{ purpose, service, target: null, teamResource: null }], resources: [resource] }),
+    };
+    const authored = { version: 1, defaults: {}, inputs: [{ name: 'preset', valueType: 'string', required: true }, { name: 'folder', valueType: 'json', required: true }], blocks: [
+      { ...definition.blocks[0], id: 'before', execution: { agentTarget: chosen, permissionMode: 'read-only' } },
+      { kind: 'action', id: 'start', actionId: 'session.spawn_new', input: {
+        executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+        directory: { kind: 'input', name: 'folder' },
+        title: { kind: 'result', producer: { blockId: 'before', scope: { kind: 'current' } }, path: [] },
+        profileId: { kind: 'input', name: 'preset' },
+        teamCredentialBindings: { kind: 'literal', value: [] },
+        ...(source === 'its own input' ? { agentTarget: { kind: 'literal', value: agentTarget } } : {}),
+      } },
+    ] };
+    const inputs = { preset: preset.id, folder: { kind: 'path', path: '/project' } };
+    const chosenContext = { ...context, inputs };
+    const accepted = await materialize({ definition: authored, context: chosenContext, effects });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaf = accepted.snapshot.materializedLeaves.find(({ blockId }) => blockId === 'start');
+    expect(leaf).toMatchObject({
+      actionInput: { profileId: preset.id, agentTarget, modelSelection, permissionMode: 'yolo', roleId, initialToolCalls: 'hidden', approvalProfileId: 'profile:loose',
+        initialTriggers: [afterTurn], title: { kind: 'unresolved' }, connectedServices: { v: 2 },
+        teamCredentialBindings: [{ resourceId: resource.id, expectedResourceRevision: 7 }] },
+      admittedPresetSecretBindingsV1: { requirements: [{ name: 'TOKEN', required: true }],
+        bindings: { TOKEN: { ref: 'admitted-secret-reference' } } },
+      inputRoles: { [roleId]: { roleId, workspaceWrites: 'deny' } },
+    });
+    expect(StoredContentEnvelopeV1Schema.safeParse({ t: 'plain', v: accepted.snapshot }).error?.issues).toBeUndefined();
+    expect(reads).toEqual([preset.id]);
+
+    // Admission measures the start with the Preset's own choices, before anything runs.
+    expect(await materialize({ definition: authored, context: chosenContext, effects, admission: { kind: 'agent', admitLeaf: async start => admitAgentStartV1(
+      DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf: start }, {
+        caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },
+        baseline: { machineId: 'machine', directory: '/project', configuration: { agentTarget: chosen, permissionMode: 'read-only' } },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: { [roleId]: { ...role, roleId } }, callerPermissionCeiling: 'read-only' }) } }))
+      .toMatchObject({ ok: false, error: { code: 'definition_exceeds_authority', blockId: 'start',
+        cause: { code: 'permission_exceeds_ceiling' } } });
+
+    // The step's own Agent keeps the model its Preset gives that Agent, also when dispatch decides the start again.
+    const pinned = await materialize({ definition: { ...authored, blocks: [authored.blocks[0], { ...authored.blocks[1], execution: { agentTarget } }] }, context: chosenContext, effects });
+    expect(pinned).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, { actionInput: { agentTarget, modelSelection } }] },
+      agentStartLeaves: [{}, { engine: { agentTargetKey, modelId: 'preset-model' } }] });
+    // A Workflow's own default comes before its step's Preset, as for an Agent step.
+    expect(await materialize({ definition: { ...authored, defaults: { permissionMode: 'read-only' } }, context: chosenContext, effects }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, { actionInput: { permissionMode: 'read-only', roleId } }] } });
+    const strict = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' } }, context: chosenContext, effects });
+    expect(strict).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, { selection: { approvalProfileId: 'profile:strict' },
+      actionInput: { approvalProfileId: 'profile:strict' } }] } });
+    // A start that opens a Project takes no profile from its Run, so the chosen one must be in its input.
+    const inProject = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' }, blocks: [authored.blocks[0],
+      { ...authored.blocks[1], input: { ...authored.blocks[1]!.input, projectContext: { kind: 'literal', value: { projectRef: { serverId: 'home', projectKey: 'docs' } } } } }] },
+      context: chosenContext, effects });
+    if (!inProject.ok) throw new Error(JSON.stringify(inProject.error));
+    const projectStart = inProject.snapshot.materializedLeaves[1]!.actionInput!;
+    expect(buildSessionSpawnNewArgs(projectStart, { surface: 'agent', serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'start', approvalProfileId: 'profile:strict',
+      actionCaller: { kind: 'workflowRun', runId: 'run', starterDepth: 1, turnDepth: 1 } })).toMatchObject({ ok: true, args: {
+      projectContext: { projectRef: { projectKey: 'docs' } }, approvalProfileId: 'profile:strict' } });
+    // A replay keeps what the accepted Preset filled in, binds an edited input, and takes no other Preset.
+    const replay = { definition: authored, replay: { snapshot: accepted.snapshot }, effects: { ...effects,
+      readLaunchProfile: async () => { throw new Error('Replay opened the Preset again'); } } };
+    expect(await materialize({ ...replay, context: chosenContext }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: accepted.snapshot.materializedLeaves } });
+    const folder = { kind: 'path', path: '/other' };
+    expect(await materialize({ ...replay, context: { ...context, inputs: { ...inputs, folder } } })).toMatchObject({ ok: true,
+      snapshot: { materializedLeaves: [{}, { actionInput: { directory: folder, permissionMode: 'yolo' } }] }, agentStartLeaves: [{}, { facts: { directory: '/other' } }] });
+    expect(await materialize({ ...replay, context: { ...context, inputs: { ...inputs, preset: 'another' } } }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'start' } });
+    // An authored model name and account list are part of that accepted input: an unrelated edit brings neither back.
+    const named = { ...authored, inputs: [...authored.inputs, { name: 'model', valueType: 'json', required: true }],
+      blocks: [authored.blocks[0], { ...authored.blocks[1], input: { ...authored.blocks[1]!.input, modelSelectionInput: { kind: 'input', name: 'model' } } }] };
+    const namedInputs = { ...inputs, model: { modelId: 'named-model', updatedAt: 2 } };
+    const namedStart = await materialize({ definition: named, context: { ...context, inputs: namedInputs }, effects });
+    if (!namedStart.ok) throw new Error(JSON.stringify(namedStart.error));
+    const replayed = async (edited: Record<string, unknown>) => {
+      const result = await materialize({ ...replay, definition: named, replay: { snapshot: namedStart.snapshot }, context: { ...context, inputs: { ...namedInputs, ...edited } } });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      return result.snapshot.materializedLeaves[1]?.actionInput;
+    };
+    const moved = await replayed({ folder });
+    expect(moved).toMatchObject({ directory: folder, modelSelection: { ref: { modelId: 'named-model' } },
+      teamCredentialBindings: [{ resourceId: resource.id, expectedResourceRevision: 7 }] });
+    expect(moved).not.toHaveProperty('modelSelectionInput');
+    // An edited model replaces the accepted one instead of standing beside it.
+    const remodelled = await replayed({ model: { modelId: 'edited-model', updatedAt: 3 } });
+    expect(remodelled).toMatchObject({ modelSelectionInput: { modelId: 'edited-model' }, teamCredentialBindings: [{ resourceId: resource.id }] });
+    expect(remodelled).not.toHaveProperty('modelSelection');
+    expect(await materialize({ definition: authored, context: chosenContext, effects: { ...effects, readLaunchProfile: async () => null } }))
+      .toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'start' } });
   });
 
   it('freezes the same Preset policy and Team choice for a fixed leaf and a model participant', async () => {
