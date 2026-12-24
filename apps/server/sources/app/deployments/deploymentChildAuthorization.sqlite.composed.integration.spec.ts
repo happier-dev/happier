@@ -12012,6 +12012,77 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['plain', 'e2ee'] as const)('reads %s first Domain alerts defaults using the admitted requester and Source', async mode => {
+        const f = await fixture('team', 'account', { contentMode: mode, readableEnvironment: true, separateControllerCustodian: true });
+        const foreign = await fixture('account', 'account', { contentMode: mode });
+        const sourceId = f.environment.projectSourceId;
+        const content = await f.content('project-deployment-defaults.v1');
+        await db.projectDeploymentDefaults.create({ data: { projectSourceId: sourceId, revision: 1, ...content } });
+        const actionId = 'deployments.domains.add';
+        const input = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+            domainId: crypto.randomUUID(), targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+            requestKey: crypto.randomUUID(), content: { hostname: 'alerts.example.test', target: { service: 'web', containerPort: 8080 } } };
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
+        const requestId = crypto.randomUUID();
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target },
+            input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes,
+        }) : { v: 1 as const, requestId, target, input };
+        const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.account.id, authentication, actionId, machineId: f.controller.id, target, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+            { input: mode === 'e2ee' ? native : input, deploymentNativeAdmission: native });
+        const sourceRead = (sourceId: string) => bindHomeDomainActionHttpRequestV1('projects.sources.read', { serverId, sourceId });
+        const defaultsRead = (id: string) => bindHomeDomainActionHttpRequestV1(PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, { serverId, id });
+        const defaultsEffect = 'deployments.environments.update';
+        await withAuthenticatedTestApp(app => {
+            projectSourceRoutes(app);
+            artifactsRoutes(app);
+            registerAccountEncryptionRoutes(app);
+        }, async app => {
+            const send = (method: 'GET' | 'PUT', path: string, effectActionId: string, body?: unknown) => app.inject({ method, url: path,
+                ...(body === undefined ? {} : { payload: JSON.stringify(body) }), headers: {
+                ...currentAccountStoredContentCompatibilityHeaders,
+                ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+                ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId, target,
+                    installationId: f.controller.installationId, privateKey: f.controller.keys.secretKey, method, path, body }),
+            } });
+            const read = (path: string, effectActionId: string) => send('GET', path, effectActionId);
+            const defaultsPath = defaultsRead(sourceId).path;
+            const source = await read(sourceRead(sourceId).path, 'projects.sources.read');
+            expect.soft(source.statusCode, source.body).toBe(200);
+            expect.soft(source.json()).toMatchObject({ ok: true, source: { id: sourceId }, canManage: true });
+            const defaults = await read(defaultsPath, defaultsEffect);
+            expect.soft(defaults.statusCode, defaults.body).toBe(200);
+            expect.soft(defaults.json()).toMatchObject({ ok: true, projectSourceId: sourceId, content });
+            const artifact = await read(`/v1/artifacts/${content.contentArtifactId}`, defaultsEffect);
+            expect.soft(artifact.statusCode, artifact.body).toBe(200);
+            expect.soft(artifact.json()).toMatchObject({ id: content.contentArtifactId, ownerAccountId: f.account.id });
+            for (const path of ['/v1/account/encryption', '/v1/account/encryption/currentness']) {
+                const current = await read(path, defaultsEffect);
+                expect.soft(current.statusCode, current.body).toBe(200);
+            }
+            expect((await read(sourceRead(foreign.environment.projectSourceId).path, 'projects.sources.read')).statusCode).toBe(401);
+            expect((await read(defaultsRead(foreign.environment.projectSourceId).path, defaultsEffect)).statusCode).toBe(401);
+            expect((await read(`/v1/artifacts/${foreign.environment.contentArtifactId}`, defaultsEffect)).statusCode).toBe(401);
+            expect((await read(defaultsPath, 'deployments.domains.verify')).statusCode).toBe(401);
+            expect((await read('/v1/account/encryption/currentness?recipient=seal', defaultsEffect)).statusCode).toBe(401);
+            const write = await send('PUT', defaultsPath.split('?')[0]!, defaultsEffect, {
+                serverId, projectSourceId: sourceId, expectedRevision: 1, expectedSourceRevision: source.json().source?.revision ?? 1, content: null,
+            });
+            expect(write.statusCode, write.body).toBe(401);
+
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } } });
+            const retained = await read(defaultsPath, defaultsEffect);
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(retained.json()).toMatchObject({ ok: true, content });
+        }, { authentication: 'real' });
+    });
+
     it.each(['owned', 'foreign'] as const)('applies Source admission to a signed Project Defaults root (%s)', async ownership => {
         const requester = await fixture('account', 'account', { readableEnvironment: true });
         const sourceOwner = ownership === 'owned' ? requester : await fixture('account', 'account', { readableEnvironment: true });

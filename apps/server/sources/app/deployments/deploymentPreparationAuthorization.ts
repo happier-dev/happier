@@ -26,6 +26,7 @@ import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReferenceServic
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, readCreatedDeploymentEnvironmentIdInTx,
     readCreatedDeploymentEnvironmentIdsInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
+import { readDeploymentConfigurationDefaultsAdmission } from './deploymentConfigurationDefaultsAdmission';
 import { admitDeploymentMachineInTx, admitDeploymentMachinesInTx, projectDeploymentSourceAdmission, projectDeploymentSourceMachinePlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPreviewCompanionMainInTx } from './previewEnvironmentRelation';
@@ -228,8 +229,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         return { environmentIds: new Set(domain ? [domain.environmentId] : []), sourceIds: new Set(), machineIds: new Set(),
             artifactIds: new Set(domain ? [domain.contentArtifactId] : []), domainIds: new Set(domain ? [domain.domainId] : []) };
     }
-    const defaults = binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-        && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission) && nativeAdmission.defaultsFor !== undefined;
+    const defaults = readDeploymentConfigurationDefaultsAdmission(binding);
     // A template's children (bindings, link, update) read the Environment mint admitted or this root
     // created, with or without a deploy intent; deploy-only reads gate on the intent at their own arm.
     const resolvedEnvironmentId = selectedReferenceEnvironmentId ?? (preparationEffectRead ? preparation?.operation === 'template'
@@ -239,7 +239,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         ? await readPreviewCreateEnvironmentIdInTx(tx, binding, preparation)
         : preparation?.operation === 'template' ? await readTemplateEnvironmentId(tx, binding, preparation) : null));
     if (resolvedEnvironmentId) seeds.environment.add(resolvedEnvironmentId);
-    if (defaults && readActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+    if (defaults?.root === 'environment' && readActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
         && !await readConfigurationDefaultsEnvironmentInTx(tx, binding)) seeds.environment.clear();
     if (selectedReferenceEnvironmentId === undefined && acceptedEnvironmentId !== undefined) seeds.environment.add(acceptedEnvironmentId);
     if (selectedPreparation?.operation === 'setup' && readActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
@@ -1596,11 +1596,10 @@ async function isAdmittedBindingsLinkCandidateInTx(tx: Tx, binding: ExternalActi
 }
 
 
-/** First setup spends the existing signed update admission and its Environment's Source custody. */
+/** First setup spends the existing signed Environment or Domain admission and its Environment's Source custody. */
 async function readConfigurationDefaultsEnvironmentInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1) {
-    const admission = binding.deploymentNativeAdmission;
-    if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-        || !isDeploymentEnvironmentUpdateNativeAdmissionV1(admission) || admission.defaultsFor === undefined) return null;
+    const admission = readDeploymentConfigurationDefaultsAdmission(binding);
+    if (!admission) return null;
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId },
         select: { id: true, projectSourceId: true, controllerMachineId: true, contentArtifactId: true, deletedAt: true } });
     return environment && !environment.deletedAt && environment.controllerMachineId === binding.machineId ? environment : null;
@@ -1694,10 +1693,11 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
             && await isDeploymentReadOperandInAdmittedScopeInTx(tx, binding, proof.routeInput,
                 undefined, undefined, effectActionId) === true;
     }
-    if (binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-        && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.defaultsFor !== undefined) {
+    const defaultsAdmission = readDeploymentConfigurationDefaultsAdmission(binding);
+    // A Domain root spends only these reads here; its own effects stay with the Domain purpose owner.
+    if (defaultsAdmission && (defaultsAdmission.root === 'environment' || effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)) {
         // Backup choices read the stored definition's workspace, as a backup itself does (J29, #130).
-        if (native.defaultsFor === 'backups' && effectActionId === binding.actionId
+        if (defaultsAdmission.defaultsFor === 'backups' && effectActionId === binding.actionId
             && isDeploymentWorkspaceListHttpPurpose(binding.serverIdentityId, proof)) return true;
         // This read-only variant never borrows update's general Artifact publication purpose.
         if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
@@ -1705,16 +1705,16 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
         if (!environment) return false;
         const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
         const environmentPath = `/v1/deployments/environments/${encodeURIComponent(environment.id)}?serverId=${encodeURIComponent(binding.serverIdentityId)}`;
-        if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
-            || effectActionId === binding.actionId && proof.path === environmentPath)
+        if (defaultsAdmission.root === 'environment' && (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            || effectActionId === binding.actionId && proof.path === environmentPath))
             return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof);
         if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1)
             return Boolean(await readDeploymentPreparationSourceHttpPurposeInTx(tx, binding, effectActionId, proof));
-        if (effectActionId !== binding.actionId) return false;
+        if (effectActionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return false;
         if ((proof.path === '/v1/account/encryption' || proof.path === '/v1/account/encryption/currentness') && matches({})) return true;
         if (proof.path === `/v1/projects/${encodeURIComponent(environment.projectSourceId)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
             return matches({ serverId: binding.serverIdentityId, id: environment.projectSourceId });
-        if (native.defaultsFor === 'backups') {
+        if (defaultsAdmission.defaultsFor === 'backups') {
             const artifact = readDeploymentPreparationArtifactRoute(proof.path);
             if (artifact && artifact.step === undefined && matches({ id: artifact.artifactId })
                 && (artifact.artifactId === environment.contentArtifactId
@@ -2428,9 +2428,7 @@ export async function readDeploymentPreparationSourceHttpPurposeInTx(tx: Tx,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
 ): Promise<DeploymentPreparationSourceRead | false | null> {
     const admission = binding.deploymentPreparationAdmission;
-    const native = binding.deploymentNativeAdmission;
-    const defaults = binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-        && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.defaultsFor !== undefined;
+    const defaults = readDeploymentConfigurationDefaultsAdmission(binding);
     if (effectActionId !== PROJECT_SOURCE_READ_ACTION_ID_V1
         || !defaults && admission?.operation !== 'template' && admission?.operation !== 'catalog'
             && !(admission?.operation === 'create' && admission.newProject)) return null;

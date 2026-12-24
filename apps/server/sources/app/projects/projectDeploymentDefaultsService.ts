@@ -8,9 +8,10 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { projectSourceContentTeamCustodyLevels } from './sources/projectSourceContentReferences';
-import { isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readDeploymentConfigurationDefaultsAdmission } from '@/app/deployments/deploymentConfigurationDefaultsAdmission';
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -77,8 +78,7 @@ export async function readProjectDeploymentDefaultsInTx(tx: Tx, actorAccountId: 
     let sourceRevision: number;
     const native = admittedBinding?.deploymentNativeAdmission;
     if (admittedBinding && (isDeploymentBackupConfigureNativeAdmissionV1(native) || isDeploymentTelemetryNativeAdmissionV1(native)
-        || admittedBinding.actionId === 'deployments.environments.update'
-            && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.defaultsFor !== undefined)) {
+        || readDeploymentConfigurationDefaultsAdmission(admittedBinding))) {
         // The HTTP purpose owner already bound this exact Source to the admitted Environment.
         // Consume custody for the response revision; do not re-admit Source management.
         if (admittedBinding.accountId !== actorAccountId || admittedBinding.serverIdentityId !== input.serverId)

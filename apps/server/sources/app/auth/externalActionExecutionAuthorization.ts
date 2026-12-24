@@ -91,6 +91,7 @@ import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { isBotTemplateCopyOrUpdateActionIdV1, isBotTemplateRestrictedPatHttpPurposeRootActionIdV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentConfigurationDefaultsAdmission } from '@/app/deployments/deploymentConfigurationDefaultsAdmission';
 import { openDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentPreviewArtifactAdmission';
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
@@ -2489,11 +2490,15 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         && binding.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
         && 'telemetryCollector' in binding.deploymentReadAdmission
         && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1;
+    // Adding a first Domain reads the Project's saved alert channels; the reads carry the defaults owner's effect.
+    const domainAlertsDefaults = effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
+        && proof.method.toUpperCase() === 'GET' && proof.body === undefined
+        && readDeploymentConfigurationDefaultsAdmission(binding)?.root === 'domain';
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
     const klipyMediaPurpose = isInvokedKlipyHttpPurpose({ binding, effectActionId,
         reviewedChildAdmission: proof.reviewedChild }, proof);
     const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope)
-        || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
+        || setupPreparationRead || createPreparationEffect || movePreparationEffect || domainAlertsDefaults || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
         || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
@@ -2502,7 +2507,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect || domainAlertsDefaults
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || sibling.artifactUpdatePreparation || prepareSession !== null || deploymentWorkspaceRead
@@ -2510,7 +2515,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
     return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
-        createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
+        createPreparationEffect, domainAlertsDefaults, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
         domainPurpose };
@@ -6539,6 +6544,9 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.signedChildPurpose.prepareSession) {
         // The signed child owner already bound these actual codec/Session reads.
         // Ordinary Session routes retain their access checks; preparation is not re-decided in P.
+    } else if (verified.signedChildPurpose.domainAlertsDefaults) {
+        if (await readDeploymentEnvironmentContentPreparationHttpPurpose(db, verified.binding, verified.effectActionId, proof) !== true)
+            return refuse('deployment_preparation');
     } else if (verified.createPreparationAdmission || verified.deploymentPreparationSourceRead
         || verified.deploymentTargetRetentionAdmission || verified.deploymentReviewedSetupRead
         || verified.acceptedDeploymentReceipt?.read || verified.acceptedDeploymentReceipt?.platformMaterial
