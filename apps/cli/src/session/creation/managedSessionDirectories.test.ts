@@ -187,6 +187,22 @@ describe('managed session directory ownership', () => {
     expect((await stat(join(activeServerDir, 'session-directories'))).mode & 0o777).toBe(0o700);
   });
 
+  it.skipIf(process.platform !== 'linux')('says why it cannot open a folder its Agent has closed', async () => {
+    const { activeServerDir } = await fixture();
+    const workspace = join(activeServerDir, 'member');
+    await mkdir(workspace);
+    const owner = createManagedSessionDirectories({ activeServerDir,
+      payloadPlacement: { root: workspace, agentUid: process.getuid!() } });
+    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'closed' });
+    await owner.bind({ allocationId: allocation.allocationId, sessionId: 'session' });
+    await chmod(allocation.directory, 0);
+    const resumed = owner.resolveForSession({ sessionId: 'session', path: allocation.directory });
+    await expect(resumed).rejects.toMatchObject({ code: 'EACCES', message: expect.stringContaining(allocation.directory) });
+    await expect(resumed).rejects.toThrow(/permissions/u);
+    await chmod(allocation.directory, 0o700);
+    expect(await owner.resolveForSession({ sessionId: 'session', path: allocation.directory })).toMatchObject({ ok: true });
+  });
+
   it('reports protection failure on a proven existing folder instead of claiming it disappeared', async () => {
     const { activeServerDir } = await fixture();
     let refusedPath: string | null = null;

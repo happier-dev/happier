@@ -320,6 +320,10 @@ export function createManagedSessionDirectories(input: Readonly<{
         await protectPayload(record, record.payloadPlacement, request.approvedNewDirectoryCreation === true);
       } catch (error) {
         if (absent(error)) return missing();
+        // An Agent with its own user owns what it cloned or copied; only that user can open it again.
+        if ((error as NodeJS.ErrnoException).code === 'EACCES') throw Object.assign(new Error(
+          `Happier may not open the Session folder ${record.directory}, because its permissions were changed. `
+          + 'Allow access again (chmod 770), then resume the Session.', { cause: error }), { code: 'EACCES' });
         throw error;
       }
       return { ok: true, allocationId: record.allocationId, directory: record.directory };
