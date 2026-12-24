@@ -12,12 +12,14 @@ import { createAgentProviderCatalogObservationService } from '@/providers/probe/
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import { createProviderProbeScheduler } from '@/providers/probe/scheduler';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { CLIPROXYAPI_PLUGIN_ID, CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 
 import { readConnectedAccountModelCatalog } from './connectedAccountCatalog';
 import { createConnectedAccountModelObserver } from './connectedAccountModelObservation';
+import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 import { projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
 
 it.each([
@@ -259,5 +261,26 @@ it('observes a declared service with zero Agents through the shared catalog owne
   expect(transport).toHaveBeenCalledTimes(2);
   expect(parserAcquisitions).toBe(2);
   expect(activationCount()).toBe(1);
+
+  // A restart reads the list again as the Account that asked for it.
+  modelIds = ['entitled'];
+  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine', featureGate: { isEnabled: () => true },
+    acquireRuntimeLease: async () => ({ registry: { ...fixture.registry, contributes: registry }, release: async () => {} }),
+    observeConnectedAccountSourceModels: observation.observe,
+    modelSettingsMutation: unexpected });
+  const readAs = (actorAccountId: string) => services.projectModelsForAccount({ machineId: 'machine', agentTargetKey: 'agent:acme.agent/agent', sourceCatalog: true,
+    connectedAccountTarget: { kind: 'account', account }, forceRefresh: true }, {
+    getAccountSettingsSnapshot: () => null, resolveManagedPurposeBindingIntent: unexpected,
+    resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+    savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+      credentials: { token: 'fixture', encryption: null }, snapshot: null, serverHttpBaseUrl: 'https://home.example.com',
+      machineAdmission: { actorAccountId, custodianAccountId: 'keeper' }, isCurrent: async () => true }),
+    signal: new AbortController().signal, isCurrent: () => true });
+  const own = await readAs('keeper');
+  expect(own.status === 'success' ? own.groups.map(group => group.rows[0]?.descriptor.id) : own.error.code)
+    .toEqual(['entitled', 'entitled', 'entitled']);
+  // Another person's request never reads with the keeper's accounts.
+  await expect(readAs('guest')).resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+  expect(transport).toHaveBeenCalledTimes(3);
   } finally { await fixture.dispose(); }
 });

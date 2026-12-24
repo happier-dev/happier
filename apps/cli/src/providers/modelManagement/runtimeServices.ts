@@ -128,7 +128,7 @@ import {
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
-import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { hasInstalledRuntimeAccountCustody, isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
 
 export type ProviderModelManagementFeatureGate = Readonly<{
@@ -769,7 +769,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             error: createProviderErrorV1('provider_catalog_unavailable', { machineId: request.machineId }) });
           if (!resolveSelection || request.providerConnection || request.sourceConnectionId) return unavailable();
           const invokeNative = accountContext ? accountContext.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels;
-          const observe = accountContext ? accountContext.observeConnectedAccountSourceModels : input.observeConnectedAccountSourceModels;
+          // The Account that keeps this computer reads its own accounts, also when a request names it.
+          const admission = accountContext?.savedSecretOperationContext?.machineAdmission;
+          const observe = !accountContext || (admission && isCustodianMachineAdmission(admission))
+            ? input.observeConnectedAccountSourceModels : accountContext.observeConnectedAccountSourceModels;
           const sources: {
             target: NonNullable<typeof request.connectedAccountTarget>;
             agentPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['agentPurpose'];
