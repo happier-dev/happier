@@ -165,7 +165,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       const { machineId, isRecipient, hostOccurrence } = target;
       const machine = !isRecipient && machineId !== null
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
-      const pendingDuringStart = machine?.managedInputRuntime?.state === 'starting'
+      // The Home keeps the message and starts the computer for it, so this request need not stay open meanwhile.
+      const pendingForManagedStart = (machine?.managedInputRuntime?.state === 'starting'
+          || machine?.managedInputRuntime?.wakeState === 'asleep')
         && args.requestedAction?.kind !== 'reset_start';
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       const pendingWhileOffline = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
@@ -181,7 +183,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // A message to a Session that isn't running asks for its start; one that is only queued follows its sender's setting.
-      const asksForStart = args.requestedAction?.kind === 'enqueue'
+      const asksForStart = pendingForManagedStart ? homeResume !== 'queue_only'
+        : args.requestedAction?.kind === 'enqueue'
         ? homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable'
         : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
@@ -195,7 +198,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
         && (!args.context.actionRequestAttributionV1
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
-      const allowsForgeEvidence = isApprovalResult ? !(pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine)
+      const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
         : isRecipient && !pendingForHiddenMachine;
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
@@ -276,12 +279,12 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
       if (!isApprovalResult && canWaitAtHome
-        && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
-        // Home owns exact placement and activation for guest Start and ordinary
-        // offline enqueue. Managed sleep and immediate input keep their Action routes.
-        if (takesFiles && machineId) return await waitWithFiles(machineId, pendingDuringStart || asksForStart ? true : undefined);
-        if (pendingWithoutSignIn) return await waitForLentStart(pendingDuringStart || asksForStart ? true : undefined);
-        return await waitAtHome(pendingDuringStart || pendingWhileOffline && asksForStart ? true : undefined);
+        && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
+        // Home owns exact placement and activation for a managed computer that starts or
+        // sleeps and for ordinary offline enqueue. Other immediate input keeps its Action route.
+        if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
+        if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
+        return await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.

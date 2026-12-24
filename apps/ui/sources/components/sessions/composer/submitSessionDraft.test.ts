@@ -143,7 +143,12 @@ describe('submitSessionDraft', () => {
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
     });
 
-    it('accepts an ordinary member Send into Home Pending while its managed guest is starting', async () => {
+    it.each([
+        { name: 'starting', wakeState: 'starting', state: 'starting', policy: 'online_only', route: 'wakes' },
+        { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
+        { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
+        { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
+    ] as const)('takes an ordinary Send while its managed computer is $name', async ({ wakeState, state, policy, route }) => {
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: 'srv_capture_home' },
         } });
@@ -152,7 +157,7 @@ describe('submitSessionDraft', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-        const runtime = { nativeReady: false, wakeState: 'starting', state: 'starting' } as const;
+        const runtime = { nativeReady: false, wakeState, state };
         const ref = { homeId: 'srv_capture_home', managedId: 'retained-guest' };
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
             active: false, presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime,
@@ -166,7 +171,8 @@ describe('submitSessionDraft', () => {
         } });
         const pending = createSessionPendingHttpBoundary(sessionId);
         homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
-            expect(body).toMatchObject({ resumeWhenAvailable: true });
+            if (route === 'wakes') expect(body).toMatchObject({ resumeWhenAvailable: true });
+            else expect(body).not.toMatchObject({ resumeWhenAvailable: true });
             const response = pending.handle(request.url, request.init);
             if (!response) throw new Error('Expected Account Pending enqueue');
             return { status: response.status, body: await response.json() };
@@ -178,12 +184,17 @@ describe('submitSessionDraft', () => {
         } });
         const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
         const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
-        const text = 'One Send while the guest starts';
+        const text = 'One Send while the computer is away';
         const localId = 'managed-starting-input';
         const result = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
             session, sessionId, serverId, text, localId, configuredMode: 'agent_queue',
-            sessionInactiveResumePolicy: 'online_only', resumeCapabilityOptions: {},
+            sessionInactiveResumePolicy: policy, resumeCapabilityOptions: {},
         });
+        if (route === 'action') {
+            expect(homes.requestsFor('/v1/actions/session.message.send').length).toBeGreaterThan(0);
+            expect(pending.enqueued.size).toBe(0);
+            return;
+        }
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
         expect(pending.enqueued.get(localId)).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
