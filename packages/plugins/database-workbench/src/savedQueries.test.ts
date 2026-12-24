@@ -93,10 +93,13 @@ describe('saved database query sharing Action', () => {
     });
 });
 
-describe('saved database query save Action', () => {
-    it('uses the Save sheet as present-user confirmation and keeps the agent approval setting', () => {
+describe('saved database query change Actions', () => {
+    it.each([
+        SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+        SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    ])('%s takes the person\'s own press as the yes and keeps the agent approval setting', actionId => {
         const action = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
-            entry => entry.id === SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+            entry => entry.id === actionId,
         ));
 
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
