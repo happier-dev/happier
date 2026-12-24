@@ -5113,6 +5113,7 @@ const de: BoardsTranslations = {
         sendTest: "Test senden",
         start: "Senden starten",
         testSent: "Test-Zusammenfassung gesendet",
+        testSentIncomplete: "Test-Zusammenfassung gesendet, aber nicht alle Widgets konnten gelesen werden",
         testFailed: "Der Test konnte nicht gesendet werden",
         saveFailed: "Die Zusammenfassung konnte nicht gespeichert werden",
     },

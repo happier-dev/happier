@@ -74,6 +74,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { Modal, ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
+const { ThenRows } = await import('./TriggerPopover');
 
 const { AccountTriggerEditorPopover, AccountTriggersSection, NewAccountTriggerPopover, useAccountWorkflowEditor } = await import('./AccountTriggersSection');
 const { useWorkflowLibraryView, workflowLibraryRowTitle } = await import('../library/useWorkflowLibraryView');
@@ -154,7 +155,7 @@ function listRows() {
         nextCursor: null,
     });
 }
-function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail, 'managedGithubRepositoryHookRemovalError'> = {}) {
+function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail, 'managedGithubRepositoryHookRemovalError' | 'managedSep3415Webhooks'> = {}) {
     const path = `/v3/automations/${id}`;
     home.answer(serverId, `GET ${path}`, { select: () => ({ body: rows.find(row => row.id === id) }) });
     home.answer(serverId, `PUT ${path}`, { select: raw => {
@@ -3405,6 +3406,19 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
+    it('says that a sent test is missing a chosen widget that could not be read', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0,
+            execute: () => ({ artifactId: 'digest-test', attemptedChannels: 1, deliveredChannels: 1, unavailableWidgets: 1 }) });
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        await screen.pressByTestIdAsync('board-digest.test');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSentIncomplete')));
+        expect(screen.getTextContent()).not.toContain(t('boards.digest.testFailed'));
+        await screen.unmount();
+    });
+
     it('keeps both sends off on an encrypted Account until Home may read the digest, and says why', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -3537,6 +3551,85 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(screen.getTextContent()).toContain('Largest teams');
         await screen.pressByTestIdAsync(`board-digest.pick.${rows[1]!.id}`);
         await waitForHomeGovernance(() => expect(checked(screen, 'board-digest.widget.teams')).toBe(true));
+        await screen.unmount();
+    });
+
+    it.each(['time', 'workflow', 'project'] as const)('keeps a digest\'s automatic approval when only its time changes in the Workflow editor (%s changed)', async changed => {
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        if (!built.ready) throw new Error('Expected a digest write');
+        await addTrigger(built.write);
+        const saved = rows[0]!;
+        const approvals = savedDigestRecipe(saved.id).actionApprovals;
+        expect(approvals).toHaveLength(1);
+        answerMachine('m2');
+        resetTriggerSets();
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
+        const time = (value: string) => screen.findAll(node => node.props.accessibilityLabel === 'workflows.triggers.popover.at' && node.props.value === value)[0];
+        await act(async () => time('09:00')?.props.onChangeText('10:30'));
+        await act(async () => time('10:30')?.props.onBlur());
+        if (changed === 'project') await act(async () => screen.findAllByType(TriggerRunsOnRow)[0]?.props.onChange({ machineId: 'm2', directory: '/elsewhere' }));
+        if (changed === 'workflow') await act(async () => {
+            const { then, onChange } = screen.findByType(ThenRows).props;
+            if (then.kind !== 'doAction') throw new Error('Expected the digest Action');
+            onChange({ ...then, input: { ...then.input, message: 'Other words' } });
+        });
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        expect(writes()[0]).toMatchObject({ triggers: [{ trigger: { kind: 'schedule', schedule: { scheduleExpr: '30 10 * * 1' } } }] });
+        expect(savedDigestRecipe(saved.id).actionApprovals).toEqual(changed === 'time' ? approvals : undefined);
+        await screen.unmount();
+    });
+
+    /** A saved digest, approved for its schedule, open in the Workflow editor. */
+    const openSavedDigest = async () => {
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        if (!built.ready) throw new Error('Expected a digest write');
+        await addTrigger(built.write);
+        const saved = rows[0]!;
+        expect(savedDigestRecipe(saved.id).actionApprovals).toHaveLength(1);
+        answerMachine('m2');
+        resetTriggerSets();
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
+        return { saved, screen };
+    };
+
+    it('goes back to the first Project after a save whose webhook was refused', async () => {
+        const { saved, screen } = await openSavedDigest();
+        const runOn = async (value: typeof project) => {
+            await act(async () => screen.findAllByType(TriggerRunsOnRow)[0]?.props.onChange(value));
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        };
+        installRow(saved.id, { managedSep3415Webhooks: [{ triggerId: saved.triggers[0]!.id, result: { kind: 'unavailable', code: 'mcp_webhook_unavailable' } }] });
+        await runOn({ machineId: 'm2', directory: '/elsewhere' });
+        await waitForHomeGovernance(() => expect(rows[0]?.assignments).toMatchObject([{ machineId: 'm2' }]));
+        installRow(saved.id);
+        await runOn(project);
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(2));
+        expect(rows[0]?.assignments).toMatchObject([{ machineId: project.machineId }]);
+        expect(savedDigestRecipe(saved.id).workspace).toMatchObject({ directory: project.directory });
+        await screen.unmount();
+    });
+
+    it('drops the approval given for a schedule when an outside event starts the digest instead', async () => {
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const { saved, screen } = await openSavedDigest();
+        const event = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
+            eventRef: { pluginId: 'acme.monitor', localId: 'issue-transition' }, sourceInstanceId: 'project:42',
+            sourceContractVersion: 1, sourceConfig: { project: '42' }, displayLabel: 'Production issues', filter: null,
+            maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1' } } });
+        if (event.kind !== 'pluginEvent') throw new Error('Expected an event');
+        const { initial, onSubmit } = screen.findByType(TriggerPopover).props;
+        if (initial?.when.kind !== 'schedule') throw new Error('Expected the saved schedule');
+        const target = (await import('./sessionTriggerForm')).buildTriggerTarget(initial.then);
+        // Configuring the event is covered by its own editor; its completed value goes through the real save.
+        await act(async () => { await onSubmit({ ...initial, when: { kind: 'pluginEvent', value: event } }, { target, trigger: event, inputs: {} }); });
+        expect(rows[0]?.triggers).toMatchObject([{ kind: 'pluginEvent' }]);
+        expect(savedDigestRecipe(saved.id).actionApprovals).toBeUndefined();
         await screen.unmount();
     });
 

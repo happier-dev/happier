@@ -5060,6 +5060,7 @@ const ja: BoardsTranslations = {
         sendTest: "テストを送信",
         start: "送信を開始",
         testSent: "テストダイジェストを送信しました",
+        testSentIncomplete: "テストダイジェストを送信しましたが、一部のウィジェットを読み取れませんでした",
         testFailed: "テストを送信できませんでした",
         saveFailed: "ダイジェストを保存できませんでした",
     },

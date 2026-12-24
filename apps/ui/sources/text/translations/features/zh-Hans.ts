@@ -5000,6 +5000,7 @@ const zhHans: BoardsTranslations = {
         sendTest: "发送测试",
         start: "开始发送",
         testSent: "测试摘要已发送",
+        testSentIncomplete: "测试摘要已发送，但部分小组件无法读取",
         testFailed: "无法发送测试",
         saveFailed: "无法保存摘要",
     },

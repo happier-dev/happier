@@ -232,7 +232,8 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
         try {
             const result = await callWorkflowAction({ actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: testInput,
                 parseResult: value => ReportsBoardDigestResultV1Schema.parse(value) });
-            setStatus(t(result.deliveredChannels > 0 ? 'boards.digest.testSent' : 'boards.digest.testFailed'));
+            setStatus(t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
+                : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent'));
         } catch (error) {
             setStatus(error instanceof Error ? error.message : t('boards.digest.testFailed'));
         } finally {

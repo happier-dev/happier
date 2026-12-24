@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
@@ -525,7 +526,9 @@ function AccountTriggerPopover(props: Readonly<{
             subtitle={props.subtitle}
             onSaveAsWorkflow={needsReview ? undefined : props.onSaveAsWorkflow}
             onSubmit={async (value, write) => {
-                const expectedRevision = refusedWebhookWrite.current?.set.revision ?? set.revision;
+                // A save whose webhook was refused is already stored: go on from what it wrote.
+                const base = refusedWebhookWrite.current?.set ?? set;
+                const expectedRevision = base.revision;
                 const finish = (saved: WorkflowTriggerWriteResult) => {
                     const error = readWorkflowTriggerWebhookRefusal(saved);
                     if (error) refusedWebhookWrite.current = saved;
@@ -545,26 +548,33 @@ function AccountTriggerPopover(props: Readonly<{
                 if (target === null || project === null) return;
                 const definition = write.trigger === null ? null : (({ enabled: _enabled, ...definition }) => definition)(write.trigger);
                 const managedGithubRepositoryId = deploymentTrigger ? readDeploymentPushManagedRepositoryId(write.trigger) : undefined;
+                const executionTarget = buildTriggerExecutionTarget(value.then, base.context?.executionTarget);
+                const inputs = deploymentTrigger ? base.context?.inputs ?? {} : write.inputs;
+                // A new time keeps the approval given for the schedule, so it sends only what changed.
+                // Any other start needs a new approval: it sends the whole set, which drops the saved one.
+                const onlyTimeMayChange = !needsReview && definition?.kind === 'schedule'
+                    && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule';
+                const changed = (next: unknown, saved: unknown) => !onlyTimeMayChange || !sameStrictJsonValue(next, saved);
                 const saved = await updateWorkflowTrigger({
                     automationId: set.automationId,
                     ...(triggerId === null ? {} : { triggerId }),
                     expectedRevision,
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
-                        ...(set.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
+                        ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
-                            ...context }) => context)(set.context) : {}),
+                            ...context }) => context)(base.context) : {}),
                         ...(deploymentTrigger ? { actionApproval: actionApproval ?? savedActionApproval } : {}),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
                         ...(deploymentTrigger && branch !== (deploymentTrigger.branch ?? '')
                             ? { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) } : {}),
-                        target,
-                        ...(set.deploymentEnvironment ? {} : { project }),
+                        ...(changed(target, base.target) ? { target } : {}),
+                        ...(!set.deploymentEnvironment && changed(project, base.project) ? { project } : {}),
                         ...(triggerId === null || definition === null ? {} : { trigger: definition }),
                         enabled: value.enabled,
-                        executionTarget: buildTriggerExecutionTarget(value.then, set.context?.executionTarget),
-                        inputs: deploymentTrigger ? set.context?.inputs ?? {} : write.inputs,
+                        ...(changed(executionTarget, base.context?.executionTarget) ? { executionTarget } : {}),
+                        ...(changed(inputs, base.context?.inputs ?? {}) ? { inputs } : {}),
                     },
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 if (deploymentTrigger) showDeploymentPushDeliveryResult(saved?.managedGithubRepositoryHook);

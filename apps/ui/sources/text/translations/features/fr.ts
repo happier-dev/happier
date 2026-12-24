@@ -5136,6 +5136,7 @@ const fr: BoardsTranslations = {
         sendTest: "Envoyer un test",
         start: "Commencer l'envoi",
         testSent: "Résumé de test envoyé",
+        testSentIncomplete: "Résumé de test envoyé, mais certains widgets n’ont pas pu être lus",
         testFailed: "Impossible d'envoyer le test",
         saveFailed: "Impossible d'enregistrer le résumé",
     },

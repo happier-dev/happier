@@ -5101,6 +5101,7 @@ const ca: BoardsTranslations = {
         sendTest: "Envia una prova",
         start: "Comença a enviar",
         testSent: "Resum de prova enviat",
+        testSentIncomplete: "Resum de prova enviat, però no s’han pogut llegir tots els ginys",
         testFailed: "No s'ha pogut enviar la prova",
         saveFailed: "No s'ha pogut desar el resum",
     },

@@ -103,6 +103,7 @@ export type BoardsTranslations = Readonly<{
         sendTest: string;
         start: string;
         testSent: string;
+        testSentIncomplete: string;
         testFailed: string;
         saveFailed: string;
     }>;
@@ -275,6 +276,7 @@ export const en: BoardsTranslations = {
         sendTest: "Send a test",
         start: "Start sending",
         testSent: "Test digest sent",
+        testSentIncomplete: "Test digest sent, but not every widget could be read",
         testFailed: "Couldn't send the test",
         saveFailed: "Couldn't save the digest",
     },

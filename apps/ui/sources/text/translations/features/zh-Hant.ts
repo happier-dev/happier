@@ -5021,6 +5021,7 @@ const zhHant: BoardsTranslations = {
         sendTest: "傳送測試",
         start: "開始傳送",
         testSent: "測試摘要已傳送",
+        testSentIncomplete: "測試摘要已傳送，但部分小工具無法讀取",
         testFailed: "無法傳送測試",
         saveFailed: "無法儲存摘要",
     },

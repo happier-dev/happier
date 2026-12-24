@@ -5109,6 +5109,7 @@ const it: BoardsTranslations = {
         sendTest: "Invia una prova",
         start: "Inizia a inviare",
         testSent: "Riepilogo di prova inviato",
+        testSentIncomplete: "Riepilogo di prova inviato, ma non è stato possibile leggere tutti i widget",
         testFailed: "Impossibile inviare la prova",
         saveFailed: "Impossibile salvare il riepilogo",
     },
