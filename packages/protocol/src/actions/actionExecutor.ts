@@ -10090,12 +10090,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Its live waiter needs the original Artifact, including private origin fields.
         if (decision === 'approve' && existing.v === 2 && existing.status === 'open'
           && !existing.requesterConfirmation && !isHistoricalPublishApprovalRequestV2(existing)
-          && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)) {
+          && !directAccountClaim && (ctx.surface === 'ui' || admittedDecision?.kind === 'origin') && isPresentUserHostInvocation(ctx)) {
           const blockingExecutor = isBlockingApprovalRequest(existing) ? resolveApprovalExecutor(existing) : null;
           // The host that holds the live waiter answers `local` and decides here; only another host forwards.
-          const daemonOwnsBlockingDecision = blockingExecutor?.kind === 'live_invocation'
+          const daemonOwnsBlockingDecision = ctx.surface === 'ui' && blockingExecutor?.kind === 'live_invocation'
             && Boolean(blockingExecutor.daemonMachineId) && admittedDecision?.kind !== 'local';
-          if (daemonOwnsBlockingDecision || (existing.approval?.flow === 'deferred' && deps.approvalRequestApprovedReplay)) {
+          if (daemonOwnsBlockingDecision || ((admittedDecision?.kind === 'origin' || existing.approval?.flow === 'deferred') && deps.approvalRequestApprovedReplay)) {
             const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
             const forwarded = await deps.approvalRequestApprovedReplay?.({
               artifactId, request: existing, decision, requestId, context: ctx,

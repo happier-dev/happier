@@ -250,15 +250,12 @@ it.each(([
                 expect(paths, JSON.stringify(result)).toContain('/v1/actions/approval.request.decide/execution-authorization');
                 expect(paths).not.toContain('/v1/actions/approval.request.decide');
                 expect(calls).toEqual([]);
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-                    ok: false, effectAttempted: false, errorCode: 'credential_scope_denied',
-                } } });
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'credential_scope_denied' });
                 const persisted = await runWithServerHttpBaseUrl(origin, () =>
                     createCredentialedAccountArtifactStore(credentials).read('delete-approval'));
                 expect(persisted && approvalArtifactBodyMatchesHeaderV1(persisted.header, typeof persisted.body === 'string' ? persisted.body : null)).toMatchObject({
-                    family: 'built_in', request: { status: 'failed', execution: {
-                        ok: false, effectAttempted: false, errorCode: 'credential_scope_denied',
-                    } },
+                    // Nothing ran, so the person can answer this Ask again.
+                    family: 'built_in', request: { status: 'open' },
                 });
                 return;
             }
@@ -269,16 +266,14 @@ it.each(([
                 expect(calls).toEqual([]);
             }
             if (actionId === 'deployments.teardown') {
-                // #59: a relay admission refusal must settle the existing approval,
+                // #59: a relay admission refusal reaches the person and leaves their Ask to answer again,
                 // without admitting a teardown receipt or advertising unknown effects.
-                expect(result, JSON.stringify({ result, paths })).toMatchObject({ ok: true, result: { status: 'failed',
-                    execution: { ok: false, effectAttempted: false, errorCode: 'RPC_FORBIDDEN' } } });
+                expect(result, JSON.stringify({ result, paths })).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'RPC_FORBIDDEN' });
                 const persisted = await runWithServerHttpBaseUrl(origin, () =>
                     createCredentialedAccountArtifactStore(credentials).read('delete-approval'));
                 expect(persisted).not.toBeNull();
                 expect(persisted && approvalArtifactBodyMatchesHeaderV1(persisted.header, typeof persisted.body === 'string' ? persisted.body : null)).toMatchObject({
-                    family: 'built_in', request: { status: 'failed',
-                        execution: { ok: false, effectAttempted: false, errorCode: 'RPC_FORBIDDEN' } } });
+                    family: 'built_in', request: { status: 'open' } });
                 expect(paths.some(path => path.endsWith('/teardown'))).toBe(false);
                 return;
             }

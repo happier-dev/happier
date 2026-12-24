@@ -44,6 +44,7 @@ async function startHome() {
   const app = fastify();
   const rows = new Map<string, Record<string, unknown>>();
   const posts: string[] = [];
+  const machineReads: string[] = [];
   const features = FeaturesResponseSchema.parse({
     features: {},
     capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
@@ -82,13 +83,14 @@ async function startHome() {
   app.addHook('onRequest', async (request) => {
     if (request.method !== 'GET')
       posts.push(`${request.method} ${request.url}`);
+    else if (request.url.startsWith('/v1/machines')) machineReads.push(request.url);
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
   closers.push(() => app.close());
   const address = app.server.address();
   if (!address || typeof address === 'string')
     throw new Error('Missing fixture Home');
-  return { url: `http://127.0.0.1:${address.port}`, posts };
+  return { url: `http://127.0.0.1:${address.port}`, posts, machineReads };
 }
 
 // A daemon-held contributed Ask (the #177 heartbeat rotate shape).
@@ -229,9 +231,12 @@ it.each([['terminal', 'present_user'], ['account', 'account_automation'], ['acco
       expect(home.posts).toEqual([]);
       expect(await store.approvalsGet({ artifactId, serverId: 'server-1' })).toMatchObject({ status: 'open' });
     } else {
-      // A person's sign-in is not refused by the terminal rule: it records consent and reaches Home.
+      // A person's sign-in is not refused by the terminal rule: it goes on to the owner's Machine. This Home
+      // doesn't know that Machine, so nothing is sent and the Ask stays open.
+      expect(decided).toMatchObject({ ok: false });
       expect(decided).not.toMatchObject({ errorCode: 'present_user_required' });
-      expect(home.posts.length).toBeGreaterThan(0);
+      expect(home.machineReads.length).toBeGreaterThan(0);
+      expect(await store.approvalsGet({ artifactId, serverId: 'server-1' })).toMatchObject({ status: 'open' });
     }
   });
 });

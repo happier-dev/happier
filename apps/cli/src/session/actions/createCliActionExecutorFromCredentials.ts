@@ -1201,10 +1201,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           : {}),
       admitOpenApprovalDecision: ({ request, context }) => {
         if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
-        if (resolveApprovalReplayPlacement(request).kind === 'local') return { kind: 'local' };
+        const placement = resolveApprovalReplayPlacement(request).kind;
+        if (placement === 'local') return { kind: 'local' };
+        const decisionAdmission = readApprovalReplayDecisionAdmission(request);
         // Origin replay with a fresh root requires a person credential before consent.
-        return hasStoredSessionCredentialProvenance(credentials) && readApprovalReplayDecisionAdmission(request) === 'fresh'
+        const refusal = hasStoredSessionCredentialProvenance(credentials) && decisionAdmission === 'fresh'
           ? readTerminalApprovalReviewerRefusal(credentials, context.authority) : null;
+        return refusal ?? (context.surface === 'cli' && placement === 'origin' && decisionAdmission ? { kind: 'origin' } : null);
       },
       ...(!machineAdmissionTransport && !params.machineActionDirectTargetTransport
         && params.pluginActionExecutionOwner !== 'current_process'
@@ -1213,6 +1216,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         : {}),
       approvalRequestApprovedReplay: async args => {
         const { artifactId, request, decision, context, requestId, signal, onReplayDispatched } = args;
+        // A decision sent while its Ask is still open goes only to another person's Machine, so a refusal there
+        // leaves the Ask to answer again. That Machine records the approval and claims the Ask before it runs it.
+        const decideOnForeignMachineOnly = request.v === 2 && request.status === 'open' && context.surface === 'cli';
         try {
         const live = await replayLiveCliApprovalOrigin(args, { token: credentials.token,
           serverUrl: approvalServerApiUrl,
@@ -1262,9 +1268,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             target: { kind: 'machine', machineId }, requestId: requestId ?? randomUUID(), credentials,
             serverHttpBaseUrl: approvalServerApiUrl, serverIdentityId: request.executionOriginV1.serverIdentityId,
             invocation, authority: invocation.authority,
-            ...(decisionAdmission === 'foreign_target_only' ? { foreignTargetOnly: true as const } : {}),
+            ...(decideOnForeignMachineOnly || decisionAdmission === 'foreign_target_only' ? { foreignTargetOnly: true as const } : {}),
             ...(signal ? { signal } : {}) });
-          if (admittedDecision) return admittedDecision;
+          if (admittedDecision || decideOnForeignMachineOnly) return admittedDecision;
         }
         const replay = await callExactMachineRpc({ credentials, serverUrl: approvalServerApiUrl,
           machineId,

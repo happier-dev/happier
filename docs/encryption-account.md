@@ -2364,9 +2364,11 @@ skips the version comparison for that Ask's own root (matched by Action and requ
 requester's Settings stay withheld. The stored request keeps its own sealed invocation key; packing the
 requester's sign-in for the replay neither replaces nor renews it.
 An Ask made in an Agent Session on that custodian's Machine has no root of its own, and the Machine keeps every
-change Off there. So the App that sends the Allow reads the person's current Settings: an Action switched off since
-the Ask is refused before anything is sent (`action_disabled`), otherwise the sealed decision names this one Ask and
-its Action (`requesterPolicy.approvedAsk`). It counts only in the replay of that Ask, and an approval profile of the
+change Off there. So the App or the CLI that sends the Allow reads the person's current Settings: an Action switched
+off since the Ask is refused before anything is sent (`action_disabled`), otherwise the sealed decision names this one
+Ask and its Action (`requesterPolicy.approvedAsk`). Both also carry the key of that one encrypted Ask, and send while
+the Ask is still open: the Machine that runs it records the approval, so a refusal leaves the Ask open to answer
+again. It counts only in the replay of that Ask, and an approval profile of the
 Session is still applied. An Ask for a plugin's own Action carries no such decision.
 An Agent Session's Machine RPC to that custodian's Machine already carries the
 decision its requester's own host made with their Settings. The custodian's

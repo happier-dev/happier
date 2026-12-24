@@ -2722,11 +2722,12 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ActionExecuteResult | null>;
   /**
    * Before recording consent, the host can confirm local placement (including a live
-   * waiter it holds for this Artifact) or refuse a decision it cannot spend. Null keeps
-   * the regular replay handoff.
+   * waiter it holds for this Artifact), offer the still open Ask to its origin Machine
+   * (the replay port answers null to keep the regular order), or refuse a decision it
+   * cannot spend. Null keeps the regular replay handoff.
    */
   admitOpenApprovalDecision?: (args: Readonly<{ artifactId: string; request: StoredApprovalRequestV2; context: ActionExecutorContext }>) =>
-    Readonly<{ kind: 'local' }> | ActionExecuteFailure | null;
+    Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
   /**
    * Host-owned replay for a contributed Action's durable API approval. It
    * claims only artifacts whose strict target subject its adapter admits; null

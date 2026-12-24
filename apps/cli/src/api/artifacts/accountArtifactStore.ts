@@ -90,6 +90,7 @@ import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol
 import { artifactKindCarriesApprovalSessionHintV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { OpenedAskArtifactV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SessionAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -1373,6 +1374,16 @@ export function createAccountArtifactStore(params: Readonly<{
     return { ...resource, body: decodeBody(codec, stored.body),
       revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
   };
+  /** This Account's own encrypted Ask, exactly as stored, to carry its one content key to another person's Machine. */
+  const openCarriedAsk = async (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<OpenedAskArtifactV1 | null> => {
+    const stored = await fetchStored(artifactId, options?.signal);
+    if (!stored || stored.access !== 'owner' || stored.encryptionMode !== 'e2ee') return null;
+    const codec = await openStored(stored, undefined, options);
+    if (codec.mode !== 'e2ee') return null;
+    return { header: openHeader(codec, stored.header, stored.id).header, body: decodeBody(codec, stored.body),
+      dataKey: codec.dataKey, dataEncryptionKey: stored.dataEncryptionKey,
+      headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion, storedBody: stored.body };
+  };
   async function openArtifactBinary(artifactId: string, body: ArtifactBodyV1, codec: Codec, options?: ReadOptions): Promise<Uint8Array> {
     const reference = ArtifactBlobReferenceV1Schema.safeParse(body);
     if (!reference.success) throw unavailableBinary();
@@ -2345,6 +2356,7 @@ export function createAccountArtifactStore(params: Readonly<{
     })(),
     readRevisionContent,
     readKeyholdingContent,
+    openCarriedAsk,
     readScheduledMediaRecipient: async (options?: Readonly<{ signal?: AbortSignal;
       authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>): Promise<Readonly<{
       workerIdentity: string; recipientKeyId: string; publicKey: string;

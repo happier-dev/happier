@@ -2,9 +2,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { computeOpenedTargetActionAskBodyDigestV1, type OpenedTargetActionAskV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
-import { encodeBase64 } from '@/encryption/base64';
+import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -21,39 +19,19 @@ function readErrorCode(error: unknown): string {
 }
 
 /**
- * An encrypted Account's own Ask (built-in or plugin Action), opened exactly as stored, so the Machine that
- * runs it can open this one Ask without the Account's root material. Only an Ask
- * this Account requested is carried; anything else is sent without a key.
- */
-async function openCarriedAsk(account: LazyActionAccountContext, artifactId: string, signal: AbortSignal | undefined) {
-    const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
-    if (!opened) return null;
-    const parsed = approvalArtifactBodyMatchesHeaderV1(opened.artifact.header ?? {}, opened.artifact.body);
-    // A built-in Action's Ask (v2) and a plugin's target Action Ask both record who requested them.
-    const origin = parsed?.family === 'target_action' ? parsed.request.executionOriginV1
-        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined;
-    if (origin?.accountId !== account.accountId) return null;
-    const openedAsk: OpenedTargetActionAskV1 = { dataKey: encodeBase64(opened.dataKey, 'base64'), dataEncryptionKey: opened.dataEncryptionKey,
-        headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion,
-        bodySha256: computeOpenedTargetActionAskBodyDigestV1(opened.storedBody) };
-    return { openedAsk, ...(parsed?.family === 'built_in' ? { approvedAsk: { artifactId, actionId: parsed.request.actionId,
-        // The approved Action runs again as whoever asked, so that surface's setting decides.
-        surface: origin.caller.kind === 'session' ? 'agent' as const : origin.surface } } : {}) };
-}
-
-/**
  * The one carried-Ask input for deciding an Ask on another person's Machine: today's input plus the Ask's own
- * key, or null when there is nothing of this Account's to carry. An approval also names the Ask's Action, so the
- * decision from this person's Settings goes along. Own Machines never call it.
+ * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
  */
 export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string,
     input: Readonly<{ decision: string }>) {
     return async (signal: AbortSignal | undefined) => {
         try {
-            const carried = await openCarriedAsk(account, artifactId, signal);
+            const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
+            const carried = opened && projectCarriedAskV1({ accountId: account.accountId, artifactId, decision: input.decision,
+                opened: { ...opened, header: opened.artifact.header ?? {}, body: opened.artifact.body } });
             if (!carried) return null;
-            return { input: { ...input, openedAsk: carried.openedAsk },
-                ...(input.decision === 'approve' && carried.approvedAsk ? { approvedAsk: carried.approvedAsk } : {}) };
+            const { openedAsk, ...approved } = carried;
+            return { input: { ...input, openedAsk }, ...approved };
         } catch (error) {
             const code = signal?.aborted ? 'cancelled' : readErrorCode(error);
             return { ok: false as const, errorCode: code, error: code };

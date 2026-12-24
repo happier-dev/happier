@@ -698,7 +698,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
           let execution;
           if (originRefusalPending) {
             originRefusalPending = false;
-            expect(stored).toMatchObject({ status: 'approved', decision: { kind: 'approve', authority: 'present_user' } });
+            expect(stored).toMatchObject({ status: 'open' });
             execution = { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable', effectAttempted: false };
           } else {
             const relayed = parseExternalActionDaemonDispatchResult(await rpc.handleRequest({
@@ -725,9 +725,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
         stored = next;
         // The remote Artifact write is pushed back to the original host.
         // Rejection is durable settlement; only approval needs live ingress.
-        // A refused origin receives its definitive failed receipt, after the
-        // decision owner settles it; consent alone never reaches that waiter.
-        if (backgroundPluginPost && (!refusedOriginDelivery || next.status === 'failed')) {
+        if (backgroundPluginPost) {
           coordinator.notifyApprovalUpdated({ artifactId: 'approval', request: next });
         }
         artifact = { ...artifact, header: input.header, body: input.body,
@@ -765,20 +763,19 @@ describe('remote person approval through credentialed CLI and registered daemon 
         return { first: { http: {}, ...executionCounts() }, replay: { http: {}, ...executionCounts() } };
       }
       if (refusedOriginDelivery) {
-        expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-          ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false,
-        } } });
-        expect(stored).toMatchObject({ status: 'failed', decision: { kind: 'approve', authority: 'present_user' },
-          execution: { ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false } });
-        expect(await originalInvocation).toMatchObject({ ok: false,
-          errorCode: 'approval_origin_unavailable', effectAttempted: false });
-        expect(await decide()).toMatchObject({ ok: true, result: { status: 'failed' } });
+        // The origin refused before anything ran: the Ask stays open and its invocation keeps waiting for an answer.
+        expect(result).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false });
+        expect(stored).toMatchObject({ status: 'open' });
         expect(effects).toEqual([]);
+        expect(coordinator.getLiveWaiterCount('approval')).toBe(1);
+        expect(await decide()).toMatchObject({ ok: true });
+        expect(await originalInvocation).toMatchObject({ ok: true, result: { messageSeq: 1 } });
+        expect(effects).toHaveLength(1);
         expect(coordinator.getLiveWaiterCount('approval')).toBe(0);
         expect(approvalCreates).toBe(1);
         expect(waiterAdmissions).toBe(1);
-        expect(signedAdmissions).toBe(1);
-        expect(signedDeliveries).toBe(1);
+        expect(signedAdmissions).toBe(2);
+        expect(signedDeliveries).toBe(2);
         expect(transport).not.toHaveBeenCalled();
         const counts: Record<string, number> = {};
         return { first: { http: counts, ...executionCounts() }, replay: { http: counts, ...executionCounts() } };
@@ -982,7 +979,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
     await approveGoal(false, 'sdk_origin_revoked');
   });
 
-  it('settles a definitive pre-effect origin refusal for the retained background plugin invocation', async () => {
+  it('keeps a background plugin’s Ask open when its origin refuses before the effect, and runs it once on the next approval', async () => {
     await approveGoal(false, 'background_plugin_refusal');
   });
 

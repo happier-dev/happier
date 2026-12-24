@@ -634,13 +634,14 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         }
         // A person's own press is answered in its dialog; an agent asking for a terminal leaves
         // the stored approval this journey follows. The real settings writer seals E2EE content.
-        const saveTerminalPolicy = async (open: 'ask' | 'off') => {
+        const saveTerminalPolicy = async (open: 'ask' | 'off', close: 'ask' | 'off' = 'ask') => {
             const policyAccount = await captureLazyActionAccountContext(learned.id);
             try {
                 await policyAccount.mutateRawSettings(raw => ({ ...raw, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                     actions: { 'machines.terminal.open': { approvalRequiredSurfaces: ['agent', 'cli'],
                         ...(open === 'off' ? { disabledSurfaces: ['agent'] } : {}) },
-                        'machines.terminal.close': { approvalRequiredSurfaces: ['agent', 'cli'] } } }) }));
+                        'machines.terminal.close': { approvalRequiredSurfaces: ['agent', 'cli'],
+                            ...(close === 'off' ? { disabledSurfaces: ['agent'] } : {}) } } }) }));
             } finally { policyAccount.dispose(); }
         };
         await saveTerminalPolicy('ask');
@@ -1239,7 +1240,54 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             expect(conflictingTarget).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
             expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(1);
         }
-        const decision = targetKind === 'own-session'
+        // The encrypted guest answers this Ask from their own signed-in CLI: another person's Machine can't open it by itself.
+        let guestCli: ReturnType<typeof createCliActionExecutorFromCredentials> | undefined;
+        if (requesterMode === 'e2ee' && targetKind === 'session') {
+            const guestProfileId = `${daemonProfileId}-guest`;
+            await writeStoredCredentialsForServerId(guestProfileId, { token: requesterToken,
+                encryption: { type: 'legacy', secret: requesterSecret } });
+            const guestCredentials = await readStoredCredentialsForServerId(guestProfileId);
+            if (!guestCredentials) throw new Error('Stored guest CLI credential missing');
+            guestCli = createCliActionExecutorFromCredentials({ credentials: guestCredentials,
+                readCredentials: async () => guestCredentials, externalActionClient: true,
+                serverId: homeId, serverIdentityId: homeId, serverApiUrl: endpoint });
+        }
+        const readCloseAsk = async () => {
+            const stored = await account.fetchArtifact(closeApproval.artifactId);
+            return ApprovalRequestSchema.parse(JSON.parse(String(stored?.body)));
+        };
+        const decideInGuestCli = (cli: NonNullable<typeof guestCli>, authority: 'present_user' | 'account_automation' = 'present_user') =>
+            cli.execute('approval.request.decide', { artifactId: closeApproval.artifactId, decision: 'approve' }, {
+                surface: 'cli', authority, actionCaller: { kind: 'host' }, runtimeAccountId: requester.id,
+                serverId: homeId, serverIdentityId: homeId, actionRequestId: crypto.randomUUID(),
+                ...(authority === 'present_user' ? { presentUserConfirmation: { actionId: 'approval.request.decide' as const } } : {}) });
+        if (guestCli) {
+            // A background program holding the same sign-in can't decide, and an Action switched off since stays refused.
+            const byProgram = await decideInGuestCli(guestCli, 'account_automation');
+            expect(byProgram, JSON.stringify(byProgram)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            expect((await readCloseAsk()).status).toBe('open');
+            await saveTerminalPolicy('ask', 'off');
+            const switchedOff = await decideInGuestCli(guestCli);
+            expect(switchedOff, JSON.stringify(switchedOff)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect((await readCloseAsk()).status).toBe('open');
+            await saveTerminalPolicy('ask');
+            expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(1);
+            // The owner's Machine runs the approved close, then the connection breaks before the CLI hears of it.
+            let dropped = 0;
+            app.server.prependListener('request', (incoming, outgoing) => {
+                if (dropped || incoming.url !== '/v1/actions/approval.request.decide') return;
+                dropped += 1;
+                outgoing.end = () => outgoing.destroy();
+            });
+            const unheard = await decideInGuestCli(guestCli);
+            expect(dropped).toBe(1);
+            expect(unheard, JSON.stringify(unheard)).toMatchObject({ ok: false });
+            expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(0);
+        }
+        const closeAskBeforeAnswer = guestCli ? await readCloseAsk() : null;
+        const decision = guestCli
+            ? await decideInGuestCli(guestCli)
+            : targetKind === 'own-session'
             ? await createCliActionExecutorFromCredentials({ credentials: cliCredentials, serverId: daemonProfileId,
                 serverApiUrl: endpoint, pluginActionExecutionOwner: 'current_process' })
                 .execute('approval.request.decide', { artifactId: closeApproval.artifactId, decision: 'approve' }, {
@@ -1254,6 +1302,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             errorCode: !decision.ok ? decision.errorCode : closeDecisionExecution && typeof closeDecisionExecution === 'object'
                 ? Reflect.get(closeDecisionExecution, 'errorCode') : null };
         expect(decisionShape, JSON.stringify(decisionShape)).toMatchObject({ ok: true, status: 'executed', executionOk: true });
+        // Approving again after the lost answer reports the one run that happened; it doesn't start another.
+        if (closeAskBeforeAnswer) expect(await readCloseAsk()).toEqual(closeAskBeforeAnswer);
         const closeArtifact = await account.fetchArtifact(closeApproval.artifactId);
         if (!closeArtifact || typeof closeArtifact.body !== 'string') throw new Error('Session close receipt missing');
         const closeRequest = ApprovalRequestSchema.parse(JSON.parse(closeArtifact.body));

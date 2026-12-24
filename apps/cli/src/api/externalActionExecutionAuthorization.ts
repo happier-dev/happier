@@ -160,6 +160,7 @@ import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happie
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -1891,6 +1892,25 @@ async function prepareOriginalAccountAction(
     }
   }
   const readLocalProviderDescribe = savedProviderDescribe && !input.invocation?.requesterPolicy;
+  // Another person's Machine can't open this Account's encrypted Ask: like the App, send that one Ask's key along.
+  let approvedAsk: CarriedAskV1['approvedAsk'];
+  if (transportMaterial && foreign && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+    const decide = readRecord(input.input);
+    const { artifactId, decision } = decide ?? {};
+    if (typeof artifactId !== 'string' || typeof decision !== 'string') return fail('invalid_parameters');
+    try {
+      const opened = await phase('carried_ask', () => runWithServerHttpBaseUrl(homeUrl, () =>
+        createCredentialedAccountArtifactStore(input.credentials).openCarriedAsk(artifactId, { signal: input.signal })));
+      const carried = opened && projectCarriedAskV1({ accountId, artifactId, decision, opened });
+      if (carried) {
+        input = { ...input, input: { ...decide, openedAsk: carried.openedAsk } };
+        approvedAsk = carried.approvedAsk;
+      }
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? fail('approval_context_unavailable', 'dispatch.carried_ask');
+    }
+  }
   // Captures this person's own Action settings for the receiving Machine to decide by.
   const projectRequesterPolicy = async (
     invocation: ExternalActionRequesterInvocationV1 | undefined,
@@ -1913,7 +1933,7 @@ async function prepareOriginalAccountAction(
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
-          invocation },
+          invocation, ...(approvedAsk ? { approvedAsk } : {}) },
       });
       if (!projected) return fail('admission_unavailable', 'dispatch.requester_policy');
       return projected;
