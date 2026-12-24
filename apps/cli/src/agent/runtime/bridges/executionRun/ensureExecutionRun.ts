@@ -94,7 +94,8 @@ export async function ensureExecutionRun(args: Readonly<{
   const wantsResume = args.params.resume === true || args.params.resume === 'if_running';
   const lifecycleOperation = args.params.resume === 'if_running' ? 'input' : 'observe';
   let ctrl = args.controllers.get(args.runId) ?? null;
-  if (run.status !== 'running' && ctrl?.cancelled) {
+  // An ended Run's controller is still retiring; that is not a resume in progress.
+  if (run.status !== 'running' && (ctrl?.cancelled || ctrl?.terminalMarkerWritePromise)) {
     const retiringVoiceAgentId = ctrl.kind === 'voice_agent' ? ctrl.voiceAgentId : null;
     await ctrl.terminalPromise;
     if (retiringVoiceAgentId) {

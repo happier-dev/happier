@@ -5,6 +5,7 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import { describe, expect, it, vi } from 'vitest';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -221,9 +222,11 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
     });
     const catalogEntry = projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId, isCurrent: () => true,
       hostAccess: PluginManifestV2Schema.parse(manifest).hostAccess, connectedAccountLaunch: COPILOT_CONNECTED_ACCOUNT_LAUNCH });
+    const definition = PluginAgentContributionV2Schema.parse(manifest.contributes.agents?.[0]);
     const contributions = { agentDefinitionsById: new Map([[agentId, {
-      identity, richDefinition: { definition: PluginAgentContributionV2Schema.parse(manifest.contributes.agents?.[0]) }, catalogEntry,
-    }]]) };
+      ...projectManifestAgentContribution({ definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' } }),
+      identity, catalogEntry,
+    }]]), catalogEntriesById: {} };
     const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
       bindings: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
         source: 'connected', selection: 'profile', profileId: account.accountId,
@@ -236,11 +239,14 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       COPILOT_PROVIDER_API_KEY: 'other-key', HOME: '/native/home' };
     // Run the prepared credentials through the actual daemon spawn and runner
     // explicit-environment carrier before opening the native plugin.
-    const spawned = await resolveSpawnChildEnvironment({ options: { directory: '/workspace' },
-      profileEnvironmentVariables: { HOME: inherited.HOME }, daemonSpawnHooks: null, processEnv: inherited,
+    const spawned = await resolveSpawnChildEnvironment({ options: { directory: '/workspace' }, resolvedAgentId: agentId,
+      pluginRuntimeRegistry: { contributes: contributions, agentRuntimesByAgentId: new Map() } as never,
+      profileEnvironmentVariables: { HOME: inherited.HOME }, daemonSpawnHooks: null,
+      // Any installed program satisfies the CLI check; it is never started.
+      processEnv: { ...inherited, HAPPIER_COPILOT_PATH: process.execPath },
       logDebug() {}, logInfo() {}, logWarn() {},
       connectedServiceAuth: { env: { ...prepared.env }, unsetEnvKeys: prepared.unsetEnvKeys,
-        cleanupOnFailure: null, cleanupOnExit: null },
+        qualifiedPurposeBindingSnapshot: snapshot, cleanupOnFailure: null, cleanupOnExit: null },
     });
     if (!spawned.ok) throw new Error(spawned.errorMessage);
     const childEnvironment = { ...stripUnsetEnvironmentVariables(inherited, spawned.unsetEnvKeys), ...spawned.extraEnvForChild };
@@ -251,12 +257,10 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
     expect(probeEnvironment).toEqual({ COPILOT_GITHUB_TOKEN: 'gho_fixture-selected', HOME: '/native/home' });
     const models = await COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels({
       cwd: '/workspace',
-      // JSON-RPC process creation is the host boundary, receiving the same launch preparation.
-      async withDeclaredJsonRpcClient(_command, useClient) {
+      // The native ACP process is the host boundary, receiving the same launch preparation.
+      async probeDeclaredAcpSessionControls() {
         expect(probeEnvironment.COPILOT_GITHUB_TOKEN).toBe('gho_fixture-selected');
-        return useClient({ request: async (method: string) => method === 'initialize' ? {} : {
-          models: { currentModelId: 'native-model', availableModels: [{ modelId: 'native-model', name: 'Native' }] },
-        } } as never, signal);
+        return { currentModelId: 'native-model', models: [{ modelId: 'native-model', name: 'Native' }], configOptions: null };
       },
     } as Parameters<typeof COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels>[0]);
     expect(models).toEqual([expect.objectContaining({ modelId: 'native-model' })]);
@@ -384,9 +388,8 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       });
       return { ...stripUnsetEnvironmentVariables(inheritedEnvironment, materialized.unsetEnvKeys), ...materialized.env };
     };
-    expect(await launch('connected')).toEqual({
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GOOGLE_APPLICATION_CREDENTIALS: '/native/application.json', SHELL: '/bin/zsh',
-    });
+    // An inherited cloud credential must not sign in instead of the selected account.
+    expect(await launch('connected')).toEqual({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', SHELL: '/bin/zsh' });
     expect(await launch('native')).toEqual(inheritedEnvironment);
   });
 

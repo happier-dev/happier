@@ -50,6 +50,32 @@ describe('settleExecutionRunController', () => {
     expect(controllers.get('run-2')).toBe(sibling);
   });
 
+  it.each(['verified', 'unverified'] as const)('ends the Run for its waiters only after its Agent exit is %s', async (outcome) => {
+    const exit = Promise.withResolvers<void>();
+    const stopOwnedProcesses = vi.fn(() => exit.promise);
+    const controllers = new Map<string, never>();
+    // What a waiter finds: a retired controller means the Run can be resumed.
+    const resolveTerminal = vi.fn(() => controllers.has('run-1'));
+    const controller = {
+      kind: 'backend',
+      backend: { stopOwnedProcesses, dispose: vi.fn(async () => undefined) },
+      admittedLiveInterventions: [],
+      resolveTerminal,
+    } as never;
+    controllers.set('run-1', controller);
+
+    const settlement = settleExecutionRunController({ runId: 'run-1', controller, controllers });
+    await vi.waitFor(() => expect(stopOwnedProcesses).toHaveBeenCalledOnce());
+    expect(resolveTerminal).not.toHaveBeenCalled();
+    if (outcome === 'verified') exit.resolve();
+    else exit.reject(new Error('Native exit observation unavailable'));
+    await settlement;
+
+    expect(resolveTerminal).toHaveBeenCalledOnce();
+    // Stop can try an unverified exit again.
+    expect(resolveTerminal).toHaveReturnedWith(outcome === 'unverified');
+  });
+
   it('settles the terminal marker before backend disposal releases cleanup custody', async () => {
     let markerSettled = false;
     let settleMarker!: () => void;

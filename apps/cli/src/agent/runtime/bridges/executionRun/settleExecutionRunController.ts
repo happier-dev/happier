@@ -113,10 +113,13 @@ export async function settleExecutionRunController(args: Readonly<{
           .then(async () => await backend.dispose())
           .catch(() => undefined);
       }
-      args.controller.resolveTerminal();
-      if (!processStop && args.controllers.get(args.runId) === args.controller) {
+      // A detached Run ends once its Agent has exited, so who waits for the end can resume it at once.
+      // An exit that can't be verified keeps the controller, and Stop can try again.
+      const agentExited = processStop ? await processStop.then(() => true, () => false) : true;
+      if (agentExited && args.controllers.get(args.runId) === args.controller) {
         args.controllers.delete(args.runId);
       }
+      args.controller.resolveTerminal();
     })();
   }
   await args.controller.settlementPromise;

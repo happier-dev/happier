@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -65,7 +66,10 @@ async function harness() {
     };
     try {
         const registry = new ConnectedServiceRuntimeRegistry();
-        const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController, happyHomeDir: home, runtimeRegistry: registry });
+        // The parent Session's runner is another process; it answers over local RPC.
+        const registerSessionTranscriptSecrets = vi.fn(async (_input: Readonly<{ sessionId: string; values: readonly string[] }>) => {});
+        const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController, happyHomeDir: home, runtimeRegistry: registry,
+            registerSessionTranscriptSecrets });
         qualified = h;
         // OS/process, qualified-account HTTP/storage and OAuth are the genuine boundaries.
         // Plugin admission, purpose selection, materialization and refresh all remain real.
@@ -135,7 +139,7 @@ async function harness() {
             recoverConnectedServiceRuntimeFailureForExecutionRun: (input, signal) => capturedBridge.recoverRuntimeFailure(input, signal),
         });
         app = capturedApp;
-        return { ...h, bridge: capturedBridge, close,
+        return { ...h, bridge: capturedBridge, close, registerSessionTranscriptSecrets,
             get request() {
                 if (!request) throw new Error('Run fixture activation is not current');
                 return request;
@@ -212,6 +216,11 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
             credentialRevision: refreshedRevision,
         } } });
         expect(response.body).not.toContain('refresh-new');
+        if (parentSessionId) {
+            expect(h.registerSessionTranscriptSecrets).toHaveBeenCalledWith({
+                sessionId: parentSessionId, values: expect.arrayContaining(['access-new']),
+            });
+        }
         // Codex adopts this returned revision and sends it for its next distinct attempt.
         // The unchanged registry environment is a launch projection, not credential authority.
         const next = await h.post({ ...h.request, refreshAttemptId: `${h.request.refreshAttemptId}-next`, expectedCredentialRevision: refreshedRevision });

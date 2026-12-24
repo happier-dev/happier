@@ -33,8 +33,7 @@ describe('stopExecutionRun permission cleanup', () => {
     try {
       let returned = false;
       void stopping.then(() => { returned = true; });
-      await terminal.promise;
-      await Promise.resolve();
+      await vi.waitFor(() => expect(stopCommit).toHaveBeenCalledOnce());
       chat.resolve();
       await Promise.resolve();
       expect(stopChat).toHaveBeenCalledOnce();
@@ -43,6 +42,7 @@ describe('stopExecutionRun permission cleanup', () => {
       expect(() => nativeProcessOwner.assertOpen()).toThrow();
       commit.resolve();
       await expect(stopping).resolves.toEqual({ ok: true, status: 'cancelled' });
+      await terminal.promise;
     } finally {
       chat.resolve();
       commit.resolve();
@@ -73,12 +73,13 @@ describe('stopExecutionRun permission cleanup', () => {
     });
     try {
       const original = stop();
-      await terminal.promise;
+      await vi.waitFor(() => expect(stopOwnedProcesses).toHaveBeenCalledOnce());
       expect(runs.get(runId)?.status).toBe('cancelled');
       const concurrent = stop();
       exit.reject(new Error('Native exit observation unavailable'));
       await expect(original).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
       await expect(concurrent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
+      await terminal.promise;
       await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled', outcome: 'already_finished' });
       await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled', outcome: 'already_finished' });
       expect(stopOwnedProcesses).toHaveBeenCalledTimes(2);

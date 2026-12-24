@@ -5,8 +5,6 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -16,11 +14,8 @@ import { materializeConnectedServicesForSpawn } from './materializeConnectedServ
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
-  const contributes = createResolvedContributionRegistry(resolveSelectedBuiltInContributions({
-    agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-  }));
   runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { contributes, pluginIds: ['happier.agent.codex'],
+    runtimeOptions: { pluginIds: ['happier.agent.codex'],
       scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() } },
   });
 });
