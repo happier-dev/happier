@@ -4340,8 +4340,10 @@ describe('own-server target at the Action host boundary', () => {
                                         const notices = [...stored.values()].map(row => {
                                             return typeof row.header === 'string' ? decodePlainArtifactStoredContent(row.header) : null;
                                         });
+                                        // The Environment's notice carries the choice: the services it follows write none of their own.
                                         expect(notices).toContainEqual(expect.objectContaining({
-                                            source: { kind: 'host', topic: 'service_health', subject: service.identity }, healthPhase: 'open',
+                                            source: { kind: 'host', topic: 'service_health', subject: expect.objectContaining({
+                                                kind: 'environment', environmentId: environment.environment.id }) }, healthPhase: 'open',
                                             recoveryChoices: expect.arrayContaining([
                                                 expect.objectContaining({ actionId: 'deployments.restart', input: expect.objectContaining({
                                                     service: service.identity, expectedGeneration: service.instanceId,
@@ -5698,17 +5700,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 expect(readServiceHealthHeaders()).toHaveLength(0);
                 await docker.changeNativeHealth('app', 'unhealthy');
                 await service.inspectCurrentOccurrence();
-                await waitForNativeRead(() => expect(readServiceHealthHeaders(), 'first deploy must emit both service and environment health notices').toHaveLength(2));
-                expect(readServiceHealthHeaders()).toEqual(expect.arrayContaining([
-                    expect.objectContaining({
-                        source: expect.objectContaining({ kind: 'host', topic: 'service_health', subject: expect.objectContaining({ kind: 'deployment', composeService: 'app' }) }),
-                        healthPhase: 'open',
-                    }),
+                await waitForNativeRead(() => expect(readServiceHealthHeaders(), 'first deploy must emit one health notice for one outage').toHaveLength(1));
+                expect(readServiceHealthHeaders()).toEqual([
                     expect.objectContaining({
                         source: expect.objectContaining({ kind: 'host', topic: 'service_health', subject: expect.objectContaining({ kind: 'environment', environmentId: environment.environment.id }) }),
                         healthPhase: 'open',
                     }),
-                ]));
+                ]);
                 await docker.changeNativeHealth('app', 'healthy');
                 await service.inspectCurrentOccurrence();
                 await waitForNativeRead(() => expect(readServiceHealthHeaders().every(header => header.healthPhase === 'recovered')).toBe(true));
@@ -5726,12 +5724,11 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 expect(forward).not.toHaveBeenCalled();
                 return;
             }
-            // The controller owns the Environment aggregate; each Machine also
-            // retains its distinct service condition. A remote service cannot
-            // fabricate the controller's current Environment proof.
+            // One outage is one notice. The controller writes it for the Environment
+            // and names the services it follows; a Machine that isn't the controller
+            // can't prove the Environment's health and writes its own service's.
             const remoteController = scenario === 'retained_health_remote';
-            const noticeCount = remoteController ? 1 : 2;
-            await waitForNativeRead(() => expect(stored.size, 'one retained C1 item per observed condition').toBe(noticeCount));
+            await waitForNativeRead(() => expect(stored.size, 'one retained C1 item per outage').toBe(1));
             const readHeader = (id: string) => {
                 const storedHeader = stored.get(id)?.header;
                 if (typeof storedHeader !== 'string') throw new Error('Expected stored artifact header bytes');
@@ -5789,15 +5786,15 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             expect(header()).toMatchObject({ source: { kind: 'host', topic: 'service_health', subject },
                 page: remoteController ? { kind: 'host', page: 'machine_service', service: service.identity }
                     : { kind: 'host', page: 'environment', targetLinkId: environment.environment.runtimeTargetLinkId }, healthPhase: 'open' });
-            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(noticeCount));
-            expect(writes, 'one health transition commits each condition once').toBe(noticeCount);
+            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(1));
+            expect(writes, 'one health transition commits its notice once').toBe(1);
             expect.soft(retainedReads - healthAdmissionStart, 'an admitted health transition does not reread its Environment').toBe(0);
             expect(sendPush.mock.calls.map(call => call[2])).toContainEqual(expect.objectContaining({ topic: 'account_notice', accountId, artifactId }));
             expect(retainedReads).toBe(healthAdmissionStart);
             const priorWrites = writes;
             await service.inspectCurrentOccurrence();
             expect(writes).toBe(priorWrites);
-            expect(sendPush).toHaveBeenCalledTimes(noticeCount);
+            expect(sendPush).toHaveBeenCalledTimes(1);
             if (scenario === 'retained_health_remote') {
                 await assertControllerDelivery([]);
                 return;
@@ -5806,13 +5803,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             await service.inspectCurrentOccurrence();
             await waitForNativeRead(() => expect(service.snapshot().state).toBe('healthy'));
             await waitForNativeRead(() => expect(header()).toMatchObject({ healthPhase: 'recovered', resolved: false }));
-            expect(stored.size).toBe(noticeCount);
-            expect(sendPush).toHaveBeenCalledTimes(noticeCount);
+            expect(stored.size).toBe(1);
+            expect(sendPush).toHaveBeenCalledTimes(1);
             await docker.changeNativeHealth('app', 'unhealthy');
             await service.inspectCurrentOccurrence();
             await waitForNativeRead(() => expect(header()).toMatchObject({ healthPhase: 'open' }));
-            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(2 * noticeCount));
-            expect(deliveries).toEqual(['target', 'target', 'target', 'target']);
+            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(2));
+            expect(deliveries).toEqual(['target', 'target']);
             expect(forward).not.toHaveBeenCalled();
             const packet = CommittedServiceHealthDeliveryRequestV1Schema.parse({ serverId: 'home', machineId: 'other-controller',
                 artifactId, revision: { headerVersion: stored.get(artifactId)?.headerVersion, bodyVersion: stored.get(artifactId)?.bodyVersion } });
@@ -5820,7 +5817,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             await service.inspectCurrentOccurrence();
             await waitForNativeRead(() => expect(header()).toMatchObject({ healthPhase: 'recovered' }));
             expect(await invokeReceiver(packet)).toEqual({ kind: 'suppressed' });
-            expect(deliveries).toEqual(['target', 'target', 'target', 'target']);
+            expect(deliveries).toEqual(['target', 'target']);
             // Recovery races the outward delivery's real Artifact read, not
             // an Environment read that transitions no longer perform.
             let recoveredRaceObservedUnhealthy = false;
@@ -5836,13 +5833,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             await waitForNativeRead(() => expect(writes).toBeGreaterThan(beforeRecoveredRace));
             await waitForNativeRead(() => expect(header()).toMatchObject({ healthPhase: 'recovered' }));
             expect(recoveredRaceObservedUnhealthy).toBe(true);
-            expect(sendPush).toHaveBeenCalledTimes(2 * noticeCount);
+            expect(sendPush).toHaveBeenCalledTimes(2);
             const beforeSourceWithdrawal = { reads: retainedReads, writes };
             environment.environment.capabilities.read = false;
             await docker.changeNativeHealth('app', 'unhealthy');
             await service.inspectCurrentOccurrence();
             await waitForNativeRead(() => expect(writes).toBeGreaterThan(beforeSourceWithdrawal.writes));
-            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(3 * noticeCount));
+            await waitForNativeRead(() => expect(sendPush).toHaveBeenCalledTimes(3));
             expect(retainedReads, 'withdrawal applies at the next attachment, not each admitted transition').toBe(beforeSourceWithdrawal.reads);
             expect(header()).toMatchObject({ healthPhase: 'open' });
         } finally {
