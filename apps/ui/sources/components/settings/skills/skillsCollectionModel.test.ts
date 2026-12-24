@@ -22,6 +22,7 @@ import {
   skillsReachLegendCount,
 } from './skillsCollectionModel';
 import { buildSkillsNeedsALook } from './status/skillStatus';
+import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import { arrivedReachDots } from './skillsReachTravel';
@@ -414,6 +415,17 @@ describe('Skills collection model', () => {
       .toBe('Team playbook');
     expect(sourceName({ provenance: { kind: 'wellKnown', indexUrl: 'https://skills.example.test:8443/another.json', name: 'private', digest: `sha256:${'a'.repeat(64)}` } }))
       .toBeUndefined();
+  });
+});
+
+describe('createSkillSourceNameResolver', () => {
+  it("names Happier's own catalog in the App language and keeps every other source's name", async () => {
+    const names = createSkillSourceNameResolver([{ id: HAPPIER_PICKS_SOURCE_ID, title: 'Happier catalog' }, { id: 'team', title: 'Happier catalog' }]);
+    await preloadTranslationsForSettings('de'); setPreferredLanguageFromSettings('de');
+    try {
+      expect(names({ sourceId: HAPPIER_PICKS_SOURCE_ID })).toBe('Happier-Katalog');
+      expect(names({ sourceId: 'team' })).toBe('Happier catalog');
+    } finally { setPreferredLanguageFromSettings('en'); }
   });
 });
 

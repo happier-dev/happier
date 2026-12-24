@@ -69,6 +69,11 @@ export function registryFormatLabel(format: RegistryFormatV1): string {
   }
 }
 
+/** A source's shown name: Happier's own catalog in the App language, every other source by its stored name. */
+export function registrySourceName(source: Pick<RegistrySourceDescriptorV1, 'id' | 'title'>): string {
+  return source.id === HAPPIER_PICKS_SOURCE_ID ? t('capabilities.registries.format.happierCatalog') : source.title;
+}
+
 /** What kind of source it is, in the user's words: built in, added by a plugin, or its format. */
 export function registrySourceKindLabel(
   source: RegistrySourceDescriptorV1,

@@ -1,13 +1,14 @@
 import type { SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { CapabilitySource } from '@/components/capabilities/facts/CapabilityFacts';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { registrySourceName } from '@/registries/registrySourcePresentation';
 import type { RegistryItemSummaryV1, RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 
 /** Index the catalog once; row adapters receive only their own displayed source name. */
 export function createSkillSourceNameResolver(sources: readonly (Pick<RegistrySourceDescriptorV1, 'id' | 'title'> & { readonly url?: string })[]) {
-  const byId = new Map(sources.map(source => [source.id, source.title]));
-  const byUrl = new Map(sources.flatMap(source => source.url === undefined ? [] : [[source.url, source.title] as const]));
-  return (item: Pick<SkillListItemV1, 'provenance'> | Pick<RegistryItemSummaryV1, 'sourceId'>): string | undefined => {
+  const byId = new Map(sources.map(source => [source.id, source]));
+  const byUrl = new Map(sources.flatMap(source => source.url === undefined ? [] : [[source.url, source] as const]));
+  const sourceOf = (item: Pick<SkillListItemV1, 'provenance'> | Pick<RegistryItemSummaryV1, 'sourceId'>) => {
     if ('sourceId' in item) return byId.get(item.sourceId);
     const provenance = item.provenance;
     if (provenance.kind === 'registry') return byId.get(provenance.registry.sourceId)
@@ -15,6 +16,10 @@ export function createSkillSourceNameResolver(sources: readonly (Pick<RegistrySo
     if (provenance.kind === 'wellKnown') return byUrl.get(provenance.indexUrl);
     if (provenance.kind === 'link' && provenance.ref.kind === 'wellKnown') return byUrl.get(provenance.ref.indexUrl);
     return undefined;
+  };
+  return (item: Parameters<typeof sourceOf>[0]): string | undefined => {
+    const source = sourceOf(item);
+    return source && registrySourceName(source);
   };
 }
 

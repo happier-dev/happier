@@ -4,7 +4,7 @@ import { collectUnexpectedRawTextNodes, renderScreen } from '@/dev/testkit';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { IModal } from '@/modal';
 import type { ConnectSheetKeyRequest, ConnectSheetKeyResult } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
-import { DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
+import { deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID, readRegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
@@ -458,7 +458,7 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await screen.update(<RegistrySourcesView kind="plugin" testID="registries" selection={{
             value: HAPPIER_PICKS_SOURCE_ID, onChange() {}, onStale() {}, navigationBackClosesDetail: true,
         }} />);
-        await waitForHomeGovernance(() => expect(screen.findByType(CapabilityDetailHeader).props.title).toBe(DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE));
+        await waitForHomeGovernance(() => expect(screen.findByType(CapabilityDetailHeader).props.title).toBe('capabilities.registries.format.happierCatalog'));
         expect(screen.findByTestId('registries:detail:token')).toBeNull();
         expect(screen.findByTestId('registries:detail:name')).toBeNull();
     });

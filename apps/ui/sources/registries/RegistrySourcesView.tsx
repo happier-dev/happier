@@ -43,6 +43,7 @@ import {
   registryFormatLabel,
   registryItemCountLabel,
   registrySourceKindLabel,
+  registrySourceName,
   registrySourceLocation,
   registryTokenHost,
 } from './registrySourcePresentation';
@@ -539,7 +540,7 @@ function RegistrySourceDetail(
             color={theme.colors.text.primary}
           />
         }
-        title={source.title}
+        title={registrySourceName(source)}
         purpose={purpose}
         facts={{
           extra: [

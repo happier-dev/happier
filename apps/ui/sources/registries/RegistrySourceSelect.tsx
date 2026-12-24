@@ -12,6 +12,7 @@ import { t } from '@/text';
 import {
   registryFormatIcon,
   registrySourceKindLabel,
+  registrySourceName,
 } from './registrySourcePresentation';
 
 export type RegistrySourceSelection = 'all' | string;
@@ -67,7 +68,7 @@ export function RegistrySourceSelect(
       },
       ...orderRegistrySourcesForSelect(sources).map((source) => ({
         id: source.id,
-        label: source.title,
+        label: registrySourceName(source),
         icon: mark(registryFormatIcon(source)),
         subtitle: registrySourceKindLabel(source),
       })),
