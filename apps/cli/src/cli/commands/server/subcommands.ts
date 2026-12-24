@@ -175,10 +175,15 @@ function relayProbeFailureDetailLines(result: Extract<ProbeServerVersionResult, 
 async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   probeUrl: string;
   interactive: boolean;
+  assumeYes: boolean;
   fetchImpl?: typeof fetch;
 }>): Promise<void> {
   const result = await probeServerVersion(params.probeUrl, params.fetchImpl);
   if (result.ok) return;
+  if (result.unavailable && params.assumeYes) {
+    noteUncheckedHomeCertificate();
+    return;
+  }
 
   const headline = `No Happier relay answered at ${params.probeUrl}.`;
   const detailLines = [
@@ -186,7 +191,7 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
     ...(!params.fetchImpl && result.status === 400 && params.probeUrl.startsWith('https:')
       ? ['  If this Home requires a client certificate, add --client-certificate <pem> --client-key <pem>.'] : []),
   ];
-  if (params.fetchImpl) {
+  if (params.fetchImpl && !result.unavailable) {
     throw relayUnreachableError([headline, ...detailLines, '  The Home certificate binding was not saved.'].join('\n'));
   }
   if (!params.interactive) {
@@ -202,6 +207,11 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   const answer = await promptInput('Save this relay profile anyway? [y/N]: ');
   if (parseYesNoWithDefault(answer, false)) return;
   throw relayUnreachableError(`Relay not saved: ${params.probeUrl} did not answer a version check.`);
+}
+
+/** On stderr, so a JSON result on stdout stays one document. */
+function noteUncheckedHomeCertificate(): void {
+  console.error(chalk.yellow("The Home couldn't be checked yet because it didn't answer. The certificate and key files are saved anyway."));
 }
 
 function relayUnreachableError(message: string): Error {
@@ -419,7 +429,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     const probeUrl = localServerUrl || serverUrl;
     if (trial || !assumeYes) {
       if (!verifiedCertificateTrial || probeUrl !== discoveryUrl) {
-        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, fetchImpl: trial?.fetch });
+        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch });
       }
     } else if (interactiveOutput) {
       console.log(chalk.gray('Saving relay profile without checking whether it answers (--yes).'));
@@ -581,12 +591,13 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     if (!serverId || (hasCertificateFlags && removeCertificate)) {
       throw Object.assign(new Error('Choose a saved profile and either configure or remove its certificate.'), { code: 'invalid_arguments' });
     }
-    const chosen = await setServerProfileClientCertificate({
+    const { profile: chosen, homeUnavailable } = await setServerProfileClientCertificate({
       serverId,
       credential: removeCertificate ? null : {
         certificatePath: argvValue(args, '--client-certificate'), keyPath: argvValue(args, '--client-key'),
       },
     });
+    if (homeUnavailable) noteUncheckedHomeCertificate();
     reloadConfiguration();
     if (wantsJson(args)) {
       const active = await getActiveServerProfile({ required: false });

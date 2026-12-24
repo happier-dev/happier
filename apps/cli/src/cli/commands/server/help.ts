@@ -24,7 +24,7 @@ ${chalk.bold('Notes:')}
   • Use --server-url for the canonical/share URL used in deep links and QR codes
   • Use --local-server-url for a local-only API URL (optional)
   • Use --client-certificate and --client-key together for the selected HTTPS API origin
-  • add --yes skips the pre-save reachability check for profiles without a client certificate. Supply --name and --server-url to skip prompts.
+  • add --yes saves a profile whose Home doesn't answer yet. A gateway that refuses the client certificate still stops it. Supply --name and --server-url to skip prompts.
   • With those flags, add can still discover the canonical URL. Pass --use to select the profile.
   • Env vars override for one run: HAPPIER_SERVER_URL / HAPPIER_LOCAL_SERVER_URL / HAPPIER_WEBAPP_URL
 `);

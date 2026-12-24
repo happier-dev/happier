@@ -1050,9 +1050,12 @@ separate PEM files.
 happier server add --name work --server-url https://home.example.com:8443/happier --client-certificate ./machine-chain.pem --client-key ./machine-key.pem
 ```
 
-The development CLI checks Home discovery and health before it saves the
-profile. The certificate is scoped to the HTTPS origin used by the API, which
-includes the host and port. The files stay on this computer. The CLI saves
+The files may contain the text that export tools such as `openssl pkcs12`
+write around each block. The development CLI checks Home discovery and health
+before it saves the profile. If the Home is off, add `--yes` to save the
+profile now; the CLI tells you that it couldn't check the Home yet. A gateway
+that refuses the certificate still stops the command. The certificate is scoped
+to the HTTPS origin used by the API, which includes the host and port. The files stay on this computer. The CLI saves
 absolute paths locally so an unattended service can use files provisioned for
 its own operating-system account. Give that account read access to the files
 and restrict access to the private key.
@@ -1075,7 +1078,9 @@ Machine's custodian bind or remove the files on that Machine. Paths are local
 to the receiving daemon. The Action asks for approval by default and follows
 the custodian's Action approval settings.
 
-A failed replacement leaves the current association in place. Removing the
+If the gateway refuses the new certificate, the current association stays in
+place. If the Home is off, the CLI saves the new files and tells you that it
+couldn't check them yet. Removing the
 association leaves the files on disk. Set up an alternate way to reach a
 certificate-required Home before removing its association.
 

@@ -109,6 +109,81 @@ describe('Home endpoint publication → server set → daemon launch', () => {
     });
   });
 
+  // The files are the person's own choice, so a Home that is off only postpones the check. A gateway that answers and
+  // refuses the certificate still keeps the profile as it was.
+  it('saves certificate files while the Home is off, and keeps the current ones when its gateway refuses the new ones', async () => {
+    await withTempDir('happier-home-certificate-offline-', async homeDir => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+      const previousExitCode = process.exitCode;
+      const output = captureConsoleLogAndMuteStdout();
+      const notices = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const [fixture, replacement] = await Promise.all([createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture()]);
+      const trusted = getCACertificates('default');
+      let status = 400;
+      const gateway = createHttpsServer({ key: await readFile(fixture.privateKeyPath), cert: await readFile(fixture.leafCertificatePath) },
+        (_request, response) => { response.writeHead(status).end(); });
+      const run = async (args: string[]) => {
+        output.logs.length = 0;
+        notices.mockClear();
+        await handleServerCommand([...args, '--json']);
+        return JSON.parse(output.logs.join('\n'));
+      };
+      const add = (name: string, url: string) => ['add', '--name', name, '--server-url', url, '--no-use',
+        '--client-certificate', fixture.leafCertificatePath, '--client-key', fixture.privateKeyPath];
+      const replace = (serverId: string) => ['set', '--server-id', serverId,
+        '--client-certificate', replacement.leafCertificatePath, '--client-key', replacement.privateKeyPath];
+      try {
+        scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: 'localhost' });
+        reloadConfiguration();
+        setDefaultCACertificates([...trusted, await readFile(fixture.caCertificatePath, 'utf8')]);
+
+        // A port that was free a moment ago; fetch never even dials port 1.
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const free = gateway.address();
+        if (!free || typeof free === 'string') throw new Error('Gateway did not bind');
+        const offOrigin = `https://localhost:${free.port}`;
+        await new Promise(resolve => gateway.close(resolve));
+        // As without a certificate: refused unless the person passes --yes.
+        expect(await run(add('Off', offOrigin))).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+        const added = await run([...add('Off', offOrigin), '--yes']);
+        expect(added).toMatchObject({ ok: true, kind: 'server_add' });
+        expect(notices).toHaveBeenCalledOnce();
+        const offId: string = added.data.created.id;
+        expect(await run(replace(offId))).toMatchObject({ ok: true, kind: 'server_set' });
+        expect(notices).toHaveBeenCalledOnce();
+        expect((await getServerProfile(offId)).clientCertificate).toMatchObject({ certificatePath: replacement.leafCertificatePath });
+
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const address = gateway.address();
+        if (!address || typeof address === 'string') throw new Error('Gateway did not bind');
+        const origin = `https://localhost:${address.port}`;
+        expect(await run([...add('Refused', origin), '--yes'])).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+        await expect(getServerProfile('Refused')).rejects.toThrow();
+        // The gateway let the certificate through and only the Home behind it is off.
+        status = 502;
+        const behind = await run([...add('Behind', origin), '--yes']);
+        expect(behind).toMatchObject({ ok: true, kind: 'server_add' });
+        status = 400;
+        expect(await run(replace(behind.data.created.id))).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+        expect((await getServerProfile(behind.data.created.id)).clientCertificate).toMatchObject({ certificatePath: fixture.leafCertificatePath });
+      } finally {
+        setDefaultCACertificates(trusted);
+        notices.mockRestore();
+        output.restore();
+        process.exitCode = previousExitCode;
+        scope.restore();
+        reloadConfiguration();
+        if (gateway.listening) {
+          gateway.closeAllConnections();
+          await new Promise(resolve => gateway.close(resolve));
+        }
+        await Promise.all([fixture.cleanup(), replacement.cleanup()]);
+      }
+    });
+  });
+
   it.each(['ready', 'missing', 'invalid'] as const)(
     'counts certificate trial requests when Home features are %s', async features => {
       await withTempDir('happier-home-certificate-trial-', async homeDir => {

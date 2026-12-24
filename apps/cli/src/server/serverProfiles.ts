@@ -1095,9 +1095,10 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
   serverId: string;
   credential: Readonly<{ certificatePath: string; keyPath: string }> | null;
   assertCurrent?: () => Promise<void>;
-}>): Promise<ServerProfile> {
+}>): Promise<Readonly<{ profile: ServerProfile; homeUnavailable: boolean }>> {
   await opts.assertCurrent?.();
   const profile = await getServerProfile(opts.serverId);
+  let homeUnavailable = false;
   const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
   const targetUrl = resolveServerProfileApiUrl(profile);
   const files = opts.credential ? prepareHomeClientCertificateFiles(
@@ -1113,7 +1114,9 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
     if (!trial) throw new HomeClientCertificateUnavailableError('invalid_configuration');
     try {
       const probe = await probeServerVersion(targetUrl, trial.fetch);
-      if (!probe.ok) {
+      // A Home that is off only postpones the check; an answer that refuses these files keeps the current ones.
+      homeUnavailable = !probe.ok && probe.unavailable === true;
+      if (!probe.ok && !homeUnavailable) {
         throw Object.assign(new Error('The saved Home did not accept the replacement certificate.'), { code: 'server_unreachable' });
       }
     } finally {
@@ -1139,7 +1142,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
       },
     };
   });
-  return withProfileUsage(requireProfileProjection(settings.servers?.[profile.id], profile.id));
+  return { profile: withProfileUsage(requireProfileProjection(settings.servers?.[profile.id], profile.id)), homeUnavailable };
 }
 
 export async function removeServerProfile(

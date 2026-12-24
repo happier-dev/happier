@@ -1,10 +1,12 @@
 export type ProbeServerVersionResult =
   | Readonly<{ ok: true; url: string; version: string | null }>
-  | Readonly<{ ok: false; url: string; status: number | null; error: string }>;
+  /** `unavailable`: nothing refused the request. The Home, or the network to it, is off for now. */
+  | Readonly<{ ok: false; url: string; status: number | null; error: string; unavailable?: true }>;
 
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 function resolveTimeoutMs(): number {
@@ -29,7 +31,7 @@ export async function probeServerVersion(serverUrlRaw: string, fetchImpl?: typeo
       : await readUrlText(parsedUrl, timeoutMs);
 
     if (status !== 200) {
-      return { ok: false, url, status, error: `http_${status}` };
+      return { ok: false, url, status, error: `http_${status}`, ...readUnavailable({ status }) };
     }
 
     if (contentType.includes('application/json')) {
@@ -54,8 +56,13 @@ export async function probeServerVersion(serverUrlRaw: string, fetchImpl?: typeo
       url,
       status: null,
       error: error instanceof Error ? error.message : 'unknown_error',
+      ...readUnavailable(error),
     };
   }
+}
+
+function readUnavailable(failure: unknown): Readonly<{ unavailable?: true }> {
+  return classifyServerEndpointError(failure).retryable ? { unavailable: true } : {};
 }
 
 type ReadUrlTextResult = Readonly<{ status: number; contentType: string; body: string }>;

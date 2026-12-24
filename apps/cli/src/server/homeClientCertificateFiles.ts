@@ -125,7 +125,8 @@ function parseCertificateChain(cert: Buffer): X509Certificate[] {
     const pem = cert.toString('utf8');
     const block = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/gu;
     const certificates = (pem.match(block) ?? []).map(value => new X509Certificate(value));
-    if (certificates.length === 0 || pem.replace(block, '').trim()) throw new Error();
+    // Export tools write descriptive text around the blocks, as TLS itself accepts. A leftover marker is a cut-off block.
+    if (certificates.length === 0 || /-----(?:BEGIN|END) CERTIFICATE-----/u.test(pem.replace(block, ''))) throw new Error();
     for (let index = 1; index < certificates.length; index += 1) {
       const leaf = certificates[index - 1]!;
       const issuer = certificates[index]!;
