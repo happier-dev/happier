@@ -387,6 +387,7 @@ const enSideChat = {
   notOnScreen: "not on screen",
   agentEdit: {
     linesChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'line', plural: 'lines' })} changed`,
+    readDraft: "Read draft",
     inYourDraft: "In your draft · Save when you’re happy",
     changedSince: "It changed since, so the newer edit was kept.",
     undone: "You undid the agent’s change",

@@ -50,6 +50,8 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     // Draft fields, metadata and CAS belong to the same opening read, never a later socket head.
     const [opening] = React.useState(artifact);
     const [title, setTitle] = React.useState(artifact?.title ?? '');
+    const titleRef = React.useRef(title);
+    titleRef.current = title;
     const [body, setBody] = React.useState(typeof artifact?.body === 'string' ? artifact.body : '');
     const bodyRef = React.useRef(body);
     bodyRef.current = body;
@@ -75,8 +77,17 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             recordScope: scope,
             entity: { kind: 'artifact', label: contextLabel, reference: opening ? { artifactId: opening.id } : { draftId } },
             commands: [{
+                title: t('sideChat.agentEdit.readDraft'),
+                description: 'Read the title and full text the person has in the editor now, including unsaved changes.',
+                command: { kind: 'hostLocal', invoke: async ({ signal }) => {
+                    await editorRef.current?.flushPendingChange();
+                    const editor = editorRef.current;
+                    if (!editor || signal.aborted) return unavailable();
+                    return { ok: true, result: { title: titleRef.current, text: editor.getValue() } };
+                } },
+            }, {
                 title: t('common.edit'),
-                description: 'Replace the draft text using expectedText and replacement. The expected text must match the current draft.',
+                description: 'Replace the whole draft text. Read the draft first: expectedText is its exact current text, replacement is the full new text.',
                 command: { kind: 'hostLocal', invoke: async ({ input, signal, context }) => {
                     const edit = mountedEditInput.safeParse(input);
                     if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };

@@ -17278,6 +17278,7 @@ settingsSession: {
     notOnScreen: "不在螢幕上",
     agentEdit: {
       linesChanged: ({ count }: { count: number }) => `已變更 ${count} 行`,
+      readDraft: "讀取草稿",
       inYourDraft: "在你的草稿中 · 滿意後儲存",
       changedSince: "此後已有更改，已保留較新的編輯。",
       undone: "你已復原代理的變更",

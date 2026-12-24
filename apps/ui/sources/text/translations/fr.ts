@@ -22822,6 +22822,7 @@ settingsSession: {
      notOnScreen: "pas à l’écran",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 ligne modifiée" : `${count} lignes modifiées`,
+       readDraft: "Lire le brouillon",
        inYourDraft: "Dans ton brouillon · Enregistre quand tu veux",
        changedSince: "Cela a changé depuis ; la modification la plus récente est conservée.",
        undone: "Tu as annulé la modification de l’agent",

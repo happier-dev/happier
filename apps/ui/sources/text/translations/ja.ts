@@ -22857,6 +22857,7 @@ settingsSession: {
      notOnScreen: "画面に表示されていません",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => `${count} 行を変更`,
+       readDraft: "下書きを読む",
        inYourDraft: "下書き内 · 問題なければ保存してください",
        changedSince: "その後変更されたため、新しい変更を残しました。",
        undone: "エージェントの変更を元に戻しました",

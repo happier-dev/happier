@@ -192,6 +192,44 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
+    it('lets the agent read the unsaved text it was never given, change it, and keeps what the person types next', async () => {
+        await restoreEditorHome('https://artifact-editor-agent-reads.test');
+        navigation.pathname = '/artifacts/new';
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={null} mode="new" /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const typed = `Private note ${crypto.randomUUID()}`;
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:title'), 'Trip plan'); });
+        // The last keystrokes are still on their way out of the editor.
+        editorBoundary.pendingValue = typed;
+        // From here on the agent works only from what the App tells it.
+        const recordPin = current.readCurrentRecordRef?.() ?? undefined;
+        const snapshot = current.readCurrentUiContext(recordPin);
+        expect(JSON.stringify(snapshot)).not.toContain(typed);
+        const invoke = async (title: string, input?: Parameters<NonNullable<typeof port.invokeCurrentUiCommand>>[0]['input']) => {
+            const commandId = snapshot?.commands.find(item => item.title === title)?.id;
+            if (!commandId) throw new Error(`The page offers no ${title}`);
+            let outcome: Awaited<ReturnType<NonNullable<typeof port.invokeCurrentUiCommand>>> | undefined;
+            await act(async () => { outcome = await port.invokeCurrentUiCommand!({ commandId, recordPin, ...(input === undefined ? {} : { input }) }); });
+            return outcome;
+        };
+        const read = await invoke('sideChat.agentEdit.readDraft');
+        expect(read).toMatchObject({ ok: true, result: { title: 'Trip plan', text: typed } });
+        const { text } = (read as { result: { text: string } }).result;
+        expect(await invoke('common.edit', { expectedText: text, replacement: `${text}\nAgent line` })).toMatchObject({ ok: true });
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe(`${typed}\nAgent line`);
+        editorBoundary.pendingValue = `${typed}\nAgent line\nMine`;
+        expect(await invoke('common.undo')).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe(`${typed}\nAgent line\nMine`);
+        await screen.unmount();
+    });
+
     it('keeps an agent edit\'s Redo after a refusal and takes Undo away while it waits for approval', async () => {
         await restoreEditorHome('https://artifact-editor-agent-edit-outcomes.test');
         navigation.pathname = '/artifacts/new';

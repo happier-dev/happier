@@ -22568,6 +22568,7 @@ settingsSession: {
      notOnScreen: "不在屏幕上",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => `已更改 ${count} 行`,
+       readDraft: "读取草稿",
        inYourDraft: "在你的草稿中 · 满意后保存",
        changedSince: "此后已有更改，已保留较新的编辑。",
        undone: "你已撤销代理的更改",

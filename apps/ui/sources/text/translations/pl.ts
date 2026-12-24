@@ -22766,6 +22766,7 @@ settingsSession: {
      notOnScreen: "poza ekranem",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "Zmieniono 1 wiersz" : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20)) ? `Zmieniono ${count} wiersze` : `Zmieniono ${count} wierszy`,
+       readDraft: "Odczytaj szkic",
        inYourDraft: "W Twoim szkicu · Zapisz, gdy zechcesz",
        changedSince: "Od tego czasu wprowadzono zmianę, więc nowsza edycja została zachowana.",
        undone: "Cofnięto zmianę agenta",

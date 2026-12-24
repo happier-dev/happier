@@ -23041,6 +23041,7 @@ settingsSession: {
      notOnScreen: "fora do ecrã",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 linha alterada" : `${count} linhas alteradas`,
+       readDraft: "Ler rascunho",
        inYourDraft: "No teu rascunho · Guarda quando quiseres",
        changedSince: "Mudou desde então; a edição mais recente foi mantida.",
        undone: "Anulaste a alteração do agente",

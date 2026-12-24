@@ -22945,6 +22945,7 @@ settingsSession: {
      notOnScreen: "non sullo schermo",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 riga modificata" : `${count} righe modificate`,
+       readDraft: "Leggi bozza",
        inYourDraft: "Nella tua bozza · Salva quando vuoi",
        changedSince: "È cambiato nel frattempo; la modifica più recente è stata mantenuta.",
        undone: "Hai annullato la modifica dell’agente",

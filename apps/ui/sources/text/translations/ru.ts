@@ -22892,6 +22892,7 @@ settingsSession: {
      notOnScreen: "не на экране",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => (count % 10 === 1 && count % 100 !== 11) ? `Изменена ${count} строка` : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20)) ? `Изменены ${count} строки` : `Изменено ${count} строк`,
+       readDraft: "Прочитать черновик",
        inYourDraft: "В вашем черновике · Сохраните, когда будете готовы",
        changedSince: "С тех пор изменилось; оставлена более новая правка.",
        undone: "Вы отменили изменение агента",

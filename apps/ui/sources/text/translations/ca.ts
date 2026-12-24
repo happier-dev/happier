@@ -21809,6 +21809,7 @@ La meva pregunta: `,
      notOnScreen: "no és a la pantalla",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 línia canviada" : `${count} línies canviades`,
+       readDraft: "Llegeix l’esborrany",
        inYourDraft: "Al teu esborrany · Desa quan vulguis",
        changedSince: "Ha canviat des d’aleshores; s’ha conservat l’edició més recent.",
        undone: "Has desfet el canvi de l’agent",

@@ -23067,6 +23067,7 @@ settingsSession: {
      notOnScreen: "nicht auf dem Bildschirm",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 Zeile geändert" : `${count} Zeilen geändert`,
+       readDraft: "Entwurf lesen",
        inYourDraft: "In deinem Entwurf · Speichere, wenn es passt",
        changedSince: "Es wurde seitdem geändert; die neuere Änderung bleibt erhalten.",
        undone: "Du hast die Änderung des Agenten rückgängig gemacht",
