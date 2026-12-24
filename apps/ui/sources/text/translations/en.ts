@@ -20101,6 +20101,7 @@ const enTerminalEmbedded = {
   },
   errors: {
     missingMachineTarget: 'This session is missing a machine target.',
+    sessionNotRunning: "This Session isn’t running. Resume it, then open the terminal again.",
     rpcTargetUnavailable: 'Machine RPC is unavailable for this machine.',
     machineUnreachable: 'Machine is unreachable.',
     disabled:

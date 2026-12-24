@@ -14815,6 +14815,7 @@ settingsSession: {
         },
         errors: {
             missingMachineTarget: '此工作階段缺少機器目標。',
+            sessionNotRunning: "此工作階段未在執行。請繼續工作階段，然後重新開啟終端機。",
             rpcTargetUnavailable: '此機器的 RPC 不可用。',
             machineUnreachable: '無法連線到機器。',
             disabled: '守護程序設定已停用終端支援。請啟用後重新啟動守護程序。',

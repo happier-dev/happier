@@ -6,6 +6,7 @@ import { z } from 'zod/v4-mini';
 const IN_PLACE_WORKSPACE_SCHEMA = z.object(ManagedWorkspaceAddressV2Schema.shape);
 import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
@@ -17,7 +18,7 @@ import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMod
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
-import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
+import { listSessionMarkers, readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -157,6 +158,10 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
     if (!here || !accountId) return null;
     // This Machine's own record says whom the Session ran for and whether it lives in a managed target.
     const placement = await readRequesterSessionPlacement(input.sessionId, accountId);
+    // No live record names this Session, so its process has ended; resuming it writes a new one.
+    if (!placement && !(await listSessionMarkers()).some(marker => marker.happySessionId === input.sessionId)) {
+      throw new PluginError({ code: 'session_not_running', retryable: false, message: 'This Session is not running on this Machine.' });
+    }
     return placement ? { rootPath: input.candidatePath, requestedPath: input.candidatePath,
       ...(placement.requiresManagedTarget ? { requiresManagedTarget: true as const } : {}) } : null;
   }

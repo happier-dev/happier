@@ -60,7 +60,7 @@ export function projectRequesterHomeReadFailure(error: unknown): unknown {
   if (error instanceof SignedHomeAuthorizationHttpError) return error;
   const failure = parseActionExecuteFailure(error);
   if (failure?.errorCode === 'credential_scope_denied' || failure?.errorCode === 'invalid_token') return error;
-  if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error;
+  if (isPluginError(error) && (error.code === 'project_requester_home_unavailable' || error.code === 'session_not_running')) return error;
   const unavailableActionRead = error !== null && typeof error === 'object'
     && 'ok' in error && error.ok === false
     && 'errorCode' in error && error.errorCode === 'server_unreachable';

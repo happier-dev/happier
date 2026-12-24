@@ -711,8 +711,11 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
       expect(await open('guest-session', 'member-b')).toMatchObject({ ok: false, errorCode: 'terminal_unavailable' });
       expect(await open('shared-with-guest')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
       expect(await open('guest-session-elsewhere')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
-      // Home alone isn't enough: this computer's own record must name the guest, not nobody, its owner or another guest.
-      expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      // Home alone isn't enough. Once the Session's process has ended no live record names it: the person hears
+      // that it isn't running, not that they lost access.
+      await removeSessionMarker(legacyPidSessionTrackingKey(51_900));
+      expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'terminal_invalid_request', error: 'session_not_running' });
+      // A record must name the guest, not nobody, this computer's owner or another guest.
       for (const other of [null, 'member-b']) {
         await recordSessionStart('guest-session', other, { directory: cwd });
         expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });

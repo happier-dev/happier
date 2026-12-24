@@ -17796,6 +17796,7 @@ settingsSession: {
     },
     errors: {
       missingMachineTarget: "A esta sesión le falta un destino de máquina.",
+      sessionNotRunning: "Esta sesión no se está ejecutando. Reanúdala y vuelve a abrir el terminal.",
       rpcTargetUnavailable: "El RPC de la máquina no está disponible para esta máquina.",
       machineUnreachable: "No se puede acceder a la máquina.",
       disabled: "El soporte de terminal está deshabilitado en la configuración del daemon. Actívalo y reinicia el daemon.",

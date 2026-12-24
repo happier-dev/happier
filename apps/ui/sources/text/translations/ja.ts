@@ -18082,6 +18082,7 @@ settingsSession: {
     },
     errors: {
       missingMachineTarget: "このセッションにはマシンターゲットがありません。",
+      sessionNotRunning: "このセッションは実行されていません。再開してから、もう一度ターミナルを開いてください。",
       rpcTargetUnavailable: "このマシンでは Machine RPC が利用できません。",
       machineUnreachable: "マシンに到達できません。",
       disabled: "デーモン設定でターミナル機能が無効になっています。有効にしてデーモンを再起動してください。",

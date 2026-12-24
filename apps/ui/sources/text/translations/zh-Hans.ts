@@ -17313,6 +17313,7 @@ settingsSession: {
     },
     errors: {
       missingMachineTarget: "此会话缺少机器目标。",
+      sessionNotRunning: "此会话未在运行。请恢复会话，然后重新打开终端。",
       rpcTargetUnavailable: "此机器的 RPC 不可用。",
       machineUnreachable: "无法连接到机器。",
       disabled: "守护进程配置已禁用终端支持。请启用后重启守护进程。",

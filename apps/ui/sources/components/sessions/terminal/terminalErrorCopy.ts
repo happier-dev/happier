@@ -14,6 +14,7 @@ const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
     terminal_unavailable: { bodyKey: 'machines.terminals.unavailable' },
     terminal_byte_stream_unavailable: { bodyKey: 'machines.terminals.unavailable' },
     outcome_unknown: { bodyKey: 'machines.terminals.openUnknown' },
+    session_not_running: { bodyKey: 'terminalEmbedded.errors.sessionNotRunning' },
     terminal_missing_machine_target: { bodyKey: 'terminalEmbedded.errors.missingMachineTarget' },
     terminal_rpc_target_unavailable: { bodyKey: 'terminalEmbedded.errors.rpcTargetUnavailable' },
     terminal_machine_unreachable: { bodyKey: 'terminalEmbedded.errors.machineUnreachable' },

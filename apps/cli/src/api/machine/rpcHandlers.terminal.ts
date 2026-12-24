@@ -373,6 +373,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable' && failure.retryable === true) {
         return { ok: false, ...normalizeActionExecutorThrownError(failure) };
       }
+      if (isPluginError(failure) && failure.code === 'session_not_running') return { ...err('terminal_invalid_request'), error: failure.code };
       return err('terminal_forbidden');
     }
   };

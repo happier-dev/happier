@@ -34,6 +34,11 @@ describe('terminal error copy', () => {
         expect(resolveTerminalErrorCopy(code)).toEqual({ bodyKey: 'deps.ui.notAvailableUpdateCli' });
     });
 
+    it('says that an ended Session must be resumed before its Shell opens', () => {
+        const code = resolveTerminalAdmissionErrorCode({ errorCode: 'terminal_invalid_request', error: 'session_not_running' });
+        expect(resolveTerminalErrorCopy(code)).toEqual({ bodyKey: 'terminalEmbedded.errors.sessionNotRunning' });
+    });
+
     it('carries a recognized Project preparation refusal through the generic terminal envelope', () => {
         const code = resolveTerminalAdmissionErrorCode({
             errorCode: 'terminal_invalid_request',

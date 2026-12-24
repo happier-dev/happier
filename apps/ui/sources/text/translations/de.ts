@@ -17914,6 +17914,7 @@ settingsSession: {
             projectSetupConsentRequired: "Prüfe und genehmige die Einrichtung dieses Projekts, bevor du ein Terminal startest.",
             projectSetupEffectChanged: "Die Einrichtung dieses Projekts hat sich geändert. Prüfe sie erneut, bevor du ein Terminal startest.",
             missingMachineTarget: 'Dieser Session fehlt ein Zielrechner.',
+            sessionNotRunning: "Diese Session läuft nicht. Setze sie fort und öffne das Terminal dann erneut.",
             rpcTargetUnavailable: 'Rechner-RPC ist für diesen Rechner nicht verfügbar.',
             machineUnreachable: 'Der Rechner ist nicht erreichbar.',
             disabled: 'Die Terminal-Unterstützung ist in der Daemon-Konfiguration deaktiviert. Aktiviere sie und starte den Daemon neu.',
