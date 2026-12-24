@@ -48,14 +48,14 @@ export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>
     bot: BOTS_GLYPH,
     botTemplate: BOTS_GLYPH,
     prompt: 'file-text',
-    promptBundle: 'folders',
+    promptBundle: 'files',
     role: 'user-circle',
-    launchProfile: 'rocket-launch',
+    launchProfile: 'sliders-horizontal',
     board: 'kanban',
     crew: 'users',
-    widget: 'squares-four',
+    widget: 'grid-four',
     approvalProfile: 'shield-check',
-    projectSetup: 'folder-plus',
+    projectSetup: 'wrench',
   };
 
 /** A glyph stands at 20 in a mark column (S10 §5.2), smaller only where the column is; a page header draws its own size. */

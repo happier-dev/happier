@@ -108,3 +108,11 @@ it('names an App listing without artwork by its initial, and keeps the App glyph
   expect(drawn(installed)).toEqual({ glyphs: [STORE_KIND_GLYPHS.app], text: '' });
   await installed.unmount();
 });
+
+it('gives every category in the Store menu an icon of its own that the App can draw', async () => {
+  const { STORE_BROWSE_KIND_ORDER } = await import('./storeKinds');
+  const { ICON_REGISTRY } = await import('@/components/ui/icons/iconRegistry.generated');
+  const glyphs = STORE_BROWSE_KIND_ORDER.map((kind) => STORE_KIND_GLYPHS[kind]);
+  expect(glyphs.filter((name) => !(name in ICON_REGISTRY))).toEqual([]);
+  expect(glyphs.filter((name, index) => glyphs.indexOf(name) !== index)).toEqual([]);
+});

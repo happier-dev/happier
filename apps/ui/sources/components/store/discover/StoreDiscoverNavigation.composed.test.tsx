@@ -450,6 +450,7 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   await waitForHomeGovernance(() => expect(exactReads.length).toBeGreaterThan(0));
   const customProfileExact = new URL(customExact);
   customProfileExact.searchParams.set('creatorProfile', '1');
+  customProfileExact.searchParams.set('listingDetails', '1');
   expect(exactReads).toEqual([customProfileExact.href]);
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Custom Index triage'));
   expect(screen.findHostByTestId('store.listing.byline.profile')?.props.accessibilityRole).toBe('link');
