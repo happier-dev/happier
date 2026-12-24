@@ -3200,7 +3200,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
         expect(relayedReviewStarts).toEqual([]);
     });
-    it('says a signed-out reviewer needs sign-in once a second reviewer leaves the Session’s account behind', async () => {
+    it('keeps a signed-out reviewer on the Session’s account beside a second reviewer', async () => {
         signedOutEngineId = 'codex';
         getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
             ...state.sessions.session_1!.metadata!, flavor: 'codex',
@@ -3216,22 +3216,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(row('codex')).toBeDefined());
         await waitFor(() => expect(row('claude')?.disabled).not.toBe(true));
         const toggle = async (agentId: string) => selectEngine(row(agentId)!.id);
-        // Alone, the reviewer is attached and runs on the Session's account.
         expect(selectedAgentIds()).toEqual([row('codex')!.id]);
         expect(says()).toBe(false);
         await toggle('claude');
         await waitFor(() => expect(selectedAgentIds()).toHaveLength(2));
-        expect(says()).toBe(true);
+        expect(says()).toBe(false);
         await toggle('claude');
         await waitFor(() => expect(selectedAgentIds()).toEqual([row('codex')!.id]));
-        expect(says()).toBe(false);
         // Unchosen, the row speaks for the start choosing it would make.
         await toggle('codex');
         await waitFor(() => expect(selectedAgentIds()).toEqual([]));
         expect(says()).toBe(false);
         await toggle('claude');
         await waitFor(() => expect(selectedAgentIds()).toEqual([row('claude')!.id]));
-        expect(says()).toBe(true);
+        expect(says()).toBe(false);
     });
     it('removes one chosen reviewer from its shared Who row', async () => {
         await mount({ intent: 'review' });
