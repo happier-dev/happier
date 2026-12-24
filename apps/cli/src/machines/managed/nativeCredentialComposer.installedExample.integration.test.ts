@@ -14,6 +14,7 @@ import { createDaemonManagedMachinePolicyRuntime } from '@/daemon/startup/manage
 import { bundlePluginDaemonRuntime } from '@/plugins/authoring/bundleDaemonRuntime';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
+import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
 import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
@@ -91,7 +92,9 @@ async function fixture() {
   const { createStandInSandboxVendor } = await import(join(exampleRoot, 'test/standInVendor.mjs')) as {
     createStandInSandboxVendor(sandboxes: readonly typeof sandbox[]): StandInVendor };
   const vendor = createStandInSandboxVendor([sandbox]);
-  const authored = await createPluginTestkit({ manifest: installed.manifest, module: installed.module });
+  const parsed = parsePluginManifest(installed.manifest);
+  if (!parsed.ok) throw new Error(`The installed manifest is not public: ${JSON.stringify(parsed.diagnostics)}`);
+  const authored = await createPluginTestkit({ manifest: parsed.manifest, module: installed.module });
   const logs: PluginInvocationLogRecord[] = [];
   const results: unknown[] = [];
   const handlers = new Map(installed.manifest.contributes.actions.map(action => {
