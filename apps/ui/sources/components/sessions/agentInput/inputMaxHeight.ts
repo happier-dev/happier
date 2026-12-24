@@ -15,6 +15,8 @@ export type AgentInputPanelMaxHeightMode = 'native-floating' | 'host-constrained
 export function resolveAgentInputHostPanelMaxHeight(params: {
     platform: string;
     maxPanelHeight?: number | null;
+    /** The host's own cap for the card alone: what stands outside the card doesn't count against it. */
+    maxCardHeight?: number | null;
     mode?: AgentInputPanelMaxHeightMode;
     /**
      * The composer's measured height outside its card (status row, container padding). The host's room holds the
@@ -32,7 +34,8 @@ export function resolveAgentInputHostPanelMaxHeight(params: {
     const outside = typeof params.outsidePanelHeight === 'number' && Number.isFinite(params.outsidePanelHeight)
         ? Math.max(0, params.outsidePanelHeight)
         : 0;
-    return Math.max(0, params.maxPanelHeight - outside);
+    const room = Math.max(0, params.maxPanelHeight - outside);
+    return typeof params.maxCardHeight === 'number' ? Math.min(room, params.maxCardHeight) : room;
 }
 
 export function computeMeasuredPanelInputMaxHeight(params: {
@@ -131,11 +134,21 @@ export function computeExistingSessionComposerInputMaxHeight(params: {
     return Math.min(available, viewportCap ?? available);
 }
 
-export function computeNewSessionComposerPanelMaxHeight(params: {
+/** On a page that scrolls, a long draft stays inside the card and Send stays on the page. */
+export function computeNewSessionComposerCardMaxHeight(params: {
     mode: 'simple' | 'wizard';
+    viewportHeight: number;
+}): number | undefined {
+    if (params.mode === 'simple') return undefined;
+    return params.viewportHeight > 0
+        ? Math.min(NEW_SESSION_WIZARD_COMPOSER_PANEL_MAX_HEIGHT, Math.round(params.viewportHeight * NEW_SESSION_WIZARD_COMPOSER_PANEL_VIEWPORT_RATIO))
+        : NEW_SESSION_WIZARD_COMPOSER_PANEL_MAX_HEIGHT;
+}
+
+/** The room the whole composer has, notices above its card included. */
+export function computeNewSessionComposerPanelMaxHeight(params: {
     availablePanelHeight?: number | null;
     reservedHeight?: number;
-    viewportHeight?: number | null;
 }): number | undefined {
     if (typeof params.availablePanelHeight !== 'number' || !Number.isFinite(params.availablePanelHeight) || params.availablePanelHeight <= 0) {
         return undefined;
@@ -144,17 +157,7 @@ export function computeNewSessionComposerPanelMaxHeight(params: {
         ? Math.max(0, Math.round(params.reservedHeight ?? 0))
         : 0;
     const available = Math.max(0, Math.round(params.availablePanelHeight) - safeReservedHeight);
-    if (available <= 0) return undefined;
-
-    const viewportCap = typeof params.viewportHeight === 'number'
-        && Number.isFinite(params.viewportHeight)
-        && params.viewportHeight > 0
-        ? Math.max(0, Math.round(params.viewportHeight * NEW_SESSION_WIZARD_COMPOSER_PANEL_VIEWPORT_RATIO))
-        : available;
-    const capped = params.mode === 'wizard'
-        ? Math.min(available, NEW_SESSION_WIZARD_COMPOSER_PANEL_MAX_HEIGHT, viewportCap)
-        : available;
-    return clampNumber(capped, 120, capped);
+    return available > 0 ? available : undefined;
 }
 
 export function computeAgentInputDefaultMaxHeight(params: {

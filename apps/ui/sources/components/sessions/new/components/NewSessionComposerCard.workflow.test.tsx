@@ -262,9 +262,9 @@ describe('New workflow entry', () => {
         const props = { ...panelProps(), headerHeight: 56 } as NewSessionSimplePanelProps;
         const screen = await renderScreen(<NewSessionComposerCard panelProps={props} layout="embedded" attachments={false} voiceAffordance="none" />);
         try {
-            const maxPanelHeight = screen.findByType(AgentInput).props.maxPanelHeight as number;
-            expect(maxPanelHeight).toBeGreaterThan(0);
-            expect(maxPanelHeight).toBeLessThanOrEqual(360);
+            const maxCardHeight = screen.findByType(AgentInput).props.maxCardHeight as number;
+            expect(maxCardHeight).toBeGreaterThan(0);
+            expect(maxCardHeight).toBeLessThanOrEqual(360);
         } finally {
             await screen.unmount();
         }

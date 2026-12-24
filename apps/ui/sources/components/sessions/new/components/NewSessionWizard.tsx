@@ -71,7 +71,7 @@ import {
     useComposerAvailablePanelHeight,
     useComposerKeyboardLayoutContext,
 } from '@/components/sessions/keyboardAvoidance';
-import { computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
+import { computeNewSessionComposerCardMaxHeight, computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
 import {
     NewSessionWizardDropdownSelectionItem,
     NewSessionWizardPopoverItem,
@@ -1368,10 +1368,8 @@ function NewSessionWizardComposerInput(props: NewSessionWizardComposerInputProps
     const availablePanelHeight = useComposerAvailablePanelHeight();
     const { height: windowHeight } = useWindowDimensions();
     const maxPanelHeight = computeNewSessionComposerPanelMaxHeight({
-        mode: 'wizard',
         availablePanelHeight,
         reservedHeight: composerReservedHeight,
-        viewportHeight: windowHeight,
     });
     const composerKeyboardLayout = useComposerKeyboardLayoutContext();
     const retainKeyboardLift = agentInputProps.retainKeyboardLift ?? composerKeyboardLayout?.retainKeyboardLift;
@@ -1382,6 +1380,7 @@ function NewSessionWizardComposerInput(props: NewSessionWizardComposerInputProps
                 {...agentInputProps}
                 value={value}
                 maxPanelHeight={maxPanelHeight}
+                maxCardHeight={computeNewSessionComposerCardMaxHeight({ mode: 'wizard', viewportHeight: windowHeight })}
                 panelMaxHeightMode="host-constrained"
                 retainKeyboardLift={retainKeyboardLift}
             />

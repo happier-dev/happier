@@ -59,7 +59,7 @@ describe('NewSessionWizard real keyboard scaffold', () => {
         expect(screen.findHostByTestId('new-session-wizard-keyboard-content')).not.toBeNull();
         expect(screen.findHostByTestId('new-session-wizard-composer-keyboard-host')).not.toBeNull();
         const input = screen.findByType(AgentInput);
-        expect(input.props.maxPanelHeight).toBe(280);
+        expect(input.props.maxCardHeight).toBe(280);
         expect(input.props.retainKeyboardLift).toBeTypeOf('function');
     });
 

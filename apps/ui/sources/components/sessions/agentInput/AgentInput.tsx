@@ -789,6 +789,8 @@ interface AgentInputProps {
     referenceStates?: ReadonlyMap<string, NonNullable<ComposerEditorReference['state']>>;
     onStructuredInputMentionsChange?: (mentions: readonly ComposerStructuredInputMention[]) => void;
     maxPanelHeight?: number;
+    /** A cap for the card alone; `maxPanelHeight` is the room of the whole composer, notices above the card included. */
+    maxCardHeight?: number;
     /**
      * Reports the composer's measured height without its text lines (status row, chips, paddings): its host keeps
      * room for that plus a floor of text lines when cards stack above it.
@@ -1452,6 +1454,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const hostPanelMaxHeight = resolveAgentInputHostPanelMaxHeight({
         platform: Platform.OS,
         maxPanelHeight: props.maxPanelHeight,
+        maxCardHeight: props.maxCardHeight,
         mode: props.panelMaxHeightMode,
         outsidePanelHeight: composerBlockHeightPx !== null && panelHeightPx !== null ? composerBlockHeightPx - panelHeightPx : null,
     });

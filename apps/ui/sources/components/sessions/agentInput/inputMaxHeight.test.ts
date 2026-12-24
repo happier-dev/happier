@@ -6,6 +6,7 @@ import {
     computeMeasuredPanelInputMaxHeight,
     computeAgentInputKeyboardOpenPanelMaxHeight,
     computeAgentInputKeyboardOpenVariableSectionMaxHeight,
+    computeNewSessionComposerCardMaxHeight,
     computeNewSessionComposerPanelMaxHeight,
     computeNewSessionInputMaxHeight,
     resolveAgentInputHostPanelMaxHeight,
@@ -18,6 +19,13 @@ describe('resolveAgentInputHostPanelMaxHeight', () => {
         expect(resolveAgentInputHostPanelMaxHeight({ platform: 'ios', maxPanelHeight: 40, outsidePanelHeight: 52 })).toBe(0);
         // Before the block is measured the card keeps the host's room.
         expect(resolveAgentInputHostPanelMaxHeight({ platform: 'ios', maxPanelHeight: 400, outsidePanelHeight: null })).toBe(400);
+    });
+
+    it('leaves the card its own cap when a tall notice stands above it', () => {
+        // A failed start put 262 px of notice above the card of a new Session: the text line lost its room.
+        const params = { platform: 'web', mode: 'host-constrained', maxPanelHeight: 780, maxCardHeight: 360 } as const;
+        expect(resolveAgentInputHostPanelMaxHeight({ ...params, outsidePanelHeight: 262 })).toBe(360);
+        expect(resolveAgentInputHostPanelMaxHeight({ ...params, outsidePanelHeight: 500 })).toBe(280);
     });
 });
 
@@ -134,18 +142,13 @@ describe('inputMaxHeight', () => {
     });
 
     it('caps new-session wizard composer panels to a percentage of the viewport height', () => {
-        expect(computeNewSessionComposerPanelMaxHeight({
-            mode: 'wizard',
-            availablePanelHeight: 900,
-            viewportHeight: 800,
-        })).toBe(320);
+        expect(computeNewSessionComposerCardMaxHeight({ mode: 'wizard', viewportHeight: 800 })).toBe(320);
+        expect(computeNewSessionComposerCardMaxHeight({ mode: 'simple', viewportHeight: 800 })).toBeUndefined();
     });
 
     it('lets simple new-session composer panels use the measured modal height', () => {
         expect(computeNewSessionComposerPanelMaxHeight({
-            mode: 'simple',
             availablePanelHeight: 420,
-            viewportHeight: 800,
         })).toBe(420);
     });
 

@@ -15,7 +15,7 @@ import { t } from '@/text';
 import { useNewSessionAttachmentsController } from '@/components/sessions/new/attachments/useNewSessionAttachmentsController';
 import { resolveAvailablePanelHeight } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { useComposerAvailablePanelHeight } from '@/components/sessions/keyboardAvoidance/useComposerAvailablePanelHeight';
-import { computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
+import { computeNewSessionComposerCardMaxHeight, computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
 import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
@@ -201,12 +201,13 @@ export function NewSessionComposerCard(input: Readonly<{
             safeAreaBottom: props.safeAreaBottom,
         });
     }, [props.headerHeight, props.safeAreaBottom, windowHeight]);
-    // A page column scrolls, so a long draft stays inside the composer and Send stays on the page.
-    const maxPanelHeight = computeNewSessionComposerPanelMaxHeight({
+    const maxCardHeight = computeNewSessionComposerCardMaxHeight({
         mode: embedded ? 'wizard' : 'simple',
+        viewportHeight: windowHeight,
+    });
+    const maxPanelHeight = computeNewSessionComposerPanelMaxHeight({
         availablePanelHeight: availablePanelHeight ?? initialAvailablePanelHeight,
         reservedHeight: reservedHeight,
-        viewportHeight: windowHeight,
     });
 
     const extraActionChips = React.useMemo(
@@ -297,6 +298,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
                         inputMaxHeight={props.sessionPromptInputMaxHeight}
                         maxPanelHeight={maxPanelHeight}
+                        maxCardHeight={maxCardHeight}
                         panelMaxHeightMode="host-constrained"
                         submitAccessibilityLabel={props.submitAccessibilityLabel}
                         agentType={props.agentType}
