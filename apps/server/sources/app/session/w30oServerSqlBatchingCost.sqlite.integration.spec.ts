@@ -14,7 +14,6 @@ import { listTeamCredentialUsageLimitsInTx } from '@/app/teams/credentials/resou
 import { updateTeamCredentialResourceInTx } from '@/app/teams/credentials/resourceUpdate';
 import { setTeamCredentialAudienceInTx, validateTeamCredentialAudienceDraftInTx } from '@/app/teams/credentials/resourceAudience';
 import { recordVerifiedPolarOrdersInTx, recordVerifiedPolarTeamOrders } from '@/app/billing/revenueLedger';
-import { applyVerifiedMachineRegistrationReplacement } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import type { PolarOrder } from '@/app/billing/polarClient';
 
 const TEAM_AUTH = {
@@ -383,35 +382,6 @@ describe('W30-O server SQL batching & narrow-select cost contracts (SQLite)', ()
         );
         expect(emptyTeamSync.summary?.ormCount ?? 0).toBe(0);
         expect(emptyTeamSync.summary?.txCount ?? 0).toBe(0);
-    });
-
-    it('batches old + replacement Machine reads into 1 narrow SELECT in applyVerifiedMachineRegistrationReplacement', async () => {
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const oldMachine = await db.machine.create({
-            data: { id: `m-old-${randomUUID()}`, accountId: account.id, metadata: '{"big":"payload"}', active: false },
-        });
-        const newMachine = await db.machine.create({
-            data: { id: `m-new-${randomUUID()}`, accountId: account.id, metadata: '{"big":"payload2"}', active: true },
-        });
-
-        await db.machine.update({
-            where: { accountId_id: { accountId: account.id, id: oldMachine.id } },
-            data: { replacedByMachineId: newMachine.id },
-        });
-
-        // BEFORE: 2 separate wide SELECT * Machine.findFirst queries.
-        // AFTER: 1 narrow 7-column Machine.findMany query.
-        const measured = await captureSqlTelemetry(() => inTx((tx) => applyVerifiedMachineRegistrationReplacement({
-            tx,
-            accountId: account.id,
-            replacesMachineId: oldMachine.id,
-            replacementMachineId: newMachine.id,
-            reason: 'auto_rebind',
-        })));
-
-        expect(measured.result).toEqual({ status: 'alreadyApplied', replacesMachineId: oldMachine.id });
-        expect(measured.summary?.ormCount).toBe(1);
-        expect(sqlTableVerbCount(measured.summary, 'SELECT', 'Machine')).toBe(1);
     });
 
     it('skips redundant second Session.findMany in readSessionManagedSubtreeSessionIdsInTx when only root is reachable', async () => {

@@ -376,7 +376,9 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             { teamId: team.id, accountId: owner.id, role: "owner" },
             { teamId: team.id, accountId: member.id, role: "member" },
         ] });
-        const ownerAuthentication = { env: process.env, authority: "present_user" as const, authenticationEvidence: [] };
+        // Attaching a Team asks for the sign-in that Team accepts.
+        const ownerAuthentication = { env: process.env, authority: "present_user" as const,
+            authenticationEvidence: [{ kind: "home_method" as const, methodId: "key_challenge" }] };
         for (const subject of [
             { kind: "team" as const, teamId: team.id },
             { kind: "account" as const, accountId: member.id },
@@ -424,7 +426,9 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
         });
         await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: member.id, status: "friend" } });
-        const ownerAuthentication = { env: process.env, authority: "present_user" as const, authenticationEvidence: [] };
+        // Attaching a Team asks for the sign-in that Team accepts.
+        const ownerAuthentication = { env: process.env, authority: "present_user" as const,
+            authenticationEvidence: [{ kind: "home_method" as const, methodId: "key_challenge" }] };
         const xadd = vi.fn(async (..._args: Array<string | number>) => "1-0");
         const emitter = new RedisStreamsRoomEmitter({ xadd } as unknown as Pick<Redis, "xadd">, { maxLen: 100, streamName: "worker-stream" });
         const unregister = registerSessionHumanPresenceAccessChangePublisher(emitter);

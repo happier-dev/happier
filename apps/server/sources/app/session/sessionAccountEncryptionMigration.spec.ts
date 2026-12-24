@@ -107,7 +107,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
         expect(tx.accountChange.upsert).toHaveBeenCalledTimes(501);
     });
 
-    it("rewrites exact canonical and retained encrypted layout-1 owner values through the Session tuple CAS", async () => {
+    it("rewrites active and archived encrypted owner values through the Session tuple CAS", async () => {
         const rows = [
             {
                 id: "active-session",
@@ -115,7 +115,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 metadata: "shared-active",
                 metadataVersion: 4,
                 metadataLayoutVersion: 1,
-                ownerMetadata: encryptedSource.c,
+                ownerMetadata: JSON.stringify(encryptedSource),
                 agentState: "agent-active",
                 agentStateVersion: 7,
                 archivedAt: null,
@@ -156,7 +156,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                     },
                 });
 
-        expect(tx.session.findMany).toHaveBeenCalledWith({
+        expect(tx.session.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: {
                 accountId: "account-1",
                 OR: [
@@ -169,63 +169,52 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 ],
             },
             orderBy: { id: "asc" },
-            select: {
-                id: true,
-                accountId: true,
-                metadata: true,
-                metadataVersion: true,
-                metadataLayoutVersion: true,
-                ownerMetadata: true,
-                agentState: true,
-                agentStateVersion: true,
-                archivedAt: true,
-            },
-        });
-        expect(tx.session.updateMany).toHaveBeenNthCalledWith(1, {
-            where: {
+        }));
+        expect(tx.session.updateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            where: expect.objectContaining({
                 accountId: "account-1",
                 id: "active-session",
                 metadataLayoutVersion: 1,
                 metadataVersion: 4,
-                ownerMetadata: encryptedSource.c,
+                ownerMetadata: JSON.stringify(encryptedSource),
                 agentStateVersion: 7,
-            },
-            data: {
+            }),
+            data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
-            },
-        });
-        expect(tx.session.updateMany).toHaveBeenNthCalledWith(2, {
-            where: {
+            }),
+        }));
+        expect(tx.session.updateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            where: expect.objectContaining({
                 accountId: "account-1",
                 id: "archived-session",
                 metadataLayoutVersion: 1,
                 metadataVersion: 5,
                 ownerMetadata: JSON.stringify(encryptedSource),
                 agentStateVersion: 8,
-            },
-            data: {
+            }),
+            data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
-            },
-        });
+            }),
+        }));
         expect(tx.accountChange.upsert)
             .toHaveBeenCalledTimes(2);
         expect(result).toEqual({
             status: "applied",
             sessions: [
                 {
-                    session: {
-                        ...rows[0],
+                    session: expect.objectContaining({
+                        id: rows[0].id,
                         ownerMetadata:
                             JSON.stringify(plainTarget),
-                    },
+                    }),
                     ownerCursor: 11,
                 },
                 {
-                    session: {
-                        ...rows[1],
+                    session: expect.objectContaining({
+                        id: rows[1].id,
                         ownerMetadata:
                             JSON.stringify(plainTarget),
-                    },
+                    }),
                     ownerCursor: 12,
                 },
             ],

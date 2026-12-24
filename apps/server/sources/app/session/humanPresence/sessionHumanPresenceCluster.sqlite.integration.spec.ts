@@ -138,7 +138,8 @@ describe("human presence access transitions across Redis-adapter API nodes", () 
             tag: crypto.randomUUID(),
             encryptionMode: "plain",
             metadata: "{}",
-            teamGrants: { create: {
+            grants: { create: {
+                principalKind: "team",
                 teamId: team.id,
                 accessLevel: "view",
                 effectiveAt: new Date(),

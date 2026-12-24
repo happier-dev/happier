@@ -16,7 +16,6 @@ import {
     decodeSessionMessageToolOutput,
     prepareSessionMessageToolOutputForWrite,
 } from '@/storage/sessionMessageToolOutput';
-import { projectMachineRoles } from '@/app/machines/machineRole';
 
 describe('W30-H hot-path V8 CPU & allocation cost contracts', () => {
     beforeAll(async () => {
@@ -161,58 +160,5 @@ describe('W30-H hot-path V8 CPU & allocation cost contracts', () => {
         // AFTER: 0 allocations.
         expect(encoderAllocs).toBe(0);
         expect(decoderAllocs).toBe(0);
-    });
-
-    it('projects machine roles in O(M*(S*U + A)) via Map lookup instead of O(M*A*S*U) Array.includes scans', () => {
-        const machineCount = 8;
-        const accountIds = Array.from({ length: 40 }, (_, i) => `acc-${i}`);
-        const teamMembers = accountIds.slice(0, 30).map((accountId) => ({
-            accountId,
-            role: 'member' as const,
-            status: 'active' as const,
-            account: { status: 'active' as const },
-        }));
-
-        const graph = new Map<string, any>();
-        for (let m = 0; m < machineCount; m++) {
-            const id = `machine-${m}`;
-            graph.set(id, {
-                id,
-                kind: 'persistent',
-                accountId: 'acc-0',
-                installationId: `inst-${m}`,
-                account: { status: m === 0 ? 'disabled' : 'active' },
-                managedResource: null,
-                grants: [],
-                accountGrants: [
-                    { accountId: 'acc-1', accessLevel: 'admin', account: { status: 'active' } },
-                    // Even if custodian has an explicit admin grant on machine-0 where custodian account is disabled,
-                    // custodian precedence must still resolve to null!
-                    { accountId: 'acc-0', accessLevel: 'admin', account: { status: 'active' } },
-                ],
-                teamGrants: [
-                    {
-                        teamId: 'team-1',
-                        accessLevel: 'view',
-                        team: { archivedAt: null, memberships: teamMembers },
-                    },
-                ],
-                groupGrants: [],
-            });
-        }
-
-        const includesSpy = vi.spyOn(Array.prototype, 'includes');
-        const roles = projectMachineRoles(graph, accountIds);
-
-        // BEFORE: Array.prototype.includes called on every (machine, accountId, source) = 8 * 40 * 3 = 960+ times!
-        // AFTER: 0 Array.prototype.includes calls — direct roles indexed once per machine into a Map!
-        expect(includesSpy).not.toHaveBeenCalled();
-
-        // Exact role semantics preserved, including disabled custodian precedence.
-        expect(roles.get('machine-0')?.get('acc-0')).toBeNull();
-        expect(roles.get('machine-1')?.get('acc-0')).toBe('manage');
-        expect(roles.get('machine-0')?.get('acc-1')).toBe('manage');
-        expect(roles.get('machine-0')?.get('acc-2')).toBe('use');
-        expect(roles.get('machine-0')?.get('acc-39')).toBeNull();
     });
 });

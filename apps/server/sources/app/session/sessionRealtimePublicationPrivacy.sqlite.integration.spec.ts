@@ -147,7 +147,7 @@ describe("session realtime publication privacy (SQLite integration)", () => {
         }
     });
 
-    it("refuses to enroll an unfollowed direct editor through a read operation", async () => {
+    it("keeps an unfollowed direct editor's own mark-read private without making them a follower", async () => {
         const { collaborator, session } = await createHostedSharedSession();
         const result = await applySessionReadCursorOperation({
             actorUserId: collaborator.id,
@@ -156,7 +156,8 @@ describe("session realtime publication privacy (SQLite integration)", () => {
             authentication,
         });
 
-        expect(result).toEqual({ ok: false, error: "session-not-tracked" });
+        expect(result).toMatchObject({ ok: true, didChange: false, lastViewedSessionSeq: 7, readState: "read" });
+        expect(await db.accountSessionFollow.count({ where: { sessionId: session.id } })).toBe(0);
         expect(await db.accountChange.findMany({ where: { sessionId: session.id } })).toEqual([]);
     });
 

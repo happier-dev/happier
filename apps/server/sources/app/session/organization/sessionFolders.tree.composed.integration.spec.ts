@@ -227,7 +227,7 @@ describe('Folders through the SQLite organization route', () => {
                 if (model === 'SessionOrganizationCheckpoint' && action.startsWith('upsert')) checkpoints++;
                 const allocatesViaModel = model === 'Account' && action.startsWith('update') && args !== null
                     && typeof args === 'object' && Reflect.has(Reflect.get(args, 'data') ?? {}, 'seq');
-                const allocatesViaBatch = rawSql?.startsWith('UPDATE `Account` SET `seq` = `seq` +');
+                const allocatesViaBatch = rawSql !== undefined && /^\s*UPDATE ["`]Account["`] SET ["`]seq["`] = /.test(rawSql);
                 if (allocatesViaModel || allocatesViaBatch) allocations++;
             } });
             try {

@@ -20,12 +20,14 @@ const ownerSession = {
 // Admission, transaction retry classification and result projection stay real.
 vi.mock('@/storage/db', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/storage/db')>(),
-    db: { $transaction: database.transaction, session: { findUnique: async () => ownerSession },
+    // Reads before the transaction use the ordinary delegates.
+    db: (await import('@/app/api/testkit/dbMocks')).createPortableTransactionFixture({ $queryRawUnsafe: undefined, $transaction: database.transaction, session: { findUnique: async () => ownerSession },
         sessionPendingMessage: { findUnique: async () => ({ status: 'queued', deliveryState: 'blocked',
             deliveryBlockedReason: 'runtime_config_blocked', providerAction: null,
             requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: null,
+            content: { t: 'encrypted', c: 'opaque-input' }, requestEqualityEvidenceV1: null, discardedReason: null,
             updatedAt: new Date(0), messageRole: 'user', authorAccountId: 'account' }) },
-    },
+    }),
 }));
 
 import { enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, resolveAcceptedPendingDelivery, restorePendingMessage } from './pendingMessageService';

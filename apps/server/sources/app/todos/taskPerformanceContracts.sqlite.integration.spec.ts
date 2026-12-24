@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -44,27 +44,16 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         if (harness) await harness.close();
     });
 
-    async function createE2eeAccount() {
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const fingerprint = computeContentPublicKeyFingerprint(content.publicKey);
-        const account = await db.account.create({
-            data: {
-                encryptionMode: 'e2ee',
-                publicKey: Buffer.from(signing.publicKey).toString('hex'),
-                contentPublicKey: new Uint8Array(content.publicKey),
-                contentPublicKeySig: signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: content.publicKey,
-                }),
-            },
-        });
-        return {
-            id: account.id,
-            contentPublicKey: content.publicKey,
-            contentSecretKey: content.secretKey,
-            fingerprint,
-        };
+    /** Seal a Task key as the owner's client does, for the recipient's current signed key. */
+    async function sealTaskKey(accountId: string, dataKey: Uint8Array) {
+        const proof = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, accountId));
+        if (!proof) throw new Error('Expected an enrolled Account');
+        return sealAccountRecipientDataKey({ purpose: 'task', dataKey, randomBytes: tweetnacl.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) } });
+    }
+
+    function storedTaskKey(sealed: Awaited<ReturnType<typeof sealTaskKey>>) {
+        return { ...sealed, encryptedDataKey: privacyKit.decodeBase64(sealed.encryptedDataKey) };
     }
 
     async function admitToTeam(teamId: string, accountId: string, role: 'owner' | 'member') {
@@ -80,9 +69,9 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
     }
 
     it('R2-BE-1: listOwedTaskRecipientCensusesInTx uses constant batched SQL queries for N = 10 shared tasks', async () => {
-        const owner = await createE2eeAccount();
-        const early = await createE2eeAccount();
-        const later = await createE2eeAccount();
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const early = await createEnrolledE2eeFixtureAccount();
+        const later = await createEnrolledE2eeFixtureAccount();
         const plainMember = await db.account.create({ data: { encryptionMode: 'plain' } });
 
         const team = await db.team.create({ data: { name: `Owed batch team ${randomUUID()}` } });
@@ -113,41 +102,19 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
                     createdByAccountId: owner.id,
                 },
             });
-            const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'task',
-                suite: 'legacy',
-                dataKey,
-                recipientPublicKey: owner.contentPublicKey,
-                randomBytes: tweetnacl.randomBytes,
-            });
-            const earlyEnvelope = sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'task',
-                suite: 'legacy',
-                dataKey,
-                recipientPublicKey: early.contentPublicKey,
-                randomBytes: tweetnacl.randomBytes,
-            });
+            const ownerEnvelope = await sealTaskKey(owner.id, dataKey);
+            const earlyEnvelope = await sealTaskKey(early.id, dataKey);
             await db.taskKeyEnvelope.createMany({
                 data: [
-                    {
-                        taskId: row.id,
-                        recipientAccountId: owner.id,
-                        encryptedDataKey: ownerEnvelope,
-                        recipientContentPublicKeyFingerprint: owner.fingerprint,
-                    },
-                    {
-                        taskId: row.id,
-                        recipientAccountId: early.id,
-                        encryptedDataKey: earlyEnvelope,
-                        recipientContentPublicKeyFingerprint: early.fingerprint,
-                    },
+                    { taskId: row.id, ...storedTaskKey(ownerEnvelope) },
+                    { taskId: row.id, ...storedTaskKey(earlyEnvelope) },
                 ],
             });
             createdTasks.push({
                 taskId,
                 rowId: row.id,
                 dataKey,
-                ownerEnvelopeB64: privacyKit.encodeBase64(ownerEnvelope),
+                ownerEnvelopeB64: ownerEnvelope.encryptedDataKey,
             });
         }
 
@@ -175,7 +142,8 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             const result = await listOwedTaskRecipientCensusesInTx(observed.tx, owner.id);
             expect(observed.reads.length).toBeLessThanOrEqual(4);
             expect(observed.reads.filter(r => r.startsWith('userKVStore.')).length).toBe(1);
-            expect(observed.reads.filter(r => r.startsWith('account.')).length).toBe(1);
+            // One read for readiness and one for the signed recipient keys, however many Tasks are shared.
+            expect(observed.reads.filter(r => r.startsWith('account.')).length).toBe(2);
             expect(observed.reads.filter(r => r.startsWith('taskKeyEnvelope.')).length).toBe(1);
             return result;
         });
@@ -198,24 +166,14 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
 
         // Real-change control: committing the owed recipient key for one task removes it from owed.
         const first = createdTasks[0]!;
-        const laterEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'task',
-            suite: 'legacy',
-            dataKey: first.dataKey,
-            recipientPublicKey: later.contentPublicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
+        const laterEnvelope = await sealTaskKey(later.id, first.dataKey);
         const committed = await inTx(tx => commitTaskRecipientKeyEnvelopesInTx(tx, {
             actorAccountId: owner.id,
             ownerAccountId: owner.id,
             taskId: first.taskId,
             request: {
                 expectedDataEncryptionKey: first.ownerEnvelopeB64,
-                recipientKeyEnvelopes: [{
-                    recipientAccountId: later.id,
-                    encryptedDataKey: privacyKit.encodeBase64(laterEnvelope),
-                    recipientContentPublicKeyFingerprint: later.fingerprint,
-                }],
+                recipientKeyEnvelopes: [laterEnvelope],
             },
         }));
         expect(committed).toEqual({
@@ -306,8 +264,8 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
     });
 
     it('R2-BE-3: eliminates redundant userKVStore and audience reads in mutate, grant, remove-grant, key-commit, and delete TXs', async () => {
-        const owner = await createE2eeAccount();
-        const viewer = await createE2eeAccount();
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const viewer = await createEnrolledE2eeFixtureAccount();
         const plainOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const plainViewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(plainOwner.id, [plainViewer.id]);
@@ -376,20 +334,8 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         // 4. commitTaskRecipientKeyEnvelopesInTx: no 3rd findUniqueOrThrow and <= 3 userKVStore reads
         const e2eeTaskId = `commit-perf-${randomUUID()}`;
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'task',
-            suite: 'legacy',
-            dataKey,
-            recipientPublicKey: owner.contentPublicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
-        const viewerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'task',
-            suite: 'legacy',
-            dataKey,
-            recipientPublicKey: viewer.contentPublicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
+        const ownerEnvelope = await sealTaskKey(owner.id, dataKey);
+        const viewerEnvelope = await sealTaskKey(viewer.id, dataKey);
         const e2eeRow = await db.userKVStore.create({
             data: {
                 accountId: owner.id,
@@ -407,12 +353,7 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             },
         });
         await db.taskKeyEnvelope.create({
-            data: {
-                taskId: e2eeRow.id,
-                recipientAccountId: owner.id,
-                encryptedDataKey: ownerEnvelope,
-                recipientContentPublicKeyFingerprint: owner.fingerprint,
-            },
+            data: { taskId: e2eeRow.id, ...storedTaskKey(ownerEnvelope) },
         });
 
         const committed = await inTx(async tx => {
@@ -422,12 +363,8 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
                 ownerAccountId: owner.id,
                 taskId: e2eeTaskId,
                 request: {
-                    expectedDataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
-                    recipientKeyEnvelopes: [{
-                        recipientAccountId: viewer.id,
-                        encryptedDataKey: privacyKit.encodeBase64(viewerEnvelope),
-                        recipientContentPublicKeyFingerprint: viewer.fingerprint,
-                    }],
+                    expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    recipientKeyEnvelopes: [viewerEnvelope],
                 },
             });
             expect(observed.reads).not.toContain('userKVStore.findUniqueOrThrow');

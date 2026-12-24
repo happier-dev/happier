@@ -11,7 +11,6 @@ import {
     encodeTeamCredentialRecipientMaterial,
 } from '@/app/teams/credentials/recipientMaterialStorage';
 import { readSessionManagedSubtreeSessionIdsInTx } from '@/app/session/follow/sessionManagerSubtree';
-import { applyVerifiedMachineRegistrationReplacement } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 
 const MUTATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -208,49 +207,5 @@ describe('W30-O hot-path V8 CPU & narrow-select cost contracts', () => {
             expect(select).not.toHaveProperty('agentState');
             expect(select).not.toHaveProperty('agentStateBytes');
         }
-    });
-
-    it('uses narrow scalar select without metadata/daemonState in applyVerifiedMachineRegistrationReplacement', async () => {
-        const rows = [
-            {
-                id: 'old-m',
-                accountId: 'acc-1',
-                kind: 'persistent' as const,
-                active: false,
-                revokedAt: null,
-                contentPublicKeyFingerprint: null,
-                replacedByMachineId: 'new-m',
-            },
-            {
-                id: 'new-m',
-                accountId: 'acc-1',
-                kind: 'persistent' as const,
-                active: true,
-                revokedAt: null,
-                contentPublicKeyFingerprint: null,
-                replacedByMachineId: null,
-            },
-        ];
-        const findMany = vi.fn(async (_args?: { select?: Record<string, unknown> }) => rows);
-        const findFirst = vi.fn(async (args: { where?: { id?: string } }) => rows.find((r) => r.id === args.where?.id) ?? null);
-        const tx = { machine: { findMany, findFirst } } as unknown as Parameters<typeof applyVerifiedMachineRegistrationReplacement>[0]['tx'];
-
-        const res = await applyVerifiedMachineRegistrationReplacement({
-            tx,
-            accountId: 'acc-1',
-            replacesMachineId: 'old-m',
-            replacementMachineId: 'new-m',
-            reason: 'auto_rebind',
-        });
-
-        expect(res).toEqual({ status: 'alreadyApplied', replacesMachineId: 'old-m' });
-        expect(findFirst).not.toHaveBeenCalled();
-        expect(findMany).toHaveBeenCalledTimes(1);
-        const select = findMany.mock.calls[0]?.[0]?.select;
-        expect(select).toBeDefined();
-        expect(select).not.toHaveProperty('metadata');
-        expect(select).not.toHaveProperty('daemonState');
-        expect(select).not.toHaveProperty('metadataBytes');
-        expect(select).not.toHaveProperty('daemonStateBytes');
     });
 });

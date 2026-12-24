@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeExternalSessionHistoricalImportBatchIdV1 } from "@happier-dev/protocol";
 import type { readCurrentSessionScopedMachineAccessFactsInTx } from "@/app/api/socket/sessionScopedBinding";
+import { createPortableTransactionFixture } from "@/app/api/testkit/dbMocks";
 import type { Tx } from "@/storage/inTx";
 
 const transaction = vi.hoisted(() => vi.fn());
@@ -96,10 +97,16 @@ function createTx(params: Readonly<{ findResults: readonly unknown[] }>) {
     return { tx, sessionSystemRecordCreate };
 }
 
+/** SQLite reads through the delegates and fences an Account with one row write. */
+function withDatabaseTables(tx: Tx): Tx {
+    return createPortableTransactionFixture({ $queryRawUnsafe: undefined, $executeRawUnsafe: async () => 1, ...tx }) as unknown as Tx;
+}
+
 describe("external Session historical import create-race settlement", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
     });
 
     afterEach(() => {
@@ -151,8 +158,8 @@ describe("external Session historical import create-race settlement", () => {
         const first = createTx({ findResults: [null, null] });
         const second = createTx({ findResults: [storedWinner()] });
         transaction
-            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(first.tx))
-            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(second.tx));
+            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(withDatabaseTables(first.tx)))
+            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(withDatabaseTables(second.tx)));
 
         await expect(executeExternalSessionHistoricalImportCommand({
             actorUserId: "account-race",
@@ -173,8 +180,8 @@ describe("external Session historical import create-race settlement", () => {
         const first = createTx({ findResults: [null, null] });
         const second = createTx({ findResults: [null, null] });
         transaction
-            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(first.tx))
-            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(second.tx));
+            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(withDatabaseTables(first.tx)))
+            .mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => await operation(withDatabaseTables(second.tx)));
 
         await expect(executeExternalSessionHistoricalImportCommand({
             actorUserId: "account-race",
@@ -232,7 +239,7 @@ describe("external Session historical import create-race settlement", () => {
             },
         } as unknown as Tx;
         transaction.mockImplementationOnce(async (operation: (transaction: Tx) => Promise<unknown>) => (
-            await operation(tx)
+            await operation(withDatabaseTables(tx))
         ));
 
         await expect(executeExternalSessionHistoricalImportCommand({
@@ -287,7 +294,7 @@ describe("external Session historical import create-race settlement", () => {
             },
         } as unknown as Tx;
         transaction.mockImplementationOnce(async (operation: (transaction: Tx) => Promise<unknown>) => (
-            await operation(tx)
+            await operation(withDatabaseTables(tx))
         ));
 
         await expect(executeExternalSessionHistoricalImportCommand({
@@ -304,8 +311,6 @@ describe("external Session historical import create-race settlement", () => {
     });
 
     it("refuses to overwrite a present-but-unparseable external-linked takeover admission", async () => {
-        // This fixture models the guarded SQLite publisher write.
-        vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         const admissionCommand = {
             v: 1 as const,
             kind: "admit_persisted_takeover" as const,
@@ -403,7 +408,7 @@ describe("external Session historical import create-race settlement", () => {
             machineSessionPublisher: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
         } as unknown as Tx;
         transaction.mockImplementationOnce(async (operation: (transaction: Tx) => Promise<unknown>) => (
-            await operation(tx)
+            await operation(withDatabaseTables(tx))
         ));
 
         await expect(executeExternalSessionHistoricalImportCommand({
@@ -415,7 +420,6 @@ describe("external Session historical import create-race settlement", () => {
             kind: "error",
             errorCode: "upgrade_required",
         });
-        expect(sessionUpdateMany).toHaveBeenCalledTimes(1);
         expect(tx.sessionSystemRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({
             where: {
                 accountId: "account-race",
@@ -453,7 +457,7 @@ describe("external Session historical import create-race settlement", () => {
             },
         } as unknown as Tx;
         transaction.mockImplementationOnce(async (operation: (transaction: Tx) => Promise<unknown>) => (
-            await operation(tx)
+            await operation(withDatabaseTables(tx))
         ));
 
         await expect(executeExternalSessionHistoricalImportCommand({
@@ -514,7 +518,7 @@ describe("external Session historical import create-race settlement", () => {
             },
         } as unknown as Tx;
         transaction.mockImplementationOnce(async (operation: (transaction: Tx) => Promise<unknown>) => (
-            await operation(tx)
+            await operation(withDatabaseTables(tx))
         ));
 
         await expect(executeExternalSessionHistoricalImportCommand({

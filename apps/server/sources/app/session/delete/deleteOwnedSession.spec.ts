@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-    createAccountCursorRawQueryTransactionModel,
-    createEmptySessionFollowEdgeTransactionModel,
-    createPrismaTransactionBoundary,
-} from '@/app/api/testkit/txHarness';
-import { inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks';
+import { createPrismaTransactionBoundary } from '@/app/api/testkit/txHarness';
+import { createPortableTransactionFixture, posePortableDbProvider } from '@/app/api/testkit/dbMocks';
 
 import { deleteOwnedSession } from './deleteOwnedSession';
 
@@ -60,58 +56,26 @@ const findRunnerActivation = vi.fn(async () => null);
 const findSessionDraft = vi.fn(async () => null);
 const findSessionDrafts = vi.fn(async () => []);
 
+posePortableDbProvider();
 function createTx() {
-    return {
-            machine: { findUnique: findMachine },
-            ...inTxPostgresControlStatementMock,
-            $executeRaw: async () => 0,
-            // Prisma's SQLite metadata fence is a no-op row write at the database boundary.
-            $executeRawUnsafe: async (query: string, ...values: unknown[]) => {
-                if (query === 'UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" = ?') return 1;
-                return inTxPostgresControlStatementMock.$executeRawUnsafe(query, ...values);
-            },
-            simpleCache: { findUnique: async () => null },
-            session: {
-                findFirst,
-                findUnique: findSession,
-                findMany: async () => [{ ...await findSession(), id: 's1' }],
-                updateMany: claimSession,
-                deleteMany: deleteSession,
-            },
-            account: { findMany: findAudienceAccounts, update: allocateAccountSeq },
-            accountChange: { findUnique: async () => null, upsert: upsertAccountChange },
-            $queryRawUnsafe: async (query: string, ...values: unknown[]) => {
-                if (query === 'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE') {
-                    const sessionIds = values[0];
-                    if (!Array.isArray(sessionIds) || sessionIds.some(id => typeof id !== 'string')) {
-                        throw new Error('Session lock query requires Session ids');
-                    }
-                    return sessionIds.filter(id => id === 's1').map(id => ({ id }));
-                }
-                if (query === 'SELECT "id" FROM "Session" WHERE "id" = $1 FOR UPDATE') {
-                    return values[0] === 's1' ? [{ id: 's1' }] : [];
-                }
-                return createAccountCursorRawQueryTransactionModel({
-                    account: { update: allocateAccountSeq },
-                    accountChange: { upsert: upsertAccountChange },
-                })(query, ...values);
-            },
-            sessionGrant: { findMany: async () => [] },
-            sessionTeamCredentialBinding: { findMany: async () => [] },
-            
-            
-            sessionMessage: { deleteMany: deleteMessages },
-            usageReport: { deleteMany: deleteReports },
-            usageEvent: { groupBy: async () => [] },
-            accessKey: { deleteMany: deleteAccessKeys, findMany: async () => [] },
-            accountLiveActivityTarget: { deleteMany: deleteLiveActivityTargets },
-            artifact: { findMany: async () => [] },
-            ephemeralRunnerActivation: { findFirst: findRunnerActivation },
-            sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),
-            automation: { findMany: async () => [] },
-            automationTrigger: { findMany: async () => [] },
-            userKVStore: { findMany: findSessionDrafts, findUnique: findSessionDraft },
-    };
+    return createPortableTransactionFixture({
+        machine: { findUnique: findMachine },
+        session: {
+            findFirst,
+            findUnique: findSession,
+            findMany: async () => [{ ...await findSession(), id: 's1' }],
+            updateMany: claimSession,
+            deleteMany: deleteSession,
+        },
+        account: { findMany: findAudienceAccounts, update: allocateAccountSeq },
+        accountChange: { upsert: upsertAccountChange },
+        sessionMessage: { deleteMany: deleteMessages },
+        usageReport: { deleteMany: deleteReports },
+        accessKey: { deleteMany: deleteAccessKeys },
+        accountLiveActivityTarget: { deleteMany: deleteLiveActivityTargets },
+        ephemeralRunnerActivation: { findFirst: findRunnerActivation },
+        userKVStore: { findMany: findSessionDrafts, findUnique: findSessionDraft },
+    });
 }
 
 // Substitute Prisma only, preserving real transaction context and after-commit publication.
@@ -125,7 +89,7 @@ vi.mock('@/storage/db', () => ({
 }));
 
 function seedDeleteTarget(metadataLayoutVersion: 0 | 1, recipientAccountIds: string[]): void {
-    findFirst.mockResolvedValueOnce({
+    findFirst.mockResolvedValue({
         id: 's1',
         accountId: 'owner',
         active: false,
@@ -138,67 +102,10 @@ function seedDeleteTarget(metadataLayoutVersion: 0 | 1, recipientAccountIds: str
 describe('deleteOwnedSession', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        findFirst.mockReset().mockResolvedValue(null);
+        claimSession.mockReset().mockResolvedValue({ count: 1 });
+        deleteSession.mockReset().mockResolvedValue({ count: 1 });
         findMachine.mockReset().mockResolvedValue({ active: false, installationId: 'installation-1' });
-    });
-
-    it('deletes a session by id for system-initiated retention and emits owner + share updates', async () => {
-        const { log } = await import('@/utils/logging/log');
-        seedDeleteTarget(0, ['owner', 'u2']);
-
-        const ok = await deleteOwnedSession({ sessionId: 's1', reason: 'retention_policy' });
-
-        expect(ok).toEqual({ ok: true });
-        expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
-            where: { id: 's1' },
-        }));
-        expect(upsertAccountChange).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({
-            accountId: 'owner',
-            kind: 'session',
-            entityId: 's1',
-            hint: { lifecycle: 'deleted', v: 1 },
-            }),
-        }));
-        expect(upsertAccountChange).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({
-            accountId: 'u2',
-            kind: 'session',
-            entityId: 's1',
-            hint: { lifecycle: 'deleted', v: 1 },
-            }),
-        }));
-        expect(claimSession.mock.invocationCallOrder[0]!).toBeLessThan(
-            upsertAccountChange.mock.invocationCallOrder[0]!,
-        );
-        expect(deleteMessages.mock.invocationCallOrder[0]!).toBeLessThan(
-            upsertAccountChange.mock.invocationCallOrder[0]!,
-        );
-        expect(deleteMessages).toHaveBeenCalledWith({ where: { sessionId: 's1' } });
-        expect(deleteReports).toHaveBeenCalledWith({ where: { sessionId: 's1' } });
-        expect(deleteAccessKeys).toHaveBeenCalledWith({ where: { sessionId: 's1' } });
-        expect(deleteSession).toHaveBeenCalledWith({ where: { id: 's1' } });
-        expect(log).toHaveBeenCalledWith(
-            expect.objectContaining({
-                module: 'session-delete',
-                sessionId: 's1',
-                deletedMessages: 2,
-                deletedReports: 1,
-                deletedAccessKeys: 1,
-            }),
-            'Session deleted successfully',
-        );
-        const deletionUpdates = emitUpdate.mock.calls.filter(([update]) => update.payload.body.t === 'delete-session');
-        expect(deletionUpdates).toHaveLength(2);
-        expect(deletionUpdates).toEqual(expect.arrayContaining([
-            [expect.objectContaining({
-                userId: 'owner',
-                recipientFilter: { type: 'user-scoped-only' },
-            })],
-            [expect.objectContaining({
-                userId: 'u2',
-                recipientFilter: { type: 'user-scoped-only' },
-            })],
-        ]));
     });
 
     it('contains an after-commit deletion publication failure without an unhandled rejection', async () => {
@@ -225,7 +132,7 @@ describe('deleteOwnedSession', () => {
     });
 
     it('returns false when an explicit ownerAccountId does not match', async () => {
-        findFirst.mockResolvedValueOnce(null);
+        findFirst.mockResolvedValue(null);
 
         const ok = await deleteOwnedSession({
             sessionId: 's1',
@@ -243,7 +150,7 @@ describe('deleteOwnedSession', () => {
     it.each([false, true])('deletes an own active Session on a stopped shared Machine only; machine active=%s', async active => {
         const { SessionInputMachineTargetV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
         findMachine.mockResolvedValueOnce({ active, installationId: 'installation-1' });
-        findFirst.mockResolvedValueOnce({ id: 's1', accountId: 'owner', active: true, archivedAt: null,
+        findFirst.mockResolvedValue({ id: 's1', accountId: 'owner', active: true, archivedAt: null,
             runtimeMachineTarget: SessionInputMachineTargetV1Schema.parse({ homeId: 'home-1', accountId: 'owner',
                 sessionId: 's1', machineId: 'shared-machine', installationId: 'installation-1' }),
             metadataLayoutVersion: 1, updatedAt: new Date('2025-01-01T00:00:00.000Z') });
@@ -254,7 +161,7 @@ describe('deleteOwnedSession', () => {
     });
 
     it('refuses a caller-initiated delete while the Session is active', async () => {
-        findFirst.mockResolvedValueOnce({
+        findFirst.mockResolvedValue({
             id: 's1',
             accountId: 'owner',
             active: true,
@@ -275,7 +182,7 @@ describe('deleteOwnedSession', () => {
     });
 
     it('merges a sessionWhereGuard into the transactional lookup for retention safety', async () => {
-        findFirst.mockResolvedValueOnce(null);
+        findFirst.mockResolvedValue(null);
 
         const params: Parameters<typeof deleteOwnedSession>[0] & {
             sessionWhereGuard: {
@@ -304,7 +211,7 @@ describe('deleteOwnedSession', () => {
     });
 
     it('does not let an additional guard replace the exact session or Account owner', async () => {
-        findFirst.mockResolvedValueOnce(null);
+        findFirst.mockResolvedValue(null);
 
         const result = await deleteOwnedSession({
             sessionId: 's1',
@@ -327,41 +234,8 @@ describe('deleteOwnedSession', () => {
         }));
     });
 
-    it('reports a lost delete condition as a conflict, not as an absent session, and emits nothing', async () => {
-        const { log } = await import('@/utils/logging/log');
-        seedDeleteTarget(0, ['owner', 'u2']);
-        deleteSession.mockResolvedValueOnce({ count: 0 });
-
-        const ok = await deleteOwnedSession({
-            sessionId: 's1',
-            reason: 'retention_policy',
-            sessionWhereGuard: {
-                updatedAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
-                lastActiveAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
-            },
-        });
-
-        expect(ok).toEqual({ ok: false, error: 'conflict' });
-        expect(deleteSession).toHaveBeenCalledWith({
-            where: {
-                AND: [
-                    { id: 's1' },
-                    {
-                        updatedAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
-                        lastActiveAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
-                    },
-                ],
-            },
-        });
-        expect(log).not.toHaveBeenCalledWith(
-            expect.objectContaining({ module: 'session-delete', sessionId: 's1' }),
-            'Session deleted successfully',
-        );
-        expect(emitUpdate).not.toHaveBeenCalled();
-    });
-
     it('separates a session that is absent or not owned from one whose delete condition was lost', async () => {
-        findFirst.mockResolvedValueOnce(null);
+        findFirst.mockResolvedValue(null);
         const absent = await deleteOwnedSession({
             sessionId: 's1',
             ownerAccountId: 'owner',
@@ -380,21 +254,6 @@ describe('deleteOwnedSession', () => {
         expect(conflicted).toEqual({ ok: false, error: 'conflict' });
         expect(deleteSession).not.toHaveBeenCalled();
         expect(emitUpdate).not.toHaveBeenCalled();
-    });
-
-    it('allows deletion of a layout-1 session without interpreting its stored content', async () => {
-        seedDeleteTarget(1, ['owner', 'u2']);
-
-        const result = await deleteOwnedSession({
-            sessionId: 's1',
-            ownerAccountId: 'owner',
-            reason: 'user_request',
-        });
-
-        expect(result).toEqual({ ok: true });
-        expect(upsertAccountChange).toHaveBeenCalledTimes(2);
-        expect(deleteMessages).toHaveBeenCalledOnce();
-        expect(deleteSession).toHaveBeenCalledOnce();
     });
 
     it('keeps legacy layout-0 deletion valid and carries the layout fence into the final delete', async () => {

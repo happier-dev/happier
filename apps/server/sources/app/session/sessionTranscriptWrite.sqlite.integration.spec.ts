@@ -281,6 +281,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
         expect(inserted.toolOutputBytes).not.toBeNull();
         const policy = readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
         });
@@ -355,6 +356,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
             }
             const policy = readRetentionPolicyFromEnv({
                 HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
                 HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
                 HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
             });
@@ -425,6 +427,8 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 expect.soft(message.inputAdmissionReceipt).toEqual({
                     v: 1, issuer: "authenticatedAccount", actorAccountId: editor.id,
                     sessionRelationship: "sharedEditor",
+                    // What the editor could ask the Agent to do when the message was accepted.
+                    callerInputConstraints: { models: null, permissionModes: expect.any(Array) },
                 });
             }
         });
@@ -625,6 +629,8 @@ describe("canonical transcript sequence writer on SQLite", () => {
                         localId: `recency-item-${index}`,
                         sidechainId: null,
                         messageRole: "agent",
+                        // The newest message in its source dates the publication.
+                        sourceCreatedAtMs: publicationBase + 200_000,
                         content: { t: "plain", v: { text: `hidden-${index}` } },
                     }],
                 },
@@ -1809,6 +1815,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
             },
         })).resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 3 });
         await expect(readPrivateFrontiers()).resolves.toEqual(caughtUpFrontiers);
+        const finalizeStartedAt = Date.now();
         const extensionFinalized = await executeExternalSessionHistoricalImportCommand({
             actorUserId: account.id,
             transportMachineId: "machine-1",
@@ -1822,8 +1829,11 @@ describe("canonical transcript sequence writer on SQLite", () => {
         const extendedFrontiers = await readPrivateFrontiers();
         expect(extendedFrontiers.find(frontier => frontier.accountId === account.id)).toEqual({
             accountId: account.id, lastViewedSessionSeq: 1,
-            unreadSince: new Date(extensionFinalized.publication.materializedThroughSourceAt),
+            unreadSince: expect.any(Date),
         });
+        // Unread since it became visible here, not since the source wrote it.
+        expect(extendedFrontiers.find(frontier => frontier.accountId === account.id)!.unreadSince!.getTime())
+            .toBeGreaterThanOrEqual(finalizeStartedAt);
         expect(extendedFrontiers.find(frontier => frontier.accountId === follower.id))
             .toEqual(firstUnreadFrontiers.find(frontier => frontier.accountId === follower.id));
         expect(extendedFrontiers).toHaveLength(2);

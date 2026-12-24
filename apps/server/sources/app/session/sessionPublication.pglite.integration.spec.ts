@@ -108,7 +108,9 @@ describe("Session and Account publication on PGlite", () => {
             select: { kind: true, entityId: true, cursor: true, hint: true, sessionId: true } }))
             .toEqual([
                 { kind: "account", entityId: "settings", cursor: 1, hint: null, sessionId: null },
-                { kind: "session", entityId: session.id, cursor: 2, hint: null, sessionId: session.id },
+                { kind: "session", entityId: session.id, cursor: 2, sessionId: session.id,
+                    // The first row of a Session states what no later row has changed since.
+                    hint: { followReceiverAvailabilityChanged: false, workflowOriginUnchangedSinceCursor: 1 } },
                 { kind: "account", entityId: "hinted", cursor: 3, hint: { keys: ["theme"] }, sessionId: null },
             ]);
     });
@@ -201,6 +203,6 @@ describe("Session and Account publication on PGlite", () => {
             });
             expect(await acquireSessionAccountCursorLocksInTx(observed, [session.id])).toEqual([account.id]);
         });
-        expect(fencedSessions).toEqual([[{ id: session.id }]]);
+        expect(fencedSessions).toMatchObject([[{ projectionSessionIds: [session.id], lockedSessionCount: 1, presentAccountIds: [account.id] }]]);
     });
 });

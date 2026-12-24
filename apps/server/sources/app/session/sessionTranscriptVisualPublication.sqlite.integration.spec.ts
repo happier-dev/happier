@@ -11,6 +11,7 @@ import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/s
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { decodeStoredContent } from '@/storage/storedContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -102,7 +103,10 @@ describe('approved visual publication on the existing native transcript row', ()
                 provenance: { kind: 'non_dependent', source: 'external' }, approvalRequestArtifactId: approvalId }, (value: unknown) => { ack = value; });
             expect(ack).toMatchObject({ ok: true, localId });
         };
-        const row = () => db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
+        const row = async () => {
+            const stored = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
+            return { ...stored, content: decodeStoredContent(stored) };
+        };
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id };
             const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {

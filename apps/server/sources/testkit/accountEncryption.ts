@@ -129,6 +129,10 @@ export async function sealSessionGrantEnvelopeFixture(accountId: string, dataKey
 export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
     id: string;
     content: tweetnacl.BoxKeyPair;
+    /** The Home this Account enrolled at, as its own records name it. */
+    homeId: string;
+    /** What the CLI holds after this Account signed in on a computer. */
+    cliEncryption: Readonly<{ type: "dataKey"; publicKey: Uint8Array; machineKey: Uint8Array; contentRoot: Uint8Array }>;
     /** Open an envelope as this Account's device does; null for an envelope sealed to someone else. */
     openDataKey: (envelope: Uint8Array, purpose: NonNullable<Parameters<typeof openEncryptedDataKeyEnvelopeV1>[0]["purpose"]>) => Promise<Uint8Array | null>;
 }>> {
@@ -142,6 +146,9 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
     return {
         id,
         content,
+        homeId: await getOrCreateServerIdentityId(),
+        cliEncryption: { type: "dataKey", publicKey: content.publicKey, machineKey: content.secretKey,
+            contentRoot: deriveAccountContentRootV2(recoverySecret) },
         openDataKey: async (envelope, purpose) => openEncryptedDataKeyEnvelopeV1({
             envelope,
             purpose,
@@ -171,7 +178,7 @@ export async function createConversionRecipientFixture(accountId: string, recove
     return {
         enrollment,
         recipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding),
-        openDataKey: (encryptedDataKey: string, purpose: "machine-preset" | "saved-secret") => openEncryptedDataKeyEnvelopeV1({
+        openDataKey: (encryptedDataKey: string, purpose: "machine-preset" | "saved-secret" | "collection") => openEncryptedDataKeyEnvelopeV1({
             envelope: privacyKit.decodeBase64(encryptedDataKey), recipient: recipientKey, purpose, kem,
         }),
     };

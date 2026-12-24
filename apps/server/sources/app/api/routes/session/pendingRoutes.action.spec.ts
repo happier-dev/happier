@@ -30,7 +30,7 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/events/eventRouter")>();
     return {
         ...actual,
-        eventRouter: { emitUpdate },
+        eventRouter: { emitUpdate, announceSessionInputReplyChange: vi.fn() },
         buildPendingChangedUpdate,
     };
 });
@@ -93,13 +93,13 @@ describe("sessionPendingRoutes requested action", () => {
             body: { requestId: "pending-1", requestedAt: 1_234, failureCode: "runtime_start_failed" },
         });
 
-        expect(markPendingActivationFailed).toHaveBeenCalledWith({
+        expect(markPendingActivationFailed).toHaveBeenCalledWith(expect.objectContaining({
             actorUserId: "actor",
             sessionId: "s1",
             requestId: "pending-1",
             requestedAt: 1_234,
             failureCode: "runtime_start_failed",
-        });
+        }));
         expect(response).toEqual({ ok: true, didFail: false });
         expect(emitUpdate).not.toHaveBeenCalled();
     });
@@ -112,7 +112,7 @@ describe("sessionPendingRoutes requested action", () => {
             pendingCount: 1,
             pendingBlockedCount: 0,
             pendingVersion: 7,
-            recipientCursors: [{ accountId: "u1", cursor: 10 }],
+            recipientCursors: [],
         });
 
         const { sessionPendingRoutes } = await import("./pendingRoutes");

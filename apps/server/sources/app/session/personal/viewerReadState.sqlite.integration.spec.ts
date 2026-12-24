@@ -160,7 +160,7 @@ describe("private viewer read state (SQLite integration)", () => {
         await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
             let ruleCensusReads = 0;
             const stop = observeSqliteRequests({ before: request => {
-                if (request.model === "UserKVStore" && request.action === "findMany") ruleCensusReads += 1;
+                if (request.model === "UserKVStore" || request.rawSql?.includes("UserKVStore")) ruleCensusReads += 1;
             } });
             try {
                 const response = await app.inject({ method: "POST", url: "/v2/sessions/read-batch",
@@ -308,6 +308,8 @@ describe("private viewer read state (SQLite integration)", () => {
                 }
                 if (kind === "request") {
                     const requestId = crypto.randomUUID();
+                    // Only a running Agent can still be asking.
+                    await db.session.update({ where: { id: session.id }, data: { active: true } });
                     expect(await updateSessionAgentState({ actorUserId: owner.id, sessionId: session.id, expectedVersion: 0,
                         agentStateCiphertext: JSON.stringify({ requests: { [requestId]: {
                             kind: "user_action", tool: "AskUserQuestion", arguments: {}, createdAt: 150,
