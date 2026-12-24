@@ -22,7 +22,51 @@ describe('serveFailedStartupInputs', () => {
             diagnostic: { code: 'resource_unavailable', severity: 'error' },
             observe: () => { throw new Error('No input was admitted'); },
             retireAfterInput: true, retryable: true,
-        })).resolves.toBe(false);
+        })).resolves.toBe('none');
+    });
+    it('retires a refused start whose waiting messages stand behind a blocked one', async () => {
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'default');
+        const consumer = createSessionProviderInputConsumer({
+            messageQueue: queue,
+            session: {
+                waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+                // The Home keeps the order: the first message is blocked with its reason, two wait behind it.
+                readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 3, pendingBlockedCount: 1, pendingVersion: 4 }),
+                materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+            },
+        });
+        await expect(serveFailedStartupInputs({ consumer, signal: new AbortController().signal,
+            diagnostic: { code: 'agent_resume_state_missing', severity: 'error' },
+            observe: () => { throw new Error('No waiting message may be refused'); },
+            retireAfterInput: true, retryable: true,
+        })).resolves.toBe('held');
+    });
+    it('refuses the next waiting message once with the start failure', async () => {
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'default', {
+            batcher: combinePermissionModeQueuedPrompts,
+        });
+        const waiting = ['first', 'second'];
+        const consumer = createSessionProviderInputConsumer({
+            messageQueue: queue,
+            session: {
+                waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+                readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: waiting.length, pendingBlockedCount: 0, pendingVersion: 4 }),
+                materializeNextPendingMessageSafely: async () => {
+                    const localId = waiting.shift();
+                    if (!localId) return { type: 'no_pending' };
+                    queue.pushIsolate({ text: localId, localId }, { permissionMode: 'default' });
+                    return { type: 'materialized', localId, seq: 1 };
+                },
+            },
+        });
+        const refused: string[] = [];
+        await expect(serveFailedStartupInputs({ consumer, signal: new AbortController().signal,
+            diagnostic: { code: 'agent_resume_state_missing', severity: 'error' },
+            observe: outcome => { if ('localInputId' in outcome && outcome.localInputId) refused.push(outcome.localInputId); },
+            retireAfterInput: true, retryable: true,
+        })).resolves.toBe('refused');
+        expect(refused).toEqual(['first']);
+        expect(waiting).toEqual(['second']);
     });
     it.each([false, true])('retires the failed receiver independently of refusal retryability %s', async retryable => {
         const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'default', {
@@ -42,7 +86,7 @@ describe('serveFailedStartupInputs', () => {
             retireAfterInput: true, retryable,
         };
 
-        await expect(serveFailedStartupInputs(refusal)).resolves.toBe(true);
+        await expect(serveFailedStartupInputs(refusal)).resolves.toBe('refused');
 
         expect(outcomes).toEqual([{
             type: 'input-rejected', localInputId: 'original', userMessageSeq: 7, userMessageSeqs: [7],

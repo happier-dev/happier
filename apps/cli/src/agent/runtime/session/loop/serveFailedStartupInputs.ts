@@ -3,6 +3,9 @@ import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/per
 import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
 import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 
+/** `held`: messages wait, but the Home hands none out until the person acts on the first. */
+export type FailedStartupInputs = 'refused' | 'none' | 'held';
+
 /** Keep the host's existing custody available when native startup preceded input. */
 export async function serveFailedStartupInputs(params: Readonly<{
     consumer: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
@@ -11,14 +14,21 @@ export async function serveFailedStartupInputs(params: Readonly<{
     observe: (outcome: HostProviderInputOutcomeEvidence) => void;
     retireAfterInput: boolean;
     retryable: boolean;
-}>): Promise<boolean> {
+}>): Promise<FailedStartupInputs> {
     while (!params.signal.aborted) {
         // A launch refusal can be returned before the caller admits its original.
         // Do not keep a publisher alive waiting for input that will never arrive.
         // Unknown Pending retains custody; the input owner decides emptiness.
-        if (params.retireAfterInput && (await params.consumer.readLiveWork()).input === 'settled') return false;
+        if (params.retireAfterInput) {
+            const { input } = await params.consumer.readLiveWork();
+            if (input === 'settled') return 'none';
+            // Messages can wait behind a blocked one. End here, so that Send now starts the Agent anew.
+            if (input === 'active' && (await params.consumer.drainPending({
+                reason: 'failed-startup', abortSignal: params.signal,
+            })).stoppedReason === 'no_pending') return 'held';
+        }
         const batch = await params.consumer.waitForNextInput({ abortSignal: params.signal });
-        if (!batch) return false;
+        if (!batch) return 'none';
         if (batch.message.hostContextOnly) {
             params.consumer.deferContextOnlyInput(batch);
             params.consumer.releaseInputBatch();
@@ -32,7 +42,7 @@ export async function serveFailedStartupInputs(params: Readonly<{
         }
         params.consumer.releaseInputBatch();
         // The host lifecycle owns retirement independently of refusal retryability.
-        if (params.retireAfterInput) return true;
+        if (params.retireAfterInput) return 'refused';
     }
-    return false;
+    return 'none';
 }

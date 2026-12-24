@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
-import { serveFailedStartupInputs } from './serveFailedStartupInputs';
+import { serveFailedStartupInputs, type FailedStartupInputs } from './serveFailedStartupInputs';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -1805,7 +1805,7 @@ async function runHostedSessionRuntime(
   let constructionFailureCleanupPromise: Promise<void> | null = null;
   let reportNativeStartupFailure: (() => Promise<void>) | undefined;
   let startupInputRefusal: Readonly<{ code: string; severity: 'error' }> | null = null;
-  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean) => Promise<boolean>) | null = null;
+  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean) => Promise<FailedStartupInputs>) | null = null;
   const cleanupFailedConstruction = (
     continuationUnreachable: boolean,
   ): Promise<void> => {
@@ -4931,6 +4931,7 @@ async function runHostedSessionRuntime(
     modelTransitionRpc.settle(null);
     if (runtimeStopRequested) rejectRuntimeStop(error);
     let preparationFailurePublished = false;
+    let waitingInputsHeld = false;
     const metadataPublicationPending = error instanceof Error && 'code' in error
       && error.code === 'metadata_tuple_ambiguous';
     const retryPreparationInReplacementRunner = metadataPublicationPending
@@ -5005,8 +5006,9 @@ async function runHostedSessionRuntime(
           const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
           const retryable = retireAfterInput && !isAgentSessionContinuationUnreachableError(error)
             && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
-          const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable).then(async receivedInput => {
-            if (receivedInput) {
+          const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable).then(async served => {
+            waitingInputsHeld = served === 'held';
+            if (served === 'refused') {
               // Outcome normalization starts the canonical Pending settlement.
               // Drain its existing writes before retiring this failed receiver.
               await session.flush();
@@ -5053,6 +5055,9 @@ async function runHostedSessionRuntime(
     // A transient Home read needs a nonzero process exit so the daemon's existing
     // respawn policy can consume preparation_pending and retain the initial input.
     if (preparationFailurePublished && !retryPreparationInReplacementRunner) return;
+    // Every waiting message stands behind one only the person can send again. Starting over by
+    // ourselves would only fail and report the same once more, so this runner ends quietly.
+    if (waitingInputsHeld && !isAgentSessionContinuationUnreachableError(error)) return;
     throw error;
   }
   } finally {

@@ -14827,6 +14827,22 @@ describe('runHostSessionRuntime', () => {
     expect(harness.session.close).toHaveBeenCalledOnce();
   });
 
+  it('ends quietly after a failed start when every waiting message stands behind a blocked one', async () => {
+    const { SessionTurnMutationV1Schema } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
+    const harness = createHarness();
+    // The Home counts three messages and hands none out: the first is blocked until the person sends it again.
+    harness.session.readPendingQueueStateForLiveWork.mockResolvedValue({ known: true, pendingCount: 3, pendingBlockedCount: 1, pendingVersion: 4 });
+    harness.session.materializeNextPendingMessageSafely = vi.fn(async () => ({ type: 'no_pending' as const }));
+    setSessionRuntimeFactory(harness.config, async () => { throw new Error('The Agent could not open its conversation'); });
+    // A failed end would have the daemon start and fail it again on its own.
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
+    expect(harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly [unknown]) => SessionTurnMutationV1Schema.parse(mutation).action))
+      .toEqual(['begin', 'fail']);
+    expect(harness.session.enqueueAgentMessageCommitted.mock.calls.map(([, body]: readonly [unknown, unknown]) => body))
+      .toEqual([expect.objectContaining({ type: 'message' }), expect.objectContaining({ type: 'turn_failed' })]);
+    expect(harness.session.close).toHaveBeenCalledOnce();
+  });
+
   it('publishes the exact Team Provider compatibility refusal before releasing Session startup custody', async () => {
     const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
     const { SessionTurnMutationV1Schema } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
