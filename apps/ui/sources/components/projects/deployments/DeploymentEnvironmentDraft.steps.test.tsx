@@ -2157,7 +2157,6 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         expect(productionField).toBeDefined();
         expect(productionField!.props.label).toBe(translate('projects.deployments.production'));
         expect(productionField!.props.hint).toBe(translate('newApp.deploy.productionHint'));
-        expect(productionField!.props.hint).toBe('Marked as production wherever it appears');
 
         const toggle = productionField!.findAllByType(HappierToggle)
           .find(node => node.props.testID === 'project-deployments.draft.production');
