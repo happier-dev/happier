@@ -79,7 +79,7 @@ describe('Guard canonical owner fact projection', () => {
       readServices: async () => f.services, readInventory: () => f.activity.read(), readSessionEligibility: f.eligibility });
     const inventory: LiveWorkInventoryV1 = { coverage: 'complete', items: (['session', 'input', 'agents', 'attention'] as const)
       .map(category => ({ ownerRef: f.tracked, category, state: 'settled', attribution: { kind: 'unknown' }, settledAt })) };
-    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 100, afterMs: 120000 } });
+    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: () => 100, afterMs: 120000 } });
     expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
   });
 
@@ -96,7 +96,7 @@ describe('Guard canonical owner fact projection', () => {
           attribution: { kind: 'unknown' }, settledAt: 1,
         })) };
       f.updateWork(inventory);
-      const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 120001, afterMs: 120000 } });
+      const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: () => 120001, afterMs: 120000 } });
       return facts.targets.find(target => target.kind === 'session')?.eligibility;
     };
     const unknown = await observe('unknown');
@@ -116,7 +116,7 @@ describe('Guard canonical owner fact projection', () => {
       { ownerRef: f.tracked, category: 'agents', state: 'settled', attribution: { kind: 'unknown' } },
       { ownerRef: { ...f.tracked }, category: 'attention', state: 'settled', attribution: { kind: 'unknown' } },
     ] };
-    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 100, afterMs: 120000 } });
+    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: () => 100, afterMs: 120000 } });
     expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
   });
 
@@ -446,7 +446,7 @@ describe('Guard canonical owner fact projection', () => {
       ({ ownerRef, category, state: 'active' as const, attribution: { kind: 'unknown' as const } })));
     const facts = await reader({
       ownership: { ...ownership, roots: countReads([...ownership.roots], () => { rootReads += 1; }) },
-      inventory: { ...inventory, items: countReads(activity, () => { activityReads++; }) }, scope: 'changed', demand: { now: 100, afterMs: 120000 },
+      inventory: { ...inventory, items: countReads(activity, () => { activityReads++; }) }, scope: 'changed', demand: { now: () => 100, afterMs: 120000 },
     });
     expect(facts.targets).toHaveLength(sessionCount + serviceCount + browserCount);
     // Linear indexing: each collection is indexed once rather than rescanned quadratically.

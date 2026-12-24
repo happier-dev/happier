@@ -92,6 +92,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         let activityReads = 0;
         let stops = 0;
         let working = projectService;
+        let settledAt = () => epoch;
         let connections = 0;
         let activityReadBoundary: (() => Promise<void>) | undefined;
         let factsReadBoundary: (() => Promise<void>) | undefined;
@@ -177,7 +178,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
                 activityReads++;
                 await activityReadBoundary?.();
                 if (idleSession === 'pending' && working) return { session: 'active', input: 'active', agents: 'settled', attention: 'settled' };
-                return { session: working ? 'active' : 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: epoch };
+                return { session: working ? 'active' : 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: settledAt() };
             },
         });
         const sessionActivity = createLiveWorkProducerGroup(() => [sessionProducer]);
@@ -275,6 +276,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
                 sessionProducer.notifyChanged();
                 return { started, finish };
             },
+            settlesAt: (read: () => number) => { settledAt = read; },
             working: (value: boolean) => { working = value; sessionProducer.notifyChanged(); },
             connections: (value: number) => { connections = value; guard!.refreshOnTick(); },
             gone: () => { present = false; sessionProducer.notifyChanged(); }, pressure: (level: typeof pressure) => { pressure = level; },
@@ -282,6 +284,16 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
             get stops() { return stops; }, get nativeReads() { return nativeReads; }, get factsReads() { return factsReads; },
             get activityReads() { return activityReads; }, sessionChanged: () => sessionProducer.notifySessionChanged('workspace-session') };
     }
+
+    const mockPendingSessionHome = () => vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        return { status: 200, data: { session: createSessionRecordFixture({
+            id: 'c1234567890123456789012345', metadata: JSON.stringify({ machineId: target.machineId, path: '/project' }),
+            metadataLayoutVersion: 0, encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1,
+        }) } };
+    });
 
     it('keeps automatic auxiliary and memory observations on minutes while Overview is live, including failed-reader retries', async () => {
         const native = createGuardLeftBehindFixture();
@@ -350,15 +362,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
 
     it('defers idle transport until the shortened deadline, preserving Pending for viewers, due checks and pressure', async () => {
         const f = await setup(undefined, true, false, undefined, 'pending');
-        const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-            } };
-            return { status: 200, data: { session: createSessionRecordFixture({
-                id: 'c1234567890123456789012345', metadata: JSON.stringify({ machineId: target.machineId, path: '/project' }),
-                metadataLayoutVersion: 0, encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1,
-            }) } };
-        });
+        const reads = mockPendingSessionHome();
         const enable = async (memory: boolean, afterMs = 360000) => {
             const current = f.policy.read();
             if (current.status !== 'ready') throw new Error('Policy fixture unavailable');
@@ -389,6 +393,30 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         reads.mockClear();
         await enable(true);
         expect(reads.mock.calls.some(([url]) => url.includes('/v2/sessions/'))).toBe(true);
+        expect(f.stops).toBe(0);
+    });
+
+    it('asks the Home nothing about a Session that settles while the idle facts are being read, until it is due', async () => {
+        const f = await setup(undefined, true, false, undefined, 'pending');
+        const reads = mockPendingSessionHome();
+        const sessionReads = () => reads.mock.calls.filter(([url]) => url.includes('/v2/sessions/')).length;
+        f.working(true);
+        await f.drain();
+        // The runner reports settled while the process census of this same pass is still running.
+        f.settlesAt(() => epoch + 5);
+        f.duringFactsRead(async () => { f.duringFactsRead(async () => {}); vi.setSystemTime(epoch + 5); f.working(false); });
+        const current = f.policy.read();
+        if (current.status !== 'ready') throw new Error('Policy fixture unavailable');
+        expect(await f.policy.set({ expectedRevision: current.revision, patch: { guard: {
+            idleSessions: { enabled: true, afterMs: 120000, warnBeforeMs: 30000 }, memoryGuard: { enabled: false },
+        } } })).toMatchObject({ status: 'applied' });
+        await f.drain();
+        expect(Date.now()).toBe(epoch + 5);
+        expect(sessionReads()).toBe(0);
+        await vi.advanceTimersByTimeAsync(119999); await f.drain();
+        expect(sessionReads()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1); await f.drain();
+        expect(sessionReads()).toBeGreaterThan(0);
         expect(f.stops).toBe(0);
     });
 

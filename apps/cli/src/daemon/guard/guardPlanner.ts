@@ -17,7 +17,8 @@ export type GuardConnectionMinute = Readonly<{ t: number; quiet: boolean | null;
 type TargetBase = Readonly<{ root: HappierProcessRoot;
   wayBack?: MachineGuardActivityEntryV1['wayBack'] }>;
 /** Facts are projected by the incumbent launch/Service/Session owners, never inferred from names. */
-export type IdlePlanningDemand = Readonly<{ now: number; afterMs: number }>;
+/** `now` is read beside each observation: a Session can settle while the facts are being collected. */
+export type IdlePlanningDemand = Readonly<{ now: () => number; afterMs: number }>;
 export type GuardTarget = TargetBase & (
   | Readonly<{ kind: 'browser'; label: string; ownerRef: unknown; idle: boolean | null; settledAt?: number }>
   | Readonly<{ kind: 'service'; label: string; ownerRef: unknown; scope?: 'project' | 'session'; workspacePath?: string;

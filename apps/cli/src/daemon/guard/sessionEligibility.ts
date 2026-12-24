@@ -60,7 +60,8 @@ export function readIdleSessionExclusion(items: LiveWorkInventoryV1['items'] | u
   }
   // Draft and keep-running anchors can only move the stop later. Never defer a due or untrusted observation.
   const deferredUntil = activity.settledAt + demand.afterMs;
-  if (activity.settledAt > demand.now || !Number.isSafeInteger(deferredUntil) || deferredUntil <= demand.now) return undefined;
+  const now = demand.now();
+  if (activity.settledAt > now || !Number.isSafeInteger(deferredUntil) || deferredUntil <= now) return undefined;
   return { eligible: false, reasons: [], deferredUntil } as const;
 }
 

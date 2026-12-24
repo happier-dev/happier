@@ -283,7 +283,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
           if (needsFacts && !skipCalmFactRead) {
             factsDirty = false;
             // Only the idle timer can discard the exclusion reason. Memory and verification need full facts.
-            const demand = memoryPolicy.enabled || verification ? undefined : { now: now(), afterMs: policy.idleSessions.afterMs };
+            const demand = memoryPolicy.enabled || verification ? undefined : { now, afterMs: policy.idleSessions.afterMs };
             currentFacts = observeFacts(await input.readFacts(signal, 'changed', demand));
             factsDirty ||= currentFacts.ownership.status !== 'ok';
           }
