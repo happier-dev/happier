@@ -403,7 +403,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
             case 'action_account_scope_changed': return t('machineServices.command.reason.account');
         }
     }
-    if (isMachineUnreachableFailureCode(code)) {
+    // A cloud computer can be on while its Happier never confirmed the start; retrying or waiting is the next step.
+    if (isMachineUnreachableFailureCode(code) || code === 'native_boot_unconfirmed') {
         return t('errors.daemonUnavailableBody');
     }
     // A Home answer outside its named refusals (5xx, 408, 429) is the Home's own failure; the code stays in details.

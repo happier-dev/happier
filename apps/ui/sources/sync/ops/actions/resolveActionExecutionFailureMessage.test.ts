@@ -53,6 +53,12 @@ describe('Action failure presentation', () => {
             .toBe(t('sessionHandoff.failure.guestAgent'));
     });
 
+    it('says that Happier did not answer on a cloud computer that is on but whose start was not confirmed', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'native_boot_unconfirmed', error: 'native_boot_unconfirmed',
+            failureCause: { phase: 'machines.managed.power.set', errorClass: 'SystemTaskExecutionError', errorCode: 'remote_command_failed', httpStatus: null } },
+        'Fallback', { closedCodesOnly: true })).toBe(t('errors.daemonUnavailableBody'));
+    });
+
     it('says an API token is gone when the Home no longer has the selected one', () => {
         expect(presentActionExecutionFailure({ ok: false, errorCode: 'api_token_required', error: 'api_token_required' }, 'Fallback').reason)
             .toBe(t('approvalProfileConnections.failure.connectionGone'));
