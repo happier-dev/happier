@@ -516,6 +516,28 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         expect([single, small, large].map(({ replay }) => replay.groups.quotaCensus ?? 0)).toEqual([0, 0, 0]);
     });
 
+    it("removes the replaced declarations of 2 and of 20 updated plugins with the same number of statements", async () => {
+        const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" });
+        const update = async (size: number) => {
+            const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+            const claims = (version: string) => Array.from({ length: size }, (_, index) => ({
+                manifest: claimManifest(`com.acme.update-${size}-${index}`, undefined, version),
+            }));
+            await ops.claimCollectionWritersBatch({ accountId, input: { claims: claims("1.0.0") } });
+            const { result, summary } = await captureSqlTelemetry(() => ops.claimCollectionWritersBatch({
+                accountId, input: { claims: claims("2.0.0") },
+            }));
+            expect(result.results.filter(entry => "error" in entry)).toEqual([]);
+            const bodies = await db.accountPluginDeclarationBody.findMany({ where: { accountId }, select: { manifest: true } });
+            expect(bodies.map(({ manifest }) => (manifest as { version: string }).version)).toEqual(Array(size).fill("2.0.0"));
+            return (summary!.sqlFingerprints ?? [])
+                .filter(({ verb, table }) => verb === "DELETE" && table === "AccountPluginDeclarationBody")
+                .reduce((total, { count }) => total + count, 0);
+        };
+        expect([await update(2), await update(20)]).toEqual([1, 1]);
+    });
+
     it.each(["within quota", "maxAccountRows", "maxAccountBytes"] as const)("preserves grouped promotion outcomes for %s", async quotaCase => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
         const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });

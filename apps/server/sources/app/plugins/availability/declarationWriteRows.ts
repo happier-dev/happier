@@ -41,12 +41,12 @@ export async function applyPluginDeclarationWritesTx(
         await tx.$executeRaw(prisma.sql`INSERT INTO ${table}
             (${accountColumn}, ${pluginColumn}, ${digestColumn}, ${name('manifest')}) VALUES ${prisma.join(values)} ${onConflict}`);
     }
-    for (const { pluginId, change, clear } of writes) {
-        const owner = prisma.sql`${accountColumn} = ${accountId} AND ${pluginColumn} = ${pluginId}`;
-        if (clear) await tx.$executeRaw(prisma.sql`DELETE FROM ${table} WHERE ${owner}`);
-        for (const digests of portableQueryChunks({ values: change?.retired ?? [], bindingsPerValue: 1, fixedBindings: 2 })) {
-            await tx.$executeRaw(prisma.sql`DELETE FROM ${table}
-                WHERE ${owner} AND ${digestColumn} IN (${prisma.join([...digests])})`);
-        }
+    for (const { pluginId, clear } of writes) {
+        if (clear) await tx.$executeRaw(prisma.sql`DELETE FROM ${table} WHERE ${accountColumn} = ${accountId} AND ${pluginColumn} = ${pluginId}`);
+    }
+    const retired = writes.flatMap(({ pluginId, change }) => (change?.retired ?? [])
+        .map(declarationDigest => ({ pluginId, declarationDigest })));
+    for (const bodies of portableQueryChunks({ values: retired, bindingsPerValue: 2, fixedBindings: 1 })) {
+        await tx.accountPluginDeclarationBody.deleteMany({ where: { accountId, OR: [...bodies] } });
     }
 }
