@@ -41,7 +41,7 @@ import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { createSessionAttachmentNativeRegistrar, type SessionAttachmentNativeRuntime, type SessionAttachmentRequester } from './fileSystem/sessionAttachmentIntake';
+import { createSessionAttachmentNativeRegistrar, type SessionAttachmentRuntime, type SessionAttachmentRequester } from './fileSystem/sessionAttachmentIntake';
 import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -158,7 +158,7 @@ export function registerSessionHandlers(
         accessPolicy?: FilesystemAccessPolicy;
         readKnownProjectRoots?: (context?: import('@/api/rpc/types').RpcHandlerContext) => readonly string[];
         filesystemEffectAdmission?: FilesystemEffectAdmission;
-        readSessionAttachmentNativeRuntime?: () => SessionAttachmentNativeRuntime | null | undefined;
+        readSessionAttachmentNativeRuntime?: () => SessionAttachmentRuntime | null | undefined;
         executionBudgetRegistry?: ExecutionBudgetRegistry;
         admissionDrain?: DaemonAdmissionDrain;
         nativeOperationRuntime?: NonNullable<Parameters<typeof registerBashHandler>[2]>['nativeOperationRuntime'];
@@ -196,7 +196,7 @@ export function registerSessionHandlers(
     }>,
 ): Readonly<{
     dispose: () => Promise<void>;
-    readSessionAttachmentRequester: (method: string) => SessionAttachmentRequester | null | undefined;
+    readSessionAttachmentRequester: (method: string, actorAccountId?: string) => SessionAttachmentRequester | null | undefined;
     resolveSessionAttachment: (handle: import('@happier-dev/protocol').SessionAttachmentHandleV1) => ReturnType<TransferSessionStore['getIssuedAttachment']>;
 }> {
     const accessPolicy = opts?.accessPolicy ?? { kind: 'osUser' };
@@ -230,10 +230,15 @@ export function registerSessionHandlers(
             store: sessionAttachmentStore,
             configuration: { sessionAttachment: { sessionId }, sessionRpcTransferMaxBytes },
         });
-        const attachmentRpcHandlerManager = createFilesystemEffectRpcRegistrar(nativeAttachments.registrar, filesystemEffectAdmission);
+        // The Session transport admits this start's own person, or somebody who may use all of this computer; the Agent already runs as this process's user.
+        const initialRuntime = opts.readSessionAttachmentNativeRuntime?.();
+        const takesFilesItself = !!initialRuntime && !initialRuntime.prepareFilesystemEffect;
+        const attachmentAccessPolicy: FilesystemAccessPolicy = takesFilesItself ? { kind: 'restrictedRoots', roots: [workingDirectory] } : accessPolicy;
+        const attachmentRpcHandlerManager = takesFilesItself ? nativeAttachments.registrar
+            : createFilesystemEffectRpcRegistrar(nativeAttachments.registrar, filesystemEffectAdmission);
         registerTransferUploadRpcHandlers(attachmentRpcHandlerManager, {
             workingDirectory,
-            accessPolicy,
+            accessPolicy: attachmentAccessPolicy,
             store: sessionAttachmentStore,
             sessionRpcTransferMaxBytes,
             sessionAttachment: { sessionId },
@@ -244,7 +249,7 @@ export function registerSessionHandlers(
         });
         registerTransferDownloadRpcHandlers(attachmentRpcHandlerManager, {
             workingDirectory,
-            accessPolicy,
+            accessPolicy: attachmentAccessPolicy,
             store: sessionAttachmentStore,
             sessionRpcTransferMaxBytes,
             sessionAttachment: { sessionId },
@@ -360,7 +365,7 @@ export function registerSessionHandlers(
         }),
     });
     return {
-        readSessionAttachmentRequester: method => nativeAttachments?.readRequester(method),
+        readSessionAttachmentRequester: (method, actorAccountId) => nativeAttachments?.readRequester(method, actorAccountId),
         resolveSessionAttachment: handle => handle.sessionId === opts?.sessionId
             ? sessionAttachmentStore?.getIssuedAttachment(handle) ?? null
             : null,

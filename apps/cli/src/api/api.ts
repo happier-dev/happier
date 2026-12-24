@@ -77,6 +77,9 @@ import { createAccountSessionClientTransport } from './client/createAccountSessi
 import { createSessionSocketTransport } from './session/connection/createSessionSocketTransport';
 import type { SessionClientTransport } from './session/client/transport/sessionClientTransport';
 import { readRestrictedSessionLaunchPrincipal, readRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
+import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
+import type { SessionAttachmentRequester } from '@/rpc/handlers/fileSystem/sessionAttachmentIntake';
 import { addRestrictedSessionRuntimeCallProof } from './session/client/transport/restrictedSessionRuntimeCallProof';
 import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMachineAccessKeyBinding';
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
@@ -339,6 +342,18 @@ function restrictedSessionTransportScopeMismatch() {
       code, phase: 'client_start', failureReason: 'permission_denied', retryable: false,
     } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>,
   });
+}
+
+/** The person this Session was started for on somebody else's computer, unless the daemon gave this launch an
+ * operating-system user of its own to keep files under. */
+async function readStartAttachmentRequester(sessionId: string, homeServerIdentityId: string,
+  person: Readonly<{ serverId: string; accountId: string; machineId: string }>): Promise<SessionAttachmentRequester | undefined> {
+  const bootstrapFile = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY];
+  const launch = bootstrapFile ? (await readRunnerAgentSessionBootstrap(bootstrapFile)).launch : undefined;
+  const installation = readInstallationIdentityIfExistsSync();
+  if (!installation || launch?.agentIsolationRuntimeHome || launch?.agentIsolationMemberIdentity) return undefined;
+  return { sessionId, homeServerIdentityId, identity: { kind: 'isolated', separationRequired: true,
+    requester: { serverId: person.serverId, accountId: person.accountId, machineId: person.machineId, installationId: installation.installationId } } };
 }
 
 export class ApiClient {
@@ -2137,6 +2152,12 @@ export class ApiClient {
       && readAccountIdFromToken(this.credential.token) === requester.attribution.accountId
       ? requester.attribution.accountId
       : undefined;
+    // A scoped start names its person itself; otherwise the sign-in this computer keeps for the Session does, beside its owner.
+    const custodianAccountId = requester?.machineAdmission?.custodianAccountId;
+    const startAttachmentRequester = restrictedRuntime
+      ? await readStartAttachmentRequester(session.id, restrictedRuntime.serverIdentityId, restrictedRuntime)
+      : authenticatedAccountId !== undefined && requester?.homeServerIdentityId && custodianAccountId && custodianAccountId !== authenticatedAccountId
+        ? await readStartAttachmentRequester(session.id, requester.homeServerIdentityId, requester.attribution) : undefined;
     const { readHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScopeStore');
     const protectedLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
     const projection = protectedLaunch?.projection;
@@ -2157,6 +2178,7 @@ export class ApiClient {
     const client: ApiSessionClient = new ApiSessionClient(token, session, {
       transport,
       authenticatedAccountId,
+      ...(startAttachmentRequester ? { startAttachmentRequester } : {}),
       ...(admittedLaunch || rootlessRequester ? { protectedLaunchPlacement: admittedLaunch?.launchPlacement ?? null } : {}),
       ...(admittedLaunch ? {
         readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>

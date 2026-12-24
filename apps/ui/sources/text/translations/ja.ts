@@ -13438,6 +13438,7 @@ localTailscale: {
           accessRefused: "このアクセス権では許可されていません · 所有者にアクセスを依頼してください",
           teamSignIn: "チームに再度サインインしてから、もう一度お試しください",
           updateRequired: ({ machine }: { machine: string }) => `${machine} の Happier を更新する必要があります`,
+          executionUnavailable: ({ machine }: { machine: string }) => `${machine} はここであなたのファイルを受け取れません · 所有者に確認してください`,
           tooLarge: "サイズが大きすぎます",
           sourceUnavailable: "このファイルを読み取れません · もう一度選択してください",
           sessionUnavailable: "このセッションのアップロード接続が利用できません · セッションを開き直して再試行してください",

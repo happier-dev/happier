@@ -14120,6 +14120,7 @@ const enFiles = {
         accessRefused: "Your access doesn’t include this · ask the owner for access",
         teamSignIn: "Sign in to your team again, then retry",
         updateRequired: ({ machine }: { machine: string }) => `${machine} needs a Happier update`,
+        executionUnavailable: ({ machine }: { machine: string }) => `${machine} can’t take files from you here · ask its owner`,
         tooLarge: "Too large to upload",
         sourceUnavailable: "Can’t read this attachment · choose it again",
         sessionUnavailable: "This Session’s upload connection is unavailable · reopen the Session and retry",

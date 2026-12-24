@@ -570,6 +570,8 @@ export type ApiSessionClientOptions = Readonly<{
     workingDirectory?: string;
     /** Stable execution Account from a verified restricted-runtime principal. */
     runtimePrincipalAccountId?: string;
+    /** The person of a start on somebody else's computer whose Agent runs as this process's own user: this Session takes their files itself. */
+    startAttachmentRequester?: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester;
     /** Account already admitted for this Session client’s exact credential and Home. */
     authenticatedAccountId?: string;
     initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
@@ -1931,7 +1933,7 @@ export class ApiSessionClient extends EventEmitter {
             authorizeRequest: createSessionRpcAuthorization({ sessionId: this.sessionId, localMachineId: options.localMachineId,
                 serverUrl: this.serverBinding.serverUrl, isClosed: () => this.closed,
                 readHomeServerIdentityId: () => this.getServerIdentityId(),
-                readSessionAttachmentRequester: method => this.sessionHandlersRegistration?.readSessionAttachmentRequester(method) }),
+                readSessionAttachmentRequester: (method, actorAccountId) => this.sessionHandlersRegistration?.readSessionAttachmentRequester(method, actorAccountId) }),
             prepareRequesterAccountContext: async ({ authorization, purpose, signal }) => {
                 if (this.closed || !options.localMachineId || !purpose) return null;
                 const ownCredentials = await this.readCurrentOwnerCredentials();
@@ -2005,7 +2007,8 @@ export class ApiSessionClient extends EventEmitter {
         void this.usageLimitRecoveryRuntime.restore().catch(this.usageLimitRecoveryRuntime.reportError);
         this.sessionHandlersRegistration = registerSessionClientRuntimeHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
-            readSessionAttachmentNativeRuntime: () => this.sessionAttachmentNativeRuntime,
+            readSessionAttachmentNativeRuntime: () => this.sessionAttachmentNativeRuntime
+                ?? (options.startAttachmentRequester ? { requester: options.startAttachmentRequester } : null),
             token: this.token,
             ...this.serverBinding,
             ...(this.runtimePrincipalAccountId

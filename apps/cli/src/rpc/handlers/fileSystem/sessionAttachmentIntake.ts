@@ -18,11 +18,15 @@ export type SessionAttachmentNativeRuntime = Readonly<{
     prepareFilesystemEffect(configuration: FilesystemEffectConfiguration, signal?: AbortSignal): Promise<FilesystemEffectChannel>;
 }>;
 
+/** Without a native worker the Agent runs as this process's own user, so the Session takes the files itself. */
+export type SessionAttachmentRuntime = SessionAttachmentNativeRuntime
+    | Readonly<{ requester: SessionAttachmentRequester; prepareFilesystemEffect?: undefined }>;
+
 /** This transport consumes the receiver's admission; native transfer handlers
  * remain the sole owners of paths, upload state and issued handles. */
 export function createSessionAttachmentNativeRegistrar(input: Readonly<{
     delegate: RpcHandlerRegistrar;
-    readRuntime?: () => SessionAttachmentNativeRuntime | null | undefined;
+    readRuntime?: () => SessionAttachmentRuntime | null | undefined;
     configuration: Pick<FilesystemEffectConfiguration, 'sessionAttachment' | 'sessionRpcTransferMaxBytes'>;
     store: TransferSessionStore;
 }>) {
@@ -31,9 +35,9 @@ export function createSessionAttachmentNativeRegistrar(input: Readonly<{
         registerHandler(method, localHandler) {
             input.delegate.registerHandler(method, async (request, context) => {
                 const runtime = input.readRuntime?.();
-                if (!channel && !runtime) return await localHandler(request, context);
+                if (!channel && !runtime?.prepareFilesystemEffect) return await localHandler(request, context);
                 context?.signal.throwIfAborted();
-                if (!channel && runtime) channel = { requester: runtime.requester,
+                if (!channel && runtime?.prepareFilesystemEffect) channel = { requester: runtime.requester,
                     opened: runtime.prepareFilesystemEffect({ ...input.configuration,
                         workingDirectory: runtime.workingDirectory,
                         accessPolicy: { kind: 'restrictedRoots', roots: [runtime.workingDirectory] },
@@ -54,8 +58,11 @@ export function createSessionAttachmentNativeRegistrar(input: Readonly<{
             });
         },
     };
-    return { registrar, readRequester(method: string): SessionAttachmentRequester | null | undefined {
+    return { registrar, readRequester(method: string, actorAccountId?: string): SessionAttachmentRequester | null | undefined {
         const runtime = input.readRuntime?.();
+        // Without a native worker only the start's own person is admitted here; this computer's own rule decides anybody else.
+        if (!channel && runtime && !runtime.prepareFilesystemEffect
+            && runtime.requester.identity.requester.accountId !== actorAccountId) return undefined;
         // New uploads need a bound runtime. Continuations and issued-handle
         // reads keep the exact requester of the surviving native worker.
         if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT && channel && !runtime) return null;

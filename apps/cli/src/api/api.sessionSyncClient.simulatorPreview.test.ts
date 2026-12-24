@@ -198,6 +198,32 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     expect(options.authenticatedAccountId).toBeUndefined();
   }, 60_000);
 
+  it.each([
+    ["a guest's own Session", {}, 'guest'],
+    ["the computer owner's own Session", { custodianAccountId: 'guest' }, undefined],
+    ["another Session's sign-in", { sessionId: 'another-session' }, undefined],
+  ] as const)('takes files itself only from the person a plain start on a shared computer was made for (%s)', async (_case, changed, person) => {
+    const { ApiClient } = await import('./api');
+    const { bindRequesterSessionCredentialScope } = await import('@/persistence');
+    const { resolveServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+    const { installationId } = await readOrCreateInstallationIdentity();
+    const requester = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine', installationId };
+    const token = ['header', Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url'), 'signature'].join('.');
+    const { custodianAccountId = 'owner', sessionId = 'session_1' } = changed as Readonly<{ custodianAccountId?: string; sessionId?: string }>;
+    const api = await ApiClient.create(bindRequesterSessionCredentialScope({ token, encryption: null }, {
+      serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      requesterSession: { sessionId, attribution: requester, homeServerIdentityId: 'home',
+        machineAdmission: { custodianAccountId, role: 'use' } },
+    }));
+    api.setLocalMachineId('machine');
+    await api.sessionSyncClient({ id: 'session_1' } as never);
+
+    const options = apiSessionClientConstructorMock.mock.calls[0]?.[2];
+    expect(options?.startAttachmentRequester).toEqual(person && { sessionId: 'session_1', homeServerIdentityId: 'home',
+      identity: { kind: 'isolated', separationRequired: true, requester } });
+  }, 60_000);
+
   it.each(['same Home', 'different Home', 'different Machine', 'different Session'] as const)(
     'fences protected encrypted runner attachment for %s before the socket or scoped HTTP proof',
     async (scope) => {

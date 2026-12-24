@@ -12988,6 +12988,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           accessRefused: "Ваш доступ этого не включает · запросите доступ у владельца",
           teamSignIn: "Снова войдите в команду и повторите попытку",
           updateRequired: ({ machine }: { machine: string }) => `${machine} нужно обновить Happier`,
+          executionUnavailable: ({ machine }: { machine: string }) => `${machine} не может принять здесь ваши файлы · обратитесь к владельцу`,
           tooLarge: "Слишком большой для загрузки",
           sourceUnavailable: "Не удалось прочитать этот файл · выберите его снова",
           sessionUnavailable: "Соединение для загрузки в этой сессии недоступно · откройте сессию заново и повторите попытку",

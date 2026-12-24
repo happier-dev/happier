@@ -12780,6 +12780,7 @@ export const zhHans: TranslationStructure = {
           accessRefused: "你的访问权限不包括此操作 · 请向所有者申请访问权限",
           teamSignIn: "请重新登录你的团队，然后重试",
           updateRequired: ({ machine }: { machine: string }) => `${machine} 需要更新 Happier`,
+          executionUnavailable: ({ machine }: { machine: string }) => `${machine} 无法在此接收你的文件 · 请联系其所有者`,
           tooLarge: "文件过大，无法上传",
           sourceUnavailable: "无法读取此文件 · 请重新选择",
           sessionUnavailable: "此会话的上传连接不可用 · 请重新打开会话后重试",
