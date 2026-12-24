@@ -2,6 +2,7 @@ import { isRetryOfKnownFailure, type ManagedConnectionState } from '@happier-dev
 
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { storage } from '@/sync/domains/state/storage';
+import { readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import type { EndpointConnectivitySnapshot, EndpointConnectivityStatus } from '@/sync/store/domains/realtime';
 import type { PauseController } from '@/utils/timing/pauseController';
 
@@ -80,8 +81,10 @@ export function bindEndpointConnectivityStateToRealtimeStore(params: Readonly<{
         const snapshot: EndpointConnectivitySnapshot = {
             status: resolveEndpointConnectivityStatus(state.phase, publishedStatus),
             onlineRetained,
-            // The one failure a person can act on differently: another Home answers at the saved address.
-            reason: state.failure?.code === HOME_IDENTITY_MISMATCH_AUTH_CODE ? HOME_IDENTITY_MISMATCH_AUTH_CODE : state.reason,
+            // The failures a person can act on differently: another Home answers at the saved address, or its
+            // gateway turns this device's certificate away.
+            reason: state.failure && (state.failure.code === HOME_IDENTITY_MISMATCH_AUTH_CODE
+                || readHomeClientCertificateFailureCode(state.failure.code)) ? state.failure.code : state.reason,
             attempt: state.attempt,
             nextRetryAt: state.nextRetryAt,
             lastConnectedAt: state.lastConnectedAt,

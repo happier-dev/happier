@@ -1,4 +1,6 @@
 import type { HomeAdmissionFailure } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
+import { readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -47,7 +49,12 @@ export function resolveHomeAdmissionFailureCopy(
         case 'failed':
             return { title: names.failedTitle ?? t('homeAdd.homeOpenFailedTitle', { home: names.place }), diagnosticCode: verdict.code };
         case 'fail_closed':
-        case 'refused':
+        case 'refused': {
+            const certificate = readHomeClientCertificateFailureCode(verdict.code);
+            const certificateCopy = certificate && describeHomeCertificateFailure(certificate.code);
+            if (certificateCopy) {
+                return { title: certificateCopy.title, reason: certificateCopy.body, diagnosticCode: verdict.code };
+            }
             if (verdict.code === 'encryption-material-unavailable') {
                 return { title: t('connectionStatus.summary.unavailable'),
                     reason: t('automations.detail.runDetail.materialUnavailable'), diagnosticCode: verdict.code };
@@ -55,5 +62,6 @@ export function resolveHomeAdmissionFailureCopy(
             return { title: t('connectionStatus.summary.unavailable'), diagnosticCode: verdict.code,
                 ...(verdict.code === HOME_IDENTITY_MISMATCH_AUTH_CODE
                     ? { reason: t('errors.homeIdentityMismatch', { home: names.home }) } : {}) };
+        }
     }
 }

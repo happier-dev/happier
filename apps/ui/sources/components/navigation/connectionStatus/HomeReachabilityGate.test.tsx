@@ -65,6 +65,42 @@ describe('HomeReachabilityGate', () => {
         expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
     });
 
+    it.each(['line', 'pane'] as const)('says the certificate stopped being accepted, not that the Home is gone (%s)', async (variant) => {
+        const { bindEndpointConnectivityStateToRealtimeStore } = await import('@/sync/runtime/connectivity/bindManagedConnectionStateToRealtimeStore');
+        setHealth('server_unreachable');
+        const unbind = bindEndpointConnectivityStateToRealtimeStore({ subscribe: publish => {
+            publish({ phase: 'offline', reason: 'server_unreachable', attempt: 1, nextRetryAt: null, lastConnectedAt: 1, lastDisconnectedAt: 2,
+                lastErrorMessage: null, failure: { code: 'client_certificate_expired', retryable: false } });
+            return () => {};
+        } });
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const screen = await renderScreen(<HomeReachabilityGate variant={variant}>{null}</HomeReachabilityGate>);
+        unbind();
+        expect(screen.getTextContent()).toContain('homesJourneys.certificate.expiredTitle');
+        // A browser holds its own certificates: install the new one, then ask again.
+        if (variant === 'pane') expect(screen.getTextContent()).toContain('homesJourneys.certificate.installBody');
+        expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
+    });
+
+    it('names what a Retry was refused for, instead of loading forever', async () => {
+        const { publishHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        const { getAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        publishAppliedActiveServerRuntimeAvailability(false);
+        const { HomeReachabilityGate, useSettlingHomeServerId } = await import('./HomeReachabilityGate');
+        const settling = await renderHook(useSettlingHomeServerId);
+        const screen = await renderScreen(
+            <HomeReachabilityGate variant="pane">{React.createElement('QuietLoading')}</HomeReachabilityGate>,
+        );
+        expect(screen.findAllByType('QuietLoading' as never)).toHaveLength(1);
+        await act(async () => {
+            publishHomeAdmission(getAppliedActiveServerSnapshot(), { kind: 'refused', code: 'client_certificate_expired', retryable: false });
+        });
+        expect(screen.findAllByType('QuietLoading' as never)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('homesJourneys.certificate.expiredTitle');
+        expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
+        expect(settling.getCurrent()).toBeNull();
+    });
+
     it('keeps the quiet loading state while the Home is still connecting', async () => {
         const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
         const screen = await renderScreen(

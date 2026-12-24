@@ -276,6 +276,21 @@ describe('acquireEligibleHomeCarrier', () => {
         expect(acquireNativeSpy).not.toHaveBeenCalled();
     });
 
+    it('stops browser selection when the gateway turns its certificate away, and sends no sign-in', async () => {
+        const authorizations: Array<string | null> = [];
+        setRuntimeFetch(async (_input, init) => {
+            authorizations.push(new Headers(init?.headers).get('Authorization'));
+            return new Response('<html><body><h1>400 Bad Request</h1>The SSL certificate error</body></html>',
+                { status: 400, headers: { 'content-type': 'text/html' } });
+        });
+
+        await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toMatchObject({
+            kind: 'fail_closed', fallbackAllowed: false, error: { code: 'client_certificate_rejected' },
+        });
+        expect(authorizations.every(value => value === null)).toBe(true);
+        expect(acquireBrowserSpy).not.toHaveBeenCalled();
+    });
+
     it.each(['auth', 'identity'])('stops browser selection on a declared HTTPS %s refusal', async (refusal) => {
         const requests = serveHome(refusal === 'auth' ? { readinessStatus: 401 } : { identity: 'wrong-home' });
 

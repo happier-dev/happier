@@ -23,7 +23,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
-import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
 import { isAuthenticationResponseStatus } from './authErrors';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
@@ -68,6 +68,8 @@ export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): Hom
     if (selection.kind === 'fail_closed') {
         const refusal = readHomeCarrierAuthenticationRefusal(error);
         if (refusal) return refusal;
+        const certificateFailure = readHomeClientCertificateFailure(error);
+        if (certificateFailure) return { kind: 'refused', code: certificateFailure.code, retryable: false };
     }
     const carrierCode = error instanceof HomeCarrierPolicyError || error instanceof IrohError
         ? error.code
@@ -92,6 +94,10 @@ export function attachHomeAdmissionExplicitRefusal<T extends object>(
 
 export async function readHomeAdmissionExplicitRefusal(response: Response): Promise<HomeAdmissionFailure | null> {
     const { status } = response;
+    if (status === 400) {
+        const { code } = await readHomeClientCertificateRefusal(response.clone());
+        if (code !== 'http_bad_request') return { kind: 'refused', code, retryable: false };
+    }
     const body = await response.clone().json().catch((): unknown => null);
     if (isAuthenticationResponseStatus(status)) {
         const code = body && typeof body === 'object' && 'error' in body && body.error === 'credential_scope_retired'
@@ -165,6 +171,16 @@ export function selectHomeAdmission(
 
 export function readHomeAdmission(target: AppliedActiveServerSnapshot): HomeAdmissionSnapshot | null {
     return selectHomeAdmission(readRegisteredStorageState()?.homeAdmission ?? null, target);
+}
+
+/** While no runtime is applied, the Home is still being reached until an attempt ends in its reason. */
+export function readUnappliedHomeEndpoint(target: AppliedActiveServerSnapshot): Readonly<{
+    status: 'connecting' | 'offline'; reason: string | null;
+}> {
+    const verdict = readHomeAdmission(target)?.verdict;
+    return verdict && 'retryable' in verdict && verdict.kind !== 'auth_failed'
+        ? { status: 'offline', reason: verdict.code }
+        : { status: 'connecting', reason: null };
 }
 
 export function hasPendingHomeAdmission(): boolean {

@@ -844,7 +844,7 @@ async function readReportedAccountEncryptionCurrentness(
         }
         if (response.status === 400) {
             const recovery = AccountEncryptionCurrentnessErrorResponseSchema.safeParse(
-                await response.json().catch(() => null),
+                await response.clone().json().catch(() => null),
             );
             if (recovery.success) {
                 // The repair answers only the Home this read asked. A captured request names its own Home and

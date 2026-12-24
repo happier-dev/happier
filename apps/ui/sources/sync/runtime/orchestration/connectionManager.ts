@@ -623,8 +623,12 @@ function startActiveCertificateRecoveryLifecycle(): void {
                 publishAppliedActiveServerRuntimeAvailability(false);
                 retireRefusedHomeRequests();
                 abortServerFetches();
+                // The closed Home is being opened again; that attempt's answer is what the page shows.
+                publishHomeAdmission(applied, { kind: 'connecting' });
             }
-            fireAndForget(releaseFocusedHomeLeases([held]), { tag: 'connectionManager.removedHomeCertificate' });
+            // The Home may take this device without a certificate; otherwise its refusal names what is missing.
+            fireAndForget(releaseFocusedHomeLeases([held]).then(() => retryActiveHomeConnection()),
+                { tag: 'connectionManager.removedHomeCertificate' });
             return;
         }
         fireAndForget(retryActiveHomeConnection(endpoint), {
@@ -880,7 +884,16 @@ async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertifi
         if (!publicationTarget) return;
         const currentCredentials = credentials ? readObservedHomeCredential(snapshot.serverId, credentials) : null;
         if (credentials && !currentCredentials) return;
-        await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget);
+        let answer: AcquiredHomeCarrier | null = null;
+        try {
+            await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget, selection => { answer = selection; });
+        } catch (error) {
+            // The refusal closed this Home, so its reason is all the page has to show.
+            if (answer && !isAppliedActiveServerRuntimeAvailable() && isPublicationTargetCurrent(publicationTarget)) {
+                publishHomeAdmission(snapshot, homeAdmissionCarrierVerdict(answer));
+            }
+            throw error;
+        }
         if (!isPublicationTargetCurrent(publicationTarget)) return;
         if (!failedCertificate) sync.retryNow();
     })();

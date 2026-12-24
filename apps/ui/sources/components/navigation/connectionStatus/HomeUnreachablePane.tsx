@@ -27,6 +27,9 @@ export function HomeUnreachablePane(props: Readonly<{
     onUseAnotherHome?: () => void;
     /** Defaults to a joined Home's promise that its machines and sessions come back; a Home never joined passes its own. */
     body?: string;
+    /** A known cause's own words and its one repair on this device, in place of "can't be reached" and Retry. */
+    title?: string;
+    repair?: SurfaceStateAction;
     /** The requested Home's typed cause during Account startup. */
     startup?: Readonly<{ diagnosticCode: string; diagnosticDetail?: string }>;
     /** `screen`: drawn before the app's shell exists, so the page brings its own canvas. */
@@ -60,9 +63,9 @@ export function HomeUnreachablePane(props: Readonly<{
             layout="page"
             testID="home-unreachable"
             scene="homeOffline"
-            title={t('sidebarFooter.homeUnreachableTitle', { home: props.home })}
+            title={props.title ?? t('sidebarFooter.homeUnreachableTitle', { home: props.home })}
             subtitle={body}
-            primaryAction={retry}
+            primaryAction={props.repair ?? retry}
             secondaryAction={useAnother}
         />
     );

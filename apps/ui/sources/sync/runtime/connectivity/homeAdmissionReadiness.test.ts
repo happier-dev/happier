@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { homeAdmissionCarrierVerdict, readHomeOpenFailure } from './homeAdmissionReadiness';
 import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 
 describe('cold Home carrier refusal', () => {
@@ -36,6 +37,28 @@ describe('cold Home carrier refusal', () => {
         });
         expect(verdict).toEqual({ kind: 'fail_closed', code: HOME_IDENTITY_MISMATCH_AUTH_CODE, fallbackAllowed, retryable: false });
         expect(resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('none');
+    });
+});
+
+describe('a gateway that asks for a certificate', () => {
+    it('keeps the certificate cause of a refused address instead of a bare policy refusal', () => {
+        const verdict = homeAdmissionCarrierVerdict({ kind: 'fail_closed', fallbackAllowed: false,
+            error: new HomeClientCertificateTransportError('client_certificate_expired') });
+        expect(verdict).toEqual({ kind: 'refused', code: 'client_certificate_expired', retryable: false });
+    });
+
+    it.each([
+        { page: 'No required SSL certificate was sent', code: 'client_certificate_required', title: 'homesJourneys.certificate.requiredTitle' },
+        { page: 'The SSL certificate error', code: 'client_certificate_rejected', title: 'homesJourneys.certificate.rejectedTitle' },
+    ] as const)('names the cause its page gives to a saved sign-in: $code', async ({ page, code, title }) => {
+        const error = await fetchAccountEncryptionIdentity({ token: 'token', secret: 'secret' }, {
+            usage: 'fresh-authority',
+            request: async () => new Response(`<html><body><h1>400 Bad Request</h1>${page}</body></html>`,
+                { status: 400, headers: { 'Content-Type': 'text/html' } }),
+        }).then(() => { throw new Error('Expected the Account read to fail'); }, (cause: unknown) => cause);
+        const verdict = readHomeOpenFailure(error);
+        expect(verdict).toEqual({ kind: 'refused', code, retryable: false });
+        expect(resolveHomeAdmissionFailureCopy(verdict, { home: 'Home', place: 'Home' }).title).toBe(t(title));
     });
 });
 

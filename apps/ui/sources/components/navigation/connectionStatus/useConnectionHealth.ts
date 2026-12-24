@@ -13,12 +13,14 @@ import {
     normalizeServerSelectionSettingsForProfileScopeIds,
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { readUnappliedHomeEndpoint } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import {
     getStorage,
     useMachineListStatusForServer,
     useEndpointConnectivity,
     useSocketStatus,
+    useStorage,
     useSyncError,
 } from '@/sync/domains/state/storage';
 import {
@@ -383,6 +385,9 @@ export function useActiveHomeConnectionHealth() {
         isAppliedActiveServerRuntimeAvailable,
     );
     const isAppliedHomeTransitioning = !appliedServerRuntimeAvailable;
+    const unappliedReason = useStorage(() => isAppliedHomeTransitioning ? readUnappliedHomeEndpoint(appliedServerSnapshot).reason : null,
+        { homeAdmission: true });
+    const unappliedStatus = unappliedReason === null ? 'connecting' : 'offline';
     const activeSyncError = React.useMemo(() => (
         selectSyncErrorForServer(syncError, appliedServerId)
     ), [appliedServerId, syncError]);
@@ -392,8 +397,8 @@ export function useActiveHomeConnectionHealth() {
         // connection manager's runtime-availability fact is the authority for
         // whether they can be attributed to the applied Home.
         socketStatus: isAppliedHomeTransitioning ? 'connecting' : socketStatus.status,
-        endpointStatus: isAppliedHomeTransitioning ? 'connecting' : endpointConnectivity.status,
-        endpointReason: isAppliedHomeTransitioning ? null : endpointConnectivity.reason,
+        endpointStatus: isAppliedHomeTransitioning ? unappliedStatus : endpointConnectivity.status,
+        endpointReason: isAppliedHomeTransitioning ? unappliedReason : endpointConnectivity.reason,
         hasSyncError: Boolean(activeSyncError),
         syncErrorKind: activeSyncError?.kind,
         machineGroups: [{
@@ -415,6 +420,8 @@ export function useActiveHomeConnectionHealth() {
         endpointConnectivity.reason,
         endpointConnectivity.status,
         isAppliedHomeTransitioning,
+        unappliedReason,
+        unappliedStatus,
         machineListStatus,
         machineFacts,
         socketStatus.status,
@@ -432,7 +439,7 @@ export function useActiveHomeConnectionHealth() {
         ...health,
         ...presentation,
         primaryMachineLabel: machineFacts.primaryMachineLabel,
-        endpointStatus: isAppliedHomeTransitioning ? 'connecting' : endpointConnectivity.status,
+        endpointStatus: isAppliedHomeTransitioning ? unappliedStatus : endpointConnectivity.status,
         nextRetryAt: isAppliedHomeTransitioning ? null : endpointConnectivity.nextRetryAt,
     };
 }

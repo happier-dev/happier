@@ -93,6 +93,7 @@ import {
     peekServerReachabilityScope,
     peekServerReachabilityState,
     reportServerReachabilityProbeResult,
+    reportServerUnreachable,
     reportServerRestarting,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
@@ -1948,7 +1949,15 @@ class ApiSocket {
                             peekServerReachabilityScope(config.endpoint, config.token, config.certificateEndpoint) ?? undefined,
                             config.token, config.certificateEndpoint);
                     }
-                    else this.updateStatus('disconnected');
+                    else {
+                        this.updateStatus('disconnected');
+                        // A dial after the immediate one failed too. Only the Home's own answer says why, for example
+                        // that its gateway stopped accepting this device's certificate.
+                        if (socketState.phase === 'offline' && socketState.attempt > 1) {
+                            reportServerUnreachable(config.endpoint, new Error(socketState.lastErrorMessage ?? 'Socket dial failed'),
+                                config.token, config.certificateEndpoint);
+                        }
+                    }
                 },
             });
             this.activeConnectionSupervisor = supervisor;

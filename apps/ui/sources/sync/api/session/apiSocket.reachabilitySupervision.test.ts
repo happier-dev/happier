@@ -72,6 +72,43 @@ describe('apiSocket reachability supervision', () => {
         }
     });
 
+    it('asks the Home why once its live connection keeps being turned away', async () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: false });
+        vi.doMock('socket.io-client', () => ({ io: () => boundary.socket }));
+        const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const pool = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const serverUrl = 'https://gateway.example.test';
+        const token = createAccountTokenForTests('account-gateway');
+        let certificateExpired = false;
+        setRuntimeFetch(async () => certificateExpired
+            ? new Response('<html><body><h1>400 Bad Request</h1>The SSL certificate error</body></html>',
+                { status: 400, headers: { 'Content-Type': 'text/html' } })
+            : new Response(null, { status: 200 }));
+        await upsertAndActivateServer({ serverUrl });
+        const { apiSocket } = await import('./apiSocket');
+        vi.useFakeTimers();
+        try {
+            apiSocket.initialize({ endpoint: serverUrl, token }, null);
+            await vi.advanceTimersByTimeAsync(0);
+            boundary.trigger('connect');
+            await vi.advanceTimersByTimeAsync(1_000);
+            certificateExpired = true;
+            boundary.socket.connect.mockImplementation(() => {
+                boundary.socket.active = false;
+                boundary.trigger('connect_error', new Error('websocket error'));
+            });
+            boundary.trigger('disconnect', 'transport close');
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(pool.peekServerReachabilityState(serverUrl, token)).toMatchObject({
+                phase: 'offline', failure: { code: 'client_certificate_rejected' },
+            });
+        } finally {
+            apiSocket.disconnect();
+            resetRuntimeFetch();
+        }
+    });
+
     it.each(['loopback', 'semantic'] as const)('does not import an ambient %s Home carrier into an exact HTTPS target', async kind => {
         const runtime = await import('@/sync/domains/server/serverRuntime');
         const pool = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');

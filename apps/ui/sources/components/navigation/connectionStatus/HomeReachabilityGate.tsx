@@ -35,6 +35,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { storage } from '@/sync/domains/state/storage';
+import { readUnappliedHomeEndpoint } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -42,6 +43,7 @@ import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines
 import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
 import { HomeUnreachablePane } from './HomeUnreachablePane';
+import { useHomeCertificateProblem } from './useHomeCertificateProblem';
 import { resolveHomeAdmissionFailureCopy } from './homeAdmissionFailureCopy';
 import { presentHomesChooserSheet } from '@/components/navigation/accountPopover/presentHomesChooserSheet';
 
@@ -65,9 +67,10 @@ export function useActiveHomeUnavailable(): boolean {
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
 }
 
-/** Another Home answers at the saved address (this one was reinstalled, or the address was reused). */
-function readAppliedHomeAnsweredAsOther(): boolean {
-    return storage.getState().endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
+/** A cause the endpoint names: another Home at the saved address, or its gateway refusing this device's certificate. */
+function readAppliedHomeEndpointReason(): string | null {
+    if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).reason;
+    return storage.getState().endpointReason;
 }
 
 function readAppliedHomeUnavailable(): boolean {
@@ -82,7 +85,9 @@ export function readHomeShownUnavailable(serverId: string | null | undefined): b
 
 /** The canonical connection summary of the applied Home, read without subscribing to its machines. */
 function readAppliedHomeSummaryKind() {
-    if (!isAppliedActiveServerRuntimeAvailable()) return null;
+    if (!isAppliedActiveServerRuntimeAvailable()) {
+        return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status === 'offline' ? 'unavailable' : 'reconnecting';
+    }
     const state = storage.getState();
     const serverId = getAppliedActiveServerSnapshot().serverId;
     const syncError = selectSyncErrorForServer(state.syncError, serverId);
@@ -100,7 +105,7 @@ function readAppliedHomeSummaryKind() {
 
 function subscribeAppliedHomeSummary(listener: () => void): () => void {
     const unsubscribe = storage.subscribe(listener, {
-        syncError: true, machineListStatusByServerId: true, socketStatus: true, endpointStatus: true, endpointReason: true,
+        homeAdmission: true, syncError: true, machineListStatusByServerId: true, socketStatus: true, endpointStatus: true, endpointReason: true,
     });
     const unsubscribeApplied = subscribeAppliedActiveServer(listener);
     const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
@@ -113,18 +118,25 @@ export function useScopedHomeEndpointStatus(serverId: string | null | undefined)
         if (!serverId || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) {
             return null;
         }
-        if (!isAppliedActiveServerRuntimeAvailable()) return 'connecting';
+        if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status;
         const { endpointStatus, endpointReason } = storage.getState();
         return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
     }, [serverId]);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!serverId) return () => {};
-        const unsubscribe = storage.subscribe(listener, { endpointStatus: true, endpointReason: true });
+        const unsubscribe = storage.subscribe(listener, { homeAdmission: true, endpointStatus: true, endpointReason: true });
         const unsubscribeApplied = subscribeAppliedActiveServer(listener);
         const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
         return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
     }, [serverId]);
     return React.useSyncExternalStore(subscribe, read, read);
+}
+
+/** Why this saved Home's gateway turned this device's certificate away, while it is the Home in use. */
+export function useScopedHomeCertificateProblem(profile: ServerProfile) {
+    const read = () => areServerProfileIdentifiersEquivalent(profile.id, getAppliedActiveServerSnapshot().serverId)
+        ? readAppliedHomeEndpointReason() : null;
+    return useHomeCertificateProblem(profile, React.useSyncExternalStore(subscribeAppliedHomeSummary, read, read), retryHome);
 }
 
 /**
@@ -135,7 +147,7 @@ export function useScopedHomeEndpointStatus(serverId: string | null | undefined)
 export function useSettlingHomeServerId(): string | null {
     // Until the connection manager has applied the Home, the connection health owner reads it as connecting too.
     const settling = React.useSyncExternalStore(subscribeAppliedHomeSummary,
-        () => !isAppliedActiveServerRuntimeAvailable() || readAppliedHomeSummaryKind() === 'reconnecting', () => false);
+        () => readAppliedHomeSummaryKind() === 'reconnecting', () => false);
     const reportedServerId = useReportedHomeServerId();
     return settling ? reportedServerId : null;
 }
@@ -189,8 +201,9 @@ export function HomeReachabilityGate(props: Readonly<{
     asOf?: number | null;
 }>) {
     const unavailable = useActiveHomeUnavailable();
-    const answeredAsOther = React.useSyncExternalStore(subscribeAppliedHomeSummary,
-        readAppliedHomeAnsweredAsOther, readAppliedHomeAnsweredAsOther);
+    const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeSummary,
+        readAppliedHomeEndpointReason, readAppliedHomeEndpointReason);
+    const answeredAsOther = endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
     // Name the Home whose health this reports: the applied one (during a switch the requested Home
     // is not yet the one the transport is talking to), as the footer's Home line does.
     const serverId = useReportedHomeServerId();
@@ -204,6 +217,7 @@ export function HomeReachabilityGate(props: Readonly<{
     const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
     const home = resolveHomeNameOrHost(profile);
     const startHome = React.useMemo(() => resolveStartHostedHome(profile), [profile]);
+    const certificate = useHomeCertificateProblem(profile, unavailable ? endpointReason : null, retryHome);
     const retry = React.useMemo(() => ({
         label: t('common.retry'),
         testID: 'home-unreachable-retry',
@@ -211,14 +225,16 @@ export function HomeReachabilityGate(props: Readonly<{
     }), []);
 
     if (!unavailable || !relevant) return <>{props.children}</>;
-    const line = answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home });
+    const line = certificate?.title
+        ?? (answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home }));
+    const action = certificate?.action ?? retry;
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
             <SurfaceFreshnessLine
                 testID="home-unreachable"
                 glyph="cloud-slash"
                 reason={line}
-                action={retry}
+                action={action}
                 presentation="inline"
                 {...(props.asOf !== undefined ? { asOf: props.asOf } : {})}
             />
@@ -232,12 +248,13 @@ export function HomeReachabilityGate(props: Readonly<{
                 kind="unavailable"
                 iconName="cloud-slash"
                 title={line}
-                action={retry}
+                action={action}
             />
         );
     }
     return <HomeUnreachablePane home={home} onRetry={retryHome}
-        {...(answeredAsOther ? { body: line } : { onStartHome: startHome })} />;
+        {...(certificate ? { title: certificate.title, body: certificate.body, repair: certificate.action }
+            : answeredAsOther ? { body: line } : { onStartHome: startHome })} />;
 }
 
 /** The requested Home's admission chooses what can mount before the Account opens. */
@@ -350,8 +367,23 @@ function renderHomeAdmissionRecovery(props: Readonly<{
         case 'fail_closed':
         case 'refused':
             // Asking this Home again can't help; another Home can.
-            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} action={useAnother} />);
+            return <HomeRefusedPane serverId={target.serverId} code={verdict.code} home={props.unreachableHome}
+                refusal={presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} action={useAnother} />)} />;
     }
+}
+
+/** A refused certificate can be replaced, here or in the browser, and the Home asked again; any other refusal stands. */
+function HomeRefusedPane({ serverId, code, home, refusal }: Readonly<{
+    serverId: string;
+    code: string;
+    home: string;
+    refusal: React.ReactElement;
+}>) {
+    const certificate = useHomeCertificateProblem(getServerProfileById(serverId), code, retryHome);
+    return certificate
+        ? <HomeUnreachablePane home={home} presentation="screen" onRetry={retryHome}
+            title={certificate.title} body={certificate.body} repair={certificate.action} />
+        : refusal;
 }
 
 /** The person's own answer; the Home's report alone never moves this device's keys to history. */

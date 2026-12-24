@@ -513,6 +513,34 @@ describe('focused-Home browser Iroh carrier selection', () => {
         expect(retryNow).toHaveBeenCalledTimes(1);
     });
 
+    it('says what a Retry of the open Home was refused for', async () => {
+        mockEnvironment({
+            snapshot: { serverId: 'srv_home_a', serverUrl: CANONICAL_URL, carrier: 'https', generation: 42 },
+            profile: {
+                id: 'profile-a',
+                serverIdentityId: 'srv_home_a',
+                serverUrl: CANONICAL_URL,
+                homeConnectionDescriptor: { ...HOME_DESCRIPTOR, endpoints: [{ kind: 'https', url: CANONICAL_URL }, ...HOME_DESCRIPTOR.endpoints] },
+            },
+        });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await serveDeclaredHome('srv_home_a');
+        const { switchConnectionToActiveServer, retryActiveServerConnection } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(storage.getState().homeAdmission).toBeNull();
+
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async () => new Response('<html><body><h1>400 Bad Request</h1>The SSL certificate error</body></html>',
+            { status: 400, headers: { 'Content-Type': 'text/html' } }));
+        await expect(retryActiveServerConnection()).rejects.toMatchObject({ code: 'client_certificate_rejected' });
+        expect(storage.getState().homeAdmission?.verdict).toEqual({ kind: 'refused', code: 'client_certificate_rejected', retryable: false });
+
+        // The same Retry opens the Home again once its gateway accepts this device, and the refusal is gone.
+        await serveDeclaredHome('srv_home_a');
+        await retryActiveServerConnection();
+        expect(storage.getState().homeAdmission).toBeNull();
+    });
+
     it('never falls back after an identity or authorization failure', async () => {
         acquireBrowserCarrierSpy.mockRejectedValue(new IrohError('identity_mismatch', 'proved another endpoint'));
         mockEnvironment({

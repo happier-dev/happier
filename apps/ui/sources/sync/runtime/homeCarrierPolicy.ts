@@ -94,6 +94,14 @@ function browserRequestFor(input: HomeCarrierAcquisitionInput): BrowserIrohHomeC
         };
 }
 
+/** A certificate the gateway turned away is its answer, not an outage another route may cover. */
+function classifyBrowserHomeFailure(error: unknown): IrohHomeCarrierFailureClassification {
+    const code = readHomeClientCertificateFailure(error)?.code;
+    return code === 'client_certificate_rejected' || code === 'client_certificate_expired' || code === 'client_certificate_revoked'
+        ? { fallbackAllowed: false, failureClass: 'identity-auth' }
+        : classifyIrohHomeCarrierFailure(error);
+}
+
 function isPlainHttpOrigin(origin: string): boolean {
     try {
         return new URL(origin).protocol === 'http:';
@@ -321,7 +329,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             : input.applicationCarrierEligibility ?? 'automatic',
         descriptor: input.descriptor,
         preferredTransport,
-        classifyFailure: classifyIrohHomeCarrierFailure,
+        classifyFailure: classifyBrowserHomeFailure,
         ...(browser ? { probeApplicationOrigin } : {}),
         acquireIroh: async ({ endpoint }) => {
             if (browserHost.eligible) {
