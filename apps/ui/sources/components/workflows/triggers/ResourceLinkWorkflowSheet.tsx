@@ -372,6 +372,7 @@ export function ResourceLinkWorkflowSheet(
                   items={whenItems}
                   selectedId={whenId}
                   placeholder={t('workflows.triggers.link.chooseWhen')}
+                  searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
                   emptyLabel={
                     link.whenStatus === 'loading'
                       ? t('common.loading')
