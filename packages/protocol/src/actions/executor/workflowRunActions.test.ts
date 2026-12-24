@@ -5047,7 +5047,7 @@ definition:
       previousRoundContext: { costConsent: false, reviewerIds: ['step-1-reviewer-2'] },
     } } });
   });
-  it.each(['succeeded', 'cancelled'] as const)('starts Another round from a %s source with accepted inputs and durable outcomes, and rejoins the same new Run', async state => {
+  it.each(['succeeded', 'cancelled', 'interrupted'] as const)('starts Another round from a %s source with accepted inputs and durable outcomes, and rejoins the same new Run', async state => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const discussion = { discussion: { serverId: 'home', discussionId: 'discussion-1' }, messageId: 'question-1', throughSeq: 7 };
     const roundDefinition = { ...definition, inputs: [

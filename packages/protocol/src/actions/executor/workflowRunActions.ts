@@ -1527,7 +1527,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     let startInputs = input.inputs ?? replaySource?.accepted.inputs;
     if (replayRequest?.intent === 'another_round' && replaySource) {
-      if (!['succeeded', 'failed', 'cancelled'].includes(replaySource.snapshot.run.state)
+      const { state } = replaySource.snapshot.run;
+      // An interrupted Run executes nothing (a reviewer that hit its usage limit leaves one): a person may start anew.
+      if (!(isTerminalAutomationRunStateV3(state) || state === 'interrupted')
         || replayRequest.agentOverride !== undefined
         || !supportsWorkflowAnotherRoundV1(replaySource.accepted.authoredDefinition)
         || (input.inputs !== undefined && !sameStrictJsonValue(input.inputs, replaySource.accepted.inputs))) {
