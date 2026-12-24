@@ -16,6 +16,7 @@ const importingFooter = resolveSessionViewExternalControlFooter({
     externalSessionLink: { machineId: 'machine-1' },
     externalSessionRuntimePresentation: null,
     externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NLDW4' },
+    takeoverRequired: true,
     materializeNeeded: true,
     hasWriteAccess: true,
     externalSessionRuntime: { status: null },
