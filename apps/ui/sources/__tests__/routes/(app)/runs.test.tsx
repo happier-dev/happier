@@ -13,9 +13,8 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture as createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
-import { createExpoRouterMock, createStackOptionsCapture } from '@/dev/testkit/mocks/router';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -30,9 +29,23 @@ const HOME_A = 'srv_server-a';
 const HOME_B = 'srv_server-b';
 const ACCOUNT = 'runs-account';
 const homeUrls: Record<string, string> = { [HOME_A]: 'https://runs-a.test', [HOME_B]: 'https://runs-b.test' };
-const routerPushSpy = vi.fn();
-const stackOptionsCapture = createStackOptionsCapture();
-const routerMock = createExpoRouterMock({ router: { push: routerPushSpy }, stackOptionsCapture });
+const routerBoundary = vi.hoisted(() => ({
+    current: undefined as undefined | Readonly<{
+        push: ReturnType<typeof vi.fn>;
+        options: ReturnType<typeof import('@/dev/testkit/mocks/router')['createStackOptionsCapture']>;
+        mock: ReturnType<typeof import('@/dev/testkit/mocks/router')['createExpoRouterMock']>;
+    }>,
+}));
+// Hoisted: the imports above already reach the router through the pane's route owner.
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
+    const push = vi.fn();
+    const options = createStackOptionsCapture();
+    routerBoundary.current = { push, options, mock: createExpoRouterMock({ router: { push }, stackOptionsCapture: options }) };
+    return routerBoundary.current.mock.module;
+});
+await import('expo-router');
+const { push: routerPushSpy, options: stackOptionsCapture, mock: routerMock } = routerBoundary.current!;
 installRouteRootCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
     router: () => routerMock.module,
@@ -442,9 +455,7 @@ describe('Runs screen', () => {
 
         const stopButton = row.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
         await pressTestInstanceAsync(stopButton);
-        await flushHookEffects({ cycles: 2 });
-
-        expect(sessionStopRpc).toHaveBeenCalledWith('sess-1', { runId: 'run-associated' }, { serverId: 'srv_server-a' });
+        await vi.waitFor(() => expect(sessionStopRpc).toHaveBeenCalledWith('sess-1', { runId: 'run-associated' }, { serverId: 'srv_server-a' }));
     });
 
     it('opens and stops a detached daemon run through its exact Machine without inventing a Session', async () => {
@@ -465,8 +476,7 @@ describe('Runs screen', () => {
         }));
         const stopButton = row.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
         await pressTestInstanceAsync(stopButton);
-        await flushHookEffects({ cycles: 2 });
-        expect(detachedStopRpc).toHaveBeenCalledWith('machine-1', { runId: 'run-detached' }, { serverId: HOME_A });
+        await vi.waitFor(() => expect(detachedStopRpc).toHaveBeenCalledWith('machine-1', { runId: 'run-detached' }, { serverId: HOME_A }));
         expect(sessionStopRpc).not.toHaveBeenCalled();
         expect(machineStopRpc).not.toHaveBeenCalled();
     });
@@ -499,7 +509,7 @@ describe('Runs screen', () => {
         const row = screen.findByType(ExecutionRunRow);
         const stopButton = row.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
         await pressTestInstanceAsync(stopButton);
-        expect(detachedStopRpc).toHaveBeenCalled();
+        await vi.waitFor(() => expect(detachedStopRpc).toHaveBeenCalled());
         expect(Modal.alertAsync).not.toHaveBeenCalled();
         expect(sessionStopRpc).not.toHaveBeenCalled();
         expect(machineStopRpc).not.toHaveBeenCalled();
