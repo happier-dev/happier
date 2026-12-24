@@ -97,7 +97,7 @@ type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': D
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
 type DiscussionAccountEncryption = Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'>
     & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey'>>;
-type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>;
+type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption'>;
 export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>>;
 
 type AdapterOptions = Readonly<{
@@ -107,7 +107,6 @@ type AdapterOptions = Readonly<{
     accountMode?: 'plain' | 'e2ee';
     encryption: DiscussionAccountEncryption | null;
     resolveEncryption?: () => Promise<DiscussionAccountEncryption | null>;
-    ownerContentPublicKeyFingerprint?: string;
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
     readSourceArtifactRecipients?: ReturnType<typeof createArtifactAccessApi>['readRecipients'];
     createTaskOptions?: () => TaskResourceClientOptionsV1;
@@ -485,7 +484,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
                 } else key = await createResourceDataKey({ mode: account!.accountMode!,
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
-                const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint ?? account?.ownerContentPublicKeyFingerprint : undefined;
+                const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint : undefined;
                 if (!key || (key.mode === 'e2ee' && !taskKey && !retained && !ownerFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
                 const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
@@ -716,9 +715,8 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         resolveEncryption: () => resolveAccountContextEncryption(account),
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
-            let ownerContentPublicKeyFingerprint: string | undefined;
             account.assertCurrent();
-            return { accountMode, encryption, ownerContentPublicKeyFingerprint };
+            return { accountMode, encryption };
         } })(args);
 }
 

@@ -10,7 +10,6 @@ import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDiscussionActionAdapter, createDiscussionClient, readDiscussionAttentionPage } from './discussionActions';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { MessageReactionMutationV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -154,11 +153,9 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
 async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome) {
     const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-    const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-        accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
     return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
-        accountMode: mode, encryption, ownerContentPublicKeyFingerprint, availability: 'available' });
+        accountMode: mode, encryption, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
 
@@ -344,10 +341,7 @@ describe('Discussion key-opening demand', () => {
     it('retains the busy cause when recipient preparation follows a committed Discussion create', async () => {
         const transport = http('e2ee');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-        }).contentPublicKeyFingerprint;
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee', ownerContentPublicKeyFingerprint,
+        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
             availability: 'available', request: (path, init) => path.endsWith('/data-key/recipients')
                 ? Promise.resolve(json({ error: 'database_transaction_timeout' }, 503)) : transport.request(path, init) });
         expect(await execute({ actionId: 'discussion.create', input: { ...input,
@@ -436,8 +430,6 @@ describe('Discussion attachment byte transport', () => {
         const transport = http(mode);
         const secret = new Uint8Array(32).fill(7);
         const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-        const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
         const bytes = [Uint8Array.from({ length: 8600 }, (_, index) => index % 251), new TextEncoder().encode('n'.repeat(191))];
         const files = [new File([bytes[0]!], 'attachment-garden.png', { type: 'image/png' }),
             new File([bytes[1]!], 'attachment-note.txt', { type: 'text/plain' })];
@@ -483,7 +475,7 @@ describe('Discussion attachment byte transport', () => {
             return network(parsed.pathname + parsed.search, init);
         });
         const request = createServerFetchAtEndpoint({ endpointUrl: 'https://upload.test', credentials: null });
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode, ownerContentPublicKeyFingerprint,
+        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
             availability: 'available', attachmentSources: prepared.sources,
             request: (path, init) => request(path, init, { retry: 'none' }) });
         try {
@@ -491,7 +483,7 @@ describe('Discussion attachment byte transport', () => {
             const result = await execute({ actionId: 'discussion.post', input: { discussionId: 'discussion-a', localId: 'two-web-files', content }, context });
             expect(result).toMatchObject({ message: { content } });
             expect(uploads).toHaveLength(2);
-            const retry = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode, ownerContentPublicKeyFingerprint,
+            const retry = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
                 availability: 'available', request: (path, init) => request(path, init, { retry: 'none' }) });
             expect(await retry({ actionId: 'discussion.post', input: { discussionId: 'discussion-a', localId: 'two-web-files', content }, context }))
                 .toMatchObject({ message: { content, localId: 'two-web-files' } });
@@ -577,9 +569,7 @@ describe('Discussion attachment byte transport', () => {
         let tamper = false;
         const secret = new Uint8Array(32).fill(7);
         const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-        const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode, ownerContentPublicKeyFingerprint,
+        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
             availability: 'available', attachmentSources: [{ reference, source: { kind: 'memory', name: 'private.png', bytes } }],
             readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
             request: async (path, init) => {
@@ -971,10 +961,8 @@ describe('Discussion UI Action adapter', () => {
         let loseFirstCommit = true;
         const invitedRecipientPublications: string[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-            material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }).contentPublicKeyFingerprint;
         const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
-            ownerContentPublicKeyFingerprint, availability: 'available', request: async (path, init) => {
+            availability: 'available', request: async (path, init) => {
                 if (path.endsWith('/participants/invite')) {
                     admitted.push('account-c');
                     return json({ discussionId: 'discussion-a', ownerAccountId: scope.accountId, access: 'owner', grants: [], changed: true });
@@ -1010,7 +998,8 @@ describe('Discussion UI Action adapter', () => {
         expect(await execute({ actionId: 'discussion.create', input: createInput, context })).toMatchObject({ errorCode: 'outcome_unknown' });
         expect(await execute({ actionId: 'discussion.create', input: createInput, context })).toMatchObject({ discussion: { id: 'discussion-a' } });
         expect(transport.creates[0]?.participants).toEqual(createInput.participants);
-        expect(transport.creates[1]?.dataEncryptionKey).toBe(transport.creates[0]?.dataEncryptionKey);
+        // The Home already holds the first key; the retry proves the same intent with it and never offers another.
+        expect(transport.creates[1]).not.toHaveProperty('dataEncryptionKey');
         expect(transport.creates[1]?.creationEqualityEvidenceV1).toEqual(transport.creates[0]?.creationEqualityEvidenceV1);
         expect(transport.messages).toHaveLength(1);
         expect(commits).toHaveLength(1);
@@ -1266,7 +1255,8 @@ describe('Discussion UI Action adapter', () => {
         const second = await adapter('e2ee', transport);
         const created = await second({ actionId: 'discussion.create', input, context });
         expect(created).toMatchObject({ discussion: { id: 'discussion-a', title: input.title }, firstMessage: { content } });
-        expect(transport.creates[1]?.dataEncryptionKey).toBe(transport.creates[0]?.dataEncryptionKey);
+        // The Home already holds the first key; the retry proves the same intent with it and never offers another.
+        expect(transport.creates[1]).not.toHaveProperty('dataEncryptionKey');
         expect(transport.creates[1]?.creationEqualityEvidenceV1).toEqual(transport.creates[0]?.creationEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.requestEqualityEvidenceV1).toEqual(transport.creates[0]?.firstMessage.requestEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.content).not.toEqual(transport.creates[0]?.firstMessage.content);
