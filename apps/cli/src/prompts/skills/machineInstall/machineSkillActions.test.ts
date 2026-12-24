@@ -163,7 +163,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
       canonicalServerUrl: 'https://canonical-home.example.test', endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] });
     // Saved-profile persistence and the local tunnel HTTP server are genuine boundaries;
     // real Home resolution, publication, identity observation, C5 and native copies stay beneath them.
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
       activeServerId: configuration.activeServerId, servers: { [configuration.activeServerId]: {
         id: configuration.activeServerId, name: 'Fixture Home', serverUrl: descriptor.canonicalServerUrl,
         webappUrl: descriptor.canonicalServerUrl, createdAt: 1, updatedAt: 1,
