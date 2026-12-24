@@ -432,7 +432,7 @@ export async function mountDesignPage(context: RenderContext) {
         showSavedSystem(artifactId);
     }
 
-    const checkoutUnavailable = say('plugins.design.ui.openThisProjectOnThe', 'Open this Project on the Machine with this checkout.');
+    const checkoutUnavailable = say('plugins.design.ui.thisRepositoryCannotBeReached', 'This design’s repository can’t be reached. Its computer may be off, or the folder has moved.');
     function projectForRepo(ref: DesignRepoRef) {
         const checkout = studioProject?.checkout;
         return checkout?.serverId === serverId && checkout.workspaceId === ref.workspaceId && checkout.machineId === ref.machineId
@@ -442,15 +442,13 @@ export async function mountDesignPage(context: RenderContext) {
     function showRepoRecovery(ref: DesignRepoRef, recover: () => void) {
         const project = projectForRepo(ref);
         const panel = document.createElement('section');
+        panel.className = 'design-repo-recovery';
         panel.setAttribute('aria-label', say('plugins.design.ui.repositoryCheckout', 'Repository checkout'));
         const lifetime = new AbortController();
         const recoveryOptions = { signal: lifetime.signal };
         const showRecoveryFailure = (error: unknown) => {
             if (!lifetime.signal.aborted) unavailable(error, recover);
         };
-        const description = document.createElement('p');
-        description.textContent = [project?.name, project?.checkout?.rootPath, ref.path, say('plugins.design.ui.machine', 'Machine {machineId}', { machineId: ref.machineId })]
-            .filter(Boolean).join(' · ');
         const back = document.createElement('button');
         back.type = 'button';
         back.textContent = project ? say('plugins.design.ui.backTo', 'Back to {name}', { name: project.name }) : say('plugins.design.ui.backToProject', 'Back to Project');
@@ -481,7 +479,7 @@ export async function mountDesignPage(context: RenderContext) {
                     designStudioRepoWorkPath(ref), lifetime.signal);
             }).catch(showRecoveryFailure).finally(() => { choose.disabled = false; });
         }, recoveryOptions);
-        panel.append(description, back, choose);
+        panel.append(back, choose);
         retry.after(panel);
         repoRecovery = { panel, lifetime };
     }

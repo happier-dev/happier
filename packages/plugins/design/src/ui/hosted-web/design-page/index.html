@@ -24,6 +24,9 @@
     %23status[aria-busy=true]::before { content: ''; width: 14px; height: 14px; flex: none; box-sizing: border-box; border-radius: 999px; border: 1.5px solid rgb(127 127 127 / .3); border-top-color: currentColor; animation: design-shell-spin .8s linear infinite; }
     %23status[role=alert] { color: var(--shell-text); }
     %23retry:not([hidden]) { position: fixed; z-index: 2; left: 0; right: 0; top: calc(50vh + 20px); width: max-content; margin: auto; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--shell-text); color: var(--shell-bg); font-weight: 600; cursor: pointer; }
+    .design-repo-recovery { position: fixed; z-index: 2; inset: calc(50vh + 58px) 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 24px; }
+    .design-repo-recovery button { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: rgb(127 127 127 / .12); cursor: pointer; }
+    .design-repo-recovery button:hover { background: rgb(127 127 127 / .2); }
     %23works { list-style: none; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 2px; }
     %23works button, %23more:not([hidden]) { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
     %23works button:hover, %23more:hover { background: rgb(127 127 127 / .12); }

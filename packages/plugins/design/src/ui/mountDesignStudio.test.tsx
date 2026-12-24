@@ -1648,12 +1648,10 @@ it('keeps offline recovery on the exact checkout and consumes the canonical Proj
     if (id === 'workspace.tabs.open') return { ok: true };
     throw new PluginError({ code: 'source_unavailable' });
   } });
-  expect(studio.root.querySelector('#status')?.textContent).toContain('Open this Project on the Machine with this checkout');
-  const recovery = studio.root.querySelector('[aria-label="Repository checkout"]');
-  expect(recovery?.textContent).toContain('Pricing');
-  expect(recovery?.textContent).toContain('/projects/pricing');
-  expect(recovery?.textContent).toContain(REPO.path);
-  expect(recovery?.textContent).toContain(`Machine ${REPO.machineId}`);
+  expect(studio.root.querySelector('#status')?.textContent).toContain('can’t be reached');
+  // Words and ways on, not the file path or the computer's number.
+  expect(studio.root.textContent).not.toContain(REPO.machineId);
+  expect(studio.root.textContent).not.toContain(REPO.path);
   // No discovery or substitute checkout is attempted until the person presses Back.
   expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
   await act(async () => button(studio.root, 'Back to Pricing').click());
