@@ -16,7 +16,7 @@ export const ROBOREV_EXPLICIT_RUNNER_REFUSAL = {
   option: ROBOREV_PANEL_OPTION_HINT.path,
   allowValue: 'none',
   code: 'roborev_panel_account_unsupported',
-  message: ROBOREV_PANEL_OPTION_HINT.description,
+  message: ROBOREV_PANEL_OPTION_HINT.description.fallback,
 } as const;
 
 /** Translate the host's admitted materialization, never select or acquire credentials. */
