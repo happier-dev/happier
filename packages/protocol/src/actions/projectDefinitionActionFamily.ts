@@ -73,7 +73,7 @@ export const PROJECT_DEFINITION_ACTION_OUTPUT_SCHEMAS = {
 function createProjectDefinitionActionSpecs() {
   return [
   {
-    id: PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID, approvalPolicy: { uiConfirmation: 'policy' }, approval: { result: 'required' },
+    id: PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID, approval: { result: 'required' },
     title: 'Choose new worktree ports', description: 'Replace retained host-port assignments after all services, commands and Project terminals for this worktree have stopped. New runs use the replacement addresses.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

@@ -25,7 +25,7 @@ function describeUnavailable(result: Unavailable): string {
 
 /**
  * One line under the scope bar for a workspace whose project gives each checkout its own ports (lab L8 proposed):
- * the ports this checkout holds, and "Choose new ports…" behind the designed confirmation. The ports owner
+ * the ports this checkout holds, and "Choose new ports". The ports owner
  * (`projects.worktree.ports.reassign`) is the stopped-only authority; a refusal comes back typed and is said here.
  */
 export const WorktreePortsLine = React.memo(function WorktreePortsLine(
@@ -45,19 +45,13 @@ export const WorktreePortsLine = React.memo(function WorktreePortsLine(
   const accountId = binding?.accountId ?? null;
   const chooseNewPorts = React.useCallback(async () => {
     if (!workspace || !accountId || pending) return;
-    const confirmed = await Modal.confirm(
-      t('localServices.worktreePorts.confirmTitle'),
-      t('localServices.worktreePorts.confirmMessage'),
-      { confirmText: t('localServices.worktreePorts.confirmCta') },
-    );
-    if (!confirmed) return;
     setPending(true);
     try {
       const client = createProjectManifestActionClient({
         workspace,
         expectedAccountId: accountId,
       });
-      const outcome = await client.reassignWorktreePorts({ confirmed: true });
+      const outcome = await client.reassignWorktreePorts();
       if (outcome.kind === 'unavailable') {
         Modal.alert(
           t('localServices.worktreePorts.failedTitle'),

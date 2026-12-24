@@ -13433,10 +13433,7 @@ export const zhHans: TranslationStructure = {
     worktreePorts: {
         ownPorts: `此工作区有自己的端口，因此不会与其他检出冲突。`,
         ownNone: '此工作区会在服务首次启动时获得自己的端口。',
-        reassign: '选择新端口…',
-        confirmTitle: '要为此工作区选择新端口吗？',
-        confirmMessage: '新的运行会使用新端口。请先停止此工作区的服务；已打开的预览和终端在重启前仍使用旧地址。',
-        confirmCta: '选择新端口',
+        reassign: '选择新端口',
         failedTitle: '无法选择新端口',
         active: '请先停止此工作区的服务。',
         cancelled: '已取消选择新端口。',

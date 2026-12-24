@@ -14795,10 +14795,7 @@ const enLocalServices = {
   worktreePorts: {
     ownPorts: `This workspace has its own ports, so it never collides with other checkouts.`,
     ownNone: 'This workspace gets its own ports when its services first start.',
-    reassign: 'Choose new ports…',
-    confirmTitle: 'Choose new ports for this workspace?',
-    confirmMessage: 'New runs use the new ports. Stop this workspace’s services first; open previews and terminals keep the old address until they restart.',
-    confirmCta: 'Choose new ports',
+    reassign: 'Choose new ports',
     failedTitle: 'Couldn’t choose new ports',
     active: 'Stop this workspace’s services first.',
     cancelled: 'Choosing new ports was cancelled.',

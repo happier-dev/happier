@@ -184,10 +184,9 @@ export function createProjectManifestActionClient(
   }
 
   return {
-    /** Called after the surface's designed Choose new ports confirmation. */
-    reassignWorktreePorts(confirmation: Readonly<{ confirmed: true }>) {
+    reassignWorktreePorts() {
       return invoke(PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID,
-        ProjectWorktreePortsReassignInputSchema.parse({ workspace: input.workspace }), WorktreePortsResultV1Schema, confirmation);
+        ProjectWorktreePortsReassignInputSchema.parse({ workspace: input.workspace }), WorktreePortsResultV1Schema);
     },
     /** The existing Artifact Action owns Account-mode encoding; Source update owns recipient preparation. */
     createSharedSetup(manifest: ProjectManifestV1, title: string) {

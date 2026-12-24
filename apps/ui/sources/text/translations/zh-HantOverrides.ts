@@ -11441,10 +11441,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         worktreePorts: {
             ownPorts: `此工作區有自己的連接埠，因此不會與其他簽出衝突。`,
             ownNone: '此工作區會在服務首次啟動時取得自己的連接埠。',
-            reassign: '選擇新的連接埠…',
-            confirmTitle: '要為此工作區選擇新的連接埠嗎？',
-            confirmMessage: '新的執行會使用新的連接埠。請先停止此工作區的服務；已開啟的預覽與終端機在重新啟動前仍使用舊位址。',
-            confirmCta: '選擇新的連接埠',
+            reassign: '選擇新的連接埠',
             failedTitle: '無法選擇新的連接埠',
             active: '請先停止此工作區的服務。',
             cancelled: '已取消選擇新的連接埠。',

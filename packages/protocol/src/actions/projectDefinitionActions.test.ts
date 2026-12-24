@@ -15,8 +15,10 @@ describe('project definition Actions', () => {
     expect(reassign.surfaces).toMatchObject({ ui: true, agent: true, cli: true, mcp: true, rpc: true });
     expect(reassign.cli?.commands[0]?.path).toEqual(['project', 'worktree', 'ports', 'reassign']);
     expect(isApprovalRequiredByActionsSettings(reassign.id, { v: 1, actions: {} }, { surface: 'agent' })).toBe(true);
-    expect(resolveActionApprovalRouting({ actionId: reassign.id, spec: reassign,
-      context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    // The owner refuses while anything still runs, so the person's own press needs no second question.
+    const press = resolveActionApprovalRouting({ actionId: reassign.id, spec: reassign, context: { surface: 'ui', authority: 'present_user' } });
+    expect(press.required).toBe(false);
+    expect(press.uiConfirmationRequired).toBeUndefined();
     expect(reassign.outputSchema.safeParse({ kind: 'unavailable', code: 'project_worktree_ports_active', reason: 'active' }).success).toBe(true);
     expect(reassign.outputSchema.safeParse({ kind: 'ready', assignment: { ports: [4100], listenerPorts: {} } }).success).toBe(true);
   });
