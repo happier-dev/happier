@@ -160,13 +160,10 @@ function readSessionCreationTargetRpcCause(error: unknown): Readonly<{
  * daemon/server wording. Direct daemon-control failures carry it at
  * `details.errorDetail`; the awaiter path nests the original response once.
  */
-function hasSessionCreationOrganizationInvalidDetail(error: unknown): boolean {
+function readSessionCreationOrganizationInvalidDetail(error: unknown) {
   const details = readRecord(readRecord(error).details);
-  return isSessionCreationOrganizationInvalidSpawnErrorDetail(
-    details.errorDetail,
-  ) || isSessionCreationOrganizationInvalidSpawnErrorDetail(
-    readRecord(details.spawnResponse).errorDetail,
-  );
+  return [details.errorDetail, readRecord(details.spawnResponse).errorDetail]
+    .find(isSessionCreationOrganizationInvalidSpawnErrorDetail);
 }
 
 function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean {
@@ -1899,8 +1896,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (isAuthenticationError(error)) {
           return { type: 'error', code: 'permission_denied', retryable: false };
         }
-        if (hasSessionCreationOrganizationInvalidDetail(error)) {
-          return { type: 'error', code: 'organization_invalid', retryable: false };
+        const placementRefusal = readSessionCreationOrganizationInvalidDetail(error);
+        if (placementRefusal) {
+          return { type: 'error', code: 'organization_invalid', retryable: false, ...(placementRefusal.reason ? { failureCause: {
+            phase: 'session.organization', errorClass: 'Error', errorCode: placementRefusal.reason, httpStatus: null } } : {}) };
         }
         if (code === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST
           && requestDisposition !== 'outcomeUnknown'

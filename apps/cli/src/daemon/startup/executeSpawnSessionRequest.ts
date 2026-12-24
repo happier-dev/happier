@@ -1393,14 +1393,15 @@ export async function executeSpawnSessionRequest(
                 }
                 // The restricted birth carries no placement.
                 const birthFolderId = scopedSession ? undefined : options.sessionCreationCorrespondence?.recipe.organization.folderId;
-                if (birthFolderId && !await admitBirthFolderPlacement({
+                const folderRefusal = birthFolderId ? await admitBirthFolderPlacement({
                     credentials: params.credentials, folderId: birthFolderId, machineId: projectLookupMachineId,
                     directory, directoryKind: prepared.directoryKind === 'managed' ? 'managed' : 'path',
                     readProjectAssociation: async () => await launchProject?.readAssociation(directory), signal: params.signal,
-                })) {
+                }) : null;
+                if (folderRefusal) {
                     // The same no-effect refusal the Home returns for a Folder it will not accept.
                     return await refuseSpawn(buildSessionCreationTerminalSpawnErrorResult(
-                        { kind: 'session_creation_organization_invalid', code: 'organization_invalid' }));
+                        { kind: 'session_creation_organization_invalid', code: 'organization_invalid', reason: folderRefusal.errorCode }));
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.
                 birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;

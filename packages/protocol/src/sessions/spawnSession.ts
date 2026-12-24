@@ -141,6 +141,8 @@ export type ProviderSpawnErrorDetail = Readonly<{
 export const SessionCreationOrganizationInvalidSpawnErrorDetailSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ORGANIZATION_INVALID),
   code: z.literal('organization_invalid'),
+  /** Why the Folder did not take the Session, when the refusing owner said so. */
+  reason: z.optional(z.string().check(z.minLength(1))),
 }));
 export type SessionCreationOrganizationInvalidSpawnErrorDetail = z.infer<
   typeof SessionCreationOrganizationInvalidSpawnErrorDetailSchema

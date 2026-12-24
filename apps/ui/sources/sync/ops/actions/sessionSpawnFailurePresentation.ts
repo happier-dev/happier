@@ -15,6 +15,7 @@ import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type Spawn
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
@@ -179,7 +180,7 @@ export function resolveSessionSpawnNewActionFailureMessage(
     }
 
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
-    const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
+    const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) ?? t(key);
     return key === 'newSession.failedToStart'
         ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
         : message;
@@ -271,10 +272,12 @@ function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; 
     }
 }
 
-function presentSessionCreationRefusal(code: string): string | null {
+function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
     const crewRow = describeCrewRowStartRefusal(code);
     if (crewRow) return crewRow;
     switch (code) {
+        case 'organization_invalid':
+            return cause && !('kind' in cause) && cause.errorCode ? describeSessionListDropReason(cause.errorCode).message : null;
         case SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE:
             return t('newSession.automationsUnsupportedOnRestrictedMachine');
         case 'session_team_credential_binding_rejected':
@@ -339,7 +342,7 @@ function resolveSessionSpawnNewResultFailureBody(
     if (result.type === 'error' && result.code === 'session_team_credential_binding_rejected') {
         return presentSessionTeamCredentialBindingRejection(result.reason);
     }
-    const refusal = result.type === 'error' ? presentSessionCreationRefusal(result.code) : null;
+    const refusal = result.type === 'error' ? presentSessionCreationRefusal(result.code, projectSessionSpawnNewRefusalFailureV1(result).failureCause) : null;
     if (refusal) return refusal;
     if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD
         || result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING)) {

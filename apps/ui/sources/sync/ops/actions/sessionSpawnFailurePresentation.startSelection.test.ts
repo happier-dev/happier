@@ -1,6 +1,6 @@
 import { beforeAll, expect, it, vi } from 'vitest';
 import { preloadTranslations, t } from '@/text';
-import { resolveSessionSpawnNewActionFailureMessage } from './sessionSpawnFailurePresentation';
+import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -19,6 +19,13 @@ it.each([
   const failure = { ok: false, errorCode, error: errorCode, details, failureCause: { phase: 'session.creation.preparation',
     errorClass: 'Error', errorCode, httpStatus: null } } as const;
   for (const placement of ['inline', 'details'] as const) expect(resolveSessionSpawnNewActionFailureMessage(failure, placement)).toBe(t(key));
+});
+
+it('says why the chosen folder did not take the new Session', () => {
+  const refusal = (errorCode: string) => ({ type: 'error', code: 'organization_invalid', retryable: false,
+    failureCause: { phase: 'session.organization', errorClass: 'Error', errorCode, httpStatus: null } } as const);
+  expect(resolveSessionSpawnNewResultFailureMessage(refusal('folder_project_mismatch'))).toBe(t('entityDragDrop.reasons.otherGroup'));
+  expect(resolveSessionSpawnNewResultFailureMessage(refusal('folder_not_found'))).toBe(t('entityDragDrop.reasons.gone'));
 });
 
 it('names the refused Crew row Preset when a Session start is refused', () => {

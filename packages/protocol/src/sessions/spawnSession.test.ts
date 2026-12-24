@@ -186,6 +186,8 @@ describe('spawn-session error detail contract (D2 structured continuity)', () =>
 
     expect(normalizeSpawnSessionErrorDetail(detail)).toEqual(detail);
     expect(isSessionCreationOrganizationInvalidSpawnErrorDetail(detail)).toBe(true);
+    const wrongProject = { ...detail, reason: 'folder_project_mismatch' };
+    expect(normalizeSpawnSessionErrorDetail(wrongProject)).toEqual(wrongProject);
     // `organization_unavailable` remains a public Action result arm for its
     // eventual pre-dispatch owner. The session-create server does not emit it,
     // so this terminal startup carrier must not manufacture that meaning.

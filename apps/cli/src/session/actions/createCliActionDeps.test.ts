@@ -3400,7 +3400,11 @@ describe('createCliActionDeps hook dispatch', () => {
     }));
   });
 
-  it('maps the exact terminal organization-placement refusal without parsing message text', async () => {
+  it.each([
+    { reason: undefined, failureCause: undefined },
+    { reason: 'folder_project_mismatch', failureCause: { phase: 'session.organization', errorClass: 'Error',
+      errorCode: 'folder_project_mismatch', httpStatus: null } },
+  ])('maps the exact terminal organization-placement refusal and its reason ($reason) without parsing message text', async ({ reason, failureCause }) => {
     mockPreparedMachineRpc({
       ok: true,
       directory: '/repo/exact',
@@ -3417,6 +3421,7 @@ describe('createCliActionDeps hook dispatch', () => {
         errorDetail: {
           kind: 'session_creation_organization_invalid',
           code: 'organization_invalid',
+          ...(reason ? { reason } : {}),
         },
       },
     };
@@ -3458,6 +3463,7 @@ describe('createCliActionDeps hook dispatch', () => {
       type: 'error',
       code: 'organization_invalid',
       retryable: false,
+      ...(failureCause ? { failureCause } : {}),
     });
   });
 

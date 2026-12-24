@@ -21,7 +21,7 @@ export async function admitBirthFolderPlacement(input: Readonly<{
   directoryKind: 'path' | 'managed';
   readProjectAssociation: () => Promise<SessionProjectKeyResolution | undefined>;
   signal?: AbortSignal;
-}>): Promise<boolean> {
+}>): ReturnType<typeof admitSessionFolderPlacementV1> {
   const { credentials, signal, directoryKind } = input;
   const request = { token: credentials.token, ...(signal ? { signal } : {}) };
   const [sealed, display] = await Promise.all([
@@ -29,7 +29,7 @@ export async function admitBirthFolderPlacement(input: Readonly<{
     captureSessionOrganizationDisplayHost({ ...request, credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() }),
   ]);
   const folders = await Promise.all(sealed.map(display.openFolder));
-  const refusal = await admitSessionFolderPlacementV1(folders, input.folderId, async () => {
+  return await admitSessionFolderPlacementV1(folders, input.folderId, async () => {
     const profileId = credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
     const [homeId, association, path] = await Promise.all([
       resolveServerProfileHomeIdentityId(profileId),
@@ -45,5 +45,4 @@ export async function admitBirthFolderPlacement(input: Readonly<{
         ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) },
     })];
   });
-  return refusal === null;
 }
