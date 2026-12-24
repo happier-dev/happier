@@ -552,7 +552,7 @@ export async function assertControllerDominates(
   await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
 }
 
-/** Text or a result written into a Run speaks for the person the Run was accepted for. Another person's is refused. */
+/** Text, a result or a yes given to a Run speaks for the person the Run was accepted for. Another person's is refused. */
 function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1): void {
   const refusal = readAccountChangeRefusalV1(context);
   if (!refusal) return;
@@ -3686,8 +3686,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (completing) await assertControllerDominates(args, opened.accepted, ingressContext, deps.isAcceptedAuthorizationCurrent, deps);
     else assertRunResourceRestriction(args.context, { machineId: opened.accepted.machineId,
       project: opened.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
-    if (args.actionId === 'workflow.run.invocations.publish_draft'
-      || args.input.mode === 'use_result' && (args.input.value !== undefined || args.input.note !== undefined)) {
+    if (args.actionId === 'workflow.run.invocations.publish_draft' || args.input.mode === 'use_result') {
       assertRunTextFromItsPerson(args.context, opened.accepted);
     }
     const callerAccountId = await deps.resolveAccountId(signal);

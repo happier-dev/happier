@@ -1220,6 +1220,8 @@ definition:
       const step = { ...target, expectedContentRevision: '0' };
       for (const args of [{ actionId: 'workflow.run.invocations.publish_draft', input: { ...step, value: 'Other result' } },
         { actionId: 'workflow.run.invocations.complete_review', input: { ...step, mode: 'use_result', value: 'Other result' } },
+        // Confirming a waiting step or a held draft without words lets the next steps run too.
+        { actionId: 'workflow.run.invocations.complete_review', input: { ...step, mode: 'use_result' } },
         { actionId: 'workflow.run.invocations.complete_review', input: { ...step, mode: 'use_result', note: 'Other note' } }]) {
         expect(await recover('account-1', 'guest', args)).toEqual(refused);
         expect((await recover('guest', 'guest', args)).outcome).not.toBe('permission_denied');
