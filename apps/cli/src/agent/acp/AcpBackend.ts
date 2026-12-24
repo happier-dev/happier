@@ -3765,18 +3765,8 @@ export class AcpBackend implements AgentBackend {
     }
     emitPromptUsage(promptResponse);
     const stopReason = readPromptStopReason(promptResponse);
-    if (stopReason) {
-      this.settlePromptTurnOutcome(mapStopReasonToAcpTurnOutcome(stopReason), turnGeneration);
-      return true;
-    }
-
-    const shouldReplayDeferredIdle =
-      this.idleStatusDeferredUntilPromptResponse && this.toolCalls.activeSize === 0;
-    this.idleStatusDeferredUntilPromptResponse = false;
-    if (shouldReplayDeferredIdle) {
-      this.emitIdleStatus();
-    }
-    return false;
+    this.settlePromptTurnOutcome(stopReason ? mapStopReasonToAcpTurnOutcome(stopReason) : null, turnGeneration);
+    return stopReason !== null;
   }
 
   private settlePromptTurnOutcome(outcome: AcpTurnOutcome | null, turnGeneration: number): void {
@@ -3788,7 +3778,12 @@ export class AcpBackend implements AgentBackend {
     }
     const finalOutcome = outcome ?? this.deferredPromptTurnOutcome;
     this.deferredPromptTurnOutcome = null;
-    if (!finalOutcome) return;
+    if (!finalOutcome) {
+      const shouldReplayDeferredIdle = this.idleStatusDeferredUntilPromptResponse && this.toolCalls.activeSize === 0;
+      this.idleStatusDeferredUntilPromptResponse = false;
+      if (shouldReplayDeferredIdle) this.emitIdleStatus();
+      return;
+    }
     if (this.failedTurnContinuation && finalOutcome.kind !== 'aborted' && !this.providerTurn && !this.options.inFlightSteer) {
       void this.continueAnsweredTurn(finalOutcome, turnGeneration, this.failedTurnContinuation);
       return;

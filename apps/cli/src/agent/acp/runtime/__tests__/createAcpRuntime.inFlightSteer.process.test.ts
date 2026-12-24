@@ -69,18 +69,19 @@ function writeSteerableAcpAgentScript(params: { dir: string }): string {
         }
 
         if (method === 'session/prompt') {
-          ok(id, {});
 
           const blocks = req?.params?.prompt;
           const text = Array.isArray(blocks) && blocks[0] && typeof blocks[0].text === 'string' ? blocks[0].text : '';
           if (promptCount === 0) {
             primary = text;
-            // Hold the response open long enough for a steer to arrive.
+            ok(id, {});
             setTimeout(() => {
               emitMessage('primary=' + primary + '; steer=' + steer);
             }, 120);
           } else {
             steer = text;
+            // Return after the assistant output's idle timer has fired.
+            setTimeout(() => ok(id, {}), 600);
           }
           promptCount++;
           continue;
@@ -281,7 +282,7 @@ function writeSteerRejectedDuringPermissionAcpAgentScript(params: { dir: string;
 }
 
 describe('createAcpRuntime (in-flight steer, real process)', () => {
-  it('routes an exact steer ACK through the typed singleton outcome bridge without broad settlement', async () => {
+  it('completes via deferred idle when both prompt responses have no stop reason', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-proc-'));
     const scriptPath = writeSteerableAcpAgentScript({ dir });
 
@@ -338,14 +339,22 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       runtime.beginTurn();
       await (runtime as any).startOrLoad({});
 
-      const primaryPromise = (runtime as any).sendPrompt('hello');
+      const primaryPromise = runtime.sendPrompt('hello');
+      const completion = vi.fn();
+      void primaryPromise.then(() => completion('completed'), completion);
       await new Promise((r) => setTimeout(r, 10));
 
-      await (runtime as any).steerPrompt('steer-now', {
+      const onProviderPromptAccepted = vi.fn();
+      const onProviderPromptUnconfirmed = vi.fn();
+      await runtime.steerPrompt('steer-now', {
         localId: 'local-steer-1',
         userMessageSeq: 41,
+        onProviderPromptAccepted,
+        onProviderPromptUnconfirmed,
       });
-      await primaryPromise;
+      await expect.poll(() => onProviderPromptUnconfirmed.mock.calls.length, { timeout: 3_000 }).toBe(1);
+      expect(onProviderPromptAccepted).not.toHaveBeenCalled();
+      await expect.poll(() => completion.mock.calls, { timeout: 2_000 }).toEqual([['completed']]);
       await runtime.flushTurn();
 
       const message = await waitForMessage();
