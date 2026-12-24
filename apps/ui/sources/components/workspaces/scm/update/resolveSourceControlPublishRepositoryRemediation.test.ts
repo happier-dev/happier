@@ -17,8 +17,10 @@ describe('publish repository remediation retry', () => {
                 },
                 defaultRepositoryName: 'repo',
                 // The provider's real detector runs through the OS command boundary.
-                runtimeServices: { executeCommand: async () => authenticated
-                    ? { ok: true, exitCode: 0, stdout: '{"user":{"name":"user@example.com"}}', stderr: '' }
+                runtimeServices: { executeCommand: async ({ args }) => authenticated
+                    ? { ok: true, exitCode: 0, stderr: '', stdout: args.includes('project')
+                        ? '{"value":[{"id":"11111111-1111-4111-8111-111111111111","name":"platform","visibility":"private"}],"continuationToken":null}'
+                        : '{"user":{"name":"user@example.com"}}' }
                     : { ok: false, exitCode: 1, stdout: '', stderr: 'Please run az login' } },
             }),
         });

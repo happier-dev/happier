@@ -72,7 +72,8 @@ describe('explicit quota refresh supersession through HTTP', () => {
         await vi.waitFor(() => expect(reads).toBe(2));
         releases.push(retain());
         expect(reads).toBe(2);
-        expect(view()).toMatchObject({ snapshot: { fetchedAt: 1 }, loading: true, error: null });
+        // The qualified owner shows loading only until its first answer; a background reread keeps that answer settled.
+        expect(view()).toMatchObject({ snapshot: { fetchedAt: 1 }, loading: kind === 'legacy', error: null });
 
         const refresh = kind === 'qualified'
             ? qualified.refreshQualifiedQuotaSnapshot(key, context)

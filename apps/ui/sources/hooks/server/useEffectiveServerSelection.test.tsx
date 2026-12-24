@@ -47,32 +47,6 @@ describe('useResolvedActiveServerSelection', () => {
             } });
     });
 
-    it('retains only an unchanged Home view in its device namespace, and publishes changed content', async () => {
-        const { loadHomeViewState, saveHomeViewState, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
-        // Exercise namespaced browser persistence, not the suite's native
-        // MMKV boundary whose in-memory backing intentionally ignores ids.
-        vi.stubGlobal('window', { localStorage });
-        vi.stubGlobal('document', {});
-        resetServerProfilesRuntimeForTests();
-        const home = await harness.addHome({ name: 'A', serverUrl: 'https://projection.a.example', accountId: 'account-a' });
-        await saveHomeViewState({ version: 1, groups: [], activeTargetKind: null, activeTargetId: null });
-        const previous = loadHomeViewState();
-        expect(previous).not.toBeNull();
-        await saveHomeViewState({ version: 1, groups: [], activeTargetKind: 'server', activeTargetId: home });
-        const changed = loadHomeViewState();
-        expect(changed).not.toBe(previous);
-        expect(changed).toMatchObject({ activeTargetKind: 'server', activeTargetId: home });
-        expect(loadHomeViewState()).toBe(changed);
-
-        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', 'home-view-projection-empty-scope');
-        resetServerProfilesRuntimeForTests();
-        try {
-            expect(loadHomeViewState()).toBeNull();
-        } finally {
-            vi.unstubAllEnvs();
-            resetServerProfilesRuntimeForTests();
-        }
-    });
     it('recomputes the resolved active server when a signed-in Home is added after the initial pass', async () => {
         const { useResolvedActiveServerSelection } = await import('./useEffectiveServerSelection');
         const hook = await renderHook(() => useResolvedActiveServerSelection());
@@ -145,5 +119,33 @@ describe('useEffectiveServerSelection', () => {
         const current = hook.getCurrent();
         expect(new Set(current.filter((_, index) => index % 2 === 0)).size).toBe(1);
         expect(new Set(current.filter((_, index) => index % 2 === 1)).size).toBe(1);
+    });
+
+    // Last: resetting the saved-Homes runtime also drops the subscriptions the other cases read through.
+    it('retains only an unchanged Home view in its device namespace, and publishes changed content', async () => {
+        const { loadHomeViewState, saveHomeViewState, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        // Exercise namespaced browser persistence, not the suite's native
+        // MMKV boundary whose in-memory backing intentionally ignores ids.
+        vi.stubGlobal('window', { localStorage });
+        vi.stubGlobal('document', {});
+        resetServerProfilesRuntimeForTests();
+        const home = await harness.addHome({ name: 'A', serverUrl: 'https://projection.a.example', accountId: 'account-a' });
+        await saveHomeViewState({ version: 1, groups: [], activeTargetKind: null, activeTargetId: null });
+        const previous = loadHomeViewState();
+        expect(previous).not.toBeNull();
+        await saveHomeViewState({ version: 1, groups: [], activeTargetKind: 'server', activeTargetId: home });
+        const changed = loadHomeViewState();
+        expect(changed).not.toBe(previous);
+        expect(changed).toMatchObject({ activeTargetKind: 'server', activeTargetId: home });
+        expect(loadHomeViewState()).toBe(changed);
+
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', 'home-view-projection-empty-scope');
+        resetServerProfilesRuntimeForTests();
+        try {
+            expect(loadHomeViewState()).toBeNull();
+        } finally {
+            vi.unstubAllEnvs();
+            resetServerProfilesRuntimeForTests();
+        }
     });
 });

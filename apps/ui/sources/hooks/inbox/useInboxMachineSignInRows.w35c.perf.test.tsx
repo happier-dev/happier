@@ -109,12 +109,13 @@ describe('W35-C useInboxMachineSignInRows subscription & render cost contract', 
             const settleRetainCalls = retainSpy.mock.calls.length;
             const settledRowsRef = hook.getCurrent();
 
-            // Unrelated parent re-renders must NOT call JSON.stringify or re-subscribe or break row identity.
+            // Unrelated parent re-renders must NOT serialize the sign-ins or re-subscribe or break row identity.
             const stringifySpy = vi.spyOn(JSON, 'stringify');
             await hook.rerender({ tick: 1 });
             await hook.rerender({ tick: 2 });
             await hook.rerender({ tick: 3 });
-            const stringifyCallsOnUnrelatedRerenders = stringifySpy.mock.calls.length;
+            const stringifyCallsOnUnrelatedRerenders = stringifySpy.mock.results
+                .filter(({ value }) => typeof value === 'string' && value.includes('managed-')).length;
 
             // eslint-disable-next-line no-console
             console.log('[W35-C inbox sign-in metrics]', JSON.stringify({

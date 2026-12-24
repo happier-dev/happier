@@ -131,7 +131,8 @@ describe('W54-D Mobile Freeze, Bridge & Re-Render Cost Contracts', () => {
         });
         const stableFilterController = Object.freeze({
             sourceAvailable: false,
-            displayFilters: { source: 'persisted' },
+            displayFilters: { source: 'persisted', show: [] },
+            filters: { scope: 'my_work', show: [] },
             retentionScopeKey: 'scope-phone',
             queryHomes: [],
             spacesReady: true,

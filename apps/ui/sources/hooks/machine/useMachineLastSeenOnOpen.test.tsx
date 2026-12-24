@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -46,6 +47,12 @@ it('reads opened targets once per Home, keeps captured timestamps, prepares noth
         expect(batches().map(request => (request.body as { machineIds: string[] }).machineIds.length)).toEqual([1, 1]);
         expect(hook.getCurrent().get(homes.homes.a!.id)?.get('machine-0')).toBe(42_000);
         expect(activeAtOf(homes.homes.a!.id, 'machine-0')).toBe(42_000);
+        // The Homes' own start-up reads resolve the same ids; count from when they are done.
+        await vi.waitFor(async () => {
+            const count = normalizations.mock.calls.length;
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+            expect(normalizations.mock.calls.length).toBe(count);
+        }, { timeout: 10_000 });
         const prepared = normalizations.mock.calls.length;
         for (let i = 0; i < 5; i += 1) await hook.rerender(targets);
         expect(normalizations.mock.calls.length - prepared).toBe(0);

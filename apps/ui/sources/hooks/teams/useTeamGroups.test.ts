@@ -146,16 +146,15 @@ describe('Session audience surface binding', () => {
         const addresses = Array.from({ length: 2_000 }, (_, index) => ({ serverId, sessionId: `sort-session-${(index * 997) % 2_000}` }));
         let membership = addresses;
         storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
-        // Call-through allocation instrumentation: all address/domain logic stays real.
-        const stringify = vi.spyOn(JSON, 'stringify');
-        const allocations = () => stringify.mock.calls.filter(([value]) => Array.isArray(value)
-            && value[0] === serverId && typeof value[1] === 'string' && value[1].startsWith('sort-session-')).length;
+        // Call-through instrumentation of the key owner: all address/domain logic stays real.
+        const encode = vi.spyOn(await import('@/sync/domains/session/sessionAddress'), 'sessionAddressKey');
+        const allocations = () => encode.mock.calls.filter(([address]) => address.sessionId.startsWith('sort-session-')).length;
         const start = performance.now();
         const hook = await renderHook(() => useSessionAudienceContext(membership));
         try {
             const mountMs = performance.now() - start;
             const mountAllocations = allocations();
-            stringify.mockClear();
+            encode.mockClear();
             const tickStart = performance.now();
             for (let index = 0; index < 10; index++) await hook.rerender();
             console.info('[PERF-3 audience keys]', JSON.stringify({ addresses: addresses.length,
@@ -168,7 +167,7 @@ describe('Session audience surface binding', () => {
             await hook.rerender();
             expect(allocations()).toBe(membership.length);
         } finally {
-            stringify.mockRestore();
+            encode.mockRestore();
             await hook.unmount();
             storage.setState(storage.getInitialState(), true);
         }
