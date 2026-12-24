@@ -116,6 +116,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     setModelMode: (mode: ModelMode) => void;
     setModelSelection?: NewSessionWizardAgentProps['setModelSelection'];
     modelSourceBrowse?: NewSessionWizardAgentProps['modelSourceBrowse'];
+    modelAccountCatalog?: NewSessionWizardAgentProps['modelAccountCatalog'];
     modelCatalogConnectedServices?: NewSessionWizardAgentProps['modelCatalogConnectedServices'];
     selectedProviderModelGroups?: NewSessionWizardAgentProps['selectedProviderModelGroups'];
     teamCredentialResources?: NewSessionWizardAgentProps['teamCredentialResources'];
@@ -440,6 +441,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             setModelMode: params.setModelMode,
             setModelSelection: params.setModelSelection,
             modelSourceBrowse: params.modelSourceBrowse,
+            modelAccountCatalog: params.modelAccountCatalog,
             modelCatalogConnectedServices: params.modelCatalogConnectedServices,
             selectedProviderModelGroups: params.selectedProviderModelGroups,
             teamCredentialResources: params.teamCredentialResources,
@@ -522,6 +524,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setModelMode,
         params.setModelSelection,
         params.modelSourceBrowse,
+        params.modelAccountCatalog,
         params.modelCatalogConnectedServices,
         params.selectedProviderModelGroups,
         params.teamCredentialResources,

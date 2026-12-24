@@ -110,6 +110,7 @@ describe('useNewSessionWizardProps', () => {
                     projectionReady: true,
                 }],
                 temporaryComputerProjection: { state: 'available', rowCount: 2 },
+                modelAccountCatalog: true,
                 targetServerId: null,
                 selectedMachine: null,
                 recentMachines: [],
@@ -154,6 +155,8 @@ describe('useNewSessionWizardProps', () => {
             machinePoolGroups: [expect.objectContaining({ serverId: 'server-a', accountId: 'account-a' })],
             temporaryComputerProjection: { state: 'available', rowCount: 2 },
         }));
+        // Models read without a computer stay a choice to save; the picker then asks no computer for signed-in accounts.
+        expect((observed as ReturnType<typeof useNewSessionWizardProps> | null)?.agent.modelAccountCatalog).toBe(true);
         expect((observed as ReturnType<typeof useNewSessionWizardProps> | null)?.footer.registerTemporaryComputerReplacementLaunch)
             .toBe(registerTemporaryComputerReplacementLaunch);
         let signal: AbortSignal | undefined;
