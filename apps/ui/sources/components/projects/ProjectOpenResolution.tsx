@@ -12,6 +12,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
@@ -233,22 +234,18 @@ export function ProjectRowsStaleLine(props: Readonly<{ testID: string; asOf: num
 }
 
 /**
- * Read this Home's Project rows again through the canonical list Action (the same read every
- * surface uses), for a page whose checkout the rows have not confirmed.
+ * Read this Home's Project rows again, for a page whose checkout the rows have not confirmed. The rows' owner
+ * reads the Home anew: `projects.list` answers from the rows it holds, which are the ones in doubt here.
  */
 export function useProjectRowsRetry(): () => Promise<void> {
   const scope = useActiveServerAccountScope();
-  const serverId = scope?.serverId ?? null;
   return React.useCallback(async () => {
-    if (!serverId) return;
-    const read = (async () => {
-      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-      await createDefaultActionExecutor().execute('projects.list', { serverId }, { surface: 'ui', serverId });
-    })();
+    if (!scope) return;
+    const read = (async () => { await (await getSyncSingleton().projectAccountRowsOwnerFor(scope))?.refresh(); })();
     fireAndForget(read, { tag: 'ProjectOpenResolution.retryRows' });
     // Settles either way, so a caller can show the read pending; the census owner decides what the outcome means.
     await read.catch(() => {});
-  }, [serverId]);
+  }, [scope]);
 }
 
 const styles = StyleSheet.create(() => ({

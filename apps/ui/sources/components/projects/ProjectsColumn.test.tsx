@@ -165,10 +165,17 @@ async function renderProjects(element: React.ReactElement) {
     const accountScope = storage.getState().profileScope;
     if (!accountScope) throw new Error('Project fixture has no connected Account');
     storage.getState().activateProjectAccountRowsScope(accountScope);
-    homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({ workspaceRefs: workspaceRefsV1Mock }) });
-    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const result = await createDefaultActionExecutor().execute('projects.list', { serverId });
-    expect(result.ok).toBe(true);
+    homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: workspaceRefsV1Mock,
+        // The list holds Projects the person added; each has its own row on the Home.
+        organizations: [...new Set(workspaceRefsV1Mock.map(ref => ref.projectKey ?? ref.id))].map(projectKey => ({
+            key: { kind: 'project-organization', serverId, projectKey }, revision: 0, value: {},
+        })),
+    }) });
+    // The app keeps one hint-maintained census, so a changed Home answer reaches it through a refresh.
+    const { sync } = await import('@/sync/sync');
+    const result = await sync.refreshProjectAccountRows();
+    expect(result.status).toBe('ready');
     expect(storage.getState().projectAccountRows?.workspaceRefs.map(ref => ref.id), JSON.stringify({
         scope: storage.getState().profileScope, rows: storage.getState().projectAccountRows, result,
         requests: homes.requestsFor('/v1/account/project-rows/list'),
@@ -240,10 +247,8 @@ describe('ProjectsColumn', () => {
             if (row.key.kind === 'workspace-ref' && row.key.id === 'ref-27') row.revision = 1;
         }
         homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: response });
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        await act(async () => {
-            expect((await createDefaultActionExecutor().execute('projects.list', { serverId })).ok).toBe(true);
-        });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' }); });
         expect(storage.getState().projectAccountRows!.workspaceRefs.filter((ref, index) => ref !== previousRefs[index])).toHaveLength(1);
         expect(screen.findByTestId('projects-column:tree-row-project-27')!.findAll(node => node.props.children === 'Renamed Project').length).toBeGreaterThan(0);
         expect([...boundaryRowRenders]).toEqual([['projects-column:tree-row-project-27', 1]]);
@@ -278,8 +283,8 @@ describe('ProjectsColumn', () => {
         expect(boundaryRowRenders.size).toBe(20);
         // Each built row says where it stands in the whole tree, not among the rows the window built.
         const positions = [...boundaryRowRenders.keys()].map(id => {
-            const row = screen.root.findAll(node => node.props.testID === id && node.props.accessibilityLevel !== undefined)[0]!;
-            return [row.props.accessibilityLevel, row.props.accessibilitySetSize, row.props.accessibilityPositionInSet];
+            const row = screen.findByTestId(`${id}:treeitem`)!;
+            return [row.props['aria-level'], row.props['aria-setsize'], row.props['aria-posinset']];
         });
         expect(positions).toEqual(Array.from({ length: 20 }, (_, index) => [1, 150, index + 1]));
         // The column's own entries and state lines are not tree items: they stand beside the tree, not in it.
@@ -288,7 +293,7 @@ describe('ProjectsColumn', () => {
         expect(screen.findByTestId('projects-column:tree')!.findAll(node => node === head)).toHaveLength(0);
         // The keyboard still walks the whole tree: moving past the last built row scrolls the list to it.
         const lastBuilt = [...boundaryRowRenders.keys()].at(-1)!;
-        const last = screen.findByTestId(lastBuilt)!.findAll(node => typeof node.props.onKeyDown === 'function')[0]!;
+        const last = screen.findByTestId(`${lastBuilt}:treeitem`)!;
         await act(async () => { last.props.onKeyDown({ key: 'ArrowDown', nativeEvent: { key: 'ArrowDown' }, preventDefault: () => {} }); });
         expect(legendWindow.state!.refHandle.scrollToIndex.mock.calls.at(-1)?.[0]).toMatchObject({ index: 20 });
     });
@@ -319,7 +324,7 @@ describe('ProjectsColumn', () => {
         await act(async () => trigger.props.onPress({}));
         expect(rowMenuProbe.mounts).toBe(1);
         const menu = screen.root.findAll(node => Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'rename'))[0]!;
-        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['new-session', 'save-source', 'unpin', 'browse-store', 'rename', 'reset', 'hide', 'remove']);
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['new-session', 'save-source', 'unpin', 'browse-store', 'group', 'rename', 'reset', 'hide', 'remove']);
     });
 
     it('PF3 keeps the production column quiet for five unrelated Session arrivals with 150 Projects', async () => {
@@ -400,6 +405,8 @@ describe('ProjectsColumn', () => {
         .findAll((node) => typeof node.type === 'string' || typeof node.type === 'function')
         .map((node) => node.props?.testID)
         .filter((testID): testID is string => typeof testID === 'string' && testID.startsWith('projects-column:tree-row-'))
+        // A web tree row also names its treeitem and its disclosure; each Project counts once.
+        .filter((testID) => !testID.endsWith(':treeitem') && !testID.endsWith(':disclosure'))
         .filter((testID, index, all) => all.indexOf(testID) === index);
 
     it('draws each Project as one tree row, marks the open checkout, and folds a machine with several checkouts', async () => {
@@ -433,8 +440,11 @@ describe('ProjectsColumn', () => {
             { ...workspaceRef('ref-a', 'm1', '/Users/tester/alpha'), projectKey: 'alpha' },
             workspaceRef('ref-c', 'm2', '/Users/tester/gamma'),
         ];
+        // The shell's column folds a list's search behind the magnifier (UI refinements 2026-11-16, A5).
+        const { CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
         const { ProjectsColumn } = await import('./ProjectsColumn');
-        const screen = await renderProjects(<ProjectsColumn />);
+        const screen = await renderProjects(
+            <CollectionShellColumnScope><ProjectsColumn /></CollectionShellColumnScope>);
         expect(rowIds(screen)).toEqual(['projects-column:tree-row-alpha', 'projects-column:tree-row-ref-c']);
         await act(async () => { screen.findAllByTestId('projects-column:search:toggle')[0]!.props.onPress(); });
         const field = screen.findAllByTestId('projects-column:search')[0]!;
@@ -491,6 +501,8 @@ describe('ProjectsColumn', () => {
         workspaceRefsV1Mock = [workspaceRef('ref-a', 'm1', '/Users/tester/alpha'), workspaceRef('ref-x', 'retired-machine', '/Users/tester/x')];
         const { ProjectsColumn } = await import('./ProjectsColumn');
         const screen = await renderProjects(<ProjectsColumn />);
+        // The Home has named every Machine it lists, so one missing from that list has really left.
+        await act(async () => storage.setState({ machineListByServerId: { [serverId]: machinesMock }, machineListStatusByServerId: { [serverId]: 'idle' } }));
         const subtitle = (id: string) => String(screen.findAllByTestId(id)[0]?.props.subtitle ?? '');
         // Same-named Machines carry the pickers' suffix; one this Home no longer lists says so.
         expect(subtitle('projects-column:tree-row-ref-a')).toMatch(/^studio · m1 · /);

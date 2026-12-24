@@ -3,7 +3,8 @@ import * as React from 'react';
 // stopped-Machine + surviving sibling topology; the dependency reader and owner are unmocked.
 import offlineRetireReceipt from './MachineProjectWorkSection.offlineRetire.fixture.json';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
   decodePlainMachineStoredContent,
   encodePlainMachineStoredContent,
@@ -415,7 +416,7 @@ async function seedWorkerCopy(targetMachineId = 'm1') {
         revisionsByPhysicalKey: {},
       });
   });
-  return { scope, source, target };
+  return { scope, source, target, relationship };
 }
 
 describe('Machine › Work from your projects through the Machine policy Actions', () => {
@@ -1151,9 +1152,27 @@ describe('Machine › Work from your projects through the Machine policy Actions
 
   it('Check again rereads partial Project rows once and shows the recovered copies', async () => {
     const { screen } = await setup({ deferMachineDiscovery: true });
-    const { scope } = await seedWorkerCopy();
+    // The reread belongs to the connected Account's rows owner, so this case signs the Home in for real.
+    let reads = 0;
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://srv_machine_work', serverIdentityId: 'srv_machine_work',
+      accountId: 'artifact-account', request: async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        if (path !== '/v1/account/project-rows/list') return null;
+        reads += 1;
+        return projectRowsRead ? projectRowsRead() : Response.json(createPlainProjectAccountRowListFixture({}));
+      } });
+    onTestFinished(() => connection.dispose());
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' }); });
+    const { scope, source, target, relationship } = await seedWorkerCopy();
     const rows = storage.getState().projectAccountRows!;
-    const body = createPlainProjectAccountRowListFixture({ workspaceRefs: rows.workspaceRefs, relationships: rows.relationships });
+    const body = createPlainProjectAccountRowListFixture({ workspaceRefs: [source, target], relationships: [relationship] });
+    if (body.status !== 'listed') throw new Error('expected a listed census fixture');
+    // The reread keeps a row it already holds at the same revision, so the recovered rows are newer.
+    for (const row of body.rows) row.revision = 1;
     await act(async () => {
       storage.getState().applyProjectAccountRowsForScope(scope, { ...rows, coverage: 'partial' });
     });
@@ -1162,19 +1181,18 @@ describe('Machine › Work from your projects through the Machine policy Actions
     let release = () => {};
     const held = new Promise<void>(resolve => { release = resolve; });
     projectRowsRead = async () => { await held; return Response.json(body); };
-    const reads = () => fixture!.requests.filter(request => request.path === '/v1/account/project-rows/list').length;
-    const before = reads();
+    const before = reads;
     try {
       await act(async () => { screen.pressByTestId('work.copies.unavailable-action'); });
-      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      await vi.waitFor(() => expect(reads).toBe(before + 1));
       expect(screen.findHostByTestId('work.copies.unavailable-action')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
       // A second press while the network read is held cannot start another census.
       await act(async () => { screen.pressByTestId('work.copies.unavailable-action'); });
-      expect(reads()).toBe(before + 1);
+      expect(reads).toBe(before + 1);
     } finally { release(); }
     await act(async () => { await vi.waitFor(() => expect(screen.findAllByTestId('work.copy:proven-worker-target').length).toBeGreaterThan(0)); });
     expect(screen.findAllByTestId('work.copies.unavailable')).toHaveLength(0);
-    expect(reads()).toBe(before + 1);
+    expect(reads).toBe(before + 1);
   });
 
   it('does not claim Fresh-copy emptiness when the current Account/Home row observation is unavailable', async () => {
