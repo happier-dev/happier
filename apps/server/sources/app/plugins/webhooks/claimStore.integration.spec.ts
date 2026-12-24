@@ -942,7 +942,7 @@ describe("plugin webhook claim/lease settlement", () => {
             executionStartedAt: null,
         });
 
-        await runRetentionSweep({ policy: readRetentionPolicyFromEnv({}), now: NOW });
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv({}), now: NOW, scheduled: true });
 
         await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } }))
             .resolves.toMatchObject({ state: "queued", leaseId: null });

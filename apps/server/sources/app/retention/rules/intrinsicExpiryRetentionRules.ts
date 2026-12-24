@@ -87,7 +87,7 @@ function intrinsicRule(
 ): RetentionRule {
     return {
         id,
-        ...(scheduledMaintenance ? { scheduledMaintenance } : {}),
+        ...(scheduledMaintenance ? { scheduledMaintenance } : { intrinsicExpiry: true as const }),
         run: async ({ batchSize, dryRun, maxCandidatesPerRulePerRun, now }): Promise<RetentionRuleResult> => {
             if (dryRun) return { id, deleted: 0, hasMore: false };
             try {

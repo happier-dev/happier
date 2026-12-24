@@ -161,7 +161,7 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
   - wall-time budget shared by the complete sweep
   - default: `10000` (10 seconds)
 - `HAPPIER_SERVER_RETENTION__DRY_RUN`
-  - Unset on a self-hosted server: preview age-based retention. In 0.3 development, scheduled lifecycle cleanup still removes expired RepeatKeys, auth pairing sessions, and signed automation worker claim receipts.
+  - Unset on a self-hosted server: preview age-based retention. In 0.3 development, scheduled lifecycle cleanup still removes records that carry their own expiry: RepeatKeys, auth pairing sessions, signed automation worker claim receipts, webhook deliveries and replaced webhook credentials, sign-in challenges, abandoned encryption changes, and finished helper leases.
   - Explicit `true`: preview eligible deletions without applying them. The Home Administration dry-run action also previews deletions without applying them.
   - `false`: apply eligible cleanup.
 
