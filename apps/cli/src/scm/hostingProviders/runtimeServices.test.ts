@@ -321,10 +321,13 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
       displayName: 'GitHub', baseUrl: 'https://github.com' };
     const request = { kind: 'scm_hosting_token' as const, providerId: provider.id, host: 'github.com',
       provider, boundAccountOnly: true as const };
-    const read = (value: typeof request) => runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github', () =>
+    const read = (value: Omit<typeof request, 'boundAccountOnly'>) => runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github', () =>
       services.resolveScmHostingTokenMaterialization!(value));
     await runWithGitHubAppCloneToken({ providerId: provider.id, host: 'github.com', token: 'app-clone-secret' }, async () => {
       await expect(read(request)).resolves.toEqual({ kind: 'available', token: 'app-clone-secret' });
+      // The lookup before the clone asks without `boundAccountOnly`; someone without a GitHub account has only this token.
+      const { boundAccountOnly: _boundAccountOnly, ...lookup } = request;
+      await expect(read(lookup)).resolves.toEqual({ kind: 'available', token: 'app-clone-secret' });
       await expect(read({ ...request, host: 'other.example' })).resolves.not.toMatchObject({ token: 'app-clone-secret' });
     });
     await expect(read(request)).resolves.not.toMatchObject({ token: 'app-clone-secret' });
