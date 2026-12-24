@@ -313,9 +313,13 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
     // One tab-model projection feeds both the strip and its folded phone header.
     const glyphs = useDetailsTabGlyphs(props.group.tabs);
+    // Of a Board tab's live source only its mark is drawn, so another tab's new title redraws no chip.
+    const boardGlyphKey = JSON.stringify(props.group.tabs.flatMap(tab => tab.kind === 'board'
+        ? [[tab.key, presentationSources.get(tab.key)?.icon ?? null]] : []));
+    const boardGlyphs = React.useMemo(() => new Map<string, string | null>(JSON.parse(boardGlyphKey)), [boardGlyphKey]);
     const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab)
-        ?? (tab.kind === 'board' ? presentationSources.get(tab.key)?.icon : glyphs[tab.key]),
-        [props.resolveTabIconName, glyphs, presentationSources]);
+        ?? (tab.kind === 'board' ? boardGlyphs.get(tab.key) : glyphs[tab.key]),
+        [props.resolveTabIconName, glyphs, boardGlyphs]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
         ? closeTab(tabKey, closeLastTab)

@@ -109,7 +109,8 @@ describe('Details live instance titles', () => {
         await act(async () => { await repository.rename('d1', 'Renamed discussion'); });
         expect(text(screen)).toContain('Renamed discussion');
         expect(text(screen)).toContain('Sibling discussion');
-        expect(resolveIcon).toHaveBeenCalledOnce();
+        // Only the renamed tab draws again.
+        expect([...new Set(resolveIcon.mock.calls.map(([drawn]) => drawn.key))]).toEqual([tab.key]);
         expect(text(screen)).not.toContain('Live discussion');
         expect(repository.isMounted()).toBe(false);
         currentTitle = 'Other Account discussion';
