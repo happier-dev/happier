@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
+import { readProfilesFromAccountSettings } from './readProfilesFromAccountSettings';
 import { normalizeCliActionThrownError } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { MigratedLegacyProfileError, ProviderProfileSetupRequiredError, RemovedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
 
@@ -33,6 +34,18 @@ describe('resolveProfileForAgent', () => {
       identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'blocked' },
       query: profile.id, customProfiles: [profile] })).toThrow(/not compatible/i);
     expect(resolveProfileForAgent({ agentId: 'codex', query: profile.id, customProfiles: [profile] })).toEqual(profile);
+  });
+  it('starts the own preset whose exact id was typed, also when a built-in preset has that name or that id', () => {
+    const presets = (...own: { id: string; name: string }[]) => readProfilesFromAccountSettings({
+      profiles: own.map(preset => AIBackendProfileSchema.parse({ ...preset, environmentVariables: [] })),
+    }).visibleProfiles;
+    const start = (query: string, customProfiles: ReturnType<typeof presets>) =>
+      resolveProfileForAgent({ agentId: 'claude', query, customProfiles });
+
+    expect(start('work', presets({ id: 'work', name: 'Mine' }))).toMatchObject({ id: 'work', name: 'Mine' });
+    expect(start('builtin:work', presets({ id: 'builtin:work', name: 'Mine' }))).toMatchObject({ id: 'builtin:work', name: 'Mine' });
+    // Without an exact id, two presets with one name still need the person's choice.
+    expect(() => start('work', presets({ id: 'mine', name: 'Work' }))).toThrow(/ambiguous.*builtin:work.*mine/i);
   });
   it('refuses a disabled destination profile by id or name', () => {
     const profile = { v: 2 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],

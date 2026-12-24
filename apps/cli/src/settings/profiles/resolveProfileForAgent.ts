@@ -109,7 +109,10 @@ export function resolveProfileForAgent(params: Readonly<{
   }
   const slimProfiles = params.customProfiles.filter((profile): profile is LaunchProfileV2 => isLaunchProfileV2(profile));
   const exactSlim = slimProfiles.find((profile) => profile.id === params.query);
-  const slimNameMatches = exactSlim ? [] : slimProfiles.filter((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
+  const legacyProfiles = params.customProfiles.filter((profile): profile is AIBackendProfile => !isLaunchProfileV2(profile));
+  const resolved = resolveBackendProfile({ query: params.query, customProfiles: legacyProfiles });
+  // An exact id is the person's choice; a name is only looked up without one.
+  const slimNameMatches = exactSlim || (resolved.ok && resolved.resolvedBy === 'id') ? [] : slimProfiles.filter((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
   if (slimNameMatches.length > 1) {
     throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(slimNameMatches)}. Use --profile <id>.`);
   }
@@ -120,14 +123,12 @@ export function resolveProfileForAgent(params: Readonly<{
     if (!slim) throw new MigratedLegacyProfileError(params.query.trim());
     return assertCompatible(slim);
   }
-  const legacyProfiles = params.customProfiles.filter((profile): profile is AIBackendProfile => !isLaunchProfileV2(profile));
   const explicitLegacy = migrationSourceProfileId === null
     ? null
     : legacyProfiles.find((profile) => profile.id === migrationSourceProfileId);
   if (migrationSourceProfileId && !explicitLegacy) {
     throw new ProviderProfileSetupRequiredError(migrationSourceProfileId);
   }
-  const resolved = resolveBackendProfile({ query: params.query, customProfiles: legacyProfiles });
   if (slim && resolved.ok && !exactSlim) {
     throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
   }
