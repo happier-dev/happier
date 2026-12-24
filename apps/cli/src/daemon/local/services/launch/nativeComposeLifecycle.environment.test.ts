@@ -791,7 +791,8 @@ describe('Environment project native activation', () => {
             try {
                 const preview = await unpreparedRuntime.render();
                 expect(preview).toMatchObject({ platform: 'linux/amd64',
-                    review: { inspection: 'unknown', risks: expect.arrayContaining([{ kind: 'inspection_unknown', service: 'db' }]) } });
+                    // An image that isn't here yet is no unread Compose file.
+                    review: { inspection: 'complete' } });
                 expect(runtimeProjection.services.db.image).toBeUndefined();
                 expect(requests.filter(request => request.args.includes('up'))).toHaveLength(1);
                 expect(requests.some(request => request.args.includes('pull') && !request.args.includes('never'))).toBe(false);
@@ -807,7 +808,7 @@ describe('Environment project native activation', () => {
             try {
                 const preview = await unbuilt.render();
                 expect(preview).toMatchObject({ platform: 'linux/amd64', buildServices: ['web'],
-                    review: { inspection: 'unknown', risks: expect.arrayContaining([{ kind: 'inspection_unknown', service: 'web' }]) } });
+                    review: { inspection: 'complete' } });
                 expect(requests.some(request => request.args.includes('config') && request.args.includes('--no-consistency'))).toBe(true);
                 expect(requests.filter(request => request.args.includes('up'))).toHaveLength(1);
                 expect(requests.some(request => request.args.includes('build'))).toBe(false);

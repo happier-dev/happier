@@ -1421,9 +1421,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             const suppliedNames = new Set(['PWD', 'COMPOSE_PROJECT_NAME', ...Object.keys(actualLaunch.env ?? {})]);
             review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact,
                 { ...composeVariables, withoutDefault: composeVariables.withoutDefault.filter(name => !suppliedNames.has(name)) });
-            if (unresolvedImages.length) review = { ...review, inspection: 'unknown', risks: [...review.risks,
-                ...unresolvedImages.map(service => ({ kind: 'inspection_unknown' as const,
-                    service: actualLaunch.secretRedactionLease!.redact(service) }))] };
+            // An image that isn't here yet leaves nothing in the Compose file unread; activation inspects its storage after the pull.
             // Keep this capture's redactor alive through resolved-image storage
             // review; structural service/mount values may contain bound secrets.
             const previousProof = previous && previous.engineId === engineId
@@ -1440,9 +1438,6 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 for (const [service, local] of located) if (local) localImages.set(service, local);
                 if (input.storage && localImages.size === services.length) storage = await inspectStorage(model,
                     new Map([...localImages].map(([service, local]) => [service, local.config])));
-                else if (input.storage) review = { ...review, inspection: 'unknown', risks: [...review.risks,
-                    ...services.filter(service => !localImages.has(service)).map(service => ({ kind: 'inspection_unknown' as const,
-                        service: actualLaunch.secretRedactionLease!.redact(service) }))] };
             }
             await assertCurrent(signal);
             const result: NativeComposeProjectRender = { engineId, engine, projectName, platform: runtimePlatform, services, servicePlatforms, buildServices,
