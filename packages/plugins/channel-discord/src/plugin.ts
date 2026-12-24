@@ -257,8 +257,8 @@ function createDiscordPlugin() {
   connectedAccountDescriptors: {
     [DISCORD_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
-        title: 'Discord bot',
-        description: 'Discord bot account used for Channel setup, delivery, and Gateway observation.',
+        title: { key: 'plugins.channelDiscord.text.discordBot', fallback: 'Discord bot' },
+        description: { key: 'plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup', fallback: 'Discord bot account used for Channel setup, delivery, and Gateway observation.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
@@ -273,13 +273,13 @@ function createDiscordPlugin() {
               },
               credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-              title: 'Bot token',
+              title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' },
               outcomeReconciliation: 'none',
               fields: [
                 {
                   id: 'token',
-                  title: 'Bot token',
-                  description: 'Token issued by the Discord Developer Portal for this bot.',
+                  title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' },
+                  description: { key: 'plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal', fallback: 'Token issued by the Discord Developer Portal for this bot.' },
                   schema: { type: 'string', minLength: 1 },
                   secret: true,
                 },
@@ -317,9 +317,9 @@ function createDiscordPlugin() {
       inputSchema: discordProviderOperations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
       resultSchema: discordProviderOperations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
       // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
-      inputHints: { description: 'Find the Discord channel Happier sends notifications to.', submitLabel: 'Search',
-        fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
-          { path: 'query', title: 'Channel', description: 'A channel your bot can post in.', placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+      inputHints: { description: { key: 'plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications', fallback: 'Find the Discord channel Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
+        fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+          { path: 'query', title: { key: 'plugins.channelDiscord.text.channel', fallback: 'Channel' }, description: { key: 'plugins.channelDiscord.text.aChannelYourBotCanPostIn', fallback: 'A channel your bot can post in.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
       hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
       run: setupDiscordNotificationDestination,
     },
@@ -336,7 +336,7 @@ function createDiscordPlugin() {
       run: gatewayActivationBindings.runWorkerAttempt,
     },
     [DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
-      title: 'Watch a Discord channel for Workflows',
+      title: { key: 'plugins.channelDiscord.text.watchADiscordChannelForWorkflows', fallback: 'Watch a Discord channel for Workflows' },
       description: 'Resolves a Discord channel to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
@@ -486,8 +486,8 @@ function createDiscordPlugin() {
     [DISCORD_AUTOMATION_MESSAGE_EVENT_ID]: {
       declaration: {
         kind: 'event',
-        title: 'Discord channel message',
-        description: 'A Discord channel message observed through the selected Channels Gateway.',
+        title: { key: 'plugins.channelDiscord.text.discordChannelMessage', fallback: 'Discord channel message' },
+        description: { key: 'plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe', fallback: 'A Discord channel message observed through the selected Channels Gateway.' },
         payloadSchema: DISCORD_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: {
           v: 1,

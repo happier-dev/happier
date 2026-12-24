@@ -145,8 +145,8 @@ describe('Channels first-party provider composition', () => {
       expect(await core.invokeAction('connection/prepare-v1', setup, { services, surface: 'mcp' }))
         .toMatchObject({ kind: 'ready', recommendedTransport: 'checkpointedPull', setupGuidance: {
           steps: expect.arrayContaining([
-            expect.objectContaining({ title: expect.any(String), externalUrl: 'https://t.me/BotFather' }),
-            expect.objectContaining({ title: expect.any(String), copyableValues: [{ label: expect.any(String), value: '/newbot' }] }),
+            expect.objectContaining({ title: { key: expect.any(String), fallback: expect.any(String) }, externalUrl: 'https://t.me/BotFather' }),
+            expect.objectContaining({ title: { key: expect.any(String), fallback: expect.any(String) }, copyableValues: [{ label: { key: expect.any(String), fallback: expect.any(String) }, value: '/newbot' }] }),
           ]),
         } });
       expect(request.mock.calls.filter(([request]) => request.url.endsWith('/deleteWebhook'))).toHaveLength(1);

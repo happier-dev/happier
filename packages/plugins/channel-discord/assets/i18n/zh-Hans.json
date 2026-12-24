@@ -23,5 +23,14 @@
   "channels.discord.guide.token": "创建或重置机器人令牌，并粘贴到 Discord 机器人的已连接账户",
   "channels.discord.guide.invite": "邀请机器人加入你的服务器，并授予所需权限",
   "channels.discord.guide.permissions": "所需权限",
-  "channels.discord.guide.bitfield": "权限位字段"
+  "channels.discord.guide.bitfield": "权限位字段",
+  "plugins.channelDiscord.text.discordBot": "Discord 机器人",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup": "用于频道设置、投递和 Gateway 监测的 Discord 机器人账户。",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal": "Discord Developer Portal 为此机器人签发的令牌。",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications": "查找 Happier 发送通知的 Discord 频道。",
+  "plugins.channelDiscord.text.channel": "渠道",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "你的机器人可以发帖的频道。",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "为工作流监视 Discord 频道",
+  "plugins.channelDiscord.text.discordChannelMessage": "Discord 频道消息",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "通过所选频道 Gateway 观察到的 Discord 频道消息。"
 }

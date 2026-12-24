@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Crée ton bot et indique son nom et son nom d’utilisateur quand BotFather les demande",
   "channels.telegram.guide.command": "la commande BotFather",
   "channels.telegram.guide.token": "Colle le jeton du bot dans un compte connecté de bot Telegram, puis sélectionne-le et teste la connexion",
-  "channels.telegram.guide.topics": "Seulement pour les conversations lancées par un workflow : dans un groupe forum, nomme le bot administrateur avec le droit « Manage Topics »"
+  "channels.telegram.guide.topics": "Seulement pour les conversations lancées par un workflow : dans un groupe forum, nomme le bot administrateur avec le droit « Manage Topics »",
+  "plugins.channelTelegram.text.telegramBot": "Bot Telegram",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Compte de bot Telegram utilisé pour configurer les canaux et livrer les messages.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Jeton émis par Telegram BotFather pour ce bot.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Trouve la discussion Telegram où Happier envoie les notifications.",
+  "plugins.channelTelegram.text.chat": "Chat",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "Une discussion ou un groupe où ton bot est présent.",
+  "plugins.channelTelegram.text.releaseTeam": "Équipe de publication",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Supprimer le webhook Telegram ?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram cessera d’envoyer les nouvelles mises à jour au webhook actuel. Les mises à jour en attente ne seront pas supprimées.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Choisis une conversation Telegram à surveiller",
+  "plugins.channelTelegram.text.telegramChatMessage": "Message d’une discussion Telegram",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Un message d’une discussion Telegram, reçu lors de l’interrogation régulière sélectionnée pour les canaux."
 }

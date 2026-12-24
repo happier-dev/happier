@@ -8,7 +8,7 @@ describe('Email Channels author contract', () => {
     assertConversationProviderContributionV1(PLUGIN_MANIFEST);
     expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions).toContainEqual(expect.objectContaining({
       target: { pluginId: 'happier.channels', pointId: 'providers' },
-      descriptor: { v: 1, displayName: 'Email' },
+      descriptor: expect.objectContaining({ v: 1, displayName: 'Email' }),
     }));
     expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.filter((entry) => {
       const target = entry.target;

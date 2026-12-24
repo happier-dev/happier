@@ -23,5 +23,14 @@
   "channels.discord.guide.token": "Bot トークンを作成またはリセットし、Discord Bot の接続済みアカウントに貼り付ける",
   "channels.discord.guide.invite": "必要な権限を付けて Bot をサーバーに招待する",
   "channels.discord.guide.permissions": "必要な権限",
-  "channels.discord.guide.bitfield": "権限のビットフィールド"
+  "channels.discord.guide.bitfield": "権限のビットフィールド",
+  "plugins.channelDiscord.text.discordBot": "Discordボット",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup": "チャンネルの設定、配信、Gatewayの監視に使うDiscordボットアカウント。",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal": "このボット用にDiscord Developer Portalが発行したトークン。",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications": "Happierが通知を送るDiscordチャンネルを探します。",
+  "plugins.channelDiscord.text.channel": "チャンネル",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "ボットが投稿できるチャンネル。",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "ワークフロー用にDiscordチャンネルを監視",
+  "plugins.channelDiscord.text.discordChannelMessage": "Discordチャンネルのメッセージ",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "選択したチャンネルGatewayを通じて検出されたDiscordチャンネルのメッセージ。"
 }

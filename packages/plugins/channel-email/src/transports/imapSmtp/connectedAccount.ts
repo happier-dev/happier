@@ -274,24 +274,24 @@ export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
   },
 };
 
-const textField = (id: string, title: string, required = true) => ({ id, title, required, secret: false as const, schema: { type: 'string' as const, minLength: 1 } });
+const textField = (id: string, title: string, required = true) => ({ id, title: { key: `channels.email.account.${id}`, fallback: title }, required, secret: false as const, schema: { type: 'string' as const, minLength: 1 } });
 const resendApiKeyField = {
-  id: RESEND_API_KEY_FIELD, title: 'Resend API key', secret: true as const, required: true as const,
-  description: 'Use a Resend key with access to received emails.',
+  id: RESEND_API_KEY_FIELD, title: { key: 'plugins.channelEmail.text.resendApiKey', fallback: 'Resend API key' }, secret: true as const, required: true as const,
+  description: { key: 'plugins.channelEmail.text.useAResendKeyWithAccessTo', fallback: 'Use a Resend key with access to received emails.' },
   schema: { type: 'string' as const, pattern: RESEND_API_KEY_PATTERN },
 };
 const configuration = {
   scope: 'account' as const, changeBehavior: 'reconnect' as const,
-  fields: [textField('mailbox', 'Mailbox address'), { ...textField('username', 'Username', false), description: 'Defaults to the mailbox address.' },
-    textField('imapHost', 'IMAP TLS host'), { id: 'imapPort', title: 'IMAP TLS port', secret: false as const, default: 993, schema: { type: 'integer' as const, minimum: 1, maximum: 65535 } },
-    textField('smtpHost', 'SMTP submission host'), { id: 'smtpPort', title: 'SMTP submission port', secret: false as const, default: 587, schema: { type: 'integer' as const, minimum: 1, maximum: 65535 } },
-    { id: 'smtpSecurity', title: 'SMTP security', description: 'Port 465 uses TLS; other ports use STARTTLS.', required: false, secret: false as const,
+  fields: [textField('mailbox', 'Mailbox address'), { ...textField('username', 'Username', false), description: { key: 'plugins.channelEmail.text.defaultsToTheMailboxAddress', fallback: 'Defaults to the mailbox address.' } },
+    textField('imapHost', 'IMAP TLS host'), { id: 'imapPort', title: { key: 'plugins.channelEmail.text.imapTlsPort', fallback: 'IMAP TLS port' }, secret: false as const, default: 993, schema: { type: 'integer' as const, minimum: 1, maximum: 65535 } },
+    textField('smtpHost', 'SMTP submission host'), { id: 'smtpPort', title: { key: 'plugins.channelEmail.text.smtpSubmissionPort', fallback: 'SMTP submission port' }, secret: false as const, default: 587, schema: { type: 'integer' as const, minimum: 1, maximum: 65535 } },
+    { id: 'smtpSecurity', title: { key: 'plugins.channelEmail.text.smtpSecurity', fallback: 'SMTP security' }, description: { key: 'plugins.channelEmail.text.port465UsesTlsOtherPortsUse', fallback: 'Port 465 uses TLS; other ports use STARTTLS.' }, required: false, secret: false as const,
       schema: { type: 'string' as const, enum: ['starttls', 'tls'] },
       presentation: { control: 'select' as const, options: [{ value: 'starttls', title: 'STARTTLS' }, { value: 'tls', title: 'TLS' }] } },
-    { ...textField('inboxFolder', 'Inbox folder', false), default: 'INBOX' }, { ...textField('sentFolder', 'Sent folder', false), description: 'Found automatically when left empty.' },
+    { ...textField('inboxFolder', 'Inbox folder', false), default: 'INBOX' }, { ...textField('sentFolder', 'Sent folder', false), description: { key: 'plugins.channelEmail.text.foundAutomaticallyWhenLeftEmpty', fallback: 'Found automatically when left empty.' } },
     { ...textField('tlsCaPem', 'Custom TLS CA certificate (PEM)', false),
       presentation: { control: 'textarea' as const },
-      description: 'Trust this certificate authority for both IMAP and SMTP. Leave empty to use the standard trusted authorities.' }],
+      description: { key: 'plugins.channelEmail.text.trustThisCertificateAuthorityForBothImap', fallback: 'Trust this certificate authority for both IMAP and SMTP. Leave empty to use the standard trusted authorities.' } }],
 };
 
 const mailboxMode = {
@@ -299,32 +299,32 @@ const mailboxMode = {
   directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, configuration,
 };
 const passwordMode = {
-  ...mailboxMode, id: 'password', title: 'App password',
+  ...mailboxMode, id: 'password', title: { key: 'bundledPlugins.shared.appPassword', fallback: 'App password' },
   setup: {
     url: 'https://support.mozilla.org/en-US/kb/manual-account-configuration',
     checklist: ['Check your mail provider instructions for IMAP and SMTP access and the required server settings.', 'If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.', 'Enter that password and the matching mailbox and server settings here.'],
     createKeyTitle: 'Read manual mailbox setup guidance',
   },
-  fields: [{ id: 'password', title: 'Password or app password', secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
+  fields: [{ id: 'password', title: { key: 'plugins.channelEmail.text.passwordOrAppPassword', fallback: 'Password or app password' }, secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
 };
 const microsoftMode = {
-  ...mailboxMode, id: 'microsoft-app-only', title: 'Microsoft app-only',
+  ...mailboxMode, id: 'microsoft-app-only', title: { key: 'plugins.channelEmail.text.microsoftAppOnly', fallback: 'Microsoft app-only' },
   setup: {
     url: 'https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth/',
     checklist: ['Register an application in Microsoft Entra and create a client secret.', 'Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.', 'Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.'],
     createKeyTitle: 'Read Microsoft mailbox application setup',
   },
-  fields: [{ id: 'tenantId', title: 'Entra tenant ID or domain', secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
-    { id: 'clientId', title: 'Application client ID', secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
-    { id: 'clientSecret', title: 'Application client secret', secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
+  fields: [{ id: 'tenantId', title: { key: 'plugins.channelEmail.text.entraTenantIdOrDomain', fallback: 'Entra tenant ID or domain' }, secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
+    { id: 'clientId', title: { key: 'plugins.channelEmail.text.applicationClientId', fallback: 'Application client ID' }, secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
+    { id: 'clientSecret', title: { key: 'plugins.channelEmail.text.applicationClientSecret', fallback: 'Application client secret' }, secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
 };
 
 export const imapSmtpConnectedAccountDescriptor = {
-  declaration: { title: 'Email IMAP + SMTP', description: 'Mailbox credentials for secure IMAP receiving and SMTP submission.',
+  declaration: { title: { key: 'plugins.channelEmail.text.emailImapSmtp', fallback: 'Email IMAP + SMTP' }, description: { key: 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd', fallback: 'Mailbox credentials for secure IMAP receiving and SMTP submission.' },
     authentication: { defaultModeId: 'password', modes: [
       passwordMode,
       microsoftMode,
-      { ...passwordMode, id: RESEND_PASSWORD_MODE, title: 'App password with Resend', fields: [...passwordMode.fields, resendApiKeyField] },
-      { ...microsoftMode, id: RESEND_MICROSOFT_MODE, title: 'Microsoft app-only with Resend', fields: [...microsoftMode.fields, resendApiKeyField] },
+      { ...passwordMode, id: RESEND_PASSWORD_MODE, title: { key: 'plugins.channelEmail.text.appPasswordWithResend', fallback: 'App password with Resend' }, fields: [...passwordMode.fields, resendApiKeyField] },
+      { ...microsoftMode, id: RESEND_MICROSOFT_MODE, title: { key: 'plugins.channelEmail.text.microsoftAppOnlyWithResend', fallback: 'Microsoft app-only with Resend' }, fields: [...microsoftMode.fields, resendApiKeyField] },
     ] } }, runtime: imapSmtpConnectedAccountRuntime,
 };

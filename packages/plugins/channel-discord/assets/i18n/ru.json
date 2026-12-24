@@ -23,5 +23,14 @@
   "channels.discord.guide.token": "Создайте или сбросьте токен бота и вставьте его в подключённую учётную запись бота Discord",
   "channels.discord.guide.invite": "Пригласите бота на свой сервер с необходимыми правами",
   "channels.discord.guide.permissions": "необходимые права",
-  "channels.discord.guide.bitfield": "битовое поле прав"
+  "channels.discord.guide.bitfield": "битовое поле прав",
+  "plugins.channelDiscord.text.discordBot": "Бот Discord",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup": "Аккаунт бота Discord для настройки каналов, доставки и наблюдения через Gateway.",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal": "Токен, выданный Discord Developer Portal для этого бота.",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications": "Найдите канал Discord, в который Happier отправляет уведомления.",
+  "plugins.channelDiscord.text.channel": "Канал",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "Канал, в котором может писать ваш бот.",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Следить за каналом Discord для рабочих процессов",
+  "plugins.channelDiscord.text.discordChannelMessage": "Сообщение в канале Discord",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Сообщение в канале Discord, замеченное через выбранный Gateway каналов."
 }

@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Erstelle deinen Bot und gib Name und Benutzername ein, wenn BotFather danach fragt",
   "channels.telegram.guide.command": "BotFather-Befehl",
   "channels.telegram.guide.token": "Füge das Bot-Token in ein verbundenes Konto für den Telegram-Bot ein, wähle es aus und teste die Verbindung",
-  "channels.telegram.guide.topics": "Nur für Unterhaltungen, die ein Workflow startet: Mach den Bot in einer Forengruppe zum Administrator mit dem Recht „Manage Topics“"
+  "channels.telegram.guide.topics": "Nur für Unterhaltungen, die ein Workflow startet: Mach den Bot in einer Forengruppe zum Administrator mit dem Recht „Manage Topics“",
+  "plugins.channelTelegram.text.telegramBot": "Telegram-Bot",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Telegram-Bot-Konto zum Einrichten von Kanälen und zum Zustellen.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Token, das von Telegram BotFather für diesen Bot ausgestellt wurde.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Wähle den Telegram-Chat, an den Happier Benachrichtigungen sendet.",
+  "plugins.channelTelegram.text.chat": "Chat",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "Ein Chat oder eine Gruppe, in der dein Bot Mitglied ist.",
+  "plugins.channelTelegram.text.releaseTeam": "Release-Team",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Telegram-Webhook entfernen?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram stellt neue Updates nicht mehr an den aktuellen Webhook zu. Ausstehende Updates werden nicht verworfen.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Zu beobachtenden Telegram-Chat auswählen",
+  "plugins.channelTelegram.text.telegramChatMessage": "Nachricht im Telegram-Chat",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Eine Nachricht in einem Telegram-Chat, empfangen über die ausgewählte regelmäßige Abfrage der Kanäle."
 }

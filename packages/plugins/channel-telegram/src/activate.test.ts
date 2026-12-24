@@ -176,7 +176,7 @@ describe('Telegram Channel plugin activation', () => {
     expect(action(TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation)).toMatchObject({
       dangerLevel: 'writesRemote',
       confirmation: {
-        title: 'Remove Telegram webhook?',
+        title: { fallback: 'Remove Telegram webhook?' },
         confirmLabel: 'Remove webhook',
       },
     });

@@ -43,6 +43,6 @@ export function channelFileSessionAttachments(input: Readonly<{
 
 /** The executable plugin owner attaches the daemon runtime before projection. */
 export const CHANNEL_FILE_ATTACHMENT = defineComposerAttachment({
-  title: 'Channel file', icon: 'file', cardinality: 'many', display: { kind: 'badge' },
+  title: { key: 'plugins.channels.text.channelFile', fallback: 'Channel file' }, icon: 'file', cardinality: 'many', display: { kind: 'badge' },
   value: ChannelFileValueV1Schema,
 });

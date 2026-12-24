@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Crea el teu bot i indica’n el nom i el nom d’usuari quan BotFather els demani",
   "channels.telegram.guide.command": "l’ordre de BotFather",
   "channels.telegram.guide.token": "Enganxa el testimoni del bot en un compte connectat de bot de Telegram; després selecciona’l i prova la connexió",
-  "channels.telegram.guide.topics": "Només per a converses iniciades per un flux de treball: en un grup amb fòrum, fes el bot administrador amb «Manage Topics»"
+  "channels.telegram.guide.topics": "Només per a converses iniciades per un flux de treball: en un grup amb fòrum, fes el bot administrador amb «Manage Topics»",
+  "plugins.channelTelegram.text.telegramBot": "Bot de Telegram",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Compte de bot de Telegram que s’usa per configurar el canal i enviar missatges.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Token emès per Telegram BotFather per a aquest bot.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Troba el xat de Telegram al qual Happier envia les notificacions.",
+  "plugins.channelTelegram.text.chat": "Xat",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "Un xat o grup on sigui el teu bot.",
+  "plugins.channelTelegram.text.releaseTeam": "Release team",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Vols treure el webhook de Telegram?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram deixarà de lliurar noves actualitzacions al webhook actual. Les actualitzacions pendents no es descartaran.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Tria un xat de Telegram per observar",
+  "plugins.channelTelegram.text.telegramChatMessage": "Missatge de xat de Telegram",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Un missatge d’un xat de Telegram observat mitjançant el sondeig de Canals seleccionat."
 }

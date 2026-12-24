@@ -211,7 +211,7 @@ describe('Channels core manifest', () => {
           : id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart
             || id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionSetupRemediate ? 'writesRemote' : 'writesLocal');
         expect(action?.confirmation, id).toMatchObject({
-          title: expect.any(String), body: expect.any(String), confirmLabel: expect.any(String),
+          title: expect.anything(), body: expect.anything(), confirmLabel: expect.anything(),
         });
       }
     }
@@ -235,7 +235,7 @@ describe('Channels core manifest', () => {
       expect(action, id).toMatchObject({
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: widening.includes(id) ? expect.objectContaining({ op: expect.any(String) }) : false },
-        confirmation: { title: expect.any(String), body: expect.any(String), confirmLabel: expect.any(String) },
+        confirmation: { title: expect.anything(), body: expect.anything(), confirmLabel: expect.anything() },
       });
     }
   });

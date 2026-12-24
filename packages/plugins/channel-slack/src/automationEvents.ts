@@ -49,14 +49,14 @@ export const SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA = createPluginEventAut
   SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION, SLACK_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
 );
 export const SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS = {
-  title: 'Watch a Slack conversation',
-  description: 'Choose the Slack bot and conversation whose messages should start this Workflow.',
-  submitLabel: 'Watch conversation',
+  title: { key: 'plugins.channelSlack.text.watchASlackConversation', fallback: 'Watch a Slack conversation' },
+  description: { key: 'plugins.channelSlack.text.chooseTheSlackBotAndConversationWhose', fallback: 'Choose the Slack bot and conversation whose messages should start this Workflow.' },
+  submitLabel: { key: 'plugins.channelSlack.text.watchConversation', fallback: 'Watch conversation' },
   fields: [
-    { path: 'credentialRef', title: 'Slack bot account', widget: 'select', connectedAccountOptions: true,
+    { path: 'credentialRef', title: { key: 'plugins.channelSlack.text.slackBotAccount', fallback: 'Slack bot account' }, widget: 'select', connectedAccountOptions: true,
       required: true, requireExplicitSelection: true },
-    { path: 'channelId', title: 'Conversation ID', widget: 'text', required: true,
-      description: 'Enter a channel or direct conversation ID the bot can already read.' },
+    { path: 'channelId', title: { key: 'plugins.channelSlack.text.conversationId', fallback: 'Conversation ID' }, widget: 'text', required: true,
+      description: { key: 'plugins.channelSlack.text.enterAChannelOrDirectConversationId', fallback: 'Enter a channel or direct conversation ID the bot can already read.' } },
   ],
 } as const;
 

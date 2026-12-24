@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Создайте бота и укажите имя и имя пользователя, когда BotFather их запросит",
   "channels.telegram.guide.command": "команда BotFather",
   "channels.telegram.guide.token": "Вставьте токен бота в подключённую учётную запись бота Telegram, затем выберите её и проверьте подключение",
-  "channels.telegram.guide.topics": "Только для бесед, которые начинает рабочий процесс: в группе-форуме сделайте бота администратором с правом «Manage Topics»"
+  "channels.telegram.guide.topics": "Только для бесед, которые начинает рабочий процесс: в группе-форуме сделайте бота администратором с правом «Manage Topics»",
+  "plugins.channelTelegram.text.telegramBot": "Бот Telegram",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Аккаунт бота Telegram для настройки каналов и доставки.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Токен, выданный Telegram BotFather для этого бота.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Найдите чат Telegram, в который Happier отправляет уведомления.",
+  "plugins.channelTelegram.text.chat": "Чат",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "Чат или группа, где состоит ваш бот.",
+  "plugins.channelTelegram.text.releaseTeam": "Команда релиза",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Удалить вебхук Telegram?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram перестанет доставлять новые обновления на текущий вебхук. Ожидающие обновления не будут отброшены.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Выберите чат Telegram для отслеживания",
+  "plugins.channelTelegram.text.telegramChatMessage": "Сообщение в чате Telegram",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Сообщение в чате Telegram, замеченное через выбранный опрос каналов."
 }

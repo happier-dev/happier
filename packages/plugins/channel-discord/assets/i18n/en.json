@@ -23,5 +23,14 @@
   "channels.discord.guide.token": "Create or reset its bot token and paste it into a Discord Bot Connected Account",
   "channels.discord.guide.invite": "Invite the bot to your server with the required permissions",
   "channels.discord.guide.permissions": "Required permissions",
-  "channels.discord.guide.bitfield": "Permissions bitfield"
+  "channels.discord.guide.bitfield": "Permissions bitfield",
+  "plugins.channelDiscord.text.discordBot": "Discord bot",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup": "Discord bot account used for Channel setup, delivery, and Gateway observation.",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal": "Token issued by the Discord Developer Portal for this bot.",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications": "Find the Discord channel Happier sends notifications to.",
+  "plugins.channelDiscord.text.channel": "Channel",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "A channel your bot can post in.",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Watch a Discord channel for Workflows",
+  "plugins.channelDiscord.text.discordChannelMessage": "Discord channel message",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "A Discord channel message observed through the selected Channels Gateway."
 }

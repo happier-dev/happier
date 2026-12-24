@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Crea il tuo bot e indica nome e nome utente quando BotFather li chiede",
   "channels.telegram.guide.command": "il comando di BotFather",
   "channels.telegram.guide.token": "Incolla il token del bot in un account connesso del bot Telegram, poi selezionalo e prova la connessione",
-  "channels.telegram.guide.topics": "Solo per le conversazioni avviate da un flusso di lavoro: in un gruppo forum, rendi il bot amministratore con «Manage Topics»"
+  "channels.telegram.guide.topics": "Solo per le conversazioni avviate da un flusso di lavoro: in un gruppo forum, rendi il bot amministratore con «Manage Topics»",
+  "plugins.channelTelegram.text.telegramBot": "Bot Telegram",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Account del bot Telegram usato per configurare i canali e consegnare i messaggi.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Token emesso da Telegram BotFather per questo bot.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Trova la chat Telegram a cui Happier invia le notifiche.",
+  "plugins.channelTelegram.text.chat": "Chat",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "Una chat o un gruppo in cui è presente il tuo bot.",
+  "plugins.channelTelegram.text.releaseTeam": "Team di rilascio",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Rimuovere il webhook Telegram?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram smetterà di inviare i nuovi aggiornamenti al webhook attuale. Gli aggiornamenti in sospeso non verranno eliminati.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Scegli una chat Telegram da osservare",
+  "plugins.channelTelegram.text.telegramChatMessage": "Messaggio in una chat Telegram",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Un messaggio in una chat Telegram, ricevuto tramite il controllo periodico selezionato per i canali."
 }

@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "Create your bot and follow BotFather’s name and username prompts",
   "channels.telegram.guide.command": "BotFather command",
   "channels.telegram.guide.token": "Paste the bot token into a Telegram Bot Connected Account, then select it and test the connection",
-  "channels.telegram.guide.topics": "Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics"
+  "channels.telegram.guide.topics": "Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics",
+  "plugins.channelTelegram.text.telegramBot": "Telegram bot",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "Telegram bot account used for Channel setup and delivery.",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Token issued by Telegram BotFather for this bot.",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "Find the Telegram chat Happier sends notifications to.",
+  "plugins.channelTelegram.text.chat": "Chat",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "A chat or group your bot is in.",
+  "plugins.channelTelegram.text.releaseTeam": "Release team",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "Remove Telegram webhook?",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Choose a Telegram chat to watch",
+  "plugins.channelTelegram.text.telegramChatMessage": "Telegram chat message",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "A Telegram chat message observed through the selected Channels poll."
 }

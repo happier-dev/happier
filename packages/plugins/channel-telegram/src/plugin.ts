@@ -131,8 +131,8 @@ function createTelegramPluginDefinition() {
   connectedAccountDescriptors: {
     [TELEGRAM_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
-        title: 'Telegram bot',
-        description: 'Telegram bot account used for Channel setup and delivery.',
+        title: { key: 'plugins.channelTelegram.text.telegramBot', fallback: 'Telegram bot' },
+        description: { key: 'plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup', fallback: 'Telegram bot account used for Channel setup and delivery.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
@@ -147,13 +147,13 @@ function createTelegramPluginDefinition() {
               },
               credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-              title: 'Bot token',
+              title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' },
               outcomeReconciliation: 'none',
               fields: [
                 {
                   id: 'token',
-                  title: 'Bot token',
-                  description: 'Token issued by Telegram BotFather for this bot.',
+                  title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' },
+                  description: { key: 'plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis', fallback: 'Token issued by Telegram BotFather for this bot.' },
                   schema: { type: 'string', minLength: 1 },
                   secret: true,
                 },
@@ -203,9 +203,9 @@ function createTelegramPluginDefinition() {
       inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
       // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
-      inputHints: { description: 'Find the Telegram chat Happier sends notifications to.', submitLabel: 'Search',
-        fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
-          { path: 'query', title: 'Chat', description: 'A chat or group your bot is in.', placeholder: 'Release team', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+      inputHints: { description: { key: 'plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications', fallback: 'Find the Telegram chat Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
+        fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+          { path: 'query', title: { key: 'plugins.channelTelegram.text.chat', fallback: 'Chat' }, description: { key: 'plugins.channelTelegram.text.aChatOrGroupYourBotIs', fallback: 'A chat or group your bot is in.' }, placeholder: { key: 'plugins.channelTelegram.text.releaseTeam', fallback: 'Release team' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
       run: setupTelegramNotificationDestination,
     },
@@ -285,8 +285,8 @@ function createTelegramPluginDefinition() {
       dangerLevel: providers.operations.setupRemediation.declaration.dangerLevel,
       changesAccount: true,
       confirmation: {
-        title: 'Remove Telegram webhook?',
-        body: 'Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.',
+        title: { key: 'plugins.channelTelegram.text.removeTelegramWebhookQuestion', fallback: 'Remove Telegram webhook?' },
+        body: { key: 'plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo', fallback: 'Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.' },
         confirmLabel: 'Remove webhook',
       },
       inputHints: {
@@ -380,7 +380,7 @@ function createTelegramPluginDefinition() {
       run: fetchTelegramAttachments,
     },
     [TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
-      title: 'Choose a Telegram chat to watch',
+      title: { key: 'plugins.channelTelegram.text.chooseATelegramChatToWatch', fallback: 'Choose a Telegram chat to watch' },
       description: 'Resolves a Telegram chat to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
@@ -409,8 +409,8 @@ function createTelegramPluginDefinition() {
     [TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID]: {
       declaration: {
         kind: 'event',
-        title: 'Telegram chat message',
-        description: 'A Telegram chat message observed through the selected Channels poll.',
+        title: { key: 'plugins.channelTelegram.text.telegramChatMessage', fallback: 'Telegram chat message' },
+        description: { key: 'plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe', fallback: 'A Telegram chat message observed through the selected Channels poll.' },
         payloadSchema: TELEGRAM_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: {
           v: 1,

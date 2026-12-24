@@ -106,7 +106,7 @@ function createSlackPlugin() {
     connectedAccountDescriptors: {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
-          title: 'Slack bot', description: 'Credentials for a Slack bot using Socket Mode or the Events API.',
+          title: { key: 'plugins.channelSlack.text.slackBot', fallback: 'Slack bot' }, description: { key: 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket', fallback: 'Credentials for a Slack bot using Socket Mode or the Events API.' },
           authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',
@@ -114,19 +114,19 @@ function createSlackPlugin() {
               createKeyTitle: 'Open Slack apps',
             },
             credentialOrigin: 'authentication',
-            title: 'Bot and app tokens', outcomeReconciliation: 'none',
+            title: { key: 'plugins.channelSlack.text.botAndAppTokens', fallback: 'Bot and app tokens' }, outcomeReconciliation: 'none',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             fields: [
-              { id: 'botToken', title: 'Bot token', description: 'Install the app and copy its xoxb- bot token. See https://api.slack.com/apps for the app configuration.',
+              { id: 'botToken', title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' }, description: { key: 'plugins.channelSlack.text.installTheAppAndCopyItsXoxb', fallback: 'Install the app and copy its xoxb- bot token. See https://api.slack.com/apps for the app configuration.' },
                 schema: { type: 'string', minLength: 1 }, secret: true },
-              { id: 'appToken', title: 'App-level token', description: 'Generate an xapp- token with connections:write and enable Socket Mode for the same app.',
+              { id: 'appToken', title: { key: 'plugins.channelSlack.text.appLevelToken', fallback: 'App-level token' }, description: { key: 'plugins.channelSlack.text.generateAnXappTokenWithConnectionsWrite', fallback: 'Generate an xapp- token with connections:write and enable Socket Mode for the same app.' },
                 schema: { type: 'string', minLength: 1 }, secret: true },
             ],
           }, {
-            id: 'events-api-bot-token', kind: 'manual', browserReachability: 'unreachable', title: 'Events API bot token', outcomeReconciliation: 'none',
+            id: 'events-api-bot-token', kind: 'manual', browserReachability: 'unreachable', title: { key: 'plugins.channelSlack.text.eventsApiBotToken', fallback: 'Events API bot token' }, outcomeReconciliation: 'none',
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-            fields: [{ id: 'botToken', title: 'Bot token', description: 'The bot token for the Slack app installed in this workspace.',
+            fields: [{ id: 'botToken', title: { key: 'bundledPlugins.shared.botToken', fallback: 'Bot token' }, description: { key: 'plugins.channelSlack.text.theBotTokenForTheSlackApp', fallback: 'The bot token for the Slack app installed in this workspace.' },
               schema: { type: 'string', minLength: 1 }, secret: true }],
           }] },
         }, runtime: slackConnectedAccountRuntime,
@@ -153,7 +153,7 @@ function createSlackPlugin() {
         run: observeSlackWebhook,
       },
       [SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
-        title: 'Watch a Slack conversation for Workflows', surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
+        title: { key: 'plugins.channelSlack.text.watchASlackConversationForWorkflows', fallback: 'Watch a Slack conversation for Workflows' }, surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         dangerLevel: 'safe',
         readOnly: true, returnsContent: 'none' as const,
         inputSchema: SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
@@ -174,9 +174,9 @@ function createSlackPlugin() {
         inputSchema: roles.notificationDestinationSetup.declaration.input.schema.jsonSchema,
         resultSchema: roles.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
         // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
-        inputHints: { description: 'Find the Slack channel or person Happier sends notifications to.', submitLabel: 'Search',
-          fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
-            { path: 'query', title: 'Channel or person', description: 'A channel the app is in, or a person.', placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+        inputHints: { description: { key: 'plugins.channelSlack.text.findTheSlackChannelOrPersonHappier', fallback: 'Find the Slack channel or person Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
+          fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+            { path: 'query', title: { key: 'plugins.channelSlack.text.channelOrPerson', fallback: 'Channel or person' }, description: { key: 'plugins.channelSlack.text.aChannelTheAppIsInOr', fallback: 'A channel the app is in, or a person.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
         hostAccess: webAccess,
         run: setupSlackNotificationDestination,
       },
@@ -191,8 +191,8 @@ function createSlackPlugin() {
         surfaces: roles.setup.declaration.surfaces, dangerLevel: roles.setup.declaration.dangerLevel,
         inputSchema: SLACK_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema, resultSchema: roles.setup.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings,
-        inputHints: { title: 'Set up Slack Channels', description: 'Choose the Connected Account containing both tokens for the same Slack app.', submitLabel: 'Verify Slack app',
-          fields: [{ path: 'credentialRef', title: 'Slack bot account', description: 'The bot token and app-level token stay in Connected Accounts.',
+        inputHints: { title: { key: 'plugins.channelSlack.text.setUpSlackChannels', fallback: 'Set up Slack Channels' }, description: { key: 'plugins.channelSlack.text.chooseTheConnectedAccountContainingBothTokens', fallback: 'Choose the Connected Account containing both tokens for the same Slack app.' }, submitLabel: { key: 'plugins.channelSlack.text.verifySlackApp', fallback: 'Verify Slack app' },
+          fields: [{ path: 'credentialRef', title: { key: 'plugins.channelSlack.text.slackBotAccount', fallback: 'Slack bot account' }, description: { key: 'plugins.channelSlack.text.theBotTokenAndAppLevelToken', fallback: 'The bot token and app-level token stay in Connected Accounts.' },
             widget: 'select', connectedAccountOptions: true, required: true }] },
         run: setupSlackChannels,
       },
@@ -234,8 +234,8 @@ function createSlackPlugin() {
     },
     events: {
       [SLACK_AUTOMATION_MESSAGE_EVENT_ID]: { declaration: {
-        kind: 'event', title: 'Slack conversation message',
-        description: 'A Slack conversation message observed through the selected Channels Socket Mode connection.',
+        kind: 'event', title: { key: 'plugins.channelSlack.text.slackConversationMessage', fallback: 'Slack conversation message' },
+        description: { key: 'plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe', fallback: 'A Slack conversation message observed through the selected Channels Socket Mode connection.' },
         payloadSchema: SLACK_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: { v: 1, eligible: true, source: {
           sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,

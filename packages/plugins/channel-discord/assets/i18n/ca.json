@@ -23,5 +23,14 @@
   "channels.discord.guide.token": "Crea o restableix el testimoni del bot i enganxa’l en un compte connectat de bot de Discord",
   "channels.discord.guide.invite": "Convida el bot al teu servidor amb els permisos necessaris",
   "channels.discord.guide.permissions": "els permisos necessaris",
-  "channels.discord.guide.bitfield": "el camp de bits de permisos"
+  "channels.discord.guide.bitfield": "el camp de bits de permisos",
+  "plugins.channelDiscord.text.discordBot": "Bot de Discord",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup": "Compte de bot de Discord que s’usa per configurar el canal, enviar missatges i observar el Gateway.",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal": "Token emès pel Discord Developer Portal per a aquest bot.",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications": "Troba el canal de Discord al qual Happier envia les notificacions.",
+  "plugins.channelDiscord.text.channel": "Canal",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "Un canal en què el teu bot pugui publicar.",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Vigila un canal de Discord per als fluxos de treball",
+  "plugins.channelDiscord.text.discordChannelMessage": "Missatge de canal de Discord",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Un missatge d’un canal de Discord observat mitjançant el Gateway de Canals seleccionat."
 }

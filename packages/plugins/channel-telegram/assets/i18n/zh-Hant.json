@@ -33,5 +33,17 @@
   "channels.telegram.guide.create": "建立機器人，並依 BotFather 的提示填寫名稱和使用者名稱",
   "channels.telegram.guide.command": "BotFather 指令",
   "channels.telegram.guide.token": "將機器人權杖貼到 Telegram 機器人的已連結帳戶，然後選擇該帳戶並測試連線",
-  "channels.telegram.guide.topics": "僅用於由工作流程發起的對話：在論壇群組中，將機器人設為擁有「Manage Topics」權限的管理員"
+  "channels.telegram.guide.topics": "僅用於由工作流程發起的對話：在論壇群組中，將機器人設為擁有「Manage Topics」權限的管理員",
+  "plugins.channelTelegram.text.telegramBot": "Telegram 機器人",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup": "用於頻道設定和傳送的 Telegram 機器人帳戶。",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis": "Telegram BotFather 為此機器人核發的權杖。",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications": "尋找 Happier 傳送通知的 Telegram 聊天。",
+  "plugins.channelTelegram.text.chat": "聊天",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs": "你的機器人所在的聊天或群組。",
+  "plugins.channelTelegram.text.releaseTeam": "Release team",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion": "移除 Telegram webhook？",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram 將停止向目前的 webhook 傳送新的更新。待處理的更新不會被捨棄。",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch": "選擇要觀察的 Telegram 聊天",
+  "plugins.channelTelegram.text.telegramChatMessage": "Telegram 聊天訊息",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "透過所選頻道輪詢觀察到的 Telegram 聊天訊息。"
 }
