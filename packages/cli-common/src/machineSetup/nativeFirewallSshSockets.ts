@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { isIP } from 'node:net';
 import { readlink } from 'node:fs/promises';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { MachineSetupEffectError } from './index.js';
 import { assertProtectedNativeTarget } from './nativeFileSafety.js';
 
@@ -69,7 +70,10 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
                     return null;
                 }
             }));
-            const ssh = protocol === 'udp' ? false : identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
+            const known = protocol === 'udp' ? false : identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
+            // The firewall always lets loopback through, so an unknown owner there cannot cost anyone their SSH access.
+            const ssh = strictIdentity && known === null && !owners.length
+                && isLoopbackHostname(parseNativeListenerAddress(local, family, true).hostAddress) ? false : known;
             if (strictIdentity && ssh === null) throw new MachineSetupEffectError('required_fact_unavailable');
             return strictIdentity && !ssh && !options.includeNonSsh ? null
                 : { ...(address ?? parseNativeListenerAddress(local, family, !ssh)), family, ssh, ...(options.includeUdp ? { protocol, ...(line.match(/users:\(\("([^"]+)"/)?.[1] ? { name: line.match(/users:\(\("([^"]+)"/)![1] } : {}) } : {}) };

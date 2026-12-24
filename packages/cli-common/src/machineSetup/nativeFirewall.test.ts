@@ -496,6 +496,23 @@ describe('native owned firewall', () => {
         } });
     });
 
+    it('does not need the owner of a listener that only this computer can reach', async () => {
+        const f = await fixture();
+        await f.listenSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\nLISTEN 0 4096 127.0.0.1:40403 0.0.0.0:*\n',
+            'LISTEN 0 4096 [::1]:40404 [::]:*\n');
+        expect(readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step))).toMatchObject({ status: 'available', retainedSshEndpoints: [
+            { interfaceName: 'ens18', hostAddress: '0.0.0.0', port: 2205 },
+            { interfaceName: 'tun42', hostAddress: '0.0.0.0', port: 2205 },
+        ] });
+    });
+
+    it('stops when a listener that others can reach has no readable owner, because it may be SSH', async () => {
+        const f = await fixture();
+        await f.listenSsh('LISTEN 0 4096 0.0.0.0:2205 0.0.0.0:*\n');
+        expect(readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step)))
+            .toMatchObject({ status: 'unavailable', requiredFact: 'sshListeners' });
+    });
+
     it('does not turn a user-writable executable merely named sshd into a retained SSH allow', async () => {
         const f = await fixture();
         await f.listenSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
