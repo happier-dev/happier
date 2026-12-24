@@ -1517,7 +1517,7 @@ describe('Usage page batch', () => {
       query = selected.query;
       return selected.query && selected.model.slice ? <AccountingProjection slice={selected.model.slice} query={selected.query} /> : null;
     }
-    const view = (metric: 'tokens' | 'busy', style = 'sky', widgetId: ChartWidget = 'usage_rhythm') => <InjectedAuthProvider credentials={credentials}><UsageWidgetBatchProvider clauses={clauses}>
+    const view = (metric: 'tokens' | 'busy', style = 'sky', widgetId: ChartWidget = 'usage_rhythm', lens?: 'cost') => <InjectedAuthProvider credentials={credentials}><UsageWidgetBatchProvider clauses={lens ? { ...clauses, metric: lens } : clauses}>
       <Probe metric={metric} style={style} widgetId={widgetId} /></UsageWidgetBatchProvider></InjectedAuthProvider>;
     const screen = await renderScreen(view('tokens'));
     try {
@@ -1529,6 +1529,11 @@ describe('Usage page batch', () => {
       await expect.poll(() => query?.metric).toBe('busy');
       expect(query).toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: false });
       await expect.poll(() => accountingViewAvailable).toBe(false);
+      // The page's Tokens | Cost choice moves the cards that measure one of them; a card set to Busy time stays on it.
+      await screen.update(view('tokens', 'sky', 'usage_rhythm', 'cost'));
+      expect(query?.metric).toBe('cost');
+      await screen.update(view('busy', 'sky', 'usage_rhythm', 'cost'));
+      expect(query?.metric).toBe('busy');
       await screen.update(view('busy', 'heatmap'));
       await expect.poll(() => query?.includeSessionEvidence).toBe(false);
       await screen.update(view('busy', 'ninetyPlanets'));

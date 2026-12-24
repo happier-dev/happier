@@ -144,11 +144,14 @@ describe('native widget target contracts', () => {
         expect(crew.instance.bindings).toMatchObject({ style: { kind: 'value', value: 'crew' },
             period: { kind: 'context', slot: 'period' }, agents: { kind: 'context', slot: 'agents' } });
         expect(crew.instance.bindings.style?.kind === 'value' && crew.instance.bindings.style.value).not.toEqual([]);
-        // How you work opens its Sky coloured by the Agent that led each day (owner direction), on busy time.
+        // How you work opens its Sky coloured by the Agent that led each day (owner direction). Its three charts open on
+        // the page's Tokens choice, which usage from outside Happier fills too; Busy time is one card's own Metric.
         const how = presets.find(preset => preset.id === 'how-you-work')!.items.flatMap(item => item.kind === 'group' ? item.children : []);
         const sky = how.find(child => child.instance.definition.kind === 'builtin' && child.instance.definition.id === 'usage_rhythm')!;
-        expect(sky.instance.bindings).toMatchObject({ style: { kind: 'value', value: 'sky' }, metric: { kind: 'value', value: 'busy' },
+        expect(sky.instance.bindings).toMatchObject({ style: { kind: 'value', value: 'sky' },
             colourBy: { kind: 'value', value: 'leadingAgent' } });
+        expect(how.filter(child => child.instance.definition.kind === 'builtin' && child.instance.definition.id === 'usage_rhythm')
+            .map(child => child.instance.bindings.metric)).toEqual(Array.from({ length: 3 }, () => ({ kind: 'value', value: 'tokens' })));
     });
     it.each(['usage_source_coverage', 'usage_unpriced'])('admits %s with independently bound query scope and no presentation controls', id => {
         const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id });

@@ -101,7 +101,7 @@ import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
 import { UsageRhythmWidget } from './widgets/UsageRhythmWidget';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageProjectLedgerWidget } from './widgets/UsageProjectLedgerWidget';
-import { HappierDataMetric, HappierDataRows, HappierDataTable, UsageDaylight, UsagePeriodSummaryBody, UsageSkyOfDays, UsageWeekTide } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, HappierDataRows, HappierDataTable, UsageDayInAgents, UsageDaylight, UsagePeriodSummaryBody, UsageSkyOfDays, UsageWeekTide } from '@happier-dev/plugin-ui/presentation';
 import * as pluginResource from '@happier-dev/plugin-ui/advanced';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
@@ -3343,7 +3343,7 @@ describe('mounted Usage page scope commands', () => {
         } finally { releaseTail.resolve(); releaseCoach.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
     });
 
-    it.each([false, true])('uses opened E2EE Session time only for Busy time across How-you-work Today visit lenses (retained: %s)', async retained => {
+    it.each([false, true])('draws How you work on the shown Tokens choice, and its Session cards from opened E2EE Session time (retained: %s)', async retained => {
         const [{ Encryption }, { encodeBase64 }, { sealEncryptedDataKeyEnvelopeV1 }, { createSessionFixture },
             { createPlainSessionWithDisplayRecordFixture }, { createAccountEncryptionCurrentnessFixtureForCredentials },
             { normalizeSessionAccessProjection }] = await Promise.all([
@@ -3411,7 +3411,6 @@ describe('mounted Usage page scope commands', () => {
         type VisitMetric = 'tokens' | 'cost' | undefined;
         let changeMetric: (metric: VisitMetric) => void = () => {};
         function RoutePage() {
-            // Without a visit override, all three stock Rhythm widgets use their saved Busy time lens.
             const [metric, setMetric] = React.useState<VisitMetric>();
             changeMetric = setMetric;
             return <UsageWidgetPage initialFilters={{ layoutId: 'how-you-work', period: 'today', metric, costMode: 'auto', focus: null }} />;
@@ -3435,7 +3434,8 @@ describe('mounted Usage page scope commands', () => {
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
         const rhythm = () => screen.findAllByType(UsageRhythmWidget).map(node => node.props);
-        const agentTimes = () => rhythm().flatMap(({ slice }) => slice.howYouWork?.intervals?.agentTimeMs ?? []);
+        const agentTimes = () => screen.findAllByType(UsageDayInAgents).map(node => (node.props as React.ComponentProps<typeof UsageDayInAgents>).model)
+            .flatMap(model => model.lanes.map(lane => lane.agentTimeMs));
         const reads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
         const phases = () => reads().map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests.map(demand => ({
             ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence,
@@ -3444,11 +3444,12 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(() => {
             expect(rhythm()).toHaveLength(1);
             const sky: React.ComponentProps<typeof UsageSkyOfDays>['model'] = screen.findByType(UsageSkyOfDays).props.model;
-            expect(sky.days.reduce((sum, day) => sum + (day.value ?? 0), 0)).toBe(300);
+            expect(sky.days.reduce((sum, day) => sum + (day.value ?? 0), 0)).toBe(15);
+            expect(screen.findByType(UsageFilterBar).props.metric, 'the choice shown is the one drawn').toBe('tokens');
             expect(screen.findHostByTestId('usage-area.widget.how-you-work:group:0:widget:1.deferred')).not.toBeNull();
         });
         await flushHookEffects({ cycles: 40 });
-        expect(phases(), 'Busy time alone needs only compact evidence').toEqual([discovery]);
+        expect(phases(), 'Tokens need no Session evidence').toEqual([]);
         await act(async () => {
             offset = 1_300;
             screen.findByTestId('usage-page')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
@@ -3463,14 +3464,13 @@ describe('mounted Usage page scope commands', () => {
                 daylight.hours.reduce<number>((sum, value) => sum + (value ?? 0), 0),
             ];
         };
-        const expectBusyTime = () => {
-            expect(rhythm().map(({ query }) => [query.metric, query.includeSessionEvidence])).toEqual([
-                ['busy', true], ['busy', true], ['busy', true],
-            ]);
-            expect(agentTimes()).toEqual([300]);
-            expect(shownValues()).toEqual([300, 300, 300]);
+        const expectLens = (metric: 'tokens' | 'cost', amount: number) => {
+            expect(rhythm().map(({ query }) => [query.metric, query.includeSessionEvidence, query.includeTranscriptEvidence]))
+                .toEqual(Array.from({ length: 3 }, () => [metric, false, false]));
+            expect(shownValues()).toEqual([amount, amount, amount]);
+            expect(agentTimes(), 'A day in agents keeps the opened Session time').toEqual([300]);
         };
-        await waitForHomeGovernance(expectBusyTime);
+        await waitForHomeGovernance(() => expectLens('tokens', 15));
         await flushHookEffects({ cycles: 40 });
         const admittedReads = reads().length;
         expect(phases()).toEqual(retained ? [discovery] : [discovery, [{ ids: [id], transcript: true }]]);
@@ -3489,24 +3489,17 @@ describe('mounted Usage page scope commands', () => {
             }] },
         })]));
         await flushHookEffects({ cycles: 40 });
-        expectBusyTime();
+        expectLens('tokens', 15);
         expect(reads(), 'late local hydration of the already opened revision adds no evidence request').toHaveLength(admittedReads);
         for (const [metric, amount] of [['cost', 1], ['tokens', 15]] as const) {
             await act(async () => changeMetric(metric));
             await waitForHomeGovernance(() => {
-                expect(rhythm().map(({ query }) => [query.metric, query.includeSessionEvidence, query.includeTranscriptEvidence]))
-                    .toEqual(Array.from({ length: 3 }, () => [metric, false, false]));
-                expect(agentTimes()).toEqual([]);
-                expect(shownValues()).toEqual([amount, amount, amount]);
+                expectLens(metric, amount);
                 expect(screen.findByType(UsageDaylight).props.model.night?.share ?? null).toBeNull();
             });
             await flushHookEffects({ cycles: 40 });
             expect(reads(), 'an accounting lens adds no Session evidence request').toHaveLength(admittedReads);
         }
-        await act(async () => changeMetric(undefined));
-        await waitForHomeGovernance(expectBusyTime);
-        await flushHookEffects({ cycles: 40 });
-        expect(reads(), 'returning to Busy time reuses the opened Session revision').toHaveLength(admittedReads);
     });
 
     it('executes each real How you work body only for registration and content on a warm return', async () => {

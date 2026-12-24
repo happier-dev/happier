@@ -15,6 +15,7 @@ import {
   getUsageQueryBatchKey,
   normalizeUsageQuery,
   normalizeUsageQueryBatchInput,
+  UsageAccountingMetricSchema,
   type UsageAccountingMetric,
   type UsageQuery,
 } from '@happier-dev/protocol/inputs/usageQuery';
@@ -416,7 +417,9 @@ export function resolveUsageWidgetQuery(
     // Scope pins still belong to the binder and are never pruned or re-defaulted here.
     for (const field of descriptor.inputs!.fields) if (field.contextMode === 'own' && !effective.has(field.path)) delete resolvedInput[field.path];
     const { metric, ...queryClauses } = clauses;
-    if (metric !== undefined && effective.has('metric')) resolvedInput.metric = metric;
+    // The Tokens | Cost choice covers the cards that measure one of them, as the page shows it; a card set to another
+    // measure (Busy time) keeps it.
+    if (metric !== undefined && effective.has('metric') && UsageAccountingMetricSchema.safeParse(resolvedInput.metric).success) resolvedInput.metric = metric;
     const { style, colourBy: _colourBy, day, ...queryInput } = resolvedInput;
     const timeline = widgetId === 'usage_parallel' && style === 'timeline';
     // Widget demand owns activity resolution, irrespective of partial route read clauses.

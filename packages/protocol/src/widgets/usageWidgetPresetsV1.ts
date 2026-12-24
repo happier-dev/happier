@@ -116,10 +116,12 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
     // Lab u3how: Sky of days leads, Steering by Agent takes its own band (its figures column needs the width), then A day in
     // agents beside Run length (both a row per Agent), Your planet beside Personal records (both short summaries of you),
     // and the typical week beside the typical day. Pairing like heights leaves no gap in either column (R4 leftover).
-    'how-you-work': [{ width: 'full', widgets: [w('usage_rhythm', 'full', { style: 'sky', metric: 'busy', colourBy: 'leadingAgent' }),
+    // The three charts open on Tokens, the page's choice, so what is shown as chosen is what they draw, also for usage from
+    // outside Happier. Busy time is a card's own Metric: only Happier Sessions record it.
+    'how-you-work': [{ width: 'full', widgets: [w('usage_rhythm', 'full', { style: 'sky', metric: 'tokens', colourBy: 'leadingAgent' }),
         w('usage_human_loop', 'full', { style: 'tide' }), w('usage_parallel', 'medium', { style: 'lanes' }), w('usage_run_length', 'medium'),
         w('usage_planet', 'medium'), w('usage_recap', 'medium', { style: 'personalRecords' }),
-        w('usage_rhythm', 'medium', { style: 'weekTide', metric: 'busy' }), w('usage_rhythm', 'medium', { style: 'daylight', metric: 'busy' })] }],
+        w('usage_rhythm', 'medium', { style: 'weekTide', metric: 'tokens' }), w('usage_rhythm', 'medium', { style: 'daylight', metric: 'tokens' })] }],
     sources: [{ width: 'full', widgets: [w('usage_sources', 'large'), w('usage_source_coverage', 'medium'), w('usage_unpriced', 'medium')] }],
     // Lab u3ens: the week's Score leads, Orbit beside Crew, the Agent river, Constellation and Shipped as bands.
     agents: [{ width: 'full', widgets: [w('usage_score', 'full'), w('usage_orbit', 'medium'),
