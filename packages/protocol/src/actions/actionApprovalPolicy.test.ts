@@ -180,7 +180,7 @@ it.each([
   ['execution.run.start', { intent: 'scm_commit_message', runClass: 'bounded', ioMode: 'request_response' }],
   ['execution.run.start', { intent: 'task', intentInput: { taskId: 'voice_cleanup' }, runClass: 'bounded', ioMode: 'request_response' }],
   ['connectedServices.quota.refresh', {}],
-  ['session.usageLimit.checkNow', { sessionId: 'limited-session' }],
+  ['session.usageLimit.checkNow', { sessionId: 'limited-session', operation: 'switch_account_now' }],
   ['session.spawn_new', { multiProviderPoolId: 'pool' }],
   ['session.agent.transition', { sessionId: 'limited-session' }],
 ] as const)('uses configurable Agent Ask for %s and accepts the admitted replay', (actionId, input) => {
@@ -195,6 +195,17 @@ it.each([
   expect(resolveActionApprovalRouting({ ...args, context: {
     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
   } }).required).toBe(false);
+});
+
+it.each([
+  ['session.usageLimit.checkNow', { sessionId: 'limited-session' }],
+] as const)('lets an Agent or connected assistant look at limits with %s without a question', (actionId, input) => {
+  for (const surface of ['agent', 'mcp'] as const) {
+    const args = { actionId, input, spec: getActionSpec(actionId), context: { surface, authority: 'account_automation' } as const };
+    expect(resolveActionApprovalRouting({ ...args, settings: EMPTY_SETTINGS }).required).toBe(false);
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
+    expect(resolveActionApprovalRouting({ ...args, settings: ask }).required).toBe(true);
+  }
 });
 
 it('keeps incumbent generic tasks and ordinary Session launches direct on the Agent surface', () => {

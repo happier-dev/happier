@@ -386,7 +386,7 @@ function createSessionRecoveryActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.checkNow', executionPlacement: 'session', approval: {result: 'required'},
-    approvalPolicy: { agentDefault: 'authority' },
+    approvalPolicy: { agentDefaultForInput: input => readRecord(input).operation === 'switch_account_now' && 'authority' },
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'write',
