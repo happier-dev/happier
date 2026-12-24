@@ -835,7 +835,7 @@ describe('real execution Run launch admission', () => {
             requirements: { secretReferenceOverlay: false, teamCredentialModel: false } })).resolves.toBeUndefined();
     });
 
-    it.each(['Triage host selection', 'Review composition', 'comparison Run form'] as const)('composes %s with real Secret and Team controls, consent and stopped Session resume', async (entry) => {
+    it.each(['Triage host selection', 'Review composition', 'comparison Run form'] as const)('composes %s with real Secret and Team controls and stopped Session resume', async (entry) => {
         await loadSyncSingletonForTests();
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
         const { input, home, session, machine } = await launchFixture();
@@ -1055,11 +1055,12 @@ describe('real execution Run launch admission', () => {
             })), text: screen.getTextContent() })).not.toBeNull();
         });
         await screen.pressByTestIdAsync(teamOptionTestId);
-        await vi.waitFor(() => expect(consent).toHaveBeenCalled());
         await vi.waitFor(async () => { await act(async () => {});
             expect(screen.findByTestId(`model-picker-overlay-option-selected-indicator:${sessionModelSelectionKey(teamModel)}`),
                 screen.getTextContent()).not.toBeNull();
         });
+        // Choosing a Team's shared account is the choice; nothing asks again.
+        expect(consent).not.toHaveBeenCalled();
         const submit = () => screen.root.findAll(node => (selecting
             ? node.props.testID === 'review-start-footer-use-selection'
             : ['session-composer-send', 'new-session-composer-send'].includes(node.props.testID))
