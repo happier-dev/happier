@@ -85,6 +85,39 @@ function BodyProbe(props: Readonly<{ resource: UsageWidgetResource; instanceId: 
 }
 
 describe('Usage widget shared Resource selection', () => {
+    it('carries the Home refusal details through Usage widget Retry', async () => {
+        const refusal = { error: 'database_transaction_conflict_exhausted', statusCode: 503 };
+        let failed = false;
+        const credentials = await mountHome(request => {
+            if (request.path === '/v2/usage/query-batch') {
+                if (failed) return Response.json(refusal, { status: 503 });
+                const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+                return Response.json({ v: 1, results: queries.map(query => ({ query, value: accounting })) });
+            }
+            return undefined;
+        });
+        const queryPlan = plan(normalizeUsageQuery({ period: { startMs: 1000 }, includeComparison: false,
+            includeQuota: false, includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false }));
+        const hook = await renderHook(() => useUsageWidgetBodyModel(
+            useUsageWidgetResource({ credentials, enabled: true, plan: queryPlan }), 'first'),
+        { flushOptions: { cycles: 20 } });
+        try {
+            await expect.poll(() => hook.getCurrent().slice?.accounting).toMatchObject(accounting);
+            failed = true;
+            const expected = { ok: false, errorCode: refusal.error, details: refusal };
+            await act(async () => {
+                expect(await hook.getCurrent().refresh()).toMatchObject(expected);
+            });
+            failed = false;
+            await act(async () => {
+                expect(await hook.getCurrent().refresh()).toMatchObject({ ok: true, result: { status: 'refreshed' } });
+            });
+            expect(hook.getCurrent().slice?.accounting).toMatchObject(accounting);
+        } finally {
+            hook.unmount();
+        }
+    });
+
     it.each([
         { freshness: 'fresh', status: 'partial' },
         { freshness: 'stale', status: 'stale' },

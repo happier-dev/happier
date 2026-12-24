@@ -1,7 +1,7 @@
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -44,16 +44,23 @@ export async function retryUsageWidgetResource(
     options: Parameters<UsageQueryResourceEntry['refresh']>[0],
     select = (slices: readonly UsageQueryResultSlice[]) => slices,
 ): Promise<ActionExecuteResult> {
-    const failure = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode });
+    const failure = (errorCode: string, { details, failureCause, requestId, effectAttempted }:
+        Pick<ActionExecuteFailure, 'details' | 'failureCause' | 'requestId' | 'effectAttempted'> = {}): ActionExecuteFailure => ({
+        ok: false, errorCode, error: errorCode,
+        ...(details === undefined ? {} : { details }),
+        ...(failureCause === undefined ? {} : { failureCause }),
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(effectAttempted === undefined ? {} : { effectAttempted }),
+    });
     if (!entry || !lifetime?.isCurrent()) return failure('action_account_scope_changed');
     const read = await entry.refresh(options);
     if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
-    if (read.error) return failure(read.error.code ?? 'usage_query_failed');
+    if (read.error) return failure(read.error.code ?? 'usage_query_failed', read.error);
     if (!read.value) return { ok: true, result: { status: 'unchanged' } };
     const slices = select(decodeUsageQueryResource(read.value).results);
-    const code = slices.flatMap(slice => slice.sources)
-        .find(source => source.status !== 'unsupported' && source.errorCode)?.errorCode;
-    return code ? failure(code) : { ok: true, result: { status: 'refreshed' } };
+    const failed = slices.flatMap(slice => slice.sources)
+        .find(source => source.status !== 'unsupported' && source.errorCode);
+    return failed?.errorCode ? failure(failed.errorCode, failed) : { ok: true, result: { status: 'refreshed' } };
 }
 const EMPTY_SNAPSHOT: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
 type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'error'> & {
