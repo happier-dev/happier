@@ -165,23 +165,33 @@ describe("Team shared Artifact pages on SQLite", () => {
         expect(await read(outsider!.id)).toBeNull();
     });
 
-    it("tells a member, never a guest, of the owning Team that the Team is theirs", async () => {
-        const [member, guest] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
-        const team = await db.team.create({ data: { name: "Workflow owners" } });
-        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: member!.id, role: "member" },
-            { teamId: team.id, accountId: guest!.id, role: "guest" }] });
-        const artifact = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: team.id, teamEncryptionMode: "plain",
+    it("tells a caller which of their own Teams reach a Team's Workflow, never a guest's Team or another share", async () => {
+        const [member, guest, neighbour, neighbourGuest] = await Promise.all([1, 2, 3, 4].map(() =>
+            db.account.create({ data: { encryptionMode: "plain" } })));
+        const [owners, neighbours, strangers] = await Promise.all(["Workflow owners", "Neighbours", "Strangers"].map(name =>
+            db.team.create({ data: { name } })));
+        await db.teamMembership.createMany({ data: [{ teamId: owners!.id, accountId: member!.id, role: "member" },
+            { teamId: owners!.id, accountId: guest!.id, role: "guest" },
+            { teamId: neighbours!.id, accountId: neighbour!.id, role: "member" },
+            { teamId: neighbours!.id, accountId: neighbourGuest!.id, role: "guest" }] });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: owners!.id, teamEncryptionMode: "plain",
             kind: "workflow-definition.v1",
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Grade apples" })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
-        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: "account", accountId: guest!.id,
-            accessLevel: "edit", createdByAccountId: member!.id } });
+        await db.artifactGrant.createMany({ data: [
+            ...[guest!, neighbourGuest!].map(account => ({ artifactId: artifact.id, principalKind: "account" as const, accountId: account.id,
+                accessLevel: "edit" as const, createdByAccountId: member!.id })),
+            ...[neighbours!, strangers!].map(team => ({ artifactId: artifact.id, principalKind: "team" as const, teamId: team.id,
+                accessLevel: "view" as const, createdByAccountId: member!.id }))] });
         const read = (actorAccountId: string) => inReadSnapshot(tx => listArtifactAccessGrantsInTx(tx, { actorAccountId, artifactId: artifact.id }));
 
-        expect(await read(member!.id)).toMatchObject({ ok: true, value: { owner: { kind: "team", teamId: team.id }, ownerTeamMember: true } });
-        const seenByGuest = await read(guest!.id);
-        expect(seenByGuest).toMatchObject({ ok: true, value: { owner: { kind: "team", teamId: team.id }, access: "edit" } });
-        expect(seenByGuest).not.toHaveProperty("value.ownerTeamMember");
+        expect(await read(member!.id)).toMatchObject({ ok: true, value: { memberTeamIds: [owners!.id], grants: [] } });
+        expect(await read(neighbour!.id)).toMatchObject({ ok: true, value: { memberTeamIds: [neighbours!.id], grants: [] } });
+        for (const outsider of [guest!, neighbourGuest!]) {
+            const seen = await read(outsider.id);
+            expect(seen).toMatchObject({ ok: true, value: { owner: { kind: "team", teamId: owners!.id }, access: "edit" } });
+            expect(seen).not.toHaveProperty("value.memberTeamIds");
+        }
     });
 });

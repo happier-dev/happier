@@ -13,7 +13,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { resolveTeamMembershipCapabilitiesV1 } from '@/app/teams/capabilities';
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx } from '@/app/teams/actorContext';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
-import { resourceGrantAccessSqlPredicate, resourceGrantMembershipSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantContributedAudienceLevelsFromFacts, resolveResourceGrantAudienceLevelsFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantAccessSqlPredicate, resourceGrantMembershipSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts, resolveResourceGrantTeamIdsFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantContributedAudienceLevelsFromFacts, resolveResourceGrantAudienceLevelsFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
@@ -166,8 +166,8 @@ export type ArtifactAccess = Readonly<{
     canManageGrants: boolean;
     /** A Team manager, never a content grant, may delete a Team-owned Artifact. */
     canDelete: boolean;
-    /** The caller is an eligible member, not a guest, of the Team that owns the Artifact. */
-    ownerTeamMember?: true;
+    /** On a Team's Artifact, the owning Team and the Teams it is shared with that have the caller as a member, not a guest. */
+    memberTeamIds?: readonly string[];
 }>;
 
 export function resolveArtifactOwnerFromFacts(row: Pick<StoredArtifactAudienceFacts, 'accountId' | 'ownerTeamId'>): ArtifactOwnerV1 | null {
@@ -248,7 +248,9 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
     const manager = membership?.capabilities.manageSettings === true;
     const level = manager ? 'admin' : row.ownerTeam?.archivedAt ? 'view' : contributed?.level ?? 'view';
     return { owner, ownerAccountId: null, level, encryptionMode: resolveArtifactTeamEncryptionMode(row),
-        canManageGrants: manager, canDelete: manager, ...(membership ? { ownerTeamMember: true } : {}) };
+        canManageGrants: manager, canDelete: manager,
+        memberTeamIds: [...(membership ? [owner.teamId] : []),
+            ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(row.grants), actorAccountId)] };
 }
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */

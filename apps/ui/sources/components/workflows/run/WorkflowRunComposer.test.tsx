@@ -604,7 +604,7 @@ describe('workflow composer admission', () => {
         await offerTeams(readable);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
             artifactId: 'saved-workflow', owner: { kind: 'team', teamId: 'team-a' },
-            ...(runs === undefined ? {} : { ownerTeamMember: true }), access: 'view',
+            ...(runs === undefined ? {} : { memberTeamIds: ['team-a'] }), access: 'view',
             grants: sharedWith.map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'view',
                 createdByAccountId: 'someone-else', createdAt: 1, display: { name: teamId } })) }) });
         const onRun = vi.fn();
@@ -627,7 +627,7 @@ describe('workflow composer admission', () => {
     it.each([undefined, 'sentence'] as const)('shows a trigger set saved private as private until its owner picks the Team that owns the Workflow (%s)', async presentation => {
         await offerTeams(['team-a']);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
-            artifactId: 'saved-workflow', owner: { kind: 'team', teamId: 'team-a' }, ownerTeamMember: true, access: 'edit', grants: [] }) });
+            artifactId: 'saved-workflow', owner: { kind: 'team', teamId: 'team-a' }, memberTeamIds: ['team-a'], access: 'edit', grants: [] }) });
         const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const { FieldSelect } = await import('../triggers/TriggerPopover');

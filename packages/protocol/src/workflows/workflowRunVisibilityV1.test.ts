@@ -3,23 +3,22 @@ import type { ArtifactAccessGrantsListResponseV1 } from '../artifacts/artifactAc
 import { listWorkflowRunTeamIdsV1, resolveWorkflowRunVisibleTeamV1 } from './workflowRunVisibilityV1.js';
 
 describe('Workflow Run audience selection', () => {
-  it('offers the owning Team to its members beside the Teams a Workflow is shared with, each once', () => {
+  it('offers a person their own Teams beside the shares they may see, each once', () => {
     const grant = (principal: ArtifactAccessGrantsListResponseV1['grants'][number]['principal']) =>
       ({ principal, accessLevel: 'view' as const, createdByAccountId: 'author', createdAt: 1 });
     const orchard = { kind: 'team', teamId: 'orchard' } as const;
     const person = { kind: 'account', accountId: 'person' } as const;
     const builders = { kind: 'team', teamId: 'builders' } as const;
-    for (const [owner, member, principals, expected] of [
-      [orchard, true, [], ['orchard']],
-      [orchard, true, [person, builders, orchard], ['orchard', 'builders']],
-      // A guest of the owning Team reaches the Workflow by their own share.
-      [orchard, false, [person], []],
-      [orchard, false, [person, builders], ['builders']],
-      [person, false, [person, builders], ['builders']],
-      [person, false, [], []],
-      [undefined, false, [builders], ['builders']],
+    for (const [memberTeamIds, principals, expected] of [
+      [['orchard'], [], ['orchard']],
+      [['orchard'], [person, builders, orchard], ['orchard', 'builders']],
+      // Reached through another Team's share, which only a manager's roster lists.
+      [['builders'], [], ['builders']],
+      // A guest reaches the Workflow by their own share.
+      [undefined, [person], []],
+      [undefined, [person, builders], ['builders']],
     ] as const) {
-      expect(listWorkflowRunTeamIdsV1({ ...(owner ? { owner } : {}), ...(member ? { ownerTeamMember: true } : {}), grants: principals.map(grant) })).toEqual(expected);
+      expect(listWorkflowRunTeamIdsV1({ ...(memberTeamIds ? { memberTeamIds: [...memberTeamIds] } : {}), grants: principals.map(grant) })).toEqual(expected);
     }
   });
 

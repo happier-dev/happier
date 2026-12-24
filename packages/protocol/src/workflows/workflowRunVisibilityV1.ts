@@ -3,10 +3,10 @@ import type { AutomationActionConsentTrigger } from '../automations/automationAc
 
 export type WorkflowRunConsentForV1 = Readonly<AutomationActionConsentTrigger['consentFor']>;
 
-/** Teams a caller's saved Workflow can report to: the owning Team for its members and the Teams it is shared with, each once. */
-export function listWorkflowRunTeamIdsV1(access: Pick<ArtifactAccessGrantsListResponseV1, 'owner' | 'ownerTeamMember' | 'grants'>): string[] {
-  return [...new Set([access.ownerTeamMember ? access.owner : undefined, ...access.grants.map(grant => grant.principal)]
-    .flatMap(principal => principal?.kind === 'team' ? [principal.teamId] : []))];
+/** Teams a caller's saved Workflow can report to: the caller's own Teams that reach it and the shares they may see, each once. */
+export function listWorkflowRunTeamIdsV1(access: Pick<ArtifactAccessGrantsListResponseV1, 'memberTeamIds' | 'grants'>): string[] {
+  return [...new Set([...access.memberTeamIds ?? [],
+    ...access.grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : [])])];
 }
 
 /** Actor-consented checks are private; ordinary shared Runs freeze one granted Team. */

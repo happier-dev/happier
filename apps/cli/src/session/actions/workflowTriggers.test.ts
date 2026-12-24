@@ -403,11 +403,12 @@ describe('CLI workflow trigger Account codec', () => {
     expect(written.set.context?.visibleTeamId).toBe('team-two');
     expect(stored.executionRecipe).toMatchObject({ v: 2, workflow: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
   });
-  it.each([['member', 'orchard'], ['guest', null]] as const)('saves the trigger of a %s of the Team that owns the Workflow for %s', async (role, visibleTeamId) => {
+  it.each([['a member of the owning Team', ['orchard'], 'orchard'], ['a member of another Team it is shared with', ['neighbours'], 'neighbours'],
+    ['a guest', undefined, null]] as const)('saves the trigger of %s for the Team that reaches it', async (_who, memberTeamIds, visibleTeamId) => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const workflow = '11111111-1111-4111-8111-111111111111';
     network.grants.mockResolvedValue({ artifactId: workflow, owner: { kind: 'team', teamId: 'orchard' }, access: 'edit', canManageGrants: false, canDelete: false,
-      ...(role === 'member' ? { ownerTeamMember: true } : {}), grants: [] });
+      ...(memberTeamIds ? { memberTeamIds: [...memberTeamIds] } : {}), grants: [] });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token', encryption: null },
       resolveWorkflow: async () => ({ definition, owner: { kind: 'team', teamId: 'orchard' } }) });

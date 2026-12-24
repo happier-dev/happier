@@ -1696,7 +1696,7 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
         });
     const inheritedAudienceAccess = ownerWithFolder ? resolveArtifactInheritedAudienceAccessFromFacts(admittedRow) : undefined;
     return { ok: true, value: { artifactId: input.artifactId, ...projectArtifactHttpAuthority(projectArtifactCallerAuthority(access)),
-        ...(access.ownerTeamMember ? { ownerTeamMember: true as const } : {}),
+        ...(access.memberTeamIds?.length ? { memberTeamIds: [...access.memberTeamIds] } : {}),
         writtenByOthers: row.writtenByOthers,
         ...(inheritedAudienceAccess === undefined ? {} : { inheritedAudienceAccess }),
         ...(missingAudience === undefined ? {} : { missingAudience }),
