@@ -51,7 +51,7 @@ const { SessionViewerDestinationScope } = await import('@/components/sessions/vi
 await import('@/app/(app)/session/[id]/_layout');
 const initialStorageState = storage.getState();
 const baseMetadata = createSessionFixture().metadata;
-const homesFixture = createSessionRouteHomesFixture();
+const homesFixture = await createSessionRouteHomesFixture();
 const seedHomes = homesFixture.seed;
 if (!baseMetadata) throw new Error('The canonical Session fixture must have readable metadata');
 

@@ -35,9 +35,10 @@ function Navigator(props: Readonly<{ children: React.ReactNode }>) {
     return <NavigationContent>{state.routes.map(route => <React.Fragment key={route.key}>{descriptors[route.key].render()}</React.Fragment>)}</NavigationContent>;
 }
 const Root = withLayoutContext(createNavigatorFactory(Navigator)().Navigator);
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const Layout = (await import('@/app/(app)/session/[id]/_layout')).default;
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-const homesFixture = createSessionRouteHomesFixture();
+const homesFixture = await createSessionRouteHomesFixture();
 afterEach(() => { standardCleanup(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
 
 it('admits a cold Home-qualified Session leaf when the Home is on its parsed child, not the layout', async () => {

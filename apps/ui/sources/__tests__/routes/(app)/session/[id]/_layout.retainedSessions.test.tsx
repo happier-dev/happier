@@ -133,7 +133,7 @@ const { useNewSessionEntryRouter } = await import('@/components/sessions/new/nav
 const { useSessionRouteBack } = await import('@/components/sessions/shell/PhoneRetainedSessionViews');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
-const homesFixture = createSessionRouteHomesFixture();
+const homesFixture = await createSessionRouteHomesFixture();
 afterEach(() => {
     standardCleanup(); homesFixture.restore(); leafRoute.set(null);
     bodies.mounts = []; bodies.visibleBy.clear(); bodies.paramsBy.clear(); bodies.pathnameBy.clear();

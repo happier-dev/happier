@@ -359,7 +359,7 @@ installSessionRouteCommonModuleMocks({
 
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 
-const routeHomes = createSessionRouteHomesFixture();
+const routeHomes = await createSessionRouteHomesFixture();
 const routeHomeIds = ['server-1', 'server-a', 'server-b', 'server-session-info', 'server-cache-info',
     'server_preferred_info', 'server_reactive_info', 'server-owner', 'server-shared'] as const;
 routeHomes.seed(routeHomeIds);

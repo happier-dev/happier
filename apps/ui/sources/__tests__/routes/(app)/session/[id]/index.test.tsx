@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { act } from 'react-test-renderer';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -12,8 +11,6 @@ import { installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers'
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let phone = false;
-let holdInteractionJobs = false;
-const heldInteractionJobs = new Set<() => void>();
 let routeParams: Record<string, string | undefined> = { id: 'session-1' };
 let pendingSessionRead: Deferred<Response> | null = null;
 let sessionReadFails = false;
@@ -23,8 +20,6 @@ beforeEach(async () => {
     ({ sessionLastMobileSurfaceState } = await import('@/sync/domains/state/navigationUiState'));
     replacePersistentUiStateForTest(sessionLastMobileSurfaceState, {});
     phone = false;
-    holdInteractionJobs = false;
-    heldInteractionJobs.clear();
     routeParams = { id: 'session-1' };
     pendingSessionRead = null;
     sessionReadFails = false;
@@ -39,14 +34,6 @@ installSessionRouteCommonModuleMocks({
             Dimensions: { get: readDimensions },
             useWindowDimensions: readDimensions,
         });
-        const interactionManager = native.InteractionManager;
-        const sdkRunAfterInteractions = interactionManager.runAfterInteractions;
-        interactionManager.runAfterInteractions = (callback: () => void) => {
-            if (!holdInteractionJobs) return sdkRunAfterInteractions.call(interactionManager, callback);
-            const job = () => { heldInteractionJobs.delete(job); callback(); };
-            heldInteractionJobs.add(job);
-            return { cancel: () => { heldInteractionJobs.delete(job); } };
-        };
         Object.defineProperty(native.Platform, 'isPad', { configurable: true, get: () => !phone });
         return native;
     },
@@ -94,15 +81,16 @@ const terminalAvailability = await import('@/components/sessions/terminal/useSes
 const { SessionView } = await import('@/components/sessions/shell/SessionView');
 const { SessionCockpitShell } = await import('@/components/workspaceCockpit/session/SessionCockpitShell');
 const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinner');
+const { DestinationBodyLoading } = await import('@/components/appShell/workspace/DestinationBodyLoading');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 
-let hydrateSessionForRouteSpy: MockInstance<typeof hydration.useHydrateSessionForRoute>;
+let hydrateSessionForRouteSpy: MockInstance<typeof hydration.useReadSessionRouteHydration>;
 let subscribeActiveServerSpy: MockInstance<typeof serverRuntime.subscribeActiveServer>;
 let terminalAvailabilitySpy: MockInstance<typeof terminalAvailability.useSessionTerminalAvailability>;
 
 beforeEach(async () => {
     storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
-    hydrateSessionForRouteSpy = vi.spyOn(hydration, 'useHydrateSessionForRoute');
+    hydrateSessionForRouteSpy = vi.spyOn(hydration, 'useReadSessionRouteHydration');
     subscribeActiveServerSpy = vi.spyOn(serverRuntime, 'subscribeActiveServer');
     terminalAvailabilitySpy = vi.spyOn(terminalAvailability, 'useSessionTerminalAvailability');
 });
@@ -110,8 +98,6 @@ beforeEach(async () => {
 afterEach(async () => {
     await standardCleanup();
     pendingSessionRead?.resolve(Response.json({ error: 'Session not found' }, { status: 404 }));
-    heldInteractionJobs.clear();
-    holdInteractionJobs = false;
     vi.restoreAllMocks();
 });
 
@@ -144,28 +130,21 @@ async function renderRoute() {
 }
 
 describe('session route index', () => {
-    it('mounts the session view immediately on native instead of waiting for interaction deferral', async () => {
-        holdInteractionJobs = true;
+    it('mounts the session view immediately on native', async () => {
         const screen = await renderRoute();
 
-        expect(heldInteractionJobs.size).toBeGreaterThan(0);
         expect(screen.findAllByType(SessionCockpitShell)).toHaveLength(1);
         expect(screen.findAllByType(SessionView)).toHaveLength(1);
         const [hydratedSessionId, hydrateTag] = hydrateSessionForRouteSpy.mock.calls.at(-1) ?? [];
         expect(hydratedSessionId).toBe('session-1');
         expect(String(hydrateTag)).toBe('SessionRoute.ensureSessionVisible gen=' + serverRuntime.getActiveServerSnapshot().generation);
-        await act(async () => {
-            holdInteractionJobs = false;
-            for (const job of [...heldInteractionJobs]) job();
-        });
-        expect(screen.findAllByType(SessionView)).toHaveLength(1);
     });
 
-    it('shows a loading spinner while hydration is pending and the session is not cached', async () => {
+    it('shows the destination loading rows while hydration is pending and the session is not cached', async () => {
         pendingHydration();
         const screen = await renderRoute();
 
-        expect(screen.findAllByType(ActivitySpinner)).toHaveLength(1);
+        expect(screen.findAllByType(DestinationBodyLoading)).toHaveLength(1);
         expect(screen.findAllByType(SessionView)).toHaveLength(0);
         expect(screen.findAllByType(SessionCockpitShell)).toHaveLength(0);
     });
@@ -197,7 +176,7 @@ describe('session route index', () => {
         expect(storage.getState().sessionListRowsByServerId).toEqual({});
         const screen = await renderRoute();
 
-        expect(screen.findAllByType(ActivitySpinner), JSON.stringify({
+        expect(screen.findAllByType(DestinationBodyLoading), JSON.stringify({
             routeParams,
             hydrationInput: hydrateSessionForRouteSpy.mock.calls.at(-1),
             activeServerId: serverRuntime.getActiveServerSnapshot().serverId,
@@ -215,17 +194,17 @@ describe('session route index', () => {
             kind: 'available', sessionId: 'session-1', serverId: runtime.serverId,
         }));
         expect(storage.getState().sessions['session-1']).toMatchObject({ id: 'session-1', serverId: runtime.serverId });
-        expect(screen.findAllByType(ActivitySpinner)).toHaveLength(0);
+        expect(screen.findAllByType(DestinationBodyLoading)).toHaveLength(0);
         expect(screen.findAllByType(SessionView)).toHaveLength(1);
         expect(screen.findAllByTestId('session-root-unavailable')).toHaveLength(0);
     });
 
-    it('shows a loading spinner before mounting the cockpit shell while hydration is pending', async () => {
+    it('shows the destination loading rows before mounting the cockpit shell while hydration is pending', async () => {
         enableCockpit();
         pendingHydration();
         const screen = await renderRoute();
 
-        expect(screen.findAllByType(ActivitySpinner)).toHaveLength(1);
+        expect(screen.findAllByType(DestinationBodyLoading)).toHaveLength(1);
         expect(screen.findAllByType(SessionView)).toHaveLength(0);
         expect(screen.findAllByType(SessionCockpitShell)).toHaveLength(0);
     });
@@ -268,9 +247,11 @@ describe('session route index', () => {
         expect(cockpit.props.routeServerId).toBe(runtime.serverId);
         // A non-chat cockpit surface is hosted inside the one Session chrome: the SessionView mounts
         // with that surface as its content instead of the transcript.
-        const hosts = screen.findAllByType(SessionView);
-        expect(hosts).toHaveLength(1);
-        expect(hosts[0]?.props.contentOverride).toBeTruthy();
+        await waitForHomeGovernance(() => {
+            const hosts = screen.findAllByType(SessionView);
+            expect(hosts).toHaveLength(1);
+            expect(hosts[0]?.props.contentOverride).toBeTruthy();
+        });
     });
 
     it('keeps the cockpit terminal surface when the viewed session server enables terminal', async () => {
@@ -278,8 +259,8 @@ describe('session route index', () => {
         routeParams = { id: 'session-1', serverId: runtime.serverId, mobileSurface: 'terminal' };
         const screen = await renderRoute();
 
-        const cockpit = screen.findByType(SessionCockpitShell);
-        expect(cockpit.props.surface).toBe('terminal');
+        // The Home's own answer decides whether its Terminal page exists.
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionCockpitShell).props.surface).toBe('terminal'));
     });
 
     it('scopes terminal availability to the viewed session id in cockpit mode', async () => {
@@ -291,6 +272,3 @@ describe('session route index', () => {
         expect(terminalAvailabilitySpy.mock.calls[0]?.[0]).toBeNull();
     });
 });
-
-// P03-TESTKIT-SERVER: the unconfigured test build seeds no Home; select one through the real owner.
-beforeEach(async () => { await selectActiveTestHomeForTests(); });

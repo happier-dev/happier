@@ -1,12 +1,16 @@
 import { vi } from 'vitest';
-import { MMKV } from 'react-native-mmkv';
-import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { ReactTestInstance } from 'react-test-renderer';
 
 type SessionRouteModuleFactory = () => unknown | Promise<unknown>;
 
-/** Seed the persistent Home boundary while keeping the profile and route owners real. */
-export function createSessionRouteHomesFixture() {
+/**
+ * Seed the persistent Home boundary while keeping the profile and route owners real. Storage loads on call: it reads
+ * the platform, and a static import would settle `react-native` before a test has installed its own.
+ */
+export async function createSessionRouteHomesFixture() {
+    const [{ MMKV }, { readStorageScopeFromEnv, scopedStorageId }] = await Promise.all([
+        import('react-native-mmkv'), import('@/utils/system/storageScope'),
+    ]);
     const persisted = new MMKV({ id: scopedStorageId('server-profiles', readStorageScopeFromEnv()) });
     const initial = persisted.getString('server-state-v1');
     return {
