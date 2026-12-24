@@ -6,7 +6,7 @@ import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/rend
 import { renderHook } from '@/dev/testkit';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -184,6 +184,7 @@ const fireAndForgetSpy = vi.spyOn(await import('@/utils/system/fireAndForget'), 
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { SessionView } = await import('./SessionView');
+const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 const { AgentInput } = await import('@/components/sessions/agentInput');
 const { SessionParticipantComposer } = await import('@/components/sessions/participants/composer/SessionParticipantComposer');
 const { MINIMUM_CLI_VERSION } = await import('@/utils/system/versionUtils');
@@ -451,6 +452,23 @@ describe('SessionView attachments gating', () => {
     await expect(returnedAbort).resolves.toBeUndefined();
     expect(settled).toBe(true);
     expect(storage.getState().sessions.s1.thinking).toBe(false);
+  });
+
+  it('tells the transcript that an inactive Session is out of reach while its Machine is offline', async () => {
+    const tree = (await renderScreen(<AppPaneProvider>
+          <SessionView id="s1" />
+        </AppPaneProvider>)).tree;
+    const readInteraction = () => tree.findByType(AppSessionTranscriptSourceProvider).props.interaction;
+    expect(readInteraction()).not.toHaveProperty('machineOffline');
+
+    await renderer.act(async () => {
+      storage.getState().applySessions([{ ...sessionState.session, active: false }]);
+      storage.getState().applyMachines([createAnsweredMachineFixture({ ...createTransferMachine(), active: false })], true,
+        { sourceServerId: sessionHomeId, sourceAccountId: 'u1' });
+    });
+
+    await waitForHomeGovernance(() => expect(uploadPrerequisites.machineReachability).toBe('unreachable'));
+    await waitForHomeGovernance(() => expect(readInteraction()).toMatchObject({ permissionDisabledReason: 'inactive', machineOffline: true }));
   });
 
   it('does not wire drag/drop/paste attachments when attachments.uploads is disabled', async () => {

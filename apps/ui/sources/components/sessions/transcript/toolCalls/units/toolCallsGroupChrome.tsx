@@ -44,11 +44,12 @@ export function toolCallsGroupChromeModeForVariant(
 
 export function resolveToolCallMessageForSession(
     message: ToolCallMessage,
-    permissionDisabledReason: TranscriptInteraction['permissionDisabledReason'],
+    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline'>,
 ): ToolCallMessage {
     const nextTool = resolveInactiveSessionToolCallFailure({
         tool: message.tool,
-        permissionDisabledReason,
+        permissionDisabledReason: interaction.permissionDisabledReason,
+        machineOffline: interaction.machineOffline,
     });
     if (nextTool === message.tool) return message;
     return { ...message, tool: nextTool };
@@ -161,6 +162,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 : props.status === 'permission_denied'
                 ? t('errors.permissionDenied')
                 : props.status === 'stopped' ? t('machineGuard.session.stopped')
+                : props.status === 'machine_offline' ? t('sessionWork.workerFollow.offline')
                 : null;
 
     const status = shouldShowToolCallsGroupStatusIndicator(props) ? (
@@ -169,7 +171,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 testID={`tool-calls-group-status:${props.status}`}
                 label={terminalStatusLabel}
                 glyph={props.status === 'error' ? 'warning-circle' : 'minus-circle'}
-                tone={props.status === 'refused' || props.status === 'stopped' ? 'quiet' : 'danger'}
+                tone={props.status === 'refused' || props.status === 'stopped' || props.status === 'machine_offline' ? 'quiet' : 'danger'}
             />
         ) : (
             <View testID={`tool-calls-group-status:${props.status}`} style={chromeStyles.statusIconRight}>

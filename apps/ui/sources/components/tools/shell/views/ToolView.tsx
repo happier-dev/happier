@@ -29,6 +29,7 @@ import { ToolInlineBody } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
@@ -52,7 +53,7 @@ import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages"
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
-import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
+import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
@@ -105,6 +106,7 @@ interface ToolViewProps {
         canSendMessages: boolean;
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
+        machineOffline?: boolean;
     };
 }
 
@@ -178,8 +180,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         return resolveInactiveSessionToolCallFailure({
             tool,
             permissionDisabledReason: interaction.permissionDisabledReason,
+            machineOffline: interaction.machineOffline,
         });
-    }, [interaction.permissionDisabledReason, tool]);
+    }, [interaction.machineOffline, interaction.permissionDisabledReason, tool]);
+    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool });
 
     const headerModel = React.useMemo(() => {
         return buildToolHeaderModel({
@@ -371,7 +375,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     } else {
         switch (statusKind) {
             case 'running':
-                if (!noStatus && !waitsForMessage) {
+                if (!noStatus && !waitsForMessage && !isMachineOffline) {
                     statusIcon = <ActivitySpinner size="small" color={theme.colors.text.secondary} style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }} />;
                 }
                 break;
@@ -486,7 +490,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             </Text>
                         ) : null}
                     </View>
-                    {tool.state === 'running' && !isWaitingForPermission && !waitsForMessage && (
+                    {tool.state === 'running' && !isWaitingForPermission && !waitsForMessage && !isMachineOffline && (
                         <View style={styles.elapsedContainer}>
                             <ElapsedView from={toolForRendering.startedAt ?? toolForRendering.createdAt} />
                         </View>
@@ -495,6 +499,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 </TouchableOpacity>
 
                 <View style={styles.headerRight}>
+                    {isMachineOffline ? (
+                        <ToolOutcomeStatus testID="tool-view-machine-offline" label={t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+                    ) : null}
                     {errorSummary ? (
                         <View style={styles.headerError}>
                             {/* The status glyph beside the title already marks the failure; the summary adds its words only. */}

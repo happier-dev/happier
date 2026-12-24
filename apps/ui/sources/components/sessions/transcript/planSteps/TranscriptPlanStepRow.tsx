@@ -38,6 +38,7 @@ export const TranscriptPlanStepRow = React.memo(function TranscriptPlanStepRow(p
     toolMessages: readonly ToolCallMessage[];
     sessionId: string;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
+    machineOffline?: boolean;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     onSetExpanded: (stepId: string, expanded: boolean) => void;
 }>) {
@@ -46,6 +47,7 @@ export const TranscriptPlanStepRow = React.memo(function TranscriptPlanStepRow(p
     const summary = resolveToolCallsGroupSummary({
         toolMessages: props.toolMessages,
         permissionDisabledReason: props.permissionDisabledReason,
+        machineOffline: props.machineOffline,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

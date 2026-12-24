@@ -50,7 +50,7 @@ import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryF
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { ApprovalPromptCard } from '../approvals/ApprovalPromptCard';
 import { ScriptChildPrompt } from './ScriptChildPrompt';
-import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
+import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { PermissionAnswerOutcomeStatus, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
@@ -92,6 +92,7 @@ type ToolTimelineRowProps = {
         canSendMessages: boolean;
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
+        machineOffline?: boolean;
     };
 };
 
@@ -129,8 +130,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         return resolveInactiveSessionToolCallFailure({
             tool: props.tool,
             permissionDisabledReason: interaction.permissionDisabledReason,
+            machineOffline: interaction.machineOffline,
         });
-    }, [interaction.permissionDisabledReason, props.tool]);
+    }, [interaction.machineOffline, interaction.permissionDisabledReason, props.tool]);
+    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: props.tool });
 
     const headerModel = React.useMemo(() => {
         return buildToolHeaderModel({
@@ -362,7 +365,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const nativeAnswerPermission = statusKind !== 'error' && statusKind !== 'stopped' && !catalogSettledLineShown
         && resolveNativePermissionAnswer(toolForRendering.permission)
         ? toolForRendering.permission : undefined;
-    const headerTerminalStatus = nativeAnswerPermission ? (
+    const headerTerminalStatus = isMachineOffline ? (
+        <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+    ) : nativeAnswerPermission ? (
         <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId} />
     ) : terminalStatusSummary ? (
         <ToolOutcomeStatus

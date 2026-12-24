@@ -1,6 +1,6 @@
 import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
-import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
+import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { formatApprovalDecisionFailureLabel, formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -8,7 +8,7 @@ import { readDeclinedApprovalAtToolCall } from '@/components/tools/shell/views/t
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { projectReviewToolMessage } from '@/components/sessions/reviews/messages/projectReviewToolMessage';
 
-export type ToolCallsGroupStatus = 'running' | 'completed' | 'stopped' | 'error' | 'refused' | 'permission_denied';
+export type ToolCallsGroupStatus = 'running' | 'machine_offline' | 'completed' | 'stopped' | 'error' | 'refused' | 'permission_denied';
 
 /** What a group's header says: its one status, and how many calls failed or were refused. */
 export type ToolCallsGroupSummary = Readonly<{
@@ -24,6 +24,7 @@ export type ToolCallsGroupSummary = Readonly<{
 export function resolveToolCallsGroupSummary(params: Readonly<{
     toolMessages: readonly ToolCallMessage[];
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
+    machineOffline?: boolean;
     showToolCalls?: boolean;
     /** The Session's approvals: a call whose Action approval the person declined is a refusal, never a success. */
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
@@ -37,10 +38,12 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     let sawPermissionDenied = false;
     let sawRunning = false;
     let sawStopped = false;
+    let sawMachineOffline = false;
     for (const message of params.toolMessages) {
         const tool = resolveInactiveSessionToolCallFailure({
             tool: projectReviewToolMessage(message).tool,
             permissionDisabledReason: params.permissionDisabledReason,
+            machineOffline: params.machineOffline,
         });
         const declinedApproval = readDeclinedApprovalAtToolCall({
             requests: params.approvalRequests,
@@ -50,7 +53,8 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
         });
         const kind = resolveToolStatusIndicatorKind(tool, declinedApproval);
         if (kind === 'stopped') sawStopped = true;
-        if (kind === 'running' || kind === 'permission_pending') sawRunning = true;
+        if (isToolCallOnOfflineMachine({ ...params, tool })) sawMachineOffline = true;
+        else if (kind === 'running' || kind === 'permission_pending') sawRunning = true;
         if (kind === 'error') {
             // A refused call is the product saying no, not a break: it outranks nothing that failed.
             const actionFailure = resolveToolActionFailure(tool);
@@ -87,6 +91,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                 : refused > 0 ? 'refused'
                     : sawPermissionDenied ? 'permission_denied'
                         : sawRunning ? 'running'
+                            : sawMachineOffline ? 'machine_offline'
                             : sawStopped ? 'stopped'
                             : 'completed';
     return { status, failed, refused, failuresAreActionOutcomes,

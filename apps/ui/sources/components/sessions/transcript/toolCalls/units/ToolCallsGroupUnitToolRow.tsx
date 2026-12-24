@@ -66,8 +66,8 @@ export const ToolCallsGroupUnitToolRowWithSessionCommon = React.memo(function To
     const chromeMode = toolCallsGroupChromeModeForVariant(variant);
 
     const message = React.useMemo(
-        () => resolveToolCallMessageForSession(props.message, props.interaction.permissionDisabledReason),
-        [props.interaction.permissionDisabledReason, props.message],
+        () => resolveToolCallMessageForSession(props.message, props.interaction),
+        [props.interaction, props.message],
     );
 
     // Collapsed-preview sidechain eager-loading lives here in unit mode: the

@@ -62,6 +62,7 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages,
         permissionDisabledReason: props.interaction.permissionDisabledReason,
+        machineOffline: props.interaction.machineOffline,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

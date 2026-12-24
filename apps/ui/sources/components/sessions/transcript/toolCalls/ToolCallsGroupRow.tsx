@@ -82,16 +82,19 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
             const nextTool = resolveInactiveSessionToolCallFailure({
                 tool: message.tool,
                 permissionDisabledReason: disabledReason,
+                machineOffline: props.interaction.machineOffline,
             });
             if (nextTool === message.tool) return message;
             return { ...message, tool: nextTool };
         });
-    }, [props.interaction.permissionDisabledReason, toolMessages]);
+    }, [props.interaction.machineOffline, props.interaction.permissionDisabledReason, toolMessages]);
 
     const toolMessagesInFlight = useToolMessagesInFlight(toolMessagesForSession);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages: toolMessagesInFlight,
+        permissionDisabledReason: props.interaction.permissionDisabledReason,
+        machineOffline: props.interaction.machineOffline,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

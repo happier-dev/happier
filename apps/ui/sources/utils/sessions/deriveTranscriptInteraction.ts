@@ -1,3 +1,4 @@
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isPendingRequestAnswerableV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -34,6 +35,8 @@ export type TranscriptInteraction = Readonly<{
     /** Grant for resolving and opening session media previews. Missing grants fail closed. */
     canPreviewMedia?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
+    /** The Session reads as inactive while its Machine is offline: its open work is out of reach, not known to have ended. */
+    machineOffline?: boolean;
 }>;
 
 /**
@@ -61,12 +64,16 @@ export function deriveTranscriptInteractionFromSession(
         presence?: 'online' | number | null | undefined;
         historicalContentReadOnly?: Session['historicalContentReadOnly'];
     }>,
+    machineReachability?: SessionMachineReachability,
 ): TranscriptInteraction {
     // Treat `session.active` as the source of truth. When `active` is missing/unknown, be conservative
     // and treat the session as inactive for interaction surfaces like permission approvals.
     const isSessionActive = session.active === true;
 
-    const interaction = deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive });
+    const interaction: TranscriptInteraction = {
+        ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive }),
+        ...(!isSessionActive && machineReachability === 'unreachable' ? { machineOffline: true } : {}),
+    };
     if (!session.historicalContentReadOnly) return interaction;
     return {
         ...interaction,

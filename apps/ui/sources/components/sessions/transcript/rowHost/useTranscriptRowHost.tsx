@@ -466,6 +466,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                                 toolMessages={messages.filter((message): message is ToolCallMessage => message.kind === 'tool-call')}
                                 sessionId={sessionId}
                                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
+                                machineOffline={transcriptInteraction.machineOffline}
                                 approvalRequests={approvalRequests}
                                 onSetExpanded={setPlanStepExpanded}
                             />
