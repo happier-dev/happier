@@ -13,7 +13,8 @@ import { readRpcObservation, withUserScopedRpcSocket, type RpcObservationOptions
 import { LocalSessionRpcUnavailableError, resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from './localSessionRpcChannel';
 import { logger } from '@/ui/logger';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { createExternalActionMachineRpcExecution, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { createExternalActionMachineRpcExecution, resolveApprovedProposalAccount, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { timeWebLatencyPhase, withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 
 export type SessionRpcRequestDisposition = RpcRequestDisposition;
@@ -65,7 +66,16 @@ export type DeferredSessionRpcEncryption = Readonly<{
   resolveEncryption: () => Promise<SessionRpcEncryption>;
 }>;
 
-export async function callSessionRpc(params: CallSessionRpcParams): Promise<unknown> {
+export async function callSessionRpc(call: CallSessionRpcParams): Promise<unknown> {
+  let params = call;
+  // What a person approved is called as the requester's own Action; the signed request for it can't carry another Action.
+  const approved = call.externalAction ? resolveApprovedProposalAccount(call.externalAction) : null;
+  if (approved) {
+    if (!approved.ok) throw markRpcRequestDisposition(createExternalActionHeaderRefusalError(approved), 'notSent');
+    const { externalAction: _proposal, ...ownCall } = call;
+    params = { ...ownCall, token: approved.credentials.token,
+      ...(approved.authorityCeiling ? { authorityCeiling: approved.authorityCeiling } : {}) };
+  }
   const timeoutMs = params.timeoutMs === null ? null
     : typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : 20_000;
   const connectTimeoutMs = typeof timeoutMs === 'number' && typeof params.timeoutMs === 'number'

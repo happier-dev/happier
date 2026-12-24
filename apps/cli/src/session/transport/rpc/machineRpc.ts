@@ -60,6 +60,7 @@ import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import {
   createExternalActionAuthorizedRequestHeaders,
+  resolveApprovedProposalAccount,
   resolveExternalActionRequesterServerRequestHeaders,
   resolveExternalActionServerRequestHeaders,
   createExternalActionMachineRpcExecution,
@@ -543,8 +544,18 @@ export async function buildDeploymentChildMachineReadProof(input: Readonly<{
     externalActionExecution: await input.sign({ method, requestId, params: input.child }) });
 }
 
+/** What a person approved is called as the requester's own Action; the signed request for it can't carry another Action. */
+function callAsApprovedRequester(call: Parameters<typeof callExactMachineRpc>[0]): Parameters<typeof callExactMachineRpc>[0] {
+  const approved = call.externalAction ? resolveApprovedProposalAccount(call.externalAction) : null;
+  if (!approved) return call;
+  if (!approved.ok) throw markRpcRequestDisposition(createExternalActionHeaderRefusalError(approved), 'notSent');
+  const { externalAction: _proposal, ...ownCall } = call;
+  return { ...ownCall, credentials: approved.credentials,
+    ...(approved.authorityCeiling ? { authorityCeiling: approved.authorityCeiling } : {}) };
+}
+
 /** One exact account-scoped machine RPC; retry and target selection stay caller-owned. */
-export async function callExactMachineRpc(params: Readonly<{
+export async function callExactMachineRpc(call: Readonly<{
   credentials: StoredCredentials;
   operationContext?: RpcHandlerContext['localActionContext'];
   authorityCeiling?: 'account_automation';
@@ -577,6 +588,7 @@ export async function callExactMachineRpc(params: Readonly<{
   | Readonly<{ request: unknown; prepareRequest?: never }>
   | Readonly<{ request?: never; prepareRequest: () => unknown }>
 )): Promise<unknown> {
+  const params = callAsApprovedRequester(call);
   let issued = false;
   const removalContinuation = !!params.operationContext && params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE;
   const waitForResultOnCancel = params.waitForResultOnCancel || removalContinuation;
@@ -1054,7 +1066,8 @@ async function resolveSuccessorMachineId(params: Readonly<{
  * Private material delivery uses callExactMachineRpc directly: replacement
  * resolution is deliberately absent from that operation.
  */
-export async function callMachineRpc(params: Parameters<typeof callExactMachineRpc>[0]): Promise<unknown> {
+export async function callMachineRpc(call: Parameters<typeof callExactMachineRpc>[0]): Promise<unknown> {
+  const params = callAsApprovedRequester(call);
   try {
     return await callExactMachineRpc(params);
   } catch (error) {

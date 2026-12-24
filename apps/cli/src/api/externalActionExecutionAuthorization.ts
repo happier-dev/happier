@@ -3629,6 +3629,36 @@ export function readAdmittedBotTemplateParentActionIdV1(context: ActionExecutorC
     && BOT_TEMPLATE_ACTION_IDS_V1.some(candidate => candidate === actionId) ? parent.actionId : null;
 }
 
+/**
+ * Whose sign-in carries out what an Agent or program only asked for, once the person approved it. Null for any other work.
+ * The signed request proves what was asked, and never the approved Action itself: Home admits that as the
+ * requester's own, as it does for the same Action without an approval. The daemon's own sign-in is never lent.
+ */
+export function resolveApprovedProposalAccount(input: Readonly<{ context: ActionExecutorContext | undefined; effectActionId: string }>):
+  Readonly<{ ok: true; credentials: StoredCredentials; authorityCeiling?: 'account_automation' }> | ExternalActionHeaderRefusal | null {
+  const authorization = input.context?.externalActionExecutionAuthorization;
+  const binding = authorization?.binding;
+  const replay = input.context?.approvedActionReplay;
+  // While the approved Action runs, an owner that names its root names that Action, not the proposal.
+  const namesRoot = binding?.actionId === input.effectActionId;
+  if (!binding || binding.actionId !== 'approval.request.create' || namesRoot && !replay
+    || !('authentication' in binding)) return null;
+  const approval = input.context?.presentUserApproval;
+  const approvedStep = readHostReviewedParentV1(input.context)?.actionId === approval?.actionId
+    && readHostAdmittedReviewedChildV1(input.context)?.actionId === input.effectActionId;
+  const requester = readRequesterAccountActionContext(authorization);
+  if (!requester || !approval || !replay || !namesRoot && !approvedStep && approval.actionId !== input.effectActionId
+    || approval.artifactId !== replay.artifactId || approval.requestId !== binding.requestId
+    || approval.decidingAccountId !== binding.accountId
+    || binding.workflowActionOrigin
+    || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')) {
+    return refuseExternalActionHeaders('approval_replay_mismatch', binding.requestId);
+  }
+  // An Agent's proposal stays an Agent's work after the person allowed it.
+  return { ok: true, credentials: requester.credentials,
+    ...(binding.sessionActionOrigin || input.context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}) };
+}
+
 export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   context: ActionExecutorContext | undefined;
   effectActionId: string;
@@ -3684,22 +3714,10 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   // approved yet, so this signs for the proposal's own root, which Home admits for this read only.
   const proposalExposureRead = input.effectActionId === 'artifact.access.grants.list'
     && input.method.toUpperCase() === 'GET' && input.body === undefined && !input.context?.approvedActionReplay;
-  if (binding.actionId === 'approval.request.create' && binding.actionId !== input.effectActionId
-    && 'authentication' in binding && !proposalExposureRead) {
-    // The proposal proof remains approval provenance, not an effect credential.
-    // Replay has reopened the original requester's private custody. Spend that
-    // Account at Home, as a direct Account Action does; never borrow the daemon.
-    const approval = input.context?.presentUserApproval;
-    const replay = input.context?.approvedActionReplay;
-    const requester = readRequesterAccountActionContext(authorization);
-    if (!requester || !approval || !replay || approval.actionId !== input.effectActionId
-      || approval.artifactId !== replay.artifactId || approval.requestId !== binding.requestId
-      || approval.decidingAccountId !== binding.accountId
-      || binding.workflowActionOrigin
-      || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')) return refuse('approval_replay_mismatch');
-    // An Agent's proposal stays an Agent's work after the person allowed it.
-    return { ok: true, headers: { Authorization: `Bearer ${requester.credentials.token}`,
-      ...(binding.sessionActionOrigin || input.context?.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) } };
+  const approvedProposal = proposalExposureRead ? null : resolveApprovedProposalAccount(input);
+  if (approvedProposal) {
+    return approvedProposal.ok ? { ok: true, headers: { Authorization: `Bearer ${approvedProposal.credentials.token}`,
+      ...(approvedProposal.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: approvedProposal.authorityCeiling } : {}) } } : approvedProposal;
   }
   const admittedChild = readHostAdmittedReviewedChildHttpProofV1(input.context);
   // Setup already spends its own child grant and Home purpose. Retain that

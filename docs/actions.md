@@ -341,8 +341,9 @@ replay work stays local. For an Account request, Home verifies the retained root
 Action while the installation signature binds the approved effect, input and
 target. In unreleased 0.3 source, an original Account proposal whose retained
 root is `approval.request.create` spends its reopened requester's ordinary Account
-credential for the witnessed approved effect's HTTP calls. The proposal root stays
-on the approval; it is not an HTTP credential for a different Action. Missing
+credential for the witnessed approved effect's calls to Home and, through Home, to a
+computer or Session, including the effect's own reviewed steps. The proposal root
+stays on the approval; it is not a credential for a different Action. Missing
 requester custody or a mismatched approval refuses without borrowing the daemon's
 Account. Home retains normal credential-epoch and resource authorization. A Session
 Agent's proposal runs the same way, always under the `account_automation` ceiling,
