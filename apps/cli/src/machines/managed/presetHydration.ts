@@ -510,7 +510,8 @@ export function createManagedPresetHydrator(input: Readonly<{
             try {
                 const census = await readRecipientCensus({ homeId: machine.homeId, managedId: machine.id }, signal);
                 if (census?.kind !== 'ready' || census.contentEncryptionMode !== 'e2ee') return prepared;
-                const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: snapshot.recipients,
+                const recipients = await rewrapManagedMachinePresetRecipientsV1({
+                    presetId: snapshot.preset.id, content: snapshot.content, recipients: snapshot.recipients,
                     accountId: account.accountId, accountKey: account.accountKey, openDataKey: account.openDataKey,
                     readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials),
                     recipientCensus: census.recipients, homeId: machine.homeId, randomBytes });

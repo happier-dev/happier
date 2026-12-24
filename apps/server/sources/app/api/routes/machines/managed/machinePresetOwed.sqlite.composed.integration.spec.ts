@@ -134,7 +134,7 @@ describe('Machine preset owed recipient delivery', () => {
         const input = { homeId, owner };
         const initial = await readMachinePresetRecipientCensus({ accountId: manager, input });
         if (initial.kind !== 'ready') throw new Error('Expected manager census');
-        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
+        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null, teamId,
             content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } }, recipientCensus: initial.recipients, randomBytes: nacl.randomBytes });
         const row = { id, homeId, teamId, name: '' };
         await db.managedMachinePreset.create({ data: { ...row, launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...sealed }) } });
@@ -144,7 +144,8 @@ describe('Machine preset owed recipient delivery', () => {
         await db.teamMembership.create({ data: { teamId, accountId: member, role: 'member' } });
         const current = await readMachinePresetRecipientCensus({ accountId: manager, input });
         if (current.kind !== 'ready') throw new Error('Expected current census');
-        const prepared = await rewrapManagedMachinePresetRecipientsV1({ recipients: sealed.recipients, accountId: manager, homeId,
+        const prepared = await rewrapManagedMachinePresetRecipientsV1({ presetId: id, content: sealed.content,
+            recipients: sealed.recipients, accountId: manager, homeId,
             openDataKey: managerKey.openDataKey, readXWingPublicKey: async () => managerKey.publicKey,
             recipientCensus: current.recipients, randomBytes: nacl.randomBytes });
         if (!prepared) throw new Error('Expected current recipients');
@@ -173,12 +174,11 @@ describe('Machine preset owed recipient delivery', () => {
             const { response: owed, statements } = await requestManagerCensus();
             expect(statements).toBe(single.statements);
             expect(owed.statusCode, owed.body).toBe(200);
-            const { items } = owed.json<{ items: { homeId: string; id: string; expectedRevision: number;
+            const { items } = owed.json<{ items: { homeId: string; id: string; expectedRevision: number; content: unknown;
                 recipients: ManagedMachinePresetRecipientsV1; census: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }> }[] }>();
             expect(items.map(item => item.id)).toEqual([id]);
-            expect(items[0]).toMatchObject({ homeId, expectedRevision: 0, recipients: sealed.recipients,
+            expect(items[0]).toMatchObject({ homeId, expectedRevision: 0, content: sealed.content, recipients: sealed.recipients,
                 census: { kind: 'ready', contentEncryptionMode: 'e2ee' } });
-            expect(items[0]).not.toHaveProperty('content');
             expect(parses).not.toHaveBeenCalled();
             for (const accountId of [viewer, member, 'owed-outsider']) {
                 const refused = await request(path, accountId);
@@ -186,7 +186,8 @@ describe('Machine preset owed recipient delivery', () => {
                 expect(refused.json()).toEqual({ items: [] });
             }
             const item = items[0]!;
-            const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: item.recipients, accountId: manager, homeId,
+            const recipients = await rewrapManagedMachinePresetRecipientsV1({ presetId: item.id, content: item.content,
+                recipients: item.recipients, accountId: manager, homeId,
                 openDataKey: managerKey.openDataKey, readXWingPublicKey: async () => managerKey.publicKey,
                 recipientCensus: item.census.recipients, randomBytes: nacl.randomBytes });
             expect(recipients).not.toBeNull();

@@ -1176,6 +1176,20 @@ selected kind. The client opens those bodies to display their names and requests
 the next page on scroll. Listing uses the saved recipient envelopes. Exact
 detail and rewrap can check the current recipient census.
 
+The encrypted payload carries the preset id and, for a Team preset, the Team its
+creator chose. Later writes copy that Team from the content they open. An edit is
+refused with `content_unavailable` when that Team and the owner the Home shows
+differ. An Action update never takes the Team from the Home, so it refuses to
+encrypt a Plain Team preset (`invalid_request`); save it in the App first. When
+the App first encrypts a Plain Team preset, it uses the Team from its latest
+read of the preset; a form that is already open does not update its "Can use"
+value. A Team
+preset wraps its key for the Accounts in the Home's recipient census; a personal
+preset wraps it for its own Account only, and a census that lists anybody else
+refuses the save with `content_unavailable` (`invalid_request` when an Action
+creates it). Development presets of a Team saved before
+this field existed must be created again.
+
 The preset author allocates a fresh data key for each private-content write and
 wraps it for the author and eligible Team Accounts through the Saved Secret
 recipient-envelope owner. The controller's custodian Account must be a recipient;
@@ -1184,7 +1198,8 @@ material and opens that Account's envelope.
 The key-holding Team manager checks for owed preset envelopes at app startup
 and when the Account feed delivers a Team change, including changes missed
 while disconnected. Home checks the manager's current Team authority and
-returns only presets with missing or stale wraps. The manager's app uses the
+returns only presets with missing or stale wraps, together with their encrypted
+content. The manager's app opens that content first, then uses the
 existing recipient-only update at the returned preset revision. Opening a
 preset as a key-holding manager can still repair current wraps after a
 recipient's key becomes available or prune former members' wraps. A joining

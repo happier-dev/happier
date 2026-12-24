@@ -84,7 +84,7 @@ async function recipientFor(homeId: string, accountId: string, credentials: Acco
 async function sealStoredTeamPreset(homeId: string, owner: AccountCredentials, presetId: string, name: string,
     recipients: readonly ReturnType<typeof recipient>[]) {
     return sealManagedMachinePresetContentV1({
-        presetId, mode: 'e2ee', content: { v: 1, name, setup: { scripts: [{ body: 'echo ready' }] } },
+        presetId, teamId: 'team', mode: 'e2ee', content: { v: 1, name, setup: { scripts: [{ body: 'echo ready' }] } },
         recipientCensus: recipients, randomBytes: getRandomBytes, homeId,
         actor: (await signedAccount(homeId, 'owner', owner)).actor,
     });
@@ -359,10 +359,20 @@ describe('machine preset content envelopes', () => {
         expect(JSON.stringify(update)).not.toContain('Retained private name');
         expect(JSON.stringify(update)).not.toContain('retained private setup');
         const patch = (update as { patch: Record<string, unknown> }).patch;
-        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [{
-            id: 'legacy-preset', homeId, revision: 23, owner, controller, ...patch,
-        }] } });
-        await expect(client.list()).resolves.toMatchObject({ kind: 'succeeded', value: [{ ...privateContent, revision: 23 }] });
+        const encrypted = { id: 'legacy-preset', homeId, revision: 23, owner, controller, ...patch };
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [encrypted] } });
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: encrypted } });
+        const relisted = await client.list();
+        expect(relisted).toMatchObject({ kind: 'succeeded', value: [{ ...privateContent, revision: 23 }] });
+        if (relisted.kind !== 'succeeded' || !relisted.value[0] || !isOpenedManagedMachinePresetV1(relisted.value[0]))
+            throw new Error('Expected the encrypted preset to open');
+        // An edit is sealed only when the content names the owner the Home shows.
+        // The Home's own answer proves the edit was sealed and sent.
+        await expect(client.execute('machines.presets.update', { homeId, id: 'legacy-preset', expectedRevision: 23,
+            patch: { privateContent: { ...privateContent, name: 'Second edit' } } }, { preset: relisted.value[0] }))
+            .resolves.toMatchObject({ kind: 'succeeded', value: { code: 'permission_denied' } });
+        expect(harness.requestsFor('/v1/machines/presets/update')[1]?.input).toMatchObject({ expectedRevision: 23,
+            patch: { contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: expect.any(String) } } });
     });
 
     it('saves the editor draft through one private body instead of raw content fields', async () => {
@@ -754,6 +764,51 @@ describe('machine preset content envelopes', () => {
         await expect(memberClient.list()).resolves.toMatchObject({ kind: 'succeeded', value: [
             expect.objectContaining({ id: 'team-preset', name: 'Team preset' }),
         ] });
+    });
+
+    it.each([
+        { operation: 'create', content: 'personal', row: 'personal' },
+        { operation: 'update', content: 'personal', row: 'Team' },
+        { operation: 'update', content: 'Team', row: 'personal' },
+    ] as const)('sends no $operation of $content content for a $row preset when the Home lists somebody else', async ({ operation, content: madeFor, row: shownAs }) => {
+        const owners = { personal: { kind: 'account', accountId: 'owner' }, Team: { kind: 'team', teamId: 'team' } } as const;
+        const homeId = 'srv_personal_preset';
+        const credentials = (accountId: string, seed: number) => ({ token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url') });
+        const owner = credentials('owner', 61);
+        const serverId = await harness.addHome({ name: 'Personal preset', serverUrl: 'https://personal-preset.example',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials: owner });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', owner) });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
+        const own = await recipientFor(homeId, 'owner', owner);
+        const answerCensus = (recipients: readonly unknown[]) => harness.answer(serverId, '/v1/machines/presets/recipient-census', {
+            body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients } });
+        answerCensus([own]);
+        harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
+        const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
+        const create = () => client.execute('machines.presets.create', { homeId, id: 'mine', owner: owners[madeFor],
+            controller, privateContent: { v: 1, name: 'Mine', launch } });
+        const listed = [own, await recipientFor(homeId, 'somebody-else', credentials('somebody-else', 62))];
+        if (operation === 'create') {
+            answerCensus(listed);
+            await expect(create()).resolves.toEqual({ kind: 'failed', code: 'content_unavailable' });
+            expect(harness.requestsFor('/v1/machines/presets/create')).toEqual([]);
+            return;
+        }
+        await create();
+        const { content, recipients } = harness.requestsFor('/v1/machines/presets/create')[0]!.input as Record<string, unknown>;
+        const row = { id: 'mine', homeId, revision: 1, owner: owners[shownAs], contentEncryptionMode: 'e2ee',
+            controller, content, recipients };
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: row } });
+        answerCensus(listed);
+        const read = await client.read('machines.presets.get', { homeId, id: 'mine' });
+        if (read.kind !== 'succeeded' || read.value.kind !== 'found') throw new Error('Expected the own preset to open');
+        await expect(client.execute('machines.presets.update', { homeId, id: 'mine', expectedRevision: 1,
+            patch: { privateContent: { v: 1, name: 'Mine, edited', launch } } }, { preset: read.value.preset }))
+            .resolves.toEqual({ kind: 'failed', code: 'content_unavailable' });
+        // Opening a Team preset may hand its saved key to the Team; the edit itself never leaves.
+        expect(harness.requestsFor('/v1/machines/presets/update').filter(({ input }) =>
+            Object.hasOwn((input as { patch: object }).patch, 'content'))).toEqual([]);
     });
 
     it('keeps an opened E2EE preset visible when the optional detail repair is unavailable', async () => {

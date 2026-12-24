@@ -581,6 +581,8 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         privateContent: ManagedMachinePresetContentV1;
         censusInput: AdmittedManagedMachinePresetAuthorCensusV1['target'];
         current?: Readonly<Pick<OpenedMachinePreset, 'contentEncryptionMode' | 'recipientProjection'>>;
+        /** Whom content is for that was never encrypted before. Encrypted content says it itself. */
+        newlySealedFor?: ManagedMachinePresetV1['owner'];
         teamAcquireDelegated?: boolean;
         signal?: AbortSignal;
     }>): Promise<SealResult> {
@@ -619,9 +621,11 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                     homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes };
                 const envelope = input.current?.contentEncryptionMode === 'e2ee'
                     ? await replaceManagedMachinePresetAuthorContentV1({
-                        ...draft, ...actor, projection: input.current.recipientProjection, openDataKey: reader.openDataKey,
+                        ...draft, ...actor, owner: input.censusInput.owner,
+                        projection: input.current.recipientProjection, openDataKey: reader.openDataKey,
                     })
-                    : await sealManagedMachinePresetContentV1({ ...draft, actor });
+                    : await sealManagedMachinePresetContentV1({ ...draft, actor,
+                        ...(input.newlySealedFor?.kind === 'team' ? { teamId: input.newlySealedFor.teamId } : {}) });
                 return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
                     content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
                     : { kind: 'failed', code: 'content_unavailable' };
@@ -643,7 +647,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             ...(raw.controllerPoolId ? { controllerPoolId: raw.controllerPoolId } : {}) }, signal);
         if (!census || census.kind !== 'ready' || census.contentEncryptionMode !== raw.contentEncryptionMode) return null;
         return await commitMachinePresetRecipientRepair(scope, {
-            homeId: raw.homeId, id: raw.id, expectedRevision: raw.revision, recipients: raw.recipients, census,
+            homeId: raw.homeId, id: raw.id, expectedRevision: raw.revision, content: raw.content, recipients: raw.recipients, census,
         }, key, signal);
     }
 
@@ -791,6 +795,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 ...(draft.controller ? { controller: draft.controller } : {}),
                 ...(draft.controllerPoolId ? { controllerPoolId: draft.controllerPoolId } : {}) };
             const sealed = await sealPrivateContent({ presetId: draft.id, writerMode, privateContent: draft.privateContent, censusInput,
+                newlySealedFor: draft.owner,
                 teamAcquireDelegated: draft.teamAcquireDelegated, signal: options?.signal });
             if (sealed.kind === 'failed') return sealed;
             const { privateContent: _privateContent, ...structural } = draft;
@@ -824,6 +829,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             const censusInput = { homeId: draft.homeId, owner: current.owner,
                 ...(controller ? { controller } : {}), ...(controllerPoolId ? { controllerPoolId } : {}) };
             const sealed = await sealPrivateContent({ presetId: draft.id, writerMode, privateContent, censusInput,
+                ...(current.contentEncryptionMode === 'plain' ? { newlySealedFor: current.owner } : {}),
                 ...(current.contentEncryptionMode && current.recipientProjection ? { current: {
                     contentEncryptionMode: current.contentEncryptionMode, recipientProjection: current.recipientProjection,
                 } } : {}),

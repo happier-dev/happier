@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 import * as managed from './index.js';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionV1,
+  openManagedMachinePresetRecipientProjectionWithDataKeyV1,
   replaceManagedMachinePresetPreparationV1, replaceManagedMachinePresetSetupV1,
   sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { HostReviewedChildrenPreparationRequestV1 } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ManagedMachinePresetUpdateInputV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
@@ -199,31 +203,49 @@ describe('preset author source review', () => {
   });
 });
 
+const encryptedHomeId = 'srv_12345678901234567890123456789012';
+
+async function enrollRecipient(accountId: string, seed: number) {
+  const recoverySecret = new Uint8Array(32).fill(seed);
+  const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: encryptedHomeId, accountId, recoverySecret, randomBytes: length => new Uint8Array(length).fill(seed) });
+  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+  const kem = await loadXWingDraft11();
+  return { readXWingPublicKey: async () => recipient.publicKey, openDataKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
+    envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset' }),
+  census: SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+    account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+    readiness: { status: 'unavailable', reason: 'encryption_setup_required' }, envelopeStatus: 'missing',
+    signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk }) };
+}
+
 describe('preset authored configuration counter', () => {
   // Owner ruling 2026-11-16: public reuse identity is a change counter, never a content digest.
   it.each(['plain', 'e2ee'] as const)('advances guest configuration changes through real %s custody', async mode => {
-    const accountKey = new Uint8Array(32).fill(13);
-    const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-    const recipientCensus = [{ account: { kind: 'account' as const, accountId: 'author', name: null, firstName: 'Author',
-      lastName: null, username: 'author', avatarUrl: null }, readiness: { status: 'available' as const,
-      contentPublicKey: encodeBase64(publicKey), contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-      envelopeStatus: 'missing' as const }];
+    const author = await enrollRecipient('author', 13);
+    const recipientCensus = [author.census];
     let nonce = 30;
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
     const seal = (content: ManagedMachinePresetContentV1) => mode === 'plain'
       ? sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content })
-      : sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content, recipientCensus, randomBytes });
+      : sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content, recipientCensus, randomBytes, homeId: encryptedHomeId,
+        actor: { accountId: 'author', readXWingPublicKey: author.readXWingPublicKey } });
     const original = { v: 1 as const, name: 'Original', preparation: { enabled: false },
       launch: { provider: contribution, schemaVersion: 1, name: 'Guest', choices: { source: 'image' } },
       setup: { scripts: [{ body: 'echo initial', affects: 'none' as const }] } };
-    const initial = seal(original);
-    const preset = { id: 'preset', homeId: 'home', revision: 9, configurationRevision: 4,
+    const initial = await seal(original);
+    const dataKeyOf = async (recipients: readonly { envelope: { encryptedDataKey: string } }[] = []) => {
+      const key = recipients[0] && await author.openDataKey(recipients[0].envelope.encryptedDataKey);
+      if (!key) throw new Error('Expected the author key');
+      return key;
+    };
+    const preset = { id: 'preset', homeId: encryptedHomeId, revision: 9, configurationRevision: 4,
       owner: { kind: 'account' as const, accountId: 'author' }, contentEncryptionMode: mode,
       ...initial };
     const deps = { custody: { accountId: 'author', readWriterMode: async () => mode, open: params => params.mode === 'plain'
       ? openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'plain' })
-      : openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'e2ee', accountId: 'author', accountKey }),
-      withE2eeAccountKey: operation => operation({ accountId: 'author', accountKey }),
+      : openManagedMachinePresetRecipientProjectionWithDataKeyV1({ ...params, openDataKey: author.openDataKey }),
+      withE2eeAccountKey: () => null, openE2eeDataKey: author.openDataKey, readXWingPublicKey: author.readXWingPublicKey,
       readRecipientCensus: async () => ({ kind: 'ready' as const, contentEncryptionMode: mode, recipients: recipientCensus }) },
       readSelectedProvisioners: async () => [{ contribution, occurrenceId: 'installed', acquireExecutionTarget: 'daemon' as const,
         descriptor: MachineProvisionerContributionV1Schema.parse(descriptor) }], randomBytes,
@@ -237,10 +259,10 @@ describe('preset authored configuration counter', () => {
       [{ ...original, credentialBroker: false }, 4],
     ];
     for (const [next, expected] of cases) {
-      const write = seal(next);
+      const write = await seal(next);
       let reads = 0;
       const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.update',
-        input: { id: 'preset', homeId: 'home', expectedRevision: 9,
+        input: { id: 'preset', homeId: encryptedHomeId, expectedRevision: 9,
           patch: { ...write, contentEncryptionMode: mode, configurationRevision: 88, setupRevision: 88 } }, context: { runtimeAccountId: 'author' },
         invokeChild: async child => {
           if (child.action === 'machines.presets.get') { reads += 1; return { ok: true, result: { kind: 'found', preset } }; }
@@ -261,12 +283,11 @@ describe('preset authored configuration counter', () => {
         const changedSetup = { scripts: [{ body: 'echo later', affects: 'none' as const }] };
         const source = { presetId: 'preset', content: captured.patch.content };
         const edited = mode === 'plain' ? replaceManagedMachinePresetSetupV1({ ...source, mode, setup: changedSetup })
-          : replaceManagedMachinePresetSetupV1({ ...source, mode, recipients: captured.patch.recipients ?? [],
-            accountId: 'author', accountKey, randomBytes, setup: changedSetup });
+          : replaceManagedMachinePresetSetupV1({ ...source, mode, dataKey: await dataKeyOf(captured.patch.recipients), randomBytes, setup: changedSetup });
         if (!edited) throw new Error('Expected source carrier setup edit');
         for (const [carrier, revision] of [[captured.patch.content, 5], [edited, 6]] as const) {
           expect(await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.update',
-            input: { id: 'preset', homeId: 'home', expectedRevision: 10, patch: { content: carrier } },
+            input: { id: 'preset', homeId: encryptedHomeId, expectedRevision: 10, patch: { content: carrier } },
             context: { runtimeAccountId: 'author' }, invokeChild: async child => {
               expect(child.action).toBe('machines.presets.get');
               return { ok: true, result: { kind: 'found', preset: { ...preset, revision: 10, configurationRevision: 5,
@@ -280,11 +301,10 @@ describe('preset authored configuration counter', () => {
       prepared: { operationId: 'prepare', status: 'building' as const,
         binding: { configuration: { launch, setup: original.setup }, machineId: 'prepare-host', cliIdentity: 'home:0.3:payload', credentialConfigurations: [] } } };
     const operational = mode === 'plain' ? replaceManagedMachinePresetPreparationV1({ ...preparation, mode })
-      : replaceManagedMachinePresetPreparationV1({ ...preparation, mode, recipients: initial.recipients,
-        accountId: 'author', accountKey, randomBytes });
+      : replaceManagedMachinePresetPreparationV1({ ...preparation, mode, dataKey: await dataKeyOf(initial.recipients), randomBytes });
     if (!operational) throw new Error('Expected operational preparation write');
     expect(await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.update',
-      input: { id: 'preset', homeId: 'home', expectedRevision: 9, patch: { content: operational.content } },
+      input: { id: 'preset', homeId: encryptedHomeId, expectedRevision: 9, patch: { content: operational.content } },
       context: { runtimeAccountId: 'author' }, invokeChild: async () => ({ ok: true,
         result: { kind: 'found', preset } }) }, deps)).toMatchObject({ input: { patch: { configurationRevision: 4 } } });
   });
@@ -364,62 +384,111 @@ describe('preset authored configuration counter', () => {
 describe('preset author draft sealing', () => {
   // An agent invokes Save with a plaintext draft; the persisted Account mode, reported by the
   // host and confirmed by the recipient census, decides the stored arm.
-  const accountKey = new Uint8Array(32).fill(21);
-  const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-  const recipientCensus = [{ account: { kind: 'account' as const, accountId: 'author', name: null, firstName: null,
-    lastName: null, username: null, avatarUrl: null }, readiness: { status: 'available' as const,
-    contentPublicKey: encodeBase64(publicKey), contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-    envelopeStatus: 'missing' as const }];
   const owner = { kind: 'account' as const, accountId: 'author' };
   const draft = { v: 1 as const, name: 'Agent draft', setup: { scripts: [
     { body: 'echo one', affects: 'none' as const }, { body: 'echo two', affects: 'none' as const }] } };
   const censusInputs: unknown[] = [];
   let nonce = 50;
-  const deps = { custody: { accountId: 'author', readWriterMode: async () => 'e2ee' as const,
-    open: params => params.mode === 'plain' ? openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'plain' })
-      : openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'e2ee', accountId: 'author', accountKey }),
-    withE2eeAccountKey: operation => operation({ accountId: 'author', accountKey }),
-    readRecipientCensus: async input => { censusInputs.push(input); return { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: recipientCensus }; } },
-    readSelectedProvisioners: async () => [], randomBytes: (length: number) => new Uint8Array(length).fill(nonce++),
-  } satisfies Parameters<typeof managed.prepareManagedMachinePresetAuthoringV1>[1];
-  const openE2ee = (carrier: { content: unknown; recipients: readonly { accountId: string; envelope: unknown }[] }) =>
-    openManagedMachinePresetRecipientProjectionV1({ presetId: 'preset', mode: 'e2ee', accountId: 'author', accountKey,
-      projection: { content: carrier.content,
-        recipientEnvelope: carrier.recipients.find(recipient => recipient.accountId === 'author')?.envelope ?? null } });
+  const authoring = async (others: readonly Awaited<ReturnType<typeof enrollRecipient>>['census'][] = []) => {
+    const author = await enrollRecipient('author', 31);
+    const deps = { custody: { accountId: 'author', readWriterMode: async () => 'e2ee' as const,
+      open: params => params.mode === 'plain' ? openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'plain' })
+        : openManagedMachinePresetRecipientProjectionWithDataKeyV1({ ...params, openDataKey: author.openDataKey }),
+      withE2eeAccountKey: () => null, openE2eeDataKey: author.openDataKey, readXWingPublicKey: author.readXWingPublicKey,
+      readRecipientCensus: async input => { censusInputs.push(input); return { kind: 'ready', contentEncryptionMode: 'e2ee',
+        recipients: [author.census, ...others] }; } },
+      readSelectedProvisioners: async () => [], randomBytes: (length: number) => new Uint8Array(length).fill(nonce++),
+    } satisfies Parameters<typeof managed.prepareManagedMachinePresetAuthoringV1>[1];
+    const openE2ee = (carrier: { content: unknown; recipients: readonly { accountId: string; envelope: unknown }[] }) =>
+      openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset', openDataKey: author.openDataKey,
+        projection: { content: carrier.content,
+          recipientEnvelope: carrier.recipients.find(recipient => recipient.accountId === 'author')?.envelope ?? null } });
+    return { author, deps, openE2ee };
+  };
 
   it('seals a plaintext create draft for an E2EE Account before Save review', async () => {
+    const { deps, openE2ee } = await authoring();
     const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.create',
-      input: { id: 'preset', homeId: 'home', owner, contentEncryptionMode: 'plain', content: { t: 'plain', v: draft }, recipients: [] },
+      input: { id: 'preset', homeId: encryptedHomeId, owner, contentEncryptionMode: 'plain', content: { t: 'plain', v: draft }, recipients: [] },
       context: { runtimeAccountId: 'author' } }, deps);
     if (!prepared || 'ok' in prepared) throw new Error(`Expected sealed Save: ${JSON.stringify(prepared)}`);
     const input = prepared.input as { contentEncryptionMode: string; content: { t: string }; recipients: { accountId: string; envelope: unknown }[] };
     expect(input).toMatchObject({ contentEncryptionMode: 'e2ee', content: { t: 'encrypted' }, configurationRevision: 0 });
     expect(input.recipients.map(recipient => recipient.accountId)).toEqual(['author']);
-    expect(openE2ee(input)).toEqual(draft);
-    expect(censusInputs.at(-1)).toEqual({ homeId: 'home', owner });
+    await expect(openE2ee(input)).resolves.toEqual(draft);
+    expect(censusInputs.at(-1)).toEqual({ homeId: encryptedHomeId, owner });
+  });
+
+  it.each([
+    { target: { kind: 'team' as const, teamId: 'team' }, saved: ['author', 'member'] },
+    { target: owner, saved: null },
+  ])('prepares a $target.kind draft for its own audience when the Home lists two Accounts', async ({ target, saved }) => {
+    const member = await enrollRecipient('member', 32);
+    const { deps } = await authoring([member.census]);
+    const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.create',
+      input: { id: 'preset', homeId: encryptedHomeId, owner: target, contentEncryptionMode: 'plain', content: { t: 'plain', v: draft }, recipients: [] },
+      context: { runtimeAccountId: 'author' } }, deps);
+    if (!saved) {
+      expect(prepared).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+      return;
+    }
+    if (!prepared || 'ok' in prepared) throw new Error(`Expected sealed Save: ${JSON.stringify(prepared)}`);
+    const input = prepared.input as { recipients: { accountId: string }[] };
+    expect(input.recipients.map(recipient => recipient.accountId)).toEqual(saved);
+  });
+
+  const team = { kind: 'team' as const, teamId: 'team' };
+  it.each([
+    { saved: 'personal content', row: 'a Plain Team preset', sealedFor: undefined, stored: 'plain', shown: team, code: 'invalid_request' },
+    { saved: 'personal content', row: 'a Plain Team preset with only its author listed', sealedFor: undefined, stored: 'plain', shown: team, alone: true, code: 'invalid_request' },
+    { saved: 'Team content from the Home', row: 'a personal preset', sealedFor: 'team', stored: 'e2ee', shown: owner, byHome: true, code: 'content_unavailable' },
+    { saved: 'Team content', row: 'a personal preset', sealedFor: 'team', stored: 'e2ee', shown: owner, code: 'content_unavailable' },
+    { saved: 'Team content', row: "another Team's preset", sealedFor: 'team', stored: 'e2ee', shown: { ...team, teamId: 'other' }, code: 'content_unavailable' },
+    { saved: 'Team content', row: 'the same Team preset', sealedFor: 'team', stored: 'e2ee', shown: team, code: null },
+  ] as const)('edits $saved that the Home shows as $row only for the audience both name', async fixture => {
+    const member = await enrollRecipient('member', 32);
+    const { author, deps } = await authoring('alone' in fixture ? [] : [member.census]);
+    const sealed = await sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee', content: draft, homeId: encryptedHomeId,
+      actor: 'byHome' in fixture ? null : { accountId: 'author', readXWingPublicKey: author.readXWingPublicKey },
+      ...(fixture.sealedFor ? { teamId: fixture.sealedFor } : {}), recipientCensus: [author.census],
+      randomBytes: length => new Uint8Array(length).fill(3) });
+    const carrier = fixture.stored === 'plain' ? { content: { t: 'plain', v: draft }, recipients: [] } : sealed;
+    const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.update',
+      input: { id: 'preset', homeId: encryptedHomeId, expectedRevision: 2, patch: { content: { t: 'plain', v: { ...draft, name: 'Edited' } } } },
+      context: { runtimeAccountId: 'author' }, invokeChild: async () => ({ ok: true, result: { kind: 'found', preset: {
+        id: 'preset', homeId: encryptedHomeId, revision: 2, owner: fixture.shown, contentEncryptionMode: fixture.stored, ...carrier } } }) }, deps);
+    if (fixture.code) {
+      expect(prepared).toMatchObject({ ok: false, errorCode: fixture.code });
+      return;
+    }
+    if (!prepared || 'ok' in prepared) throw new Error(`Expected sealed update: ${JSON.stringify(prepared)}`);
+    const { patch } = ManagedMachinePresetUpdateInputV1Schema.parse(prepared.input);
+    expect(patch.recipients?.map(recipient => recipient.accountId)).toEqual(['author', 'member']);
   });
 
   it('refuses a plain census for an E2EE Account before preparing the Save carrier', async () => {
+    const { deps } = await authoring();
     const custody = { ...deps.custody,
       readRecipientCensus: async () => plainCensus };
     const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.create',
-      input: { id: 'preset', homeId: 'home', owner, contentEncryptionMode: 'plain', content: { t: 'plain', v: draft }, recipients: [] },
+      input: { id: 'preset', homeId: encryptedHomeId, owner, contentEncryptionMode: 'plain', content: { t: 'plain', v: draft }, recipients: [] },
       context: { runtimeAccountId: 'author' } }, { ...deps, custody });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'account_mode_mismatch' });
   });
 
   it('seals a plaintext update draft against the E2EE incumbent and advances its setup revision', async () => {
-    const incumbent = sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee', content: draft,
-      recipientCensus, randomBytes: length => new Uint8Array(length).fill(3) });
+    const { author, deps, openE2ee } = await authoring();
+    const incumbent = await sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee', content: draft, homeId: encryptedHomeId,
+      actor: { accountId: 'author', readXWingPublicKey: author.readXWingPublicKey }, recipientCensus: [author.census], randomBytes: length => new Uint8Array(length).fill(3) });
     const next = { ...draft, setup: { scripts: [...draft.setup.scripts, { body: 'echo three', affects: 'none' as const }] } };
     const prepared = await managed.prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.update',
-      input: { id: 'preset', homeId: 'home', expectedRevision: 2, patch: { content: { t: 'plain', v: next } } },
+      input: { id: 'preset', homeId: encryptedHomeId, expectedRevision: 2, patch: { content: { t: 'plain', v: next } } },
       context: { runtimeAccountId: 'author' }, invokeChild: async () => ({ ok: true, result: { kind: 'found', preset: {
-        id: 'preset', homeId: 'home', revision: 2, owner, contentEncryptionMode: 'e2ee', ...incumbent } } }) }, deps);
+        id: 'preset', homeId: encryptedHomeId, revision: 2, owner, contentEncryptionMode: 'e2ee', ...incumbent } } }) }, deps);
     if (!prepared || 'ok' in prepared) throw new Error(`Expected sealed update: ${JSON.stringify(prepared)}`);
     const { patch } = ManagedMachinePresetUpdateInputV1Schema.parse(prepared.input);
     expect(patch).toMatchObject({ contentEncryptionMode: 'e2ee', content: { t: 'encrypted' }, setupRevision: 1 });
-    expect(openE2ee({ content: patch.content, recipients: patch.recipients ?? [] })).toEqual(next);
-    expect(censusInputs.at(-1)).toEqual({ homeId: 'home', presetId: 'preset', owner });
+    await expect(openE2ee({ content: patch.content, recipients: patch.recipients ?? [] })).resolves.toEqual(next);
+    expect(censusInputs.at(-1)).toEqual({ homeId: encryptedHomeId, presetId: 'preset', owner });
   });
 });

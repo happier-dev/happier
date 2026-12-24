@@ -519,7 +519,7 @@ describe("Machine preset relational owner", () => {
         // Submit only the available recipients to exercise Home admission independently of the client policy.
         const content = { v: 1 as const, name: 'Mixed Team preset', launch };
         const sealed = await sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee', homeId, actor: null, content,
+            presetId: id, mode: 'e2ee', homeId, actor: null, teamId: team.id, content,
             recipientCensus: before.recipients.filter(row => row.account.accountId !== pending), randomBytes: tweetnacl.randomBytes,
         });
         const create = { ...target, id, contentEncryptionMode: 'e2ee', content: sealed.content };
@@ -541,6 +541,7 @@ describe("Machine preset relational owner", () => {
         const peerKeys = await enrollPresetAccounts(pending);
         const after = await readReadyPresetRecipientCensus(author, { ...target, presetId: id });
         const repaired = await rewrapManagedMachinePresetRecipientsV1({
+            presetId: id, content: sealed.content,
             accountId: author, homeId, recipients: sealed.recipients, recipientCensus: after.recipients,
             openDataKey: bytes => keys.dataKey(author, bytes), readXWingPublicKey: async () => keys.publicKey(author),
             randomBytes: tweetnacl.randomBytes,
@@ -1377,7 +1378,7 @@ describe("Machine preset relational owner", () => {
         const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
         const recipientKeys = await enrollPresetAccounts(owner, member, outsider, former);
         const census = await readReadyPresetRecipientCensus(owner, target);
-        const original = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
+        const original = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null, teamId: team.id,
             content: { v: 1, name: 'Original retained private setup', launch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         expect((await requestPreset(owner, 'create', { ...target, id, teamAcquireDelegated: true,
@@ -1413,7 +1414,8 @@ describe("Machine preset relational owner", () => {
             .toMatchObject({ kind: 'refused', code: 'permission_denied' });
         expect((await requestPreset(outsider, 'recipient-census', { homeId, managedId: admission.machine.id })).json())
             .toMatchObject({ kind: 'refused', code: 'permission_denied' });
-        const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: original.recipients,
+        const recipients = await rewrapManagedMachinePresetRecipientsV1({ presetId: id,
+            content: original.content, recipients: original.recipients,
             accountId: owner, homeId, openDataKey: encrypted => recipientKeys.dataKey(owner, encrypted),
             readXWingPublicKey: async () => recipientKeys.publicKey(owner), recipientCensus: snapshotCensus.recipients,
             randomBytes: tweetnacl.randomBytes });

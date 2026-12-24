@@ -102,7 +102,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             currentness: memberCurrentness, contentPublicKey: member.contentDataKey });
         const id = 'existing-team-preset';
         const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: ACCOUNT_ID, encryption: manager,
-            preset: { presetId: id, content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } },
+            preset: { presetId: id, teamId: 'preset-team', content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } },
                 recipientCensus: [author], randomBytes: nacl.randomBytes } });
         let recipients = [...sealed.recipients];
         let revision = 0;
@@ -143,7 +143,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 if (!path.startsWith('/v1/machines/presets/')) return undefined;
                 requests.push(`${init?.method ?? 'GET'} ${path}`);
                 if (path === owed) return Promise.resolve(jsonResponse({ items: revision === 0 ? [{
-                    homeId, id, expectedRevision: revision, recipients,
+                    homeId, id, expectedRevision: revision, content: sealed.content, recipients,
                     census: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
                         { ...author, envelopeStatus: 'prepared' },
                         newMember,

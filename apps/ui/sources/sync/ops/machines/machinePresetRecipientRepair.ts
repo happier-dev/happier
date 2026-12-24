@@ -21,7 +21,7 @@ function sameRecipientEnvelopes(left: Readonly<ManagedMachinePresetV1['recipient
         && JSON.stringify(recipient.envelope) === JSON.stringify(right[index]?.envelope));
 }
 
-type PresetRecipientRepair = Pick<ManagedMachinePresetOwedRecipientCensusesV1['items'][number], 'homeId' | 'id' | 'expectedRevision' | 'recipients'>
+type PresetRecipientRepair = Pick<ManagedMachinePresetOwedRecipientCensusesV1['items'][number], 'homeId' | 'id' | 'expectedRevision' | 'content' | 'recipients'>
     & Readonly<{ census: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }> }>;
 
 export async function commitMachinePresetRecipientRepair(scope: ServerAccountScope, raw: PresetRecipientRepair,
@@ -36,7 +36,7 @@ export async function commitMachinePresetRecipientRepair(scope: ServerAccountSco
             && rawRecipientIds.has(recipient.account.accountId));
     if (audienceIsPreparedAndCurrent) return null;
     const recipients = await rewrapManagedMachinePresetRecipientsV1({
-        recipients: raw.recipients, accountId: key.accountId, openDataKey: key.openDataKey, homeId: raw.homeId,
+        presetId: raw.id, content: raw.content, recipients: raw.recipients, accountId: key.accountId, openDataKey: key.openDataKey, homeId: raw.homeId,
         readXWingPublicKey: key.readXWingPublicKey,
         recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
     });

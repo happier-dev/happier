@@ -178,7 +178,7 @@ describe('private prepared preset content', () => {
     const authored = mode === 'plain' ? preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode })
       : await preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode,
         homeId: 'srv_12345678901234567890123456789012', readXWingPublicKey: async () => owner.recipient.publicKey,
-        accountId: 'owner', accountKey: secret, recipientCensus: [owner.census], randomBytes });
+        accountId: 'owner', accountKey: secret, owner: { kind: 'account', accountId: 'owner' }, recipientCensus: [owner.census], randomBytes });
     expect(authored).not.toBeNull();
     const authoredOpened = mode === 'plain'
       ? preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode, content: authored?.content })
@@ -190,7 +190,7 @@ describe('private prepared preset content', () => {
     expect(mode === 'plain'
       ? preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode, content: forged })
       : preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode, content: forged,
-        accountId: 'owner', accountKey: secret, recipientCensus, randomBytes })).toBeNull();
+        accountId: 'owner', accountKey: secret, owner: { kind: 'account', accountId: 'owner' }, recipientCensus, randomBytes })).toBeNull();
     expect(() => mode === 'plain'
       ? preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: forged })
       : preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: forged, recipientCensus, randomBytes }))
@@ -270,7 +270,7 @@ describe('private prepared preset content', () => {
       : await preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
         homeId: 'srv_12345678901234567890123456789012',
         readXWingPublicKey: async () => owner.recipient.publicKey,
-        content: { ...content, preparation: { ...preparation, enabled: false } }, accountId: 'owner', accountKey: secret,
+        content: { ...content, preparation: { ...preparation, enabled: false } }, accountId: 'owner', accountKey: secret, owner: { kind: 'account', accountId: 'owner' },
         recipientCensus: [{ ...owner.census, envelopeStatus: 'prepared' }], randomBytes });
     expect(authorDisabled).not.toBeNull();
     expect(mode === 'plain'
@@ -284,7 +284,7 @@ describe('private prepared preset content', () => {
         content: { ...content, prepared: { ...prepared, operationId: 'forged-author-operation' } } })
       : preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
         content: { ...content, prepared: { ...prepared, operationId: 'forged-author-operation' } },
-        accountId: 'owner', accountKey: secret,
+        accountId: 'owner', accountKey: secret, owner: { kind: 'account', accountId: 'owner' },
         recipientCensus: [{ account: { kind: 'account', accountId: 'owner', firstName: 'Owner',
           lastName: null, username: 'owner', avatarUrl: null }, readiness: { status: 'available',
           contentPublicKey: encodeBase64(publicKey, 'base64'),
@@ -322,7 +322,7 @@ describe('private prepared preset content', () => {
     let nonce = 20;
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
     const initial = await sealHistoricalPresetFixture({
-      presetId: 'preset', mode: 'e2ee', content, randomBytes,
+      presetId: 'preset', mode: 'e2ee', content, teamId: 'team-1', randomBytes,
       recipientCensus: [
         censusRecipient('owner', ownerSecret, 'missing'),
         censusRecipient('former', formerSecret, 'missing'),
@@ -340,7 +340,7 @@ describe('private prepared preset content', () => {
     const joined = await enrollPresetRecipient('srv_12345678901234567890123456789012', 'new-member', 6);
     const authored = await preset.replaceManagedMachinePresetAuthorContentV1({
       homeId: 'srv_12345678901234567890123456789012', readXWingPublicKey: async () => owner.recipient.publicKey,
-      presetId: 'preset', mode: 'e2ee', projection, accountId: 'owner', accountKey: ownerSecret,
+      presetId: 'preset', mode: 'e2ee', projection, accountId: 'owner', accountKey: ownerSecret, owner: { kind: 'team', teamId: 'team-1' },
       content: { ...content, name: 'Edited preset' }, randomBytes,
       recipientCensus: [
         { ...owner.census, envelopeStatus: 'prepared' },

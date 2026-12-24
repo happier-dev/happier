@@ -62,12 +62,13 @@ export type ManagedMachinePresetRecipientCensusResultV1 = z.infer<
   typeof ManagedMachinePresetRecipientCensusResultV1Schema
 >;
 
-/** Carry only the existing wrap set and exact CAS basis used by the recipient-only update. */
+/** The existing wrap set, the content its key must open first, and the CAS basis of the recipient-only update. */
 export const ManagedMachinePresetOwedRecipientCensusesV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
     homeId: id(),
     id: id(),
     expectedRevision: revision(),
+    content: ManagedMachinePresetStoredContentCarrierV1Schema,
     recipients: ManagedMachinePresetRecipientsV1Schema,
     census: z.strictObject({
       kind: z.literal('ready'),

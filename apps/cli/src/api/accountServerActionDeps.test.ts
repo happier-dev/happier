@@ -410,6 +410,7 @@ describe('Account API token HTTP adapter', () => {
     const sealedPreset = async (id: string, author: typeof owner, census: (typeof owner.recipient)[]) => {
       const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, homeId,
         actor: { accountId: author.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) },
+        ...(census.length > 1 ? { teamId: 'team' } : {}),
         recipientCensus: census, randomBytes: length => new Uint8Array(length).fill(43) });
       return { id, homeId, owner: { kind: 'account', accountId: author.accountId },
         contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,

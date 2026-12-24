@@ -623,6 +623,7 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             memberIds: readonly string[];
             controller: ManagedMachinePresetV1['controller'];
             controllerPoolId: ManagedMachinePresetV1['controllerPoolId'];
+            content: ManagedMachinePresetV1['content'];
             admittedRecipients: ManagedMachinePresetV1['recipients'];
         }[] = [];
         for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -641,7 +642,7 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
                 const admittedRecipients = stored.recipients.filter(recipient => currentMembers.has(recipient.accountId));
                 if (!admittedRecipients.some(recipient => recipient.accountId === params.accountId)) continue;
                 candidates.push({ id: row.id, revision: row.revision, teamId: row.teamId, memberIds,
-                    controller: readManagedController(row), controllerPoolId: stored.controllerPoolId, admittedRecipients });
+                    controller: readManagedController(row), controllerPoolId: stored.controllerPoolId, content: stored.content, admittedRecipients });
             }
         }
         const resolveCustodian = await readOwedPresetCustodyInTx(tx, candidates);
@@ -662,7 +663,8 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             });
             if (!recipients.some(recipient => recipient.envelopeStatus !== 'prepared'
                 && fingerprints.has(recipient.account.accountId))) continue;
-            items.push({ homeId, id: candidate.id, expectedRevision: candidate.revision, recipients: admittedRecipients,
+            items.push({ homeId, id: candidate.id, expectedRevision: candidate.revision,
+                content: candidate.content, recipients: admittedRecipients,
                 census: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients },
             });
         }

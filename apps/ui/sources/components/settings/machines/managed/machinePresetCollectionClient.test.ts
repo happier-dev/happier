@@ -122,7 +122,7 @@ describe('preset collection and history through Actions', () => {
             const { contentDataKey } = await createEncryptionFromAuthCredentials(credentials(recipientId, seed));
             const { projection } = await makeSignedAccountResourceRecipient({ homeId: preset.homeId, accountId: recipientId,
                 recoverySecret: new Uint8Array(32).fill(seed) });
-            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId: preset.homeId,
+            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId: preset.homeId, teamId: 'team',
                 actor: { accountId: 'owner', readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(
                     deriveAccountContentRootV2(new Uint8Array(32).fill(ownerSeed))) },
                 content: { v: 1, name: preset.name, launch: preset.launch }, recipientCensus: [{

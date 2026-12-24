@@ -197,8 +197,15 @@ chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
   ended.
 - **An older copy.** The Home can return an older genuine record, as for Team credentials.
   A person removed since is then admitted again if the Home also lists them.
-- **Private labels and Machine presets** use the same sealer and have no document yet; the
-  Home's census decides for them.
+- **Machine presets** have no document. The encrypted content names its preset and, for a Team
+  preset, the Team. A client opens the content before it wraps the key for anybody else, and wraps
+  it for others only when the content names a Team. An edit is refused when that Team and the owner
+  the Home shows differ. The Home reports the Team's members and their keys. The content does not
+  prove who wrote it, so an edit relies on the Home returning the genuine content and owner. The
+  App shows both when it opens the preset. A form that is already open keeps its "Can use" value,
+  while saving uses the owner from the latest read. The CLI and Agents show neither before saving.
+- **Private labels** use the same sealer and have no document yet; the Home's census decides
+  for them.
 
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account

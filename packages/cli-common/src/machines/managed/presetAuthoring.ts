@@ -170,16 +170,18 @@ export async function prepareManagedMachinePresetAuthoringV1(
           const replacement = { presetId: input.id, mode: 'e2ee' as const,
             projection: projectManagedMachinePresetForRecipientV1({ content: incumbent.content,
               recipients: incumbent.recipients, recipientAccountId: deps.custody.accountId }),
-            content: draft, homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
-            ...actor };
+            content: draft, homeId: input.homeId, owner: target.owner, recipientCensus: census.recipients,
+            randomBytes: deps.randomBytes, ...actor };
           sealed = deps.custody.openE2eeDataKey
             ? await replaceManagedMachinePresetAuthorContentV1({ ...replacement, accountId: deps.custody.accountId,
               openDataKey: deps.custody.openE2eeDataKey })
             : await deps.custody.withE2eeAccountKey(key => replaceManagedMachinePresetAuthorContentV1({ ...replacement, ...key }));
         } else {
+          // The Team comes from the author, never from the Home's row: the App encrypts such a preset first.
+          if (incumbent && target.owner.kind === 'team') return failure('invalid_request');
           sealed = await sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', content: draft,
             homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
-            actor });
+            ...(target.owner.kind === 'team' ? { teamId: target.owner.teamId } : {}), actor });
         }
       } catch { return failure('invalid_request'); }
       if (!sealed) return failure('content_unavailable');

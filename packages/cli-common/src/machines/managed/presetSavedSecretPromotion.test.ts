@@ -228,7 +228,7 @@ describe('managed preset Saved Secret promotion capture', () => {
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
     const sealed = await sealManagedMachinePresetContentV1({
       presetId: 'preset-source', mode: 'e2ee', content: authored, randomBytes,
-      homeId, actor: owner, recipientCensus: [owner.census, former.census],
+      homeId, actor: owner, teamId: 'team-1', recipientCensus: [owner.census, former.census],
     });
     const prepared = {
       operationId: 'prepare-promotion',

@@ -1646,6 +1646,8 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     resource?: NonNullable<ManagedMachineV1['resource']>;
     enrolledMachineId?: string;
     replayed?: boolean;
+    /** The owner's own preset: its content names no Team. */
+    personal?: boolean;
 }>) {
     const memberKey = new Uint8Array(32).fill(17);
     const memberPublicKey = tweetnacl.box.keyPair.fromSecretKey(memberKey).publicKey;
@@ -1660,6 +1662,7 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     const presetId = 'team-e2ee-preset';
     const stored = await sealHistoricalPresetFixture({ presetId, mode: 'e2ee',
         content: { v: 1, name: 'Private Team E2EE preset', launch: input.launch },
+        ...(input.personal ? {} : { teamId: 'team-a' }),
         recipientCensus: [recipient('owner', ownerPublicKey), recipient('team-member', memberPublicKey)],
         randomBytes: length => new Uint8Array(length).fill(input.sealSeed ?? 9),
     });
@@ -2360,6 +2363,32 @@ describe('opaque managed preset admission', () => {
             openDataKey: dataEncryptionKey => openResourceDataKeyEnvelope({ credentials: { encryption: nextMember.encryption },
                 dataEncryptionKey, purpose: 'machine-preset' }) })).resolves.toMatchObject({ launch: { name: 'Retained private launch' } });
         expect(censusHttp).toHaveBeenCalledTimes(3);
+    });
+    it('reports a personal snapshot without a key for somebody the census adds', async () => {
+        const homeId = 'srv_12345678901234567890123456789012';
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'personal-snapshot-machine', personal: true,
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
+                name: 'Own launch', choices: {} }, allocation: 'unsubmitted' });
+        if (!('presetContent' in carrier.admission)) throw new Error('Expected opaque admission');
+        const other = await createAccountResourceRecipientFixture(homeId, 'somebody-else', new Uint8Array(32).fill(21));
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.memberPublicKey), updatedAt: 1 } });
+        const census = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
+            other.census,
+            { account: { kind: 'account', accountId: 'team-member', firstName: 'Custodian', lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'available', contentPublicKey: encodeBase64(carrier.memberPublicKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(carrier.memberPublicKey) }, envelopeStatus: 'prepared' }] } });
+        const hydrator = createManagedPresetHydrator({ credentials: { token: carrier.token,
+            encryption: { type: 'dataKey', machineKey: carrier.memberKey, publicKey: carrier.memberPublicKey } }, serverUrl: 'https://home.example' });
+        await hydrator.open(carrier.admission.machine, carrier.admission.presetContent);
+        const report = ManagedControllerReportV1Schema.parse(await hydrator.prepareControllerReport('report', {
+            homeId, managedId: carrier.admission.machine.id, expectedIntentRevision: 0, requestId: 'personal-report',
+            result: { kind: 'bound', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
+                value: { id: 'native' } } }, resourceIdentityCommitment: 'D'.repeat(43),
+        }));
+        expect(census).toHaveBeenCalledOnce();
+        expect(report).toMatchObject({ result: { kind: 'bound' }, presetContent: { t: 'encrypted' } });
+        expect(report).not.toHaveProperty('presetRecipients');
     });
     it('adds no recipient census request to a Plain controller report', async () => {
         const carrier = plainOpaqueSetupReplayFixture();
