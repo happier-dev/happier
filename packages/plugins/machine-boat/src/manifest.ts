@@ -154,7 +154,7 @@ const plugin = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
+    declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, capabilities: ['homeOAuthClient'], authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, apiKey: true, outcomeReconciliation: 'none',
       // Boat /api/v1/limits rejects the Browser Origin at preflight (2026-12-18 zero-Machine web QA).

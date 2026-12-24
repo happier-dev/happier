@@ -6268,6 +6268,7 @@ const pl: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `Wklej dane uwierzytelniające utworzone w ${service}.`,
     setupServicePurposeEveryMachine: 'Twoje agenty używają go na każdej maszynie.',
     setupContinueOn: ({ service }) => `Kontynuuj w ${service}`,
+    setupHomeSignInUnavailable: ({ service }) => `Ten Home nie jest skonfigurowany do logowania w ${service}. Może to dodać osoba, która go prowadzi.`,
     setupStartDevice: 'Dostaniesz kod do wpisania w przeglądarce. Zaloguj się tam, a reszta stanie się sama.',
     setupStartBrowser: 'Zaloguj się tam i zatwierdź dostęp. Potem wrócisz tutaj; Happier nigdy nie widzi Twojego hasła.',
     setupStartBrowserPaste: 'Zaloguj się tam, a potem wklej tutaj pokazany kod. Happier nigdy nie widzi Twojego hasła.',

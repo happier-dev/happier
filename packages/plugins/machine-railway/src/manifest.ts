@@ -78,7 +78,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: { key: 'plugins.machineRailway.text.railwayAccount', fallback: 'Railway account' }, ui: { category: 'cloud-machines', shortName: 'Railway' }, authentication: {
+    declaration: { title: { key: 'plugins.machineRailway.text.railwayAccount', fallback: 'Railway account' }, ui: { category: 'cloud-machines', shortName: 'Railway' }, capabilities: ['homeOAuthClient'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
         id: 'oauth', title: { key: 'plugins.machineRailway.text.signInWithRailway', fallback: 'Sign in with Railway' }, kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
         // Railway requires matching access levels. Project creation and project or volume deletion need admin.

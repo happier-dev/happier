@@ -22,6 +22,9 @@ import { ConnectedServiceCredentialKindSchema, type ConnectedServiceCredentialKi
 import { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConnectedAccountCredentialKeyV1.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from './qualifiedConnectedAccountContentEnvelope.js';
 
+/** A service declares this capability when its browser sign-in runs with the OAuth client its Home configured. */
+export const CONNECTED_ACCOUNT_HOME_OAUTH_CLIENT_CAPABILITY = 'homeOAuthClient';
+
 const PluginConnectedAccountAuthenticationFieldV2Schema =
   lazyZodSchema(() => z.pipe(PluginSettingFieldV2Schema, z.transform((field) => ({
     ...field,

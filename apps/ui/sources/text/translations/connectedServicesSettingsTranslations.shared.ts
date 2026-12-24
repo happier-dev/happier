@@ -180,6 +180,7 @@ export const en = {
     methodPasteDescription: ({ service }: { service: string }) => `Paste the credential you create in ${service}.`,
     setupServicePurposeEveryMachine: 'Your agents use it on every machine.',
     setupContinueOn: ({ service }: { service: string }) => `Continue on ${service}`,
+    setupHomeSignInUnavailable: ({ service }: { service: string }) => `This Home isn't set up to sign in to ${service}. The person who runs it can add that.`,
     setupStartDevice: 'You’ll get a code to enter in your browser. Sign in there, and this finishes by itself.',
     setupStartBrowser: 'Sign in there and approve access. You come back here when you’re done; Happier never sees your password.',
     setupStartBrowserPaste: 'Sign in there, then paste the code it shows you here. Happier never sees your password.',

@@ -6203,6 +6203,7 @@ const ja: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `${service} で作成した認証情報を貼り付けます。`,
     setupServicePurposeEveryMachine: 'エージェントがすべてのマシンで使います。',
     setupContinueOn: ({ service }) => `${service} で続ける`,
+    setupHomeSignInUnavailable: ({ service }) => `この Home では ${service} へのサインインが設定されていません。Home の運営者が追加できます。`,
     setupStartDevice: 'ブラウザーで入力するコードが表示されます。そこでサインインすると自動で完了します。',
     setupStartBrowser: 'そこでサインインしてアクセスを許可してください。完了するとここに戻ります。Happier がパスワードを見ることはありません。',
     setupStartBrowserPaste: 'そこでサインインし、表示されたコードをここに貼り付けてください。Happier がパスワードを見ることはありません。',

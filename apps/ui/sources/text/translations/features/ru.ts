@@ -6278,6 +6278,7 @@ const ru: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `Вставьте учётные данные, созданные в ${service}.`,
     setupServicePurposeEveryMachine: 'Ваши агенты используют его на всех машинах.',
     setupContinueOn: ({ service }) => `Продолжить в ${service}`,
+    setupHomeSignInUnavailable: ({ service }) => `Этот Home не настроен для входа в ${service}. Это может добавить тот, кто им управляет.`,
     setupStartDevice: 'Вы получите код, который нужно ввести в браузере. Войдите там — остальное произойдёт само.',
     setupStartBrowser: 'Войдите там и разрешите доступ. Потом вы вернётесь сюда; Happier никогда не видит ваш пароль.',
     setupStartBrowserPaste: 'Войдите там, затем вставьте сюда показанный код. Happier никогда не видит ваш пароль.',

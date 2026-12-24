@@ -29,6 +29,17 @@ export function rankConnectedAccountSetupModes<M extends RankableMode>(
     }));
 }
 
+/**
+ * The method that leads. A sign-in that first needs the person's own OAuth client doesn't lead while another method
+ * can start at once: the service's declared default does, else the next in rank.
+ */
+export function resolveConnectedAccountLeadModeId<M extends RankableMode>(modes: readonly M[], leadModeId: string | null,
+    defaultModeId: string | null, needsOwnClient: (mode: M) => boolean): string | null {
+    const lead = resolveConnectedAccountSetupMode(modes, null, leadModeId);
+    if (!lead || !needsOwnClient(lead)) return leadModeId;
+    return resolveConnectedAccountSetupMode(modes.filter(mode => !needsOwnClient(mode)), null, defaultModeId)?.id ?? leadModeId;
+}
+
 export function resolveConnectedAccountSetupMode<M extends RankableMode>(modes: readonly M[], selectedId?: string | null,
     leadModeId?: string | null): M | null {
     return modes.find(mode => mode.id === selectedId) ?? rankConnectedAccountSetupModes(modes, leadModeId)[0]?.mode ?? null;

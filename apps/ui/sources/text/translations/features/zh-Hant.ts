@@ -6164,6 +6164,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `貼上你在 ${service} 建立的憑證。`,
     setupServicePurposeEveryMachine: '你的代理會在每台機器上使用它。',
     setupContinueOn: ({ service }) => `在 ${service} 繼續`,
+    setupHomeSignInUnavailable: ({ service }) => `此 Home 尚未設定登入 ${service}。執行它的人可以新增此功能。`,
     setupStartDevice: '你會取得一組代碼，在瀏覽器中輸入。在那裡登入後，這裡會自動完成。',
     setupStartBrowser: '在那裡登入並核准存取。完成後會回到這裡；Happier 永遠看不到你的密碼。',
     setupStartBrowserPaste: '在那裡登入，然後把顯示的代碼貼到這裡。Happier 永遠看不到你的密碼。',

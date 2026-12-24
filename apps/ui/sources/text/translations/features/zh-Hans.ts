@@ -6143,6 +6143,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `粘贴你在 ${service} 创建的凭据。`,
     setupServicePurposeEveryMachine: '你的代理会在每台机器上使用它。',
     setupContinueOn: ({ service }) => `在 ${service} 继续`,
+    setupHomeSignInUnavailable: ({ service }) => `此 Home 尚未设置登录 ${service}。运行它的人可以添加此功能。`,
     setupStartDevice: '你会得到一个代码，在浏览器中输入。在那里登录后，这里会自动完成。',
     setupStartBrowser: '在那里登录并批准访问。完成后会回到这里；Happier 永远看不到你的密码。',
     setupStartBrowserPaste: '在那里登录，然后把显示的代码粘贴到这里。Happier 永远看不到你的密码。',

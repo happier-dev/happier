@@ -86,7 +86,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'DigitalOcean', ui: { category: 'cloud-machines', shortName: 'DigitalOcean' }, authentication: {
+    declaration: { title: 'DigitalOcean', ui: { category: 'cloud-machines', shortName: 'DigitalOcean' }, capabilities: ['homeOAuthClient'], authentication: {
       account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
       defaultModeId: 'oauth', modes: [{
         id: 'oauth', title: { key: 'plugins.machineDigitalocean.text.signInWithDigitalocean', fallback: 'Sign in with DigitalOcean' }, kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',

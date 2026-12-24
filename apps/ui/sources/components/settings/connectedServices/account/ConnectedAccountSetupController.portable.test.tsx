@@ -480,10 +480,11 @@ async function openMachineChoices(screen: Awaited<ReturnType<typeof renderScreen
 }
 
 async function choosePortableTokenMethod(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    // Vercel offers browser sign-in first. These cases exercise the explicit Access token choice.
+    // With a client on the Home the browser sign-in leads; without one the token is the only or the leading method.
     const tokenMethod = 'connected-service-setup:method:token';
-    await vi.waitFor(() => expect(screen.findHostByTestId(tokenMethod), screen.getTextContent()).not.toBeNull());
-    await screen.pressByTestIdAsync(tokenMethod);
+    await vi.waitFor(() => expect(screen.findHostByTestId(tokenMethod) ?? screen.findHostByTestId('connected-account-manual:token')
+        ?? screen.findHostByTestId('connected-account-browser-machine-unavailable'), screen.getTextContent()).not.toBeNull());
+    if (screen.findHostByTestId(tokenMethod)) await screen.pressByTestIdAsync(tokenMethod);
 }
 
 function withPortableSheetBrowser(run: () => Promise<void>) {
@@ -528,6 +529,43 @@ it.each(['Reconnect sheet', 'account detail'] as const)('offers Vercel OAuth bef
             kind: record.kind, intent: record.scope.intent, modeId: record.scope.modeId,
         }))).toEqual([{ kind: 'oauth', intent: 'connect', modeId: 'oauth' }]);
         expect(storage.getState().profile.connectedAccountsV4).toContainEqual(profile);
+    } finally { await screen.unmount(); }
+}));
+
+it('starts adding a Vercel account with its token when the Home has no client for the browser sign-in', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account-oauth:start')).toBeNull();
+        expect(screen.findHostByTestId('connected-service-setup:method:oauth')).toBeNull();
+        expect(fixture.creates).toBe(0);
+    } finally { await screen.unmount(); }
+}));
+
+it('leads with the browser sign-in when the Home has a client for it', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, true);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+    } finally { await screen.unmount(); }
+}));
+
+it('says plainly that the Home is not set up when a browser-signed account reconnects without its client', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel);
+    const account = { service: vercel, accountId: 'browser-vercel' };
+    await publishPortableProfile(fixture.serverId, [QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: account, status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+    })]);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} reconnectAccountId={account.accountId} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-home-sign-in-unavailable'), screen.getTextContent()).not.toBeNull());
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain(t('connectedServicesSettings.setupHomeSignInUnavailable', { service: 'Vercel' }));
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
+        expect(fixture.creates).toBe(0);
     } finally { await screen.unmount(); }
 }));
 
@@ -977,6 +1015,14 @@ it.each([false, true])('configures Cloudflare browser OAuth on a native HTTP hos
     const fixture = await restorePortableFixture(cloudflare, homeClient);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} onCancel={() => {}} />);
     try {
+        if (!homeClient) {
+            // Without the Home's client this sign-in first needs the person's own, so the token leads and the choice stays.
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+            expect(fixture.transactions.size).toBe(0);
+            await screen.pressByTestIdAsync('connected-service-setup:method:oauth');
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('connected-account-oauth:start');
+        }
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:save')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-configuration:clientId') === null).toBe(homeClient);
         if (homeClient) {
@@ -1078,7 +1124,7 @@ it('retries a draft removed after discovery with the chosen Cloudflare token for
 });
 
 it.each(['configurationRequired', 'awaitingManual'] as const)('recovers Vercel fields after a previous browser left a %s attempt', async phase => {
-    const fixture = await restorePortableFixture(vercel);
+    const fixture = await restorePortableFixture(vercel, true);
     const setup = (controllerMounted: boolean) => <PortableSetup credentials={fixture.credentials} service={vercel}
         modeId="token" controllerMounted={controllerMounted} onCancel={() => {}} />;
     const previousBrowser = await renderScreen(setup(false));

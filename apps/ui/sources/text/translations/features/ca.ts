@@ -6244,6 +6244,7 @@ const ca: ConnectedServicesSettingsCopy = {
     methodPasteDescription: ({ service }: { service: string }) => `Enganxa la credencial que creïs a ${service}.`,
     setupServicePurposeEveryMachine: 'Els teus agents la fan servir a totes les màquines.',
     setupContinueOn: ({ service }) => `Continua a ${service}`,
+    setupHomeSignInUnavailable: ({ service }) => `Aquest Home no està configurat per iniciar sessió a ${service}. La persona que el gestiona ho pot afegir.`,
     setupStartDevice: 'Rebràs un codi per introduir al navegador. Inicia la sessió allà i això acaba sol.',
     setupStartBrowser: 'Inicia la sessió allà i aprova l’accés. Després tornes aquí; Happier mai no veu la teva contrasenya.',
     setupStartBrowserPaste: 'Inicia la sessió allà i enganxa aquí el codi que et mostri. Happier mai no veu la teva contrasenya.',

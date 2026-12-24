@@ -208,7 +208,7 @@ const runtime: ConnectedAccountRuntime = {
     },
 };
 export const gscAccount = {
-    declaration: { title: 'Google Search Console', authentication: {
+    declaration: { title: 'Google Search Console', capabilities: ['homeOAuthClient'], authentication: {
         defaultModeId: oauthMode,
         modes: [{ id: oauthMode, title: { key: 'bundledPlugins.shared.signInWithGoogle', fallback: 'Sign in with Google' }, kind: 'oauthAuthorizationCode' as const,
             pkce: 'required' as const, outcomeReconciliation: 'none' as const, scopes: [GSC_OAUTH_SCOPE] }, {

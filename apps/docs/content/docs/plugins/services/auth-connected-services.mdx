@@ -667,6 +667,11 @@ Exchange, refresh and revocation use the retained selection, even after the Home
 default changes. This public metadata proves neither granted scopes nor API
 permission; the runtime still verifies the provider's token response and identity.
 
+If a browser sign-in needs this client and offers no `clientConfiguration`,
+declare `capabilities: ['homeOAuthClient']` on the service. Happier then offers
+that sign-in only on a Home with a client for it, and starts with the service's
+other method everywhere else.
+
 For a first connect, required account-scoped values may need to exist before
 the producer returns a canonical account ID. That authentication call receives
 an operation-local `attempt` configuration target containing only the attempt,

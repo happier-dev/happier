@@ -1,7 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
-import { resolveConnectedAccountPublicOAuthClient } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 import * as React from 'react';
 import { Redirect, useLocalSearchParams, useNavigation } from '@/components/appShell/workspace/destinationRoute';
@@ -36,6 +35,8 @@ import {
     useProjectedConnectedServicesRegistry,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { readConnectedAccountHomeOAuthClientState, usesConnectedAccountHomeOAuthClient } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
 import { readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
@@ -123,11 +124,11 @@ import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/res
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { resolveConnectedServiceRegistryEntryDisplayName } from '../model/resolveConnectedServiceDisplayName';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
-import { getConnectedAccountAuthentication, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getConnectedAccountAuthentication, readConnectedServiceDeclaredCapabilities, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
-import { rankConnectedAccountSetupModes, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
+import { rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
 import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, ConnectedServiceSetupFlowBody } from '../setup/ConnectedServiceSetupFlowBody';
 import { ConnectedAccountMachineInstallation } from '../setup/ConnectedAccountMachineInstallation';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
@@ -435,24 +436,60 @@ const ConnectedAccountServiceController = React.memo(
     // The person submitted one settings-and-key draft: it stays on screen with their values through
     // its save, its sign-in and a failure, so a retry never asks them to type it again.
     const [combinedDraftSubmitted, setCombinedDraftSubmitted] = React.useState(false);
-    const [activeModeId, setActiveModeId] = React.useState<string | null>(controllerProps.panel?.modeId ?? null);
+    const [chosenModeId, setActiveModeId] = React.useState<string | null>(controllerProps.panel?.modeId ?? null);
     const githubService = service?.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
         && service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId;
     const githubAppEnabled = useFeatureEnabled(githubService ? 'plugins.githubChannelsApp' : null, {
         scopeKind: 'spawn', serverId,
     });
-    const offersMode = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => (
-        !githubService || githubAppEnabled || mode.id !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
-    ), [githubService, githubAppEnabled]);
-    const declaredAuthentication = React.useMemo(() => {
-        const declaration = service ? getConnectedAccountAuthentication(service, connectedServicesRegistry) : null;
-        return declaration && githubService && !githubAppEnabled
-            ? { ...declaration, modes: declaration.modes.filter(offersMode) } : declaration;
-    }, [service, connectedServicesRegistry, githubService, githubAppEnabled, offersMode]);
-    const leadModeId = controllerProps.panel?.methodOrder === 'declaredDefault' ? declaredAuthentication?.defaultModeId ?? null : null;
-    const selectedSetupMode = resolveConnectedAccountSetupMode(declaredAuthentication?.modes ?? [], activeModeId, leadModeId);
     const panelIntent = controllerProps.panel?.intent ?? null;
     const configurationRepair = panelIntent?.kind === 'reconnect' && panelIntent.repair === 'configuration';
+    const serviceDeclaration = React.useMemo(() => service ? getConnectedAccountAuthentication(service, connectedServicesRegistry) : null,
+        [service, connectedServicesRegistry]);
+    // Re-entering an Account-direct key edits it through the same Account-direct owner (convert on edit), never the daemon.
+    const reconnectedAccount = panelIntent?.kind === 'reconnect' && service
+        ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
+            && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
+        : null;
+    const manualReconnectMethods = configurationRepair ? null
+        : resolveManualReconnectMethods(serviceDeclaration, reconnectedAccount?.authenticationModeId);
+    const serviceCapabilities = service ? readConnectedServiceDeclaredCapabilities(service, connectedServicesRegistry) : null;
+    // A new sign-in and a reconnect ask the Home the same question before they offer a method that runs with its client.
+    const asksHomeOAuthClient = panelIntent !== null && !configurationRepair && (manualReconnectMethods !== null
+        || serviceDeclaration?.modes.some(mode => usesConnectedAccountHomeOAuthClient(mode, serviceCapabilities)
+            && (panelIntent.kind === 'add' || mode.id === reconnectedAccount?.authenticationModeId)) === true);
+    const homeSignInSnapshot = useServerFeaturesSnapshotForServerId(serverId, { enabled: asksHomeOAuthClient });
+    // The Home's last answer stays while a refresh runs, so a form in use keeps its place.
+    const homeSignInFeaturesRef = React.useRef<Readonly<{ serverId: string | null | undefined; features: FeaturesResponse }> | null>(null);
+    if (homeSignInSnapshot.status === 'ready' && homeSignInFeaturesRef.current?.features !== homeSignInSnapshot.features) {
+        homeSignInFeaturesRef.current = { serverId, features: homeSignInSnapshot.features };
+    }
+    const homeSignInFeatures = homeSignInFeaturesRef.current?.serverId === serverId ? homeSignInFeaturesRef.current?.features ?? null : null;
+    const waitingForHomeSignIn = asksHomeOAuthClient && homeSignInFeatures === null && Boolean(serverId)
+        && homeSignInSnapshot.status === 'loading';
+    const readHomeClientState = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => service
+        ? readConnectedAccountHomeOAuthClientState({ service, mode, capabilities: serviceCapabilities, features: homeSignInFeatures })
+        : 'notNeeded', [service, serviceCapabilities, homeSignInFeatures]);
+    const addsAccount = panelIntent?.kind === 'add';
+    const offersMode = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => (
+        (!githubService || githubAppEnabled || mode.id !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID)
+        // A saved account keeps its method's name; only a new sign-in needs the Home's client to be there.
+        && (!addsAccount || readHomeClientState(mode) !== 'unavailable')
+    ), [githubService, githubAppEnabled, addsAccount, readHomeClientState]);
+    const declaredAuthentication = React.useMemo(() => serviceDeclaration && !serviceDeclaration.modes.every(offersMode)
+        ? { ...serviceDeclaration, modes: serviceDeclaration.modes.filter(offersMode) } : serviceDeclaration,
+    [serviceDeclaration, offersMode]);
+    // A method this Home can't run is never the chosen one, even when a caller named it.
+    const activeModeId = addsAccount && serviceDeclaration?.modes.some(mode => mode.id === chosenModeId && !offersMode(mode)) ? null : chosenModeId;
+    const leadModeId = resolveConnectedAccountLeadModeId(declaredAuthentication?.modes ?? [],
+        controllerProps.panel?.methodOrder === 'declaredDefault' ? declaredAuthentication?.defaultModeId ?? null : null,
+        declaredAuthentication?.defaultModeId ?? null, mode => readHomeClientState(mode) === 'ownClient');
+    const selectedSetupMode = resolveConnectedAccountSetupMode(declaredAuthentication?.modes ?? [], activeModeId, leadModeId);
+    // Nothing this service offers can sign in on this Home, or the account being reconnected signed in with a method it can't run.
+    const homeSignInUnavailable = panelIntent?.kind === 'add'
+        ? Boolean(serviceDeclaration?.modes.length) && declaredAuthentication?.modes.length === 0
+        : panelIntent?.kind === 'reconnect' && !configurationRepair && serviceDeclaration?.modes.some(mode =>
+            mode.id === reconnectedAccount?.authenticationModeId && readHomeClientState(mode) === 'unavailable') === true;
     const installationScope = JSON.stringify([serverId, selectedSetupMode?.id, targetSelection.selectedTarget?.serverIdentityId,
         targetSelection.selectedTarget?.machineId]);
     const [completedInstallation, setCompletedInstallation] = React.useState<Readonly<{
@@ -462,24 +499,11 @@ const ConnectedAccountServiceController = React.memo(
         ? selectedSetupMode.machineSetup : undefined;
     const machineInstallationPending = machineSetupDeclaration !== undefined
         && completedInstallation?.scope !== installationScope && !attempt && !configuration;
-    // Re-entering an Account-direct key edits it through the same Account-direct owner (convert on edit), never the daemon.
-    const reconnectedAccount = panelIntent?.kind === 'reconnect' && service
-        ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
-            && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
-        : null;
-    const manualReconnectMethods = configurationRepair ? null
-        : resolveManualReconnectMethods(declaredAuthentication, reconnectedAccount?.authenticationModeId);
     const savedManualMode = manualReconnectMethods?.savedManualMode;
     const defaultReconnectMode = manualReconnectMethods?.defaultReconnectMode;
-    const reconnectFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: defaultReconnectMode !== undefined });
-    const reconnectOAuthMode = service && defaultReconnectMode
-        && reconnectFeatures.status === 'ready' && resolveConnectedAccountPublicOAuthClient({
-            service, modeId: defaultReconnectMode.id, defaultScopes: defaultReconnectMode.scopes,
-            clients: reconnectFeatures.features.capabilities.connectedServices.publicOAuthClients,
-        }) ? defaultReconnectMode : null;
-    const waitingForReconnectMethods = Boolean(defaultReconnectMode) && reconnectFeatures.status === 'loading';
+    const reconnectOAuthMode = defaultReconnectMode && readHomeClientState(defaultReconnectMode) === 'available' ? defaultReconnectMode : null;
     const offersFreshOAuth = reconnectOAuthMode !== null && activeModeId !== savedManualMode?.id;
-    const defersManualReconnect = waitingForReconnectMethods || offersFreshOAuth;
+    const defersManualReconnect = waitingForHomeSignIn || homeSignInUnavailable || offersFreshOAuth;
     const reconnectDirectMode = declaredAuthentication?.modes.find(mode => mode.id === reconnectedAccount?.authenticationModeId
         && isAccountDirectConnectedAccountModeV1(mode)) ?? null;
     const hasAccountDirectSetup = panelIntent?.kind === 'add'
@@ -1697,7 +1721,7 @@ const ConnectedAccountServiceController = React.memo(
         title={browserMachineRequirementMessage}
     /> : <ConnectedServiceSetupFlowBody state="chooseMachine" />;
 
-    if (controllerProps.panel && !hasAccountDirectSetup && !hasPortableAuthenticationModes
+    if (controllerProps.panel && !homeSignInUnavailable && !hasAccountDirectSetup && !hasPortableAuthenticationModes
         && !browserMachineUnavailableCode && machineRequired && (!serverId || !machineId) && !description && !errorCode && !flowActive) {
         return machineRequirement;
     }
@@ -2099,6 +2123,13 @@ const ConnectedAccountServiceController = React.memo(
         </>
     );
 
+    if (controllerProps.panel && homeSignInUnavailable) {
+        return <>
+            <SurfaceStateCard testID="connected-account-home-sign-in-unavailable" size="line" kind="unavailable"
+                title={t('connectedServicesSettings.setupHomeSignInUnavailable', { service: brand })} />
+            <ConnectedServiceSetupFlowActions onCancel={panelCancel} />
+        </>;
+    }
     if (controllerProps.panel) {
         const panelIntent = controllerProps.panel.intent;
         const ranked = panelIntent.kind === 'add'
@@ -2201,7 +2232,7 @@ const ConnectedAccountServiceController = React.memo(
             <ConnectedServiceSetupFlowBody
                 // A method that signs in on a Machine waits for one, not for a description it cannot load
                 // without one: until it is chosen the body says so, never an endless Preparing line.
-                state={waitingForReconnectMethods || browserMachineInventoryLoading && !installation ? 'preparing'
+                state={waitingForHomeSignIn || browserMachineInventoryLoading && !installation ? 'preparing'
                     : installation || browserMachineUnavailableCode || choosingMethod || offersFreshOAuth || flowActive || awaitsMachineChoice
                     || hasAccountDirectSetup && !machineId ? 'ready' : description === null && !errorCode ? 'preparing' : 'ready'}
                 methods={noMachineToSignInOn ? [] : ranked.map((entry, index) => {
