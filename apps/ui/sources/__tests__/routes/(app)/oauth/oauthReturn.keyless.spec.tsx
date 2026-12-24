@@ -765,6 +765,20 @@ describe('oauth/[provider] return (keyless)', () => {
         });
     });
 
+    it('lets the Home finish a company sign-in before a person with their own key restores it', async () => {
+        replaceSpy.mockReset();
+        setPendingExternalAuthState(teamPendingState());
+        localSearchParamsMock.mockReturnValue({ ...teamCallbackParams(), accountMode: 'e2ee' });
+        const fetchMock = installTeamFinalizeAnswer({ error: 'restore-required' }, 409);
+
+        await runWithOAuthScreen(async () => {
+            await flushOAuthEffects();
+            // The Home takes over the person's current Groups with this answer.
+            expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/external/github/finalize-keyless'))).toBe(true);
+            expect(replaceSpy).toHaveBeenCalledWith(expect.stringMatching(/^\/restore\?provider=github&reason=provider_already_linked/));
+        });
+    });
+
     it('says that the signed-in account is not allowed instead of blaming the provider', async () => {
         setPendingExternalAuthState(teamPendingState());
         localSearchParamsMock.mockReturnValue(teamCallbackParams());

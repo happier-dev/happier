@@ -301,6 +301,12 @@ it('asks a person their company recognised for their key by the name of that sig
         },
     }, { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId });
     Object.assign(boundary.params, { flow: 'auth', accountMode: 'e2ee', purpose: 'team_admission', admissionReference: 'team-attempt', teamId: 'team-1' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: fixture.home.homeServerIdentityId } } });
+    boundary.request.mockImplementation(async (_origin: string, path: string) => {
+        if (path.startsWith('/v1/features')) return Response.json(features);
+        return path === '/v1/auth/external/acme-oidc/finalize-keyless'
+            ? Response.json({ error: 'restore-required' }, { status: 409 }) : Response.json({ error: 'not_found' }, { status: 404 });
+    });
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
     const destination = new URL(String(vi.mocked(router.replace).mock.calls[0]?.[0]), 'https://app.invalid');

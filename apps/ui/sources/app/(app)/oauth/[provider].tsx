@@ -1621,14 +1621,16 @@ function OAuthProviderReturnBody() {
                         return;
                     }
 
-                    if (resolvedAccountMode === 'e2ee') {
-                        if (await returnHomeAuthenticationRequired(pendingAuthContextRef.current)) return;
-                        safeReplace(buildRestoreRedirectUrl({ providerId, presentation: state.presentation, returnTo }));
+                    // The Home finishes a Team's company sign-in (and takes over the person's Groups) before it answers
+                    // that they continue with their own key.
+                    if (resolvedAccountMode === 'plain' || (resolvedAccountMode === 'e2ee' && state.teamContinuation && proof)) {
+                        finalizeAuth({ mode: 'plain' });
                         return;
                     }
 
-                    if (resolvedAccountMode === 'plain') {
-                        finalizeAuth({ mode: 'plain' });
+                    if (resolvedAccountMode === 'e2ee') {
+                        if (await returnHomeAuthenticationRequired(pendingAuthContextRef.current)) return;
+                        safeReplace(buildRestoreRedirectUrl({ providerId, presentation: state.presentation, returnTo }));
                         return;
                     }
 
