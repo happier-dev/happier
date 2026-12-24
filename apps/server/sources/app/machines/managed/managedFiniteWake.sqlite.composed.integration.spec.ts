@@ -1819,6 +1819,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { kind: 'webhook-delivery', deliveryId: 'delivery', endpointId: 'endpoint' },
         { kind: 'reply-handoff', runId: 'run', handoffId: 'handoff', revision: 1 },
         { kind: 'finite-command', actionRequestId: 'request' },
+        { kind: 'workflow-assignment', runId: 'run', revision: 1, assignment: { machineId: 'computer' } },
+        { kind: 'context-delivery', session: { homeId, sessionId: 'member-session' }, delivery: { runId: 'run', revision: 1 } },
     ] as const)('stops starting a computer made for a member for every kind of accepted work once they left the Team ($kind)', async origin => {
         const test = await setupMemberComputer();
         const resolve = () => inTx(tx => resolveManagedWakeTargetInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id, origin,
@@ -1826,6 +1828,29 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect(await resolve()).toMatchObject({ managedId: test.row.id, origin });
         await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
         expect(await resolve()).toBeUndefined();
+    });
+
+    it('starts the computer made for a member for their own waiting Run, never for a colleague\'s', async () => {
+        const test = await setupMemberComputer();
+        await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id,
+            principal: { kind: 'account', accountId: test.colleague.id }, level: 'admin' }));
+        const now = new Date();
+        const prepareRunOf = async (account: typeof test.member) => {
+            const automation = await db.automation.create({ data: { accountId: account.id, name: 'Every morning', templateCiphertext: '{}', templateVersion: 1 } });
+            const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
+                state: 'queued', causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now,
+                assignments: { create: { machineId: test.guest.id } } } });
+            const { targets } = await readManagedWakeTargets({ actorAccountId: test.account.id, request: { homeId, controller: test.target.controller } });
+            const target = targets.find(({ origin }) => origin.kind === 'workflow-assignment' && origin.runId === run.id);
+            if (!target) return null;
+            return await prepareManagedPolicy({ custodianAccountId: test.account.id, input: { homeId, managedId: test.row.id,
+                controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
+                requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target } } });
+        };
+        expect(await prepareRunOf(test.member)).toMatchObject({ acceptedWork: true });
+        expect(await prepareRunOf(test.colleague)).toBeNull();
+        await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
+        expect(await prepareRunOf(test.member)).toBeNull();
     });
 
     it('never starts the computer made for one member by itself for a colleague', async () => {

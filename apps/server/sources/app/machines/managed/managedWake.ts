@@ -1248,8 +1248,10 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
         ? [[row.enrolledMachineId, row.id] as const] : []));
     const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
+    // A computer made for a Team member waits for that member's work too; they needn't have access to this controller.
+    const enrolledAccountIds = managedRows.flatMap(row => candidateIds.has(row.id) ? [readManagedEnrollmentAccountId(row)] : []);
     const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: request.homeId, controller: request.controller,
-        managedIdByGuest, originAccountIds, settledWakeRevisions });
+        managedIdByGuest, originAccountIds: [...new Set([...originAccountIds, ...enrolledAccountIds])], settledWakeRevisions });
     const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
         const now = new Date();

@@ -50,10 +50,9 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
     if (origin === 'finite-command' && finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         return wakeOnAcceptedMessage;
     }
-    return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin === 'session-input'
-        || origin === 'webhook-delivery'
-        || origin === 'reply-handoff'
-        || origin === 'finite-command' && isManagedWakeMessageActionId(finiteActionId));
+    // Whoever may use the computer has it start for every kind of accepted work, except a command that isn't a message.
+    return controllerRole === 'manage' || wakeOnAcceptedMessage
+        && (origin !== 'finite-command' || isManagedWakeMessageActionId(finiteActionId));
 }
 
 /**

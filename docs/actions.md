@@ -10982,7 +10982,7 @@ this about the person the computer was made for. Without that access the work
 stays queued with `managed_preset_access_ended`, a running computer keeps
 running, and Stop, Delete and reading stay allowed. A colleague's work asks the
 person whose daemon runs the computer. People with Manage on the computer aren't
-affected. A scheduled Run starts a computer only for them.
+affected.
 
 A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
 isn't accepted work.
