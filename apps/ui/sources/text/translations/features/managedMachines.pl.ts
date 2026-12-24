@@ -530,6 +530,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "Odwołania do tej maszyny",
             help: "Sprawdza Twoje tablice, profile, pule maszyn, przypisania przepływów pracy i automatyzacji oraz wdrożenia. Sesje nie są sprawdzane. Usunięcie usuwa tę maszynę i jej dysk; odwołania pozostają bez zmian.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `Usunięcie usuwa tę maszynę. Pliki jej obszaru roboczego pozostają na ${computer}, dopóki ich tam nie usuniesz. Odwołania pozostają bez zmian.`,
+            helpEnded: "Dostawca nie ma już tej maszyny, więc nic nie zostanie tam usunięte. Usunięcie kończy jej dostęp do tego Home. Odwołania pozostają bez zmian.",
             unfinishedStart: ({ name }: { name: string }) => `To usunie ${name}. Twoja wiadomość zostanie tutaj.`,
             empty: "W sprawdzonej konfiguracji Twojego konta nie znaleziono odwołań.",
             partial: "Nie udało się sprawdzić niektórych odwołań.",

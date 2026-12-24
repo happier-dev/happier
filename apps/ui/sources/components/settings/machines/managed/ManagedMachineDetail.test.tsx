@@ -1168,6 +1168,62 @@ describe('managed Machine detail', () => {
             serverId, provisioner: 'custom.provisioner/native', controller, presetId: 'preset-sandbox' }));
         await screen.unmount();
     });
+    it.each([
+        ['ended', true], ['ended and archived', true], ['on this computer', false], ['already deleted', false], ['left by its managing computer', false],
+    ] as const)('offers Delete in place of Archive on an ended cloud computer only where Delete still has something to end (%s)', async (scenario, deletes) => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ended-delete.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_ended_delete');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const launch = { provider, schemaVersion: 1, name: 'Ended computer', choices: {} };
+        const machine: ManagedMachineFullV1 = { id: 'ended-delete', homeId: 'srv_managed_ended_delete', custodianAccountId: 'owner',
+            launch, controller, allocation: 'confirmed-absent', creationState: 'active', enrolledMachineId: 'ended-guest',
+            desired: scenario === 'already deleted' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 4,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(scenario === 'ended and archived' ? { archivedAt: 10 } : {}), observation: { observedAt: 5, availability: 'absent' },
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: scenario === 'on this computer'
+                ? { location: 'local', stoppedBilling: 'not-billed' } : { location: 'cloud', stoppedBilling: 'billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
+            installationId: scenario === 'left by its managing computer' ? 'installed-again' : controller.installationId, updatedAt: Date.now(),
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const submitted: unknown[] = [];
+        const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const executeAction: typeof realExecute = Object.assign(async (...args: Parameters<typeof realExecute>) =>
+            args[0] === 'machines.managed.references.get' ? { ok: true as const, result: { homeId: machine.homeId,
+                machineId: machine.enrolledMachineId ?? null, coverage: 'complete', references: [], unavailable: [] } } : realExecute(...args),
+        { confirmed: async (...args: Parameters<typeof realExecute.confirmed>) => {
+            submitted.push([args[0], args[1]]);
+            return { ok: true as const, result: { kind: 'accepted', managedId: machine.id, intentRevision: 5 } };
+        }, prepare: realExecute.prepare });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={executeAction} />);
+        await flushHookEffects({ cycles: 30 });
+        const press = (testID: string) => screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];
+        const archives = ['managed-machine.progress:remove', 'managed-machine.remove'].some(testID => press(testID));
+        expect({ deletes: Boolean(press('managed-machine.progress:deleteNow')), archives }).toEqual({ deletes, archives: !deletes });
+        if (deletes) {
+            await act(async () => press('managed-machine.progress:deleteNow')!.props.onPress());
+            await flushHookEffects({ cycles: 10 });
+            // Nothing is deleted at the provider and nothing works there any more: the review says what Delete still ends.
+            expect(screen.getTextContent()).toContain(t('managedMachines.dependencies.helpEnded'));
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.dependencies.help'));
+            expect(screen.findByTestId('managed-machine.delete-work-warning')).toBeNull();
+            await act(async () => press('managed-machine.delete-confirm')!.props.onPress());
+            expect(submitted).toEqual([['machines.managed.delete', { homeId: machine.homeId, managedId: machine.id, when: 'now',
+                expectedRevision: 4, intent: 'delete', reviewedDependencies: true }]]);
+        }
+        await screen.unmount();
+    });
     it.each(['provider', 'credential', 'credential-many'] as const)('offers the canonical %s recovery from current native facts without installation retry', async removed => {
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-missing-${removed}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, `srv_managed_missing_${removed}`);

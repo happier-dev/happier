@@ -529,6 +529,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "Riferimenti a questa macchina",
             help: "Controlla le tue bacheche, i profili, i pool di macchine, le assegnazioni di flussi di lavoro e automazioni, e le distribuzioni. Le sessioni non vengono controllate. Eliminare rimuove questa macchina e il suo disco; i riferimenti restano invariati.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `L’eliminazione rimuove questa macchina. I file della sua area di lavoro restano su ${computer} finché non li elimini lì. I riferimenti restano invariati.`,
+            helpEnded: "Il provider non ha più questa macchina, quindi lì non viene eliminato nulla. L’eliminazione le toglie l’accesso a questo Home. I riferimenti restano invariati.",
             unfinishedStart: ({ name }: { name: string }) => `Questo elimina ${name}. Il tuo messaggio resta qui.`,
             empty: "Nessun riferimento trovato nella tua configurazione controllata.",
             partial: "Non è stato possibile controllare alcuni riferimenti.",

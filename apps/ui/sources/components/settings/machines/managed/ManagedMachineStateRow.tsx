@@ -143,7 +143,7 @@ export const ManagedMachineStateRow = React.memo(
                   key={action}
                   testID={`${props.testID}:${action}`}
                   size="small"
-                  display={index === 0 ? 'secondary' : 'inverted'}
+                  display={isManagedLifecycleActionDestructive(action) ? 'quietDestructive' : index === 0 ? 'secondary' : 'inverted'}
                   title={managedLifecycleActionLabel(action, props.provider)}
                   loading={props.pendingAction === action}
                   onPress={props.handlers[action]!}

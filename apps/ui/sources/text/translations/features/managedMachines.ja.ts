@@ -529,6 +529,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "このマシンへの参照",
             help: "自分のボード、プロファイル、マシンプール、ワークフローと自動化の割り当て、デプロイを確認します。セッションは確認対象外です。削除するとこのマシンとそのディスクが削除されます。参照は変更されません。",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `削除するとこのマシンが削除されます。ワークスペースのファイルは、${computer} で削除するまでそこに残ります。参照は変更されません。`,
+            helpEnded: "プロバイダーにはこのマシンがもうないため、そこで削除されるものはありません。削除すると、この Home へのアクセスが終了します。参照は変更されません。",
             unfinishedStart: ({ name }: { name: string }) => `${name} を削除します。メッセージはここに残ります。`,
             empty: "確認した自分の設定に参照は見つかりませんでした。",
             partial: "一部の参照を確認できませんでした。",

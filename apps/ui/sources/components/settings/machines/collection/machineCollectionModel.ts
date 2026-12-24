@@ -12,7 +12,7 @@ import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '@
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { canPresentManagedMachineControl, canRetryManagedInstallation, describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId,
+import { canPresentManagedMachineControl, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
     managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
 import { describeRetention, retentionParking } from '../managed/managedRetentionPresentation';
@@ -200,13 +200,6 @@ export function selectMachineCollectionMembership(
         count: currentEnrolled.length + standaloneManaged.length };
 }
 
-/** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
-function isCloudComputer(machine: ManagedMachineV1): boolean {
-    if (machine.homeStop === true) return true;
-    const billing = machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
-    return billing?.location === 'cloud';
-}
-
 function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     accountId: string | undefined;
     machines: ActiveSelectionMachineGroup['machines'];
@@ -304,8 +297,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 || ownershipGroup.machines.length > 0);
         // A computer in a cloud costs money while it runs, so those stand apart from the ones on your own hardware.
         const createdGroups = [{ key: 'managedCloud', cloud: true }, { key: 'managed', cloud: false }].map(({ key, cloud }) => ({ key, custodian: null,
-            machines: joinedCreations.filter(machine => isCloudComputer(managedByMachineId.get(machine.id)!) === cloud),
-            standalone: standaloneManaged.filter(machine => isCloudComputer(machine) === cloud),
+            machines: joinedCreations.filter(machine => isManagedCloudComputer(managedByMachineId.get(machine.id)!) === cloud),
+            standalone: standaloneManaged.filter(machine => isManagedCloudComputer(machine) === cloud),
         })).filter(created => created.machines.length > 0 || created.standalone.length > 0);
         const ownershipGroups: (Pick<(typeof ownership)[number], 'key' | 'custodian' | 'machines'> & Readonly<{ standalone?: readonly ManagedMachineV1[] }>)[] = [
             ...ownership.filter(ownershipGroup => !ownershipGroup.key.startsWith('shared:')),

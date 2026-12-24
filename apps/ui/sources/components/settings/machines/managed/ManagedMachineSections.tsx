@@ -358,7 +358,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         && canManage && pending === null && !approval.approvalPending;
     // Home admits Delete for the member who created this resource as well as for Manage
     // (requireManagedCreationAccessInTx); power, resize, Archive and moves stay with Manage.
-    const canDelete = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
+    // Archived or not, an ended computer whose access was never ended keeps its Delete.
+    const ended = managedCreationState(machine);
+    const deletesEnded = ended.kind === 'absent' && ended.deletable === true;
+    const canDelete = props.current && props.binding?.isCurrent() === true && (machine.archivedAt === undefined || deletesEnded)
         && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
     const canPresentCreationRecovery = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && machine.creationState === 'active' && (canManage || creatorScoped);
@@ -899,6 +902,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         { tag: 'ManagedMachineSections.answerPrompt' });
     } : undefined;
     const resourceEnded = resourceConfirmedAbsent;
+    const offersDeleteNow = canDelete && (currentControllerAvailable || creatorScoped);
     const canCancelCreation = !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';
     const cancelCreation = () => fireAndForget(runConfirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),
         { tag: 'ManagedMachineSections.cancel' });
@@ -930,7 +934,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {machine.enrolledMachineId && props.binding?.scope ? <MachineDeleteAudience testID="managed-machine.delete-audience"
             machineId={machine.enrolledMachineId} machineName={machineName} scope={props.binding.scope}
             online={creationContext.enrolledMachine?.online ?? null} /> : null}
-        {machine.enrolledMachineId && props.binding?.scope ? <SurfaceStateCard kind="warning" size="line"
+        {machine.enrolledMachineId && props.binding?.scope && !resourceEnded ? <SurfaceStateCard kind="warning" size="line"
             title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
             testID="managed-machine.delete-work-warning" /> : null}
         {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
@@ -1009,7 +1013,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
                     ...(machine.controller ? { controller: machine.controller } : {}),
                     ...(machine.preset ? { presetId: machine.preset.id } : {}) }) as never) } : {}),
-            ...(canDelete && (currentControllerAvailable || creatorScoped) ? { deleteNow: reviewDependencies } : {}),
+            ...(offersDeleteNow ? { deleteNow: reviewDependencies } : {}),
             ...(canDelete && (currentControllerAvailable || creatorScoped) && machine.creationState === 'active'
                 && machine.submittedNativeEffect?.intent === 'delete' ? { tryAgain: reviewDependencies } : {}),
             ...(canMutate && props.binding?.accountId === machine.custodianAccountId ? {
@@ -1123,7 +1127,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     } }} />
         </> : null}
         {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete. */}
-        {canRemove && removeReviewKey !== deleteReviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
+        {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== deleteReviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
             && !receiptActions.some(action => action.testID === 'managed-machine.delete')
             ? <ItemGroup surface="none"><SectionButtonRow testID="managed-machine.remove-row"
                 trailing={<RoundButton title={t('managedMachines.actions.remove')} display="secondary" size="small"

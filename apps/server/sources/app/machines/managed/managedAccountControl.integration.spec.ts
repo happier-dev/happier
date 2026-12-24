@@ -632,6 +632,19 @@ describe('Account-owned managed control without a controller', () => {
         } finally { await app.close(); }
     });
 
+    it('ends an ended computer’s sign-in when it is deleted after it was archived', async () => {
+        const test = await createRetainedGuestFixture(true);
+        const signIn = await db.accountSignIn.create({ data: { accountId: test.owner.id, kind: 'terminal' } });
+        await db.machine.update({ where: { id: test.guest.id }, data: { signInId: signIn.id } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { enrolledMachineId: test.guest.id,
+            allocation: 'confirmed-absent', archivedAt: new Date() } });
+        const { machine } = await admitManagedControl({ actorAccountId: test.owner.id, custodianAccountId: test.owner.id,
+            input: { action: 'machines.managed.delete', requestId: randomUUID(), input: { homeId, managedId: test.row.id, intent: 'delete',
+                when: 'now', expectedRevision: test.row.intentRevision, reviewedDependencies: true } } });
+        expect(machine).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
+        expect(await db.accountSignIn.count({ where: { id: signIn.id } })).toBe(0);
+    });
+
     it.each(['machines.managed.power.set', 'machines.managed.delete'] as const)('admits the signed owning Account independently of controller custody for %s', async action => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });

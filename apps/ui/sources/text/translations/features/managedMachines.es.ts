@@ -529,6 +529,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "Referencias a esta máquina",
             help: "Comprueba tus tableros, perfiles, grupos de máquinas, asignaciones de flujos de trabajo y automatizaciones, y despliegues. No se comprueban las sesiones. Eliminar quita esta máquina y su disco; las referencias no cambian.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `Al eliminarla se quita esta máquina. Los archivos de su espacio de trabajo se quedan en ${computer} hasta que los borres allí. Las referencias no cambian.`,
+            helpEnded: "El proveedor ya no tiene esta máquina, así que allí no se elimina nada. Al eliminarla pierde el acceso a este Home. Las referencias no cambian.",
             unfinishedStart: ({ name }: { name: string }) => `Esto elimina ${name}. Tu mensaje se queda aquí.`,
             empty: "No se encontraron referencias en tu configuración comprobada.",
             partial: "No se pudieron comprobar algunas referencias.",

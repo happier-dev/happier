@@ -12,6 +12,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
+import { readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
@@ -159,10 +160,21 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
             ? { kind: 'creationCanceled' } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
+/** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
+export function isManagedCloudComputer(machine: Pick<ManagedMachineReadSnapshotV1, 'homeStop' | 'reviewedFacts' | 'launch'>): boolean {
+    if (machine.homeStop === true) return true;
+    const billing = machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
+    return billing?.location === 'cloud';
+}
+
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
 export function managedCreationState(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext = {}): ManagedLifecycleState {
     const name = machine.launch?.name ?? t('common.machine');
-    if (machine.allocation === 'confirmed-absent') return managedConfirmedAbsenceState(machine);
+    if (machine.allocation === 'confirmed-absent') {
+        const ended = managedConfirmedAbsenceState(machine);
+        return ended.kind === 'absent' && machine.desired !== 'delete' && !machine.workspaceAttachment && isManagedCloudComputer(machine)
+            ? { ...ended, deletable: true } : ended;
+    }
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
         : machine.cleanup.disposition === 'pending' ? { kind: 'deleting' }
