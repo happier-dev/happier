@@ -89,10 +89,15 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
         // change independently of accounting and do not advance the checkpoint.
         if (!old) changed = true;
         const facts = old?.facts ?? {};
+        const startedAt = isRecord(raw.time) ? number(raw.time.created) : null;
         const recordMessage = (info: Record<string, unknown>) => {
+          const time = isRecord(info.time) ? info.time : {};
+          const createdAt = number(time.created);
+          // A fork copies earlier messages with their original times. They
+          // stay with the conversation they came from.
+          if (startedAt !== null && createdAt !== null && createdAt < startedAt) return;
           const inferenceId = readNonBlankOpaqueIdentifier(info.id);
           const usage = normalizeOpenCodePaidUsage(info, dialect);
-          const time = isRecord(info.time) ? info.time : {};
           const observedAt = parseTimestampMs(time.completed ?? time.created);
           if (!usage || !inferenceId || observedAt === null) { cursor.incomplete = true; return; }
           const observation: AgentExternalSessionAccountingObservation = { nativeSessionId: id, inferenceId, observedAt,
@@ -151,7 +156,7 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
     if (changedSessionIds === undefined && previous && Object.keys(previous.sessions).some((id) => !seen.has(id))) return ok({ outcome: 'source_replaced' });
     if (!changed && cursor.incomplete === previous?.incomplete) return ok({ outcome: 'unchanged' });
     const result = ok({ outcome: 'advanced', observations, nextCursor: Buffer.from(JSON.stringify(cursor)).toString('base64url'),
-      coverage: { complete: false, reason: cursor.incomplete ? 'native_accounting_unavailable' : 'native_fork_lineage_unavailable' } });
+      coverage: cursor.incomplete ? { complete: false, reason: 'native_accounting_unavailable' } : { complete: true } });
     return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes) ? result
       : createAgentExternalSessionsProducerOverflowFailure('OpenCode accounting exceeds the invocation byte bound.');
   } catch { return getAgentExternalSessionsInvocationFailure(request) ?? ok({ outcome: 'read_failed' }); }

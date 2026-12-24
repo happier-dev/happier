@@ -56,6 +56,28 @@ it('uses retained assistant API accounting once, including paid compaction, with
   } });
 });
 
+it('leaves the replies a fork copied to the conversation it came from, and then has the whole history', async () => {
+  // OpenCode 1.2 and 2.2 copy a fork's messages with new ids and their original times.
+  const reply = (id: string, sessionID: string, created: number) => ({ info: { id, sessionID, role: 'assistant', modelID: 'model', cost: 0.25,
+    time: { created, completed: created + 5 }, tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [] });
+  const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+    const path = new URL(pathAndQuery, 'http://test').pathname;
+    const response = path === '/api/info' ? new Response('Not Found', { status: 404 })
+      : new Response(JSON.stringify(path === '/global/health' ? { healthy: true, version: '1.2.20' }
+        : path === '/experimental/session' || path === '/session'
+          ? [{ id: 'first', time: { created: 100, updated: 120 } }, { id: 'fork', time: { created: 200, updated: 220 } }]
+          : path === '/session/first/message' ? [reply('own-first', 'first', 110)]
+            : path === '/session/fork/message' ? [reply('copied', 'fork', 110), reply('own-fork', 'fork', 210)] : []),
+      { headers: { 'content-type': 'application/json' } });
+    return { ok: response.ok, status: response.status, statusText: response.statusText, headers: Object.fromEntries(response.headers.entries()), body: response.body };
+  };
+  const result = await createOpenCodeExternalSessionsContribution({ env: {} }).readAccounting?.({ ...accountingRequest(managedEndpointRead),
+    deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000 });
+  if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Fork accounting failed');
+  expect(result.value.observations.map(row => row.inferenceId).sort()).toEqual(['own-first', 'own-fork']);
+  expect(result.value.coverage).toEqual({ complete: true });
+});
+
 it('reads only a changed Session among retained histories and no messages for an unchanged frontier', async () => {
   const sessions = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, time: { updated: 100 } }));
   let output = 5;
