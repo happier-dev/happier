@@ -47,6 +47,9 @@ Start the canonical source UI preparation and Metro in one retained terminal:
   --host lan --port "$METRO_PORT" --scheme happier-dev
 ```
 
+This runs in a copy of the checkout made at the start. Start it again to see later edits.
+Commands with `adb` and `xcrun` run on the Mac directly, without a copy.
+
 Development web and native requests include dynamic imports in one Metro graph
 and evaluate them on demand. Lazy development chunks create separate overlapping
 transitive graphs per entry; the live web trial stalled root and child requests

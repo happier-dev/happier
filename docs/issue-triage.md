@@ -50,8 +50,8 @@ removes its own socket.
 (through `mac-host` when run in the guest). `hstack dev-vm doctor` and
 `hstack dev-vm recovery status` provide host-side diagnostics. If no broker is
 available, run the recovery command above on the Mac while that user is logged
-in. From the VM's 0.3 checkout, use
-`./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- node apps/stack/bin/hstack.mjs dev-vm recovery enable --json`.
+in. In the VM, `hstack doctor` prints the finished `ssh` line for it. It runs in the Mac's
+own checkout, because the login item keeps the path it was installed from.
 A successful socket probe establishes transport availability; verify Keychain
 access and bot identity separately with `pnpm run ghops auth status` and
 `pnpm run ghops api user --jq .login` in the guest.

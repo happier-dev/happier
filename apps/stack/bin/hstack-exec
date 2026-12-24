@@ -23,8 +23,6 @@ parse() {
   for one in "$@"; do
     case "$one" in
       --|--script=*|[!-]*) break ;;
-      # Until its callers are moved: it still uses the Mac's lasting checkout there.
-      --target=mac-host) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
       --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*) ;;
       *) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
     esac
@@ -155,8 +153,11 @@ run_scoped() { # memory-limit folders(newline separated) command...
     set -- perl -e 'setpgrp; open F, ">", shift; print F $$; close F; exec @ARGV or exit 127' "/tmp/$unit" "$@"
     stop="kill -KILL -- -\$(cat /tmp/$unit); rm -f /tmp/$unit"
   fi
-  exec 9> >(trap '' HUP INT TERM; exec >/dev/null 2>&1; cat; eval "$stop"
-    printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || discard "$folder"; done)
+  # A pipe with a name, because bash 3.2 hands its own end of `>(...)` on to the command.
+  mkfifo "/tmp/$unit.pipe" || return 1
+  (trap '' HUP INT TERM; exec >/dev/null 2>&1; cat; eval "$stop"
+    printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || discard "$folder"; done) <"/tmp/$unit.pipe" &
+  exec 9>"/tmp/$unit.pipe"; rm "/tmp/$unit.pipe"
   "$@" <&0 9>&- & child=$!
   wait "$child" 2>/dev/null; status=$?
   [ "$status" != 137 ] || say 'the run was killed; what it printed is not a result'
@@ -306,7 +307,8 @@ serve() { # checkout-id folder wait size places command...
   names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f)
   wc -l <"$mirror/send"; cat "$mirror/send"; read -r go bytes deleted; [ "$go" = go ] || exit 1
   # Files edited while they were copied: their mark no longer tells the content.
-  head -c "$bytes" >"$mirror/late"; head -c "$deleted" >"$mirror/gone"
+  # One block, because head on a Mac takes more from its input than it prints. The first lines are the deleted files.
+  head -c "$bytes" >"$mirror/late"; awk -v count="$deleted" 'NR <= count' "$mirror/late" >"$mirror/gone"
   (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f)
   LC_ALL=C comm -23 "$mirror/names" "$mirror/gone" >"$mirror/names.new"; mv "$mirror/names.new" "$mirror/names"
   awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
@@ -414,8 +416,8 @@ run_there() {
     IFS=$'\t' read -r _ host ssh_config places path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
     [ "$size" = large ] || places=-
-    # Commands for a phone or a simulator need no files of the checkout.
-    case "${1##*/}" in adb|xcrun)
+    # Commands for a phone or a simulator and the release tool need no files of the checkout.
+    case "${1##*/}" in adb|xcrun|hmaint)
       ssh -F "$ssh_config" -o BatchMode=yes "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
     esac
     connect "$@" && return "$status"
@@ -476,8 +478,8 @@ connect() {
   if [ -n "$missing" ]; then
     say "$(echo $missing) was deleted while the files were copied; the command was not started"; status=1; return 0
   fi
-  { [ -n "$base" ] || git -C "$root" -c core.quotePath=false diff-files --name-only; cat "$own/gone"; echo; } >"$own/late"
-  { echo "go $(wc -c <"$own/late") $(wc -c <"$own/gone")"; cat "$own/late" "$own/gone"; } >&3
+  { cat "$own/gone"; [ -n "$base" ] || git -C "$root" -c core.quotePath=false diff-files --name-only; echo; } >"$own/late"
+  { echo "go $(wc -c <"$own/late") $(wc -l <"$own/gone")"; cat "$own/late"; } >&3
   cat <&4 3>&- & output=$!
   exec 4<&-
   wait "$session"; status=$?

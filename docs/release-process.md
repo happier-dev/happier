@@ -236,14 +236,13 @@ and route the same wrapper through an existing configured 0.3 checkout:
 
 ```bash
 cd <absolute-0.3-checkout>
-./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
+./apps/stack/bin/hstack-exec --target=mac-host -- \
   /Users/leeroy/Documents/Development/happier/maintainers-tools/bin/hmaint \
   release bootstrap --repo <absolute-macOS-checkout> --json
 ```
 
-Invoke the launcher from the intended repository-relative working directory;
-it projects that directory remotely and does not accept a launcher-level
-`--cwd` option. If the launcher, configured `mac-host` target, wrapper, or
+The launcher runs `hmaint` on the Mac without copying the checkout there, so
+`--repo` always names the target. If the launcher, configured `mac-host` target, wrapper, or
 synchronized target Git root cannot be proved, fail closed. Do not guess another
 checkout, copy credentials into the VM, install a VM-local conductor, or use a
 personal GitHub login.
@@ -547,14 +546,12 @@ there is intentionally no required `hmaint --version` command. Do not resolve
 a different copy from `PATH`, invoke its internal JavaScript entry point, or
 install a second conductor in the VM. From the managed Linux VM, first enter
 the configured 0.3 checkout that owns the launcher, then route the Mac command
-through its execution target. Invoking this launcher while still in a 0.2
-checkout fails its repository boundary. The launcher projects the invocation
-directory remotely; its optional `--cwd` selects only a directory within the
-synchronized 0.3 checkout, not a different release repository:
+through its execution target. The launcher runs `hmaint` there without copying
+the checkout, and `--repo` alone selects the release repository:
 
 ```bash
 cd <absolute-0.3-checkout>
-./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- \
+./apps/stack/bin/hstack-exec --target=mac-host -- \
   /Users/leeroy/Documents/Development/happier/maintainers-tools/bin/hmaint release bootstrap \
   --repo <macOS-mounted-absolute-checkout> --json
 ```

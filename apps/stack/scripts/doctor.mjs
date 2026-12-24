@@ -3,7 +3,6 @@ import { inspectStackRelay } from './utils/server/infra/iroh/runtime.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
 import { pathExists } from './utils/fs/fs.mjs';
 import { runCapture, runCaptureResult } from './utils/proc/proc.mjs';
-import { fileURLToPath } from 'node:url';
 import { resolveCommandPath } from './utils/proc/commands.mjs';
 import {
   getComponentDir,
@@ -43,7 +42,8 @@ import { resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
 import { isBorrowedExpoConsumer, resolveBorrowedExpoRuntime, resolveSourceQaUiMode } from './runtime/shared/borrowed_expo.mjs';
 import { resolveRuntimeRemoteServiceObservation } from './utils/tui/runtime_placement_summary.mjs';
 import { readExecutionHostProfile } from './utils/execution_host/config.mjs';
-import { GHOPS_BROKER_FIX_COMMAND, inspectExecutionHostGhopsBroker } from './utils/execution_host/recovery.mjs';
+import { ghopsBrokerFixLine, inTargetCheckout, targetSshArgs } from './utils/execution_host/ghops_credential_broker.mjs';
+import { inspectExecutionHostGhopsBroker } from './utils/execution_host/recovery.mjs';
 import { loadDevTargetsConfig } from './utils/dev_targets/config.mjs';
 
 /**
@@ -212,13 +212,13 @@ async function main() {
         return await inspectExecutionHostGhopsBroker();
       }
       if (process.platform !== 'win32') {
-        const { config, path } = await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
-        if (config.targets.some((target) => target.name === 'mac-host' && target.platform === 'posix')) {
-          const result = await runCaptureResult(fileURLToPath(new URL('../bin/hstack-exec-exact', import.meta.url)), [
-            '--target=mac-host', '--', 'node', 'apps/stack/scripts/ghops_credential_broker.mjs', '--status',
-          ], { env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path } });
+        const { config } = await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
+        const macHost = config.targets.find((target) => target.name === 'mac-host' && target.platform === 'posix');
+        if (macHost) {
+          const result = await runCaptureResult('ssh', targetSshArgs(macHost,
+            inTargetCheckout(macHost, 'node apps/stack/scripts/ghops_credential_broker.mjs --status')));
           const parsed = result.exitCode === 0 ? JSON.parse(result.out) : { health: { ok: false }, status: 'unavailable' };
-          parsed.fixCommand = `./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}`;
+          parsed.fixCommand = ghopsBrokerFixLine(macHost);
           return parsed;
         }
       }

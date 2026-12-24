@@ -11,6 +11,33 @@ const KEYCHAIN_ACCOUNT = 'happier-bot';
 const MAX_REQUEST_BYTES = 4096;
 export const GHOPS_BROKER_FIX_COMMAND = 'node apps/stack/bin/hstack.mjs dev-vm recovery enable --json';
 
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The ssh arguments that run one shell command on a dev target. */
+export function targetSshArgs(target, command) {
+  return [
+    '-T',
+    ...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []),
+    '-o', 'ControlMaster=no',
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=10',
+    target.ssh,
+    command,
+  ];
+}
+
+/** The broker belongs to the Mac's own checkout: its login item keeps the path it was installed from. */
+export function inTargetCheckout(target, command) {
+  const path = target.remotePath?.length ? `export PATH=${quote(target.remotePath.join(':'))}:"$PATH"; ` : '';
+  return `${path}cd ${quote(target.repoDir)} && ${command}`;
+}
+
+/** The line a person runs here to install or repair the broker on the Mac. */
+export function ghopsBrokerFixLine(target) {
+  return ['ssh', ...targetSshArgs(target, inTargetCheckout(target, GHOPS_BROKER_FIX_COMMAND))]
+    .map((word) => (/^[\w@%+=:,./-]+$/u.test(word) ? word : quote(word))).join(' ');
+}
+
 function defaultReadCredential() {
   return readKeychainBundle({ service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT });
 }

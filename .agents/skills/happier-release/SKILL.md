@@ -45,10 +45,10 @@ prove that the agent process itself is running inside Linux.
   entry point, or install a second conductor. This placement lets it use
   Keychain and native release prerequisites.
 - From the managed Linux VM, keep source work in the authoritative VM checkout
-  and first enter the configured 0.3 checkout that owns
-  `./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- <command> ...`; invoking it
-  while still in 0.2 fails its repository boundary. The launcher's working
-  directory is separate from `hmaint --repo`, which names an independently
+  and use the 0.3 checkout's
+  `./apps/stack/bin/hstack-exec --target=mac-host -- <hmaint path> ...`. It runs
+  `hmaint` on the Mac without copying the checkout there, so always pass
+  `hmaint --repo`, which names an independently
   verified target Git root and may be 0.2. The existing synchronized source
   mirror can supply that root without a separately maintained Mac product
   checkout. Planning is credential-free; the Mac authority submits the public

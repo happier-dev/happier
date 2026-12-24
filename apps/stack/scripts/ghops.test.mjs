@@ -381,7 +381,9 @@ test('fails closed when the configured mac-host credential route is unavailable'
 
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /mac-host.*credential/i);
-  assert.ok(res.stderr.includes('./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- node apps/stack/bin/hstack.mjs dev-vm recovery enable --json'));
+  // The broker keeps the path it is installed from, so the repair runs in the Mac's own checkout.
+  assert.ok(res.stderr.includes(`-F ${fixture.sshConfigFile} `), res.stderr);
+  assert.match(res.stderr, /happier-dev-target-mac-host '.*cd .*\/Users\/test\/\.happier-stack\/workspace-mirror\/0\.3.* && node apps\/stack\/bin\/hstack\.mjs dev-vm recovery enable --json'/);
   assert.doesNotMatch(`${res.stdout}\n${res.stderr}`, /personal-token-should-not-be-used/);
 });
 

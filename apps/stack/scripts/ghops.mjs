@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { expandHome } from './utils/paths/canonical_home.mjs';
 import { loadDevTargetsConfig } from './utils/dev_targets/config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from './utils/stack/repo_stack_identity.mjs';
-import { GHOPS_BROKER_FIX_COMMAND } from './utils/execution_host/ghops_credential_broker.mjs';
+import { ghopsBrokerFixLine, targetSshArgs } from './utils/execution_host/ghops_credential_broker.mjs';
 import { deleteKeychainBundle } from '../../../scripts/pipeline/secrets/delete-keychain-bundle.mjs';
 import { readKeychainBundle } from '../../../scripts/pipeline/secrets/read-keychain-bundle.mjs';
 import { writeKeychainBundle } from '../../../scripts/pipeline/secrets/write-keychain-bundle.mjs';
@@ -118,15 +118,7 @@ async function readMacHostBotToken(repoRoot) {
     'exit 1',
   ].join('; ');
 
-  const result = spawnSync('ssh', [
-    '-T',
-    ...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []),
-    '-o', 'ControlMaster=no',
-    '-o', 'BatchMode=yes',
-    '-o', 'ConnectTimeout=10',
-    target.ssh,
-    brokerCommand,
-  ], {
+  const result = spawnSync('ssh', targetSshArgs(target, brokerCommand), {
     encoding: 'utf8',
     env: process.env,
     input: `${JSON.stringify({ version: 1, operation: 'read-ghops-credential' })}\n`,
@@ -136,7 +128,7 @@ async function readMacHostBotToken(repoRoot) {
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      `mac-host credential broker is unavailable or failed for stack '${stackName}'; from the 0.3 checkout run \`./apps/stack/bin/hstack-exec --allow-target --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}\` to (re)install its login-session LaunchAgent while the Mac user is logged in.`,
+      `mac-host credential broker is unavailable or failed for stack '${stackName}'; run \`${ghopsBrokerFixLine(target)}\` to (re)install its login-session LaunchAgent while the Mac user is logged in.`,
     );
   }
 
