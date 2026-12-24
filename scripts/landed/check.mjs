@@ -24,7 +24,7 @@ const git = (...args) => {
 const lines = text => text.split('\n').filter(Boolean);
 const MINUTE = 60_000;
 // The worker carries other people's work. A step and all it starts share one unit: whatever outgrows this memory is
-// killed there, and nothing outlives the unit. Nothing starts when the disk has less than FREE_DISK left.
+// killed there, and nothing outlives the unit. Nothing starts or goes on when the disk has less than FREE_DISK left.
 const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=12h'].flatMap(one => ['-p', one]);
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
@@ -52,7 +52,7 @@ function usedShare() {
 
 function needRoom() {
   const { bavail, bsize } = statfsSync(root);
-  if (bavail * bsize < FREE_DISK) throw new Error(`only ${(bavail * bsize / 2 ** 30).toFixed(1)} GB disk free on the worker, ${FREE_DISK / 2 ** 30} GB must stay free`);
+  if (bavail * bsize < FREE_DISK) throw new Error(`stopped: disk, only ${(bavail * bsize / 2 ** 30).toFixed(1)} GB disk free on the worker, ${FREE_DISK / 2 ** 30} GB must stay free`);
 }
 
 // ---------------------------------------------------------------- whose change was it
@@ -339,6 +339,10 @@ async function step(name) {
     process.stdout.write(`${JSON.stringify({ state, ...message })}\n`);
   };
   tell();
+  // The floor also holds while a command runs. All of them end with the unit, and what they had not finished is asked for again.
+  setInterval(() => {
+    try { needRoom(); } catch (error) { entry.stopped = error.message; tell(); process.exit(); }
+  }, 5_000).unref();
   try {
     needRoom();
     await install(state, sha);

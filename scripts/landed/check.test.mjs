@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -90,6 +90,17 @@ test('names new type errors with the commit that made them, and never calls an u
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
+});
+
+test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
+  const { repo, write, start } = repository(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'fallocate -l 1G ../../node_modules/big && sleep 50' } }));
+  start();
+  const { bavail, bsize } = statfsSync(repo);
+  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8', env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
+  const { types } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
+  assert.match(types.stopped, /^stopped: disk/u);
+  assert.equal(types.packages['packages/a'].tried, undefined);
 });
 
 /** The same repository with tests that the real Vitest runs. */
