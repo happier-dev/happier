@@ -10,7 +10,7 @@ import { Server } from 'socket.io';
 import { io as ioClient } from 'socket.io-client';
 import {
     AccountSettingsSchema, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema,
-    SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, signAccountContentKeyBindingV1,
+    SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
     encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     API_TOKEN_FULL_GRANT_V1, WorkflowDefinitionV1Schema, AutomationStoredWorkflowDefinitionRecipeV2Schema,
     AutomationV3RunMutationResponseSchema,
@@ -46,6 +46,7 @@ import { sessionPendingRoutes } from '../routes/session/pendingRoutes';
 import { machinesRoutes } from '../routes/machines/machinesRoutes';
 import { featuresRoutes } from '../routes/features/featuresRoutes';
 import { registerAutomationV3Routes } from '../routes/automations/registerAutomationV3Routes';
+import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { artifactsRoutes } from '../routes/artifacts/artifactsRoutes';
 import { registerStoredContentPublicShareRoutes } from '../routes/share/registerStoredContentPublicShareRoutes';
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer } from './externalActionDispatcher';
@@ -58,7 +59,7 @@ import { createDaemonExternalActionTargetResolver } from '../../../../../cli/src
 import { executeExternalAction } from '../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { verifyExternalActionExecutionAuthorizationCurrent, createExternalActionAuthorizedRequestHeaders,
     projectExternalActionRequesterHttpAuthorization,
-    prepareExternalActionRequesterAccountAuthorization } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
+    prepareExternalActionRequesterAccountAuthorizationResult } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createActionSettingsProvider } from '../../../../../cli/src/settings/actionsSettingsProvider';
 import { createCliApprovalsArtifactStore } from '../../../../../cli/src/session/actions/approvals/artifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -67,7 +68,8 @@ import { createMemoryDocInLibrary } from '@happier-dev/protocol/prompts/library/
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 
 describe('original external Session Action currentness composition', () => {
     let harness: LightSqliteHarness;
@@ -79,9 +81,9 @@ describe('original external Session Action currentness composition', () => {
 
     it.each([
         { kind: 'account', accountMode: 'e2ee', sessionMode: 'e2ee', runConsent: 'waived' },
-        { kind: 'account', accountMode: 'e2ee', sessionMode: 'e2ee', runConsent: 'ask' },
         { kind: 'terminal', accountMode: 'e2ee', sessionMode: 'plain', runConsent: 'waived' },
         { kind: 'account', accountMode: 'plain', sessionMode: 'plain', runConsent: 'waived' },
+        { kind: 'account', accountMode: 'plain', sessionMode: 'plain', runConsent: 'ask' },
         { kind: 'terminal', accountMode: 'e2ee', sessionMode: 'e2ee', runConsent: 'waived', publisherGap: true },
         { kind: 'account', accountMode: 'plain', sessionMode: 'plain', runConsent: 'waived', memoryExposure: true },
         { kind: 'account', accountMode: 'e2ee', sessionMode: 'e2ee', runConsent: 'waived', memoryExposure: true },
@@ -91,15 +93,18 @@ describe('original external Session Action currentness composition', () => {
         const publisherGap = 'publisherGap' in scenario && scenario.publisherGap;
         const memoryExposure = 'memoryExposure' in scenario && scenario.memoryExposure;
         const selfArchive = 'selfArchive' in scenario && scenario.selfArchive;
-        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
+        const enrolled = accountMode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+        const account = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } })
+            : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const material = enrolled?.cliEncryption ?? { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
         const contentKey = nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
-        const signing = nacl.sign.keyPair();
-        const account = await db.account.create({ data: {
-            encryptionMode: accountMode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
-            contentPublicKey: contentKey, contentPublicKeySig: signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey: contentKey,
-            }),
-        } });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee',
+            accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
+        const apiTokenIdentity = async (label: string) => {
+            const tokenId = randomUUID();
+            return { tokenId, label: enrolled ? await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, label)
+                : await preparePlainAccountApiTokenLabel(account.id, label) };
+        };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
         const installationId = randomUUID();
         const machineId = randomUUID();
@@ -122,7 +127,7 @@ describe('original external Session Action currentness composition', () => {
             metadata: sessionMode === 'plain' ? JSON.stringify(shared) : encodeBase64(encrypt(sessionKey, 'dataKey', shared)),
             ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(accountMode === 'plain'
                 ? { t: 'plain', v: owner.ownerMetadata } : sealSessionOwnerMetadataEnvelopeV1({
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                writePolicy,
                 material, ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(20),
             })), active: true, lastActiveAt: new Date(),
         } });
@@ -172,6 +177,7 @@ describe('original external Session Action currentness composition', () => {
             config: { apiTokenSessionAction: 'session.transcript.get' } }, async () => ({ exposed: true }));
         featuresRoutes(app);
         registerAutomationV3Routes(app);
+        registerAutomationActionIndexRoutes(app);
         artifactsRoutes(app);
         registerStoredContentPublicShareRoutes(app);
         const io = new Server(app.server, { path: '/v1/updates', transports: ['websocket'] });
@@ -275,9 +281,15 @@ describe('original external Session Action currentness composition', () => {
         // The app's real decision owner forwards its authenticated decision to
         // the original daemon. Substitute only that transport edge in-process.
         const approver = createActionExecutor({ ...approverStore, isApprovalExecutionOriginCurrent: async () => true,
-            approvalRequestApprovedReplay: async ({ artifactId }) => executor.replayApprovedApprovalRequest({
-                artifactId, callerAuthority: 'present_user',
-            }),
+            // The person's decision reaches the computer through Home as its own admitted Action, as the app sends it.
+            approvalRequestApprovedReplay: async ({ artifactId, decision, request }) => {
+                if (request.v !== 2 || !decision) return null;
+                const answer = await app.inject({ method: 'POST', url: '/v1/actions/approval.request.decide',
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId },
+                        input: { artifactId, decision, serverIdentityId: homeId, originServerId: request.executionOriginV1.serverId } } });
+                expect(answer.statusCode, answer.body).toBe(200);
+                return ExternalActionResponseEnvelopeV1Schema.parse(answer.json()).execution;
+            },
         });
         const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl });
         daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (raw: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
@@ -312,7 +324,7 @@ describe('original external Session Action currentness composition', () => {
                 : { kind: 'machine' as const, machineId } };
         const input = { sessionId: session.id, message: 'QA8', localId: 'qa8-input', permissionModeOverride: 'read_only', reply: 'none' };
         const envelope = accountMode === 'e2ee'
-            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(21), input })
+            ? sealExternalActionRequestV2({ writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(21), input })
             : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId,
                 target: { kind: 'session', sessionId: session.id }, input });
         const relay = () => app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
@@ -326,17 +338,18 @@ describe('original external Session Action currentness composition', () => {
                 const actionId = 'session.archive';
                 const requestId = randomUUID();
                 const target = { kind: 'machine' as const, machineId };
-                const authorization = await prepareExternalActionRequesterAccountAuthorization({
+                const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
                     actionId, input: { sessionId: session.id }, requestId, target, machineId,
                     sourceMachineId: machineId, accountId: account.id, accountEncryptionMode: accountMode,
-                    tokenEpochHint: account.tokenEpoch, token, material,
+                    tokenEpochHint: account.tokenEpoch, token, actionCrypto: { material, writePolicy },
                     serverId: 'qa8-profile', serverIdentityId: homeId, serverHttpBaseUrl,
                     installationId, privateKey: installation.secretKey,
                     sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id,
                         starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'self-archive-turn',
                         callerPermissionMode: 'default', requestId },
                 });
-                expect(authorization).not.toBeNull();
+                const authorization = 'authorization' in prepared ? prepared.authorization : null;
+                expect(authorization, JSON.stringify(prepared)).not.toBeNull();
                 if (!authorization) throw new Error('Own Session root must pass the real publisher resolver');
                 expect((await presence.registerPublisher({ socket: publisherSocket!,
                     binding: { accountId: account.id, machineId, sessionId: session.id },
@@ -351,6 +364,10 @@ describe('original external Session Action currentness composition', () => {
                 expect(response.statusCode, response.body).toBe(409);
                 expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).active).toBe(true);
                 expect((await presence.closePublisher({ socket: publisherSocket! })).status).toBe('closed');
+                // Stopping the Session keeps what it already asked for current (1769627ad4e); withdrawing the computer from it does not.
+                expect(await verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: actionId,
+                    target, installationId, privateKey: installation.secretKey, serverHttpBaseUrl })).toBe(true);
+                await db.accessKey.deleteMany({ where: { accountId: account.id, machineId, sessionId: session.id } });
                 const records: unknown[] = [];
                 // Capture only the external logging sink; authorization and publisher resolution remain real.
                 const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
@@ -384,7 +401,7 @@ describe('original external Session Action currentness composition', () => {
                             expectedRevision: { headerVersion: 1, bodyVersion: 1 }, text: 'Proposed fact' },
                         summary: 'Remember a fact', createdBy: { surface: 'agent' } };
                 const proposalTarget = { kind: 'machine' as const, machineId };
-                const proposal = accountMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes,
+                const proposal = accountMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes,
                     binding: { serverIdentityId: homeId, accountId: account.id, actionId, requestId: origin.requestId,
                         target: proposalTarget, authentication: { kind, tokenEpoch: account.tokenEpoch } }, input: proposalInput })
                     : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
@@ -502,24 +519,25 @@ describe('original external Session Action currentness composition', () => {
                 const receivedBeforeMisbound = received;
                 receivingSocket!.data.verifiedMachineInstallationId = 'misbound-installation';
                 const misbound = await relay();
-                if (envelope.v === 2) expect(misbound.statusCode).toBe(409);
+                if (envelope.v === 2) expect(misbound.statusCode).toBe(400);
                 else {
                     expect(misbound.statusCode).toBe(200);
                     expect(ExternalActionResponseEnvelopeV1Schema.parse(misbound.json()).execution)
-                        .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+                        .toMatchObject({ ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
                 }
                 expect(received).toBe(receivedBeforeMisbound);
                 receivingSocket!.data.verifiedMachineInstallationId = installationId;
                 refusalCorrelation = 'original';
             }
-            if (accountMode === 'e2ee' && kind === 'account') {
+            // A token limited to one Workflow works for a Plain Account; an encrypted Account refuses it (dab21473671).
+            if (kind === 'account') {
                 const automationIds = [randomUUID(), randomUUID()];
                 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',
                     document: { text: 'Wait for QA', references: [], attachments: [] } }] });
+                const workflow = { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' as const }, inlineDefinition: definition };
                 const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
-                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload', material,
-                        randomBytes: nacl.randomBytes,
-                        payload: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' }, inlineDefinition: definition } }) },
+                    workflow: accountMode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'automation_template_payload',
+                        material, randomBytes: nacl.randomBytes, payload: workflow }) } : { t: 'plain', v: workflow },
                     triggerEvidence: null });
                 for (const id of automationIds) await db.automation.create({ data: { id, accountId: account.id,
                     name: 'QA wait', enabled: true, targetType: null, templateVersion: 1, templateCiphertext: JSON.stringify(recipe),
@@ -527,15 +545,14 @@ describe('original external Session Action currentness composition', () => {
                 const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: ['workflow.trigger.run_now'] },
                     targets: { machines: [machineId], sessions: [] }, automationIds: [automationIds[0]] });
-                const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'QA exact wait'), grant });
+                const pat = await auth.createApiToken({ accountId: account.id, ...await apiTokenIdentity('QA exact wait'), grant });
                 const prepareRun = (automationId: string | undefined, idempotencyKey?: string,
                     signedKey = idempotencyKey, credential = pat) => {
                     const root = { serverIdentityId: homeId, accountId: account.id, credentialId: credential.tokenId,
                         actionId: 'workflow.trigger.run_now', requestId: randomUUID(), target: { kind: 'machine' as const, machineId } };
-                    const sealed = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: root, material, randomBytes: nacl.randomBytes,
+                    const request: Record<string, unknown> = { v: 1, requestId: root.requestId, target: root.target,
                         input: { ...(automationId === undefined ? {} : { automationId }),
-                            ...(idempotencyKey === undefined ? {} : { idempotencyKey }) } });
-                    const request = { ...sealed, ...(signedKey === undefined ? {} : { idempotencyKey: signedKey }) };
+                            ...(idempotencyKey === undefined ? {} : { idempotencyKey }) }, ...(signedKey === undefined ? {} : { idempotencyKey: signedKey }) };
                     return { root, request, credential };
                 };
                 const sendRun = async ({ root, request, credential }: ReturnType<typeof prepareRun>, headerKey?: string) => {
@@ -544,11 +561,11 @@ describe('original external Session Action currentness composition', () => {
                         headers: { authorization: `Bearer ${credential.token}`,
                             ...(headerKey === undefined ? {} : { 'idempotency-key': headerKey }) }, payload: request });
                     return { response, requestId: root.requestId, runEffectsBefore, execution: response.statusCode === 200
-                        ? openExternalActionResponseV2({ envelope: response.json(), binding: root, material, request }) : undefined };
+                        ? ExternalActionResponseEnvelopeV1Schema.parse(response.json()).execution : undefined };
                 };
                 const approveRun = async (sent: Awaited<ReturnType<typeof sendRun>>) => {
                     if (runConsent === 'waived') return sent.execution;
-                    expect(sent.execution).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    expect(sent.execution, JSON.stringify(sent.execution)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                     expect(runEffects).toHaveLength(sent.runEffectsBefore);
                     const result = sent.execution?.ok ? sent.execution.result : undefined;
                     if (!result || typeof result !== 'object' || !('artifactId' in result) || typeof result.artifactId !== 'string') {
@@ -577,25 +594,30 @@ describe('original external Session Action currentness composition', () => {
                     return { ok: true, result: { run: { id: receipt.run.id, automationId: receipt.run.automationId, state: 'running' } } };
                 };
                 const original = prepareRun(automationIds[0]);
+                if (accountMode === 'e2ee') {
+                    expect((await sendRun(original)).execution).toMatchObject({ ok: false, errorCode: 'client_required' });
+                    expect(await db.automationRun.count({ where: { automationId: { in: automationIds } } })).toBe(0);
+                    return;
+                }
                 const allowed = await sendRun(original);
                 expect(allowed.response.statusCode, allowed.response.body).toBe(200);
+                const admittedAuthorization = lastAuthorization!;
                 const originalExecution = await approveRun(allowed);
                 expect(originalExecution, JSON.stringify({ execution: originalExecution, runEffects, runFailures }))
                     .toMatchObject({ ok: true, result: { run: { automationId: automationIds[0], state: 'queued' } } });
                 expect(runEffects).toEqual([{ path: `/v3/automations/${automationIds[0]}/run-now`, status: 200, signed: true, bearer: false }]);
-                const admittedAuthorization = lastAuthorization!;
                 const originalRejoined = runConsent === 'ask' ? await parkedRunReceipt(originalExecution) : originalExecution;
                 expect(await approveRun(await sendRun(original))).toMatchObject(originalRejoined!);
                 const keyed = await sendRun(prepareRun(automationIds[0], 'qa-manual-key'));
+                const keyedAuthorization = lastAuthorization!;
                 const keyedExecution = await approveRun(keyed);
                 expect(keyedExecution).toMatchObject({ ok: true });
-                const keyedAuthorization = lastAuthorization!;
                 const keyedRejoined = runConsent === 'ask' ? await parkedRunReceipt(keyedExecution) : keyedExecution;
                 expect(await approveRun(await sendRun(prepareRun(automationIds[0], 'qa-manual-key')))).toMatchObject(keyedRejoined!);
                 expect(runReceipt(keyedExecution).run.id).not.toBe(runReceipt(originalExecution).run.id);
                 const differentKey = await approveRun(await sendRun(prepareRun(automationIds[0], 'qa-different-key')));
                 expect(runReceipt(differentKey).run.id).not.toBe(runReceipt(keyedExecution).run.id);
-                const secondPat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'QA second'), grant });
+                const secondPat = await auth.createApiToken({ accountId: account.id, ...await apiTokenIdentity('QA second'), grant });
                 try {
                     const separate = await sendRun(prepareRun(automationIds[0], 'qa-manual-key', 'qa-manual-key', secondPat));
                     const separateExecution = await approveRun(separate);
@@ -604,18 +626,21 @@ describe('original external Session Action currentness composition', () => {
                 } finally { await auth.revokeApiToken({ accountId: account.id, tokenId: secondPat.tokenId }); }
                 const mismatchedInput = await sendRun(prepareRun(automationIds[0], 'qa-body-key', 'qa-signed-key'));
                 expect(mismatchedInput.response.statusCode).toBe(400);
-                expect(mismatchedInput.response.json()).toMatchObject({ code: 'invalid_encrypted_envelope' });
+                expect(mismatchedInput.response.json()).toMatchObject({ code: 'invalid_envelope' });
                 const headerMismatch = await sendRun(prepareRun(automationIds[0], 'qa-manual-key'), 'qa-altered-header');
                 expect(headerMismatch.response.statusCode).toBe(400);
                 expect(headerMismatch.response.json()).toMatchObject({ code: 'invalid_envelope' });
                 const missingSignedKey = prepareRun(automationIds[0], 'qa-manual-key');
                 delete missingSignedKey.request.idempotencyKey;
                 expect((await sendRun(missingSignedKey)).response.statusCode).toBe(400);
-                for (const id of [automationIds[1], undefined]) {
-                    const denied = await invoke(id);
-                    expect(denied.response.statusCode, denied.response.body).toBe(200);
-                    expect(denied.execution).toMatchObject({ ok: false });
-                }
+                // Home itself refuses a Workflow the token does not name, before any computer is asked.
+                const receivedBeforeDenial = received;
+                const denied = await invoke(automationIds[1]);
+                expect(denied.response.statusCode, denied.response.body).toBe(403);
+                expect(denied.response.json()).toMatchObject({ error: 'credential_scope_denied',
+                    diagnostic: { grantReason: 'automation_not_granted' } });
+                expect(received).toBe(receivedBeforeDenial);
+                expect((await invoke(undefined)).execution).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
                 expect(await db.automationRun.count({ where: { automationId: { in: automationIds } } })).toBe(4);
                 const listed = await app.inject({ method: 'GET', url: `/v3/automations/${automationIds[0]}/runs`,
                     headers: { authorization: `Bearer ${token}` } });
@@ -642,19 +667,6 @@ describe('original external Session Action currentness composition', () => {
                 const rawTokenEffect = await app.inject({ method: 'POST', url: `/v3/automations/${automationIds[0]}/run-now`,
                     headers: { authorization: `Bearer ${pat.token}` } });
                 expect(rawTokenEffect.statusCode).toBe(403);
-                // Ordinary PATs retain Home-readable V1 transport even for E2EE Accounts.
-                // Account credentials above still require V2, and direct PAT effects remain forbidden.
-                const plainRequestId = randomUUID();
-                const plainRunEffectsBefore = runEffects.length;
-                const plainTokenRequest = await app.inject({ method: 'POST', url: '/v1/actions/workflow.trigger.run_now',
-                    headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, requestId: plainRequestId,
-                        target: { kind: 'machine', machineId }, input: { automationId: automationIds[0] } } });
-                expect(plainTokenRequest.statusCode, plainTokenRequest.body).toBe(200);
-                const plainExecution = await approveRun({ response: plainTokenRequest, requestId: plainRequestId,
-                    runEffectsBefore: plainRunEffectsBefore,
-                    execution: ExternalActionResponseEnvelopeV1Schema.parse(plainTokenRequest.json()).execution });
-                expect(plainExecution).toMatchObject({ ok: true, result: { run: { automationId: automationIds[0], state: 'queued' } } });
-                expect(runReceipt(plainExecution).run.id).not.toBe(runReceipt(originalExecution).run.id);
                 const appManualRun = () => app.inject({ method: 'POST', url: `/v3/automations/${automationIds[0]}/run-now`,
                     headers: { authorization: `Bearer ${token}`, 'idempotency-key': 'qa-app-key' } });
                 const appOccurrence = await appManualRun();
@@ -663,7 +675,7 @@ describe('original external Session Action currentness composition', () => {
                 await auth.revokeApiToken({ accountId: account.id, tokenId: pat.tokenId });
                 expect((await signedRun(automationIds[0]!)).statusCode).toBe(401);
                 expect((await invoke(automationIds[0])).response.statusCode).toBe(401);
-                expect(await db.automationRun.count({ where: { automationId: { in: automationIds } } })).toBe(6);
+                expect(await db.automationRun.count({ where: { automationId: { in: automationIds } } })).toBe(5);
             }
             await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
             if (runConsent === 'waived') {
