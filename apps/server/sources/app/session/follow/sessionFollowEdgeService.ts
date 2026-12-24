@@ -85,7 +85,7 @@ import { pageFollowListV1, readFollowListCursorV1, parseFollowListRequestV1, typ
 import { openSessionFollowListCursor, sealSessionFollowListCursor } from './sessionFollowListCursor';
 import { readCurrentCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
-import { readAutonomousExchangeSourceRoot, readReceiverAutonomousExchangeRootInTx,
+import { readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
     isAutonomousExchangeRootReceiptForAccount, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
@@ -1496,7 +1496,13 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
             ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId,
                 acceptedTurnId: source.latestTurnId }, select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, orderBy: { seq: 'asc' } })
             : [];
-        const resolved = await readAutonomousExchangeSourceRoot({ tx, sourceSessionId: observation.sourceSessionId,
+        const inputlessTurnRoot = sourceInputs.length === 0 && source.latestTurnId ? await readInputlessTurnExchangeRootInTx(tx, {
+            accountId: input.destinationAccountId, sourceSessionId: observation.sourceSessionId,
+            turnInitiator: (await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
+                sessionId: observation.sourceSessionId, turnId: source.latestTurnId } }, select: { initiator: true } }))?.initiator,
+            receiverSessionId: input.destinationSessionId,
+        }) : null;
+        const resolved = inputlessTurnRoot ? { status: 'found' as const, root: inputlessTurnRoot } : await readAutonomousExchangeSourceRoot({ tx, sourceSessionId: observation.sourceSessionId,
             actorAccountId: input.destinationAccountId, sourceInputs });
         if (resolved.status !== 'found') return unavailableWake('session.follow.source_root');
         if (commonRoot && (commonRoot.sessionId !== resolved.root.sessionId

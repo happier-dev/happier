@@ -793,6 +793,46 @@ describe('SessionFollowEdge service', () => {
         expect(afterWithdrawal.observations.some(row => 'sourceSessionId' in row && row.sourceSessionId === source.id)).toBe(true);
     });
 
+    it.each(['host', 'workflow'])('counts a Follow wake for a turn a %s started without an accepted input in the latest input\'s exchange', async initiator => {
+        const owner = await createAccount();
+        const source = await createSession(owner.id);
+        const destination = await createSession(owner.id);
+        await placeSessionOnMachine(destination);
+        const originalLocalId = `original-${randomUUID()}`;
+        await db.sessionMessage.create({ data: {
+            sessionId: source.id, localId: originalLocalId, seq: 1, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'investigate' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' },
+            acceptedTurnId: 'person-turn', acceptedTurnKind: 'newTurn', turnStartWitnessId: 'person-turn',
+        } });
+        await db.session.update({ where: { id: source.id }, data: { seq: 1 } });
+        // The Follow starts after that input, so only the turn without an input is new.
+        expect((await setSessionFollowSource({ policy: { preset: 'everything' }, accountId: owner.id,
+            sourceSessionId: source.id, destinationSessionId: destination.id })).ok).toBe(true);
+        await db.sessionTurn.create({ data: { sessionId: source.id, turnId: 'inputless-turn', initiator,
+            status: 'completed', startedAt: 2n, updatedAt: 2n } });
+        await db.sessionMessage.create({ data: { sessionId: source.id, localId: randomUUID(), seq: 2, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Finished' } } } } });
+        await db.session.update({ where: { id: source.id }, data: { seq: 2,
+            latestTurnId: 'inputless-turn', latestTurnStatus: 'completed' } });
+        const principal = runtimePrincipal(owner.id);
+        const observation = (await inTx(tx => observeSessionFollowForDestinationInTx(tx, {
+            principal, destinationSessionId: destination.id }))).observations.find(row => 'sourceSessionId' in row);
+        if (!observation) throw new Error('Expected pending Session source');
+        const observations = [{ policy: { preset: 'everything' as const }, sourceSessionId: source.id, relation: 'follower' as const,
+            expected: observation.delivered, consumed: observation.observed }];
+        const observe = async () => (await inTx(async tx => observeSessionFollowForDestinationInTx(tx, { principal,
+            destinationSessionId: destination.id, wakeAdmission: { eventLocalId: deriveSessionFollowWakeEventLocalIdV1({
+                destinationSessionId: destination.id,
+                publisherGeneration: destination.publisherGeneration.toString(), observations }),
+            observations, autonomousCheckIn: { afterTurns: 5 } } }))).wakeAdmission;
+        expect(observation.delivered.transcriptSeq).toBe(1);
+        expect(await observe()).toMatchObject({ status: 'allowed' });
+        await db.sessionMessage.update({ where: { sessionId_localId: { sessionId: source.id, localId: originalLocalId } },
+            data: { autonomousExchangeState: { v: 1, observedStarts: 5, pauseAtStarts: null, stopped: false, afterTurns: 5 } } });
+        expect(await observe()).toMatchObject({ status: 'held', code: 'autonomous_check_in' });
+    });
+
     it.each([{ crossAccount: false, discussion: false }, { crossAccount: true, discussion: false },
         { crossAccount: false, discussion: true }])('admits a Follow wake only while its Account-local root has check-in capacity (%j)', async ({ crossAccount, discussion }) => {
         const owner = await createAccount();

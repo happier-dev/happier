@@ -132,6 +132,19 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
         ? { sessionId: input.sessionId, localId: current.localId } : null;
 }
 
+/**
+ * A turn the host started, for a finished Run's update or a refused start, never gets an accepted input. Neither does
+ * a Workflow step that continues its own Session. Such a turn continues the exchange of its Session's latest input.
+ * A Session that never started has none: its notice belongs to the receiver's exchange.
+ */
+export async function readInputlessTurnExchangeRootInTx(tx: Tx, input: Readonly<{
+    accountId: string; sourceSessionId: string; turnInitiator: string | undefined; receiverSessionId: string;
+}>): Promise<AutonomousExchangeRoot | null> {
+    if (input.turnInitiator !== 'host' && input.turnInitiator !== 'workflow') return null;
+    return await readReceiverAutonomousExchangeRootInTx(tx, { accountId: input.accountId, sessionId: input.sourceSessionId })
+        ?? await readReceiverAutonomousExchangeRootInTx(tx, { accountId: input.accountId, sessionId: input.receiverSessionId });
+}
+
 /** The sole root decision for exact source input(s), including Follow batches. */
 export async function readAutonomousExchangeSourceRoot(input: Readonly<{
     tx: Tx;

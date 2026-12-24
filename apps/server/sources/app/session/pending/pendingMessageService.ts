@@ -80,7 +80,7 @@ import { reconcileAutonomousExchangeAcceptedTurnInTx } from '@/app/session/pendi
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Fastify } from '@/app/api/types';
 import { readCurrentExecutionRunFollowSource, type ExecutionRunFollowFrontierWitness } from '@/app/session/follow/executionRunFollowSource';
-import { readAutonomousExchangeSourceRoot, readCommittedPersonFollowRootInTx, readReceiverAutonomousExchangeRootInTx,
+import { readAutonomousExchangeSourceRoot, readCommittedPersonFollowRootInTx, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
     isAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeRootReceiptForAccount,
     AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readDiscussionSettingsInTx } from '@/app/discussions/settings';
@@ -2529,16 +2529,10 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                         acceptedTurnId: sourceSession.sourceTurnId },
                     select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
                 });
-            // A turn the host started, for a finished Run's update or a refused start, never gets an
-            // accepted input. Neither does a Workflow step that continues its own Session. Such a turn
-            // continues the exchange of its Session's latest input. A Session that never started has
-            // none: its notice belongs to the receiver's exchange.
-            const inputlessTurnRoot = (sourceTurnInitiator === 'host' || sourceTurnInitiator === 'workflow') && sourceInputs.length === 0
-                ? await readReceiverAutonomousExchangeRootInTx(params.tx, {
-                    accountId: params.accountId, sessionId: sourceSession.sourceSessionId,
-                }) ?? await readReceiverAutonomousExchangeRootInTx(params.tx, {
-                    accountId: params.accountId, sessionId: params.targetSessionId,
-                }) : null;
+            const inputlessTurnRoot = sourceInputs.length === 0 ? await readInputlessTurnExchangeRootInTx(params.tx, {
+                accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId,
+                turnInitiator: sourceTurnInitiator, receiverSessionId: params.targetSessionId,
+            }) : null;
             const resolved = inputlessTurnRoot ? { status: 'found' as const, root: inputlessTurnRoot } : await readAutonomousExchangeSourceRoot({
                 tx: params.tx,
                 sourceSessionId: sourceSession.sourceSessionId,
