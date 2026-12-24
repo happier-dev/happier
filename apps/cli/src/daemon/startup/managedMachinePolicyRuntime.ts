@@ -5,7 +5,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
@@ -13,10 +13,8 @@ import { logger } from '@/ui/logger';
 import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT,
     type createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
-    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, ManagedPresetTargetBindInputV1Schema,
-    type ManagedPolicyPurposeV1, type ManagedPresetTargetBindInputV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { createManagedPresetAcquisitionFailureProofV1, MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1,
-    ManagedPresetAcquisitionFailureResponseV1Schema, type ManagedPresetAcquisitionFailureV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema,
+    type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
 
@@ -63,25 +61,21 @@ export async function bindPresetAcquiredMachine(input: Readonly<{
     privateKey: string | Uint8Array;
     token: string;
     serverUrl: string;
-    target: ManagedPresetTargetBindInputV1['target'];
+    runId: string;
     managedId: string;
     enrolledMachineId: string;
     signal?: AbortSignal;
 }>): Promise<ReturnType<typeof ManagedPresetRunBindOutputV1Schema.parse>> {
     input.signal?.throwIfAborted();
-    const binding = {
+    const body = ManagedPresetRunBindInputV1Schema.parse({
         homeId: input.homeId,
         controller: input.controller,
         proof: createManagedPolicyCensusProofV1(input),
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
-    };
-    const legacy = input.target.kind === 'automation-run';
-    const body = legacy
-        ? ManagedPresetRunBindInputV1Schema.parse({ ...binding, runId: input.target.runId })
-        : ManagedPresetTargetBindInputV1Schema.parse({ ...binding, target: input.target });
-    const path = legacy ? 'bind-preset-run' : 'bind-preset-target';
-    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/${path}`, body, {
+        runId: input.runId,
+    });
+    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/bind-preset-run`, body, {
         headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
         validateStatus: () => true,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -92,17 +86,6 @@ export async function bindPresetAcquiredMachine(input: Readonly<{
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
     return ManagedPresetRunBindOutputV1Schema.parse(response.data);
-}
-
-export async function reportManagedPresetAcquisitionFailure(report: ManagedPresetAcquisitionFailureV1, input: Readonly<{
-    custodianAccountId: string; privateKey: string | Uint8Array; token: string; serverUrl: string; signal: AbortSignal;
-}>): Promise<void> {
-    input.signal.throwIfAborted();
-    const proof = createManagedPresetAcquisitionFailureProofV1(report, input.custodianAccountId, input.privateKey);
-    const response = await axios.post<unknown>(`${input.serverUrl}${MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1}`, { ...report, proof }, {
-        headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' }, signal: input.signal,
-    });
-    ManagedPresetAcquisitionFailureResponseV1Schema.parse(response.data);
 }
 
 /** Scheduling only: the existing native driver owns policy admission, approval and selected waits. */
@@ -323,7 +306,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             const wakes = census.presetAcquisitions ?? [];
             const currentPresetRequestIds = new Set<string>();
             for (const wake of wakes) {
-                const requestId = readManagedPresetAcquisitionRequestIdV1(wake);
+                const requestId = wake.runId;
                 currentPresetRequestIds.add(requestId);
                 if (activePresetAcquisitions.has(requestId)) continue;
                 const cancel = new AbortController();

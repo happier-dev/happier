@@ -17,7 +17,7 @@ import { refuseExternalActionExecutionRequest } from '@/app/auth/externalActionE
 import { ManagedAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedEnrollmentCorrelationV1Schema, ManagedControllerContextInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedBootstrapCredentialCreateV1Schema, ManagedControllerSubmitInputV1Schema, ManagedControllerMachineOutputV1Schema, resolveManagedAcquireReviewV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema, MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedWakeTargetsReadRequestV1Schema, ManagedWakeTargetsReadResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, isManagedCreationCleanupV1, managedPolicyDigestV1, managedPolicyPurposeDigestV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema, ManagedPresetRunBindInputV1Schema, ManagedPresetTargetBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationV1Schema, ManagedControllerStoppedObservationOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, isManagedCreationCleanupV1, managedPolicyDigestV1, managedPolicyPurposeDigestV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema, ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationV1Schema, ManagedControllerStoppedObservationOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedPendingActivationFailureRequestV1Schema, PendingActivationFailureResponseV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -27,15 +27,12 @@ import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCrede
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
-import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
+import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, skipManagedMachineSetup } from './machineSetup';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportV1Schema,
     ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, ManagedPresetAcquisitionFailureRequestV1Schema,
-    ManagedPresetAcquisitionFailureResponseV1Schema, managedPresetAcquisitionFailureProofPayloadV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx,
@@ -480,51 +477,6 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 enrolledMachineId,
             });
         });
-    }));
-    app.post('/v1/machines/managed/controller/bind-preset-target', { preHandler: app.authenticate, schema: { body: ManagedPresetTargetBindInputV1Schema, response: { 200: ManagedPresetRunBindOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
-        const { homeId, controller, target, managedId, enrolledMachineId } = request.body;
-        return inTx(async tx => {
-            await requireSignedManagedPolicyControllerInTx(tx, request.body, request.userId);
-            if (target.kind === 'webhook-delivery') {
-                return bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-                    custodianAccountId: request.userId,
-                    homeId,
-                    controller,
-                    deliveryId: target.deliveryId,
-                    presetId: target.presetId,
-                    managedId,
-                    enrolledMachineId,
-                });
-            }
-            return bindPresetAcquiredMachineToAutomationRunInTx(tx, {
-                custodianAccountId: request.userId,
-                homeId,
-                controller,
-                runId: target.runId,
-                managedId,
-                enrolledMachineId,
-            });
-        });
-    }));
-    app.post(MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, { preHandler: app.authenticate, schema: {
-        body: ManagedPresetAcquisitionFailureRequestV1Schema, response: { 200: ManagedPresetAcquisitionFailureResponseV1Schema },
-    } }, async (request, reply) => respond(reply, async () => {
-        const { proof, ...report } = request.body;
-        await inReadSnapshot(async tx => {
-            const current = await requireManagedControllerInTx(tx, {
-                homeId: report.homeId, controller: report.controller, custodianAccountId: request.userId,
-            });
-            if (!current?.installationPublicKey || !verifyMachineInstallationProof({
-                payload: managedPresetAcquisitionFailureProofPayloadV1(report, request.userId), proof,
-                publicKey: current.installationPublicKey,
-            })) throw new ManagedMachineError('permission_denied');
-        });
-        void publishHostedTelegramWakeFailure({
-            deliveryId: report.deliveryId, endpointId: report.endpointId,
-            preset: { homeId: report.homeId, presetId: report.presetId, controller: report.controller, accountId: request.userId },
-            status: { notice: 'wakeFailed', ...(report.providerError ? { providerError: report.providerError } : {}) },
-        });
-        return { reported: true as const };
     }));
     app.post('/v1/machines/managed/controller/prepare-policy', { preHandler: app.authenticate, schema: { body: ManagedPolicyAdmissionInputV1Schema, response: { 200: ManagedPolicyAdmissionOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
         const verified = await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/prepare-policy', request.body, 'admit');

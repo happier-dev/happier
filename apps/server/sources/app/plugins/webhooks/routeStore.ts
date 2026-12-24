@@ -1,7 +1,6 @@
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { buildSep3415EventSourceIdentityV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookRoutingPolicyV1Schema, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { randomBytes } from 'node:crypto';
 
@@ -63,7 +62,6 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     routeId: true,
     routingKind: true,
     providerInstallationId: true,
-    executionTarget: true,
     routingPolicy: true,
     revision: true,
     enabled: true,
@@ -230,8 +228,6 @@ function projectActiveEndpointV1(
     const sep3415SourceIdentity = subscription?.serverId && subscription.eventName ? buildSep3415EventSourceIdentityV1({
         serverId: subscription.serverId, eventName: subscription.eventName, input: subscription.inputArgs,
     }) : undefined;
-    const storedTarget = endpoint.executionTarget == null ? undefined : ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
-    if (storedTarget && !storedTarget.success) return null;
     if (!isPluginWebhookRoutingPolicyCompatibleV1({
         verifierKind,
         routingPolicy,

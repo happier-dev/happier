@@ -91,36 +91,14 @@ export const ManagedWakeTargetV1Schema = lazyDefinition(() => {
 });
 export type ManagedWakeTargetV1 = Readonly<z.infer<typeof ManagedWakeTargetV1Schema>>;
 
-/** Canonical target union shared by Automations, Webhooks, and hosted runtime controllers. */
-export const ExecutionTargetV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('materializedMachine'), machineId: id() }),
-  z.strictObject({ kind: z.literal('managedPreset'), homeId: id(), presetId: id(), controllerMachineId: z.optional(id()) }),
-]));
-export type ExecutionTargetV1 = Readonly<z.infer<typeof ExecutionTargetV1Schema>>;
-
-export const ManagedPresetAcquisitionOriginV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('automation-run'), runId: id(), revision: revision() }),
-  webhookDeliveryOriginSchema,
-]));
-export type ManagedPresetAcquisitionOriginV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionOriginV1Schema>>;
-
 /** Admitted work waiting for a controller (daemon or hosted runtime_worker) to acquire a preset sandbox. */
 export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => {
-  const shared = { homeId: id(), presetId: id(), revision: revision(), controller: managedControllerSchema,
-    reason: z.literal('admitted-work') };
-  return z.union([
-    z.strictObject({ ...shared, runId: id(), runAccountId: id(), requestId: z.optional(id()),
-      /** The Run's frozen Trigger context. An E2EE controller opens it to confirm the Preset a person chose. */
-      definitionEnvelope: z.optional(z.string()),
-      origin: z.optional(ManagedPresetAcquisitionOriginV1Schema) }),
-    z.strictObject({ ...shared, requestId: id(), accountId: id(), origin: webhookDeliveryOriginSchema }),
-  ]);
+  return z.strictObject({ homeId: id(), presetId: id(), revision: revision(), controller: managedControllerSchema,
+    reason: z.literal('admitted-work'), runId: id(), runAccountId: id(),
+    /** The Run's frozen Trigger context. An E2EE controller opens it to confirm the Preset a person chose. */
+    definitionEnvelope: z.optional(z.string()) });
 });
 export type ManagedPresetAcquisitionWakeV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionWakeV1Schema>>;
-
-export function readManagedPresetAcquisitionRequestIdV1(wake: ManagedPresetAcquisitionWakeV1): string {
-  return 'runId' in wake ? wake.runId : wake.requestId;
-}
 
 /** Unattended acquisition uses the controller's installed Account context. */
 export function canManagedControllerAcquirePresetForRequesterV1(requesterAccountId: string, custodianAccountId: string): boolean {

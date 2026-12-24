@@ -5,8 +5,6 @@ import {
     type PluginWebhookTelegramStatusNoticeBindingV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PluginWebhookHostedStatusNoticeOutcomeV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
-import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import type { ManagedPresetAcquisitionFailureV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 import { runHostedTelegramStatusNotice } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -24,7 +22,6 @@ export type PluginWebhookHostedStatusNoticeJob = Readonly<{
 
 type NoticeBudget = Readonly<{ expiresAt: Date; signal?: AbortSignal }>;
 type WakeFailureStatus = Extract<TelegramHostedStatusNotice, { notice: 'wakeFailed' }>;
-type PresetWakeFailure = Pick<ManagedPresetAcquisitionFailureV1, 'homeId' | 'presetId' | 'controller'> & { accountId: string };
 
 /** Execute once for a newly committed, consented delivery. Only the receipt survives this call. */
 export async function publishHostedTelegramStatusNotice(
@@ -45,25 +42,19 @@ export async function publishHostedTelegramWakeFailure(input: Readonly<{
     deliveryId: string;
     endpointId: string;
     status: WakeFailureStatus;
-} & ({ machineId: string } | { preset: PresetWakeFailure })>): Promise<void> {
+    machineId: string;
+}>): Promise<void> {
     try {
-        const preset = 'preset' in input ? input.preset : null;
         const delivery = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findFirst({
-            where: { id: input.deliveryId, endpointId: input.endpointId, targetMachineId: 'machineId' in input ? input.machineId : null,
-                ...(preset ? { accountId: preset.accountId } : {}), state: 'queued',
+            where: { id: input.deliveryId, endpointId: input.endpointId, targetMachineId: input.machineId, state: 'queued',
                 metadataDeleteAt: { gt: new Date() }, endpoint: { enabled: true, revokedAt: null, releasedAt: null } },
             select: {
-                accountId: true, targetPluginId: true, endpointRevision: true, metadataDeleteAt: true, statusNoticeOutcome: true, executionTarget: true,
+                accountId: true, targetPluginId: true, endpointRevision: true, metadataDeleteAt: true, statusNoticeOutcome: true,
                 endpoint: { select: { revision: true, routingPolicy: true, telegramStatusNoticeBinding: true } },
             },
         }));
         if (!delivery || delivery.endpoint.revision !== delivery.endpointRevision
             || delivery.statusNoticeOutcome?.startsWith('wakeFailed:')) return;
-        if (preset) {
-            const target = ExecutionTargetV1Schema.safeParse(delivery.executionTarget);
-            if (!target.success || target.data.kind !== 'managedPreset' || target.data.homeId !== preset.homeId
-                || target.data.presetId !== preset.presetId || target.data.controllerMachineId !== preset.controller.machineId) return;
-        }
         const binding = PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(delivery.endpoint.telegramStatusNoticeBinding);
         const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(delivery.endpoint.routingPolicy);
         if (!binding.success || !policy.success || policy.data.kind !== 'telegramSenderAllowListV1') return;

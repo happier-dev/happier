@@ -1,7 +1,6 @@
 import { StoredPrivateWebhookBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { AutomationRunResultStoredV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
-import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookAccountSafeStatusResultV1Schema, PluginWebhookAccountStatusResultV1Schema, type PluginWebhookAccountSafeStatusResultV1, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1, type PluginWebhookDeliveryWakeReadResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -30,7 +29,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             where: { id: input.deliveryId, accountId: input.accountId },
             select: {
                 endpointId: true, endpoint: { select: { route: { select: { verifierKind: true } } } },
-                targetMachineId: true, executionTarget: true, state: true, payload: true,
+                targetMachineId: true, state: true, payload: true,
                 statusNoticeSentAt: true, statusNoticeOutcome: true, automationRunId: true, repliedAt: true,
                 account: { select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } },
             },
@@ -40,8 +39,6 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             ...input, machineId: row.targetMachineId, endpointId: row.endpointId,
             verifierKind: row.endpoint.route.verifierKind,
         }) : null;
-        const presetAcquiring = !row.targetMachineId
-            && ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind === "managedPreset";
         const currentness = deriveAccountEncryptionCurrentnessFromRow(row.account);
         const incoming = currentness.status === "inconsistent" ? null
             : validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1({ currentness: currentness.currentness, envelope: row.payload });
@@ -61,7 +58,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             ? conversation.envelope : null;
         const stages: PluginWebhookDeliveryWakeReadResultV1['stages'] = ['received'];
         if (row.statusNoticeSentAt) stages.push('statusNoteSent');
-        if (notice || (row.state === 'queued' && (wake?.eligibleForWake || presetAcquiring))) stages.push('wakingMachine');
+        if (notice || (row.state === 'queued' && wake?.eligibleForWake)) stages.push('wakingMachine');
         if (run?.startedAt) stages.push('agentWorking');
         if (row.repliedAt) stages.push('replied');
         const noticeText = notice
@@ -157,7 +154,6 @@ export async function readPluginWebhookAccountStatusV1(
                 targetMachineInstallationId: true,
                 targetMaterializationId: true,
                 targetPluginVersion: true,
-                executionTarget: true,
                 route: {
                     select: {
                         opaqueRouteId: publicBaseUrl !== null,
@@ -281,19 +277,17 @@ export async function readPluginWebhookAccountStatusV1(
             // `delivery.movePending` moves all of them, so counting only the
             // immediately prior target would under-report the offered work.
             let eligibleTransferCount = 0;
-            if (ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind !== "managedPreset") {
-                const endpointTransfers = transferCountsByEndpointId.get(row.id);
-                if (endpointTransfers) {
-                    for (const item of endpointTransfers) {
-                        if (!(
-                            item.targetMachineId === row.targetMachineId
-                            && item.targetMachineInstallationId === row.targetMachineInstallationId
-                            && item.targetMaterializationId === row.targetMaterializationId
-                            && item.targetPluginId === row.pluginId
-                            && item.targetPluginVersion === row.targetPluginVersion
-                        )) {
-                            eligibleTransferCount += item._count._all;
-                        }
+            const endpointTransfers = transferCountsByEndpointId.get(row.id);
+            if (endpointTransfers) {
+                for (const item of endpointTransfers) {
+                    if (!(
+                        item.targetMachineId === row.targetMachineId
+                        && item.targetMachineInstallationId === row.targetMachineInstallationId
+                        && item.targetMaterializationId === row.targetMaterializationId
+                        && item.targetPluginId === row.pluginId
+                        && item.targetPluginVersion === row.targetPluginVersion
+                    )) {
+                        eligibleTransferCount += item._count._all;
                     }
                 }
             }

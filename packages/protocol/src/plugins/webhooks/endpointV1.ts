@@ -6,7 +6,6 @@ import { SavedSecretResourceIdV1Schema } from '../../account/settings/savedSecre
 import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
-import { ExecutionTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { isLoopbackHostname } from '../../server/urls/loopbackHostname.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { PluginMachineMaterializationMachineIdV1Schema, PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
@@ -244,7 +243,6 @@ export const PluginWebhookEndpointSetupV1Schema = lazyZodSchema(() => asProtocol
 export const PluginWebhookEndpointEnsureInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookContribution: asProtocolZod(PluginContributionIdentityV1Schema),
   targetMaterialization: PluginMachineMaterializationRefV1Schema,
-  executionTarget: z.optional(ExecutionTargetV1Schema),
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   setup: PluginWebhookEndpointSetupV1Schema,
   idempotencyKey: PluginWebhookIdempotencyKeyV1Schema,

@@ -1,9 +1,12 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
-    normalizePluginReleaseFactsV1, PluginManifestV2Schema, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import {
+    decodeBase64,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    sealEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -14,20 +17,14 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { readMachineDevcontainerWorkspaceSyncEndpointInTx } from './managedRows';
-import { bindPresetAcquiredMachineToWebhookDeliveryInTx, readManagedWakeTargets } from './managedWake';
+import { readManagedWakeTargets } from './managedWake';
 import { measurePostgresCreate } from './managedProjectionVolume.composed.testkit';
 
 const homeId = `srv_${'e'.repeat(32)}`;
-const pluginId = 'fixture.managed-webhook';
-const version = '1.0.0';
-const archiveDigest = `sha256:${'a'.repeat(64)}`;
 const launch = { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
 const resource = { contributionRef: launch.provider, schemaVersion: 1, value: {} };
 const machineReads = (sql: string) => /\bFROM (?:"[^"]+"\.)?"Machine"/u.test(sql);
 const managedReads = (sql: string) => /\bFROM (?:"[^"]+"\.)?"ManagedMachine"/u.test(sql);
-const materializationReads = (sql: string) => /\bFROM (?:"[^"]+"\.)?"PluginMachineMaterialization"/u.test(sql);
-const releaseReads = (sql: string) => /\bFROM (?:"[^"]+"\.)?"AccountPluginRelease"/u.test(sql);
-const intentReads = (sql: string) => /\bFROM (?:"[^"]+"\.)?"AccountPluginIntent"/u.test(sql);
 
 beforeAll(async () => {
     if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -54,26 +51,6 @@ async function createMachine(accountId: string) {
         operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } } },
         select: { id: true, installationId: true },
     });
-}
-
-async function queueWebhook(accountId: string, presetId: string, controllerMachineId?: string) {
-    const executionTarget = { kind: 'managedPreset', homeId, presetId, controllerMachineId };
-    const id = formatPluginWebhookEndpointIdV1(randomBytes(16));
-    const route = await db.pluginWebhookRoute.create({ data: { opaqueRouteId: id,
-        verifierKind: 'github_hmac_sha256_v1', routingKind: 'accountEndpoint' } });
-    const endpoint = await db.pluginWebhookEndpoint.create({ data: { id, accountId, pluginId,
-        routingKind: 'accountEndpoint', routeId: route.id, executionTarget,
-        webhookContributionId: 'receive', handlerActionId: 'receive', sourceInstanceId: id, setupKind: 'accountEndpointV1' } });
-    await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpoint.id } });
-    const now = new Date();
-    return db.pluginWebhookDelivery.create({ data: { endpointId: endpoint.id, routeId: route.id, accountId,
-        deliveryIdentityDigest: randomBytes(32).toString('hex'), verifierKind: route.verifierKind, executionTarget,
-        targetPluginId: pluginId, targetPluginVersion: version, endpointRevision: endpoint.revision,
-        endpointWebhookContributionId: 'receive', endpointHandlerActionId: 'fixture.managed-webhook.receive',
-        endpointSourceInstanceId: id, payloadKind: 'plain', payload: { t: 'plain', v: { v: 1 } }, payloadBytes: 1n,
-        wireVersion: 1, payloadVersion: 1,
-        state: 'queued', receivedAt: now, nextAttemptAt: now, metadataDeleteAt: new Date(now.getTime() + 60_000),
-    } });
 }
 
 it('opens live Workspace Sync storage once per model or consumes preloaded enrollment facts', async () => {
@@ -115,69 +92,6 @@ it('opens live Workspace Sync storage once per model or consumes preloaded enrol
     expect(await read()).toBeNull();
 });
 
-it('binds the first current exact-version webhook materialization as rejected candidates grow', async () => {
-    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const guest = await createMachine(owner.id);
-    const presetId = randomUUID();
-    const [first, second] = [await queueWebhook(owner.id, presetId), await queueWebhook(owner.id, presetId)];
-    const managed = await db.managedMachine.create({ data: {
-        homeId, enrolledMachineId: guest.id, custodianAccountId: owner.id, presetId,
-        admittedActionRequestId: first.id, admittedInput: {}, launch, wakeOnAcceptedMessage: false,
-        allocation: 'bound', creationState: 'active', resource, retention: { kind: 'until-delete' },
-    } });
-    const differentVersion = '2.0.0';
-    for (const candidateVersion of [version, differentVersion]) {
-        const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: pluginId, version: candidateVersion,
-            displayName: 'Fixture Webhook', description: 'Webhook availability test fixture',
-            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 } });
-        const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: candidateVersion },
-            normalizedManifest: manifest, archiveDigestSha256: archiveDigest, collectionContracts: [], uiSlots: [],
-            packageAssetArchive: { archiveDigestSha256: archiveDigest, resources: [] } });
-        await db.accountPluginRelease.create({ data: { accountId: owner.id, pluginId, version: candidateVersion,
-            archiveDigestSha256: release.archiveDigestSha256, normalizedManifest: release.normalizedManifest,
-            collectionContracts: [], uiSlots: [], packageAssetArchive: release.packageAssetArchive } });
-    }
-    const add = (materializationId: string, opts: { digest?: string; version?: string; portableRelease?: boolean } = {}) =>
-        db.pluginMachineMaterialization.create({ data: { accountId: owner.id, serverIdentityId: homeId,
-            machineId: guest.id, materializationId, pluginId, version: opts.version ?? version,
-            sourceClass: opts.portableRelease === false ? 'bundledFirstParty' : 'registryPackage',
-            portableRelease: opts.portableRelease ?? true, archiveDigestSha256: opts.digest ?? archiveDigest,
-            uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
-    await add('a-other-release', { version: differentVersion });
-    await add('b-nonportable-without-intent', { portableRelease: false });
-    await add('c-mismatched-package', { digest: `sha256:${'b'.repeat(64)}` });
-    await add('z-later');
-    await add('y-first');
-
-    const bind = (deliveryId: string) => measurePostgresCreate(() => inTx(tx => bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-        custodianAccountId: owner.id, homeId, presetId, deliveryId, enrolledMachineId: guest.id, managedId: managed.id,
-    })));
-    const small = await bind(first.id);
-    await db.managedMachine.update({ where: { id: managed.id }, data: { admittedActionRequestId: second.id } });
-    for (let index = 0; index < 8; index++) {
-        await add(`d-rejected-${index}`, { digest: `sha256:${'c'.repeat(64)}` });
-    }
-    const large = await bind(second.id);
-    expect(small.value).toEqual({ bound: true });
-    expect(large.value).toEqual({ bound: true });
-    const selection = await db.pluginWebhookDelivery.findMany({ where: { id: { in: [first.id, second.id] } },
-        select: { targetMaterializationId: true, targetMachineInstallationId: true } });
-    expect(selection).toEqual(Array(2).fill({ targetMaterializationId: 'y-first', targetMachineInstallationId: guest.installationId }));
-    const counts = [small, large].map(({ statements }) => ({
-        installations: statements.filter(sql => machineReads(sql) && sql.includes('"pluginMaterializationRevision"')).length,
-        candidates: statements.filter(materializationReads).length,
-        points: statements.filter(sql => materializationReads(sql) && /\bWHERE\b.*"materializationId"\s*=\s*\$/su.test(sql)).length,
-        releases: statements.filter(releaseReads).length,
-        intents: statements.filter(intentReads).length,
-    }));
-    console.info('MANAGED_WEBHOOK_BIND_SQL', JSON.stringify(counts));
-    expect(counts).toEqual(Array(2).fill({ installations: 1, candidates: 1, points: 0, releases: 1, intents: 1 }));
-    const retired = await queueWebhook(owner.id, presetId);
-    await db.managedMachine.update({ where: { id: managed.id }, data: { admittedActionRequestId: retired.id } });
-    await db.machine.update({ where: { id: guest.id }, data: { operationProtocolCapabilities: {} } });
-    expect((await bind(retired.id)).value).toEqual({ bound: false });
-});
-
 it('shares a controller opening across Accounts while selecting only their eligible preset work', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const controller = await createMachine(owner.id);
@@ -193,10 +107,9 @@ it('shares a controller opening across Accounts while selecting only their eligi
             templateCiphertext: recipe.serialized } });
         const now = new Date();
         const run = await db.automationRun.create({ data: { accountId, linkedAccountId: accountId, automationId: automation.id, causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now } });
-        const delivery = await queueWebhook(accountId, presetId, controller.id);
-        return [run.id, delivery.id];
+        return run.id;
     };
-    const allowed = await stage(owner.id);
+    const allowed = [await stage(owner.id)];
     const census = () => measurePostgresCreate(() => readManagedWakeTargets({ actorAccountId: owner.id, request }));
     const small = await census();
     for (const level of ['admin', 'admin', 'view'] as const) {
@@ -209,12 +122,12 @@ it('shares a controller opening across Accounts while selecting only their eligi
         expect(point).toMatchObject(level === 'admin'
             ? { kind: 'admitted', actorAccountId: recipient.id, installationId: controller.installationId, role: 'manage' }
             : { kind: 'denied', code: 'access_denied' });
-        const jobs = await stage(recipient.id);
-        if (level === 'admin') allowed.push(...jobs);
+        const run = await stage(recipient.id);
+        if (level === 'admin') allowed.push(run);
     }
     const large = await census();
-    const requests = (wake: typeof small.value) => wake.presetAcquisitions?.map(row => 'runId' in row ? row.runId : row.requestId).sort();
-    expect(requests(small.value)).toEqual(allowed.slice(0, 2).sort());
+    const requests = (wake: typeof small.value) => wake.presetAcquisitions?.map(row => row.runId).sort();
+    expect(requests(small.value)).toEqual(allowed.slice(0, 1));
     expect(requests(large.value)).toEqual(allowed.sort());
 
     // Count the common Machine access row separately from its controller custody and audience reads.

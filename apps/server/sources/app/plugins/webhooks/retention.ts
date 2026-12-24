@@ -1,4 +1,3 @@
-import { ExecutionTargetV1Schema } from "@happier-dev/protocol/machines/managed/managedIntentV1";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -159,7 +158,6 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
             where: { id: params.deliveryId },
             select: {
                 accountId: true, revision: true, state: true, leaseExpiresAt: true, targetPluginId: true,
-                executionTarget: true, targetMachineId: true,
             },
         });
         if (!current || current.accountId !== params.accountId) return { kind: "unavailable" };
@@ -212,19 +210,6 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
             accountId: params.accountId,
             pluginId: current.targetPluginId,
         });
-        if (current.state === "queued" && current.targetMachineId === null && current.executionTarget !== null) {
-            const target = ExecutionTargetV1Schema.safeParse(current.executionTarget);
-            if (target.success && target.data.kind === "managedPreset") {
-                const { publishManagedPresetAcquisitionWakeInTx, resolveManagedPresetWakeControllerInTx } =
-                    await import("@/app/machines/managed/managedWake");
-                const controller = await resolveManagedPresetWakeControllerInTx(tx, {
-                    accountId: params.accountId, target: target.data,
-                });
-                if (controller) await publishManagedPresetAcquisitionWakeInTx(tx, {
-                    homeId: target.data.homeId, presetId: target.data.presetId, controller,
-                });
-            }
-        }
         return { kind: "discarded", revision: params.expectedRevision + 1 };
     });
 }

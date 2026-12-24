@@ -2,7 +2,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { ManagedPolicyCensusInputV1Schema, ManagedPresetTargetBindInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { bindPresetAcquiredMachine, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
@@ -954,37 +954,17 @@ describe('daemon managed policy census transport', () => {
         await expect(bindPresetAcquiredMachine({
             homeId: 'home', controller, custodianAccountId: 'owner',
             privateKey: key.secretKey, token: 'owner-token', serverUrl: 'https://home.example',
-            target: { kind: 'automation-run', runId: 'run-1' }, managedId: 'managed-1', enrolledMachineId: 'guest-1',
+            runId: 'run-1', managedId: 'managed-1', enrolledMachineId: 'guest-1',
         })).resolves.toEqual({ bound: true });
     });
-    it('binds the acquired enrollment to its delivery using the authenticated signed target route', async () => {
+    it('schedules distinct admitted Runs once each and aborts a withdrawn Run and outstanding work on stop', async () => {
         const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
         const controller = { machineId: 'controller', installationId: 'installation' };
-        const target = { kind: 'webhook-delivery', deliveryId: 'delivery-1', presetId: 'preset-1' } as const;
-        vi.spyOn(axios, 'post').mockImplementationOnce(async (url, body, config) => {
-            expect(url).toBe('https://home.example/v1/machines/managed/controller/bind-preset-target');
-            expect(config?.headers?.Authorization).toBe('Bearer owner-token');
-            const parsed = ManagedPresetTargetBindInputV1Schema.parse(body);
-            expect(parsed).toMatchObject({ target, managedId: 'managed-1', enrolledMachineId: 'guest-1' });
-            expect(verifyMachineInstallationProof({ proof: parsed.proof, publicKey: key.publicKey,
-                payload: { version: 1, machineId: controller.machineId, installationId: controller.installationId,
-                    accountId: 'owner', managedPolicyCensus: { homeId: 'home' } },
-            })).toBe(true);
-            return { status: 200, data: { bound: true } };
-        });
-        await expect(bindPresetAcquiredMachine({ homeId: 'home', controller, custodianAccountId: 'owner',
-            privateKey: key.secretKey, token: 'owner-token', serverUrl: 'https://home.example',
-            target, managedId: 'managed-1', enrolledMachineId: 'guest-1',
-        })).resolves.toEqual({ bound: true });
-    });
-    it('schedules distinct admitted webhook deliveries once each and aborts a withdrawn delivery and outstanding work on stop', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-        const controller = { machineId: 'controller', installationId: 'installation' };
-        const webhook = (deliveryId: string) => ({
-            homeId: 'home', presetId: 'preset-1', requestId: deliveryId, accountId: 'owner', revision: 1,
-            controller, reason: 'admitted-work', origin: { kind: 'webhook-delivery', deliveryId, endpointId: 'endpoint' },
+        const admitted = (runId: string) => ({
+            homeId: 'home', presetId: 'preset-1', runId, runAccountId: 'owner', revision: 1,
+            controller, reason: 'admitted-work',
         } as const);
-        let presetAcquisitions = [webhook('delivery-1'), webhook('delivery-2')];
+        let presetAcquisitions = [admitted('run-1'), admitted('run-2')];
         const started: string[] = [];
         const aborted: string[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: 200, data: { machines: [], targets: [], presetAcquisitions } }));
@@ -995,27 +975,25 @@ describe('daemon managed policy census transport', () => {
             }),
             executePolicy: async () => { throw new Error('No row policy expected'); },
             acquirePresetForRun: async (wake, signal) => {
-                if ('runId' in wake) throw new Error('Expected the webhook delivery wake');
-                const requestId = wake.requestId;
-                started.push(requestId);
+                started.push(wake.runId);
                 await new Promise<void>(resolve => signal.addEventListener('abort', () => {
-                    aborted.push(requestId);
+                    aborted.push(wake.runId);
                     resolve();
                 }, { once: true }));
             },
         });
         try {
             await runtime.notifyChanged();
-            expect(started).toEqual(['delivery-1', 'delivery-2']);
+            expect(started).toEqual(['run-1', 'run-2']);
             await runtime.notifyChanged();
-            expect(started).toEqual(['delivery-1', 'delivery-2']);
-            presetAcquisitions = [webhook('delivery-2')];
+            expect(started).toEqual(['run-1', 'run-2']);
+            presetAcquisitions = [admitted('run-2')];
             await runtime.notifyChanged();
-            expect(aborted).toEqual(['delivery-1']);
+            expect(aborted).toEqual(['run-1']);
         } finally {
             await runtime.stop();
         }
-        expect(aborted).toEqual(['delivery-1', 'delivery-2']);
+        expect(aborted).toEqual(['run-1', 'run-2']);
     });
     it('fails closed in adapter acquirePresetForRun on foreign requester or mismatched controller without custodian fallback', async () => {
         const { createDaemonManagedMachineActionAdapter } = await import('./managedMachineActionAdapter');

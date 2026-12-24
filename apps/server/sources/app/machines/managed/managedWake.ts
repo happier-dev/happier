@@ -1,13 +1,11 @@
 import type { Prisma } from '@prisma/client';
 import {
-    ExecutionTargetV1Schema,
     ManagedPresetAcquisitionWakeV1Schema,
     ManagedWakeTargetV1Schema,
     type ManagedPresetAcquisitionWakeV1,
     type ManagedWakeTargetV1,
     type ManagedWakeTargetsReadRequestV1,
     ManagedIntentResultSchema,
-    type ExecutionTargetV1,
 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { verifyHostedRestrictedWorkflowRunGrantInTx } from '@/app/automations/automationArmingGrant';
@@ -33,8 +31,6 @@ import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externa
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/claimableMaterializations';
-import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { db } from '@/storage/db';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
@@ -48,7 +44,7 @@ import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/m
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
 import { admitManagedControl } from './managedMutations';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
-import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 import { readMachineDaemonSocketIdentity } from '@/app/machines/machineDaemonPresence';
@@ -381,21 +377,6 @@ export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: Ad
     });
 }
 
-export async function resolveManagedPresetWakeControllerInTx(tx: Tx, input: Readonly<{
-    accountId: string; target: Extract<ExecutionTargetV1, { kind: 'managedPreset' }>;
-}>): Promise<Extract<MachineAdmission, { kind: 'admitted' }> | null> {
-    if (!input.target.controllerMachineId) return null;
-    if (await readCurrentServerIdentityId(process.env, tx) !== input.target.homeId) return null;
-    const admission = await resolveMachineAdmissionInTx(tx, {
-        actorAccountId: input.accountId,
-        machineId: input.target.controllerMachineId,
-        requiredRole: 'manage',
-        requireOnline: false,
-        observeOffline: true,
-    });
-    return admission.kind === 'admitted' ? admission : null;
-}
-
 const MANAGED_PRESET_BIND_AUTHORITY_SELECT = {
     homeId: true,
     custodianAccountId: true,
@@ -409,11 +390,6 @@ const MANAGED_PRESET_BIND_AUTHORITY_SELECT = {
     allocation: true,
     desired: true,
     admittedInput: true,
-} as const satisfies Prisma.ManagedMachineSelect;
-
-const MANAGED_PRESET_WEBHOOK_BIND_AUTHORITY_SELECT = {
-    ...MANAGED_PRESET_BIND_AUTHORITY_SELECT,
-    machineSetup: true,
 } as const satisfies Prisma.ManagedMachineSelect;
 
 const AUTOMATION_RUN_PRESET_BIND_SELECT = {
@@ -434,30 +410,9 @@ const AUTOMATION_RUN_PRESET_BIND_SELECT = {
     automation: { select: { templateCiphertext: true } },
 } as const satisfies Prisma.AutomationRunSelect;
 
-const LINKED_WEBHOOK_DELIVERY_PRESET_BIND_SELECT = {
-    id: true,
-    accountId: true,
-    state: true,
-    revision: true,
-    metadataDeleteAt: true,
-    claimedByMachineId: true,
-    targetMachineId: true,
-    targetMachineInstallationId: true,
-    targetPluginId: true,
-    targetPluginVersion: true,
-    endpoint: {
-        select: {
-            enabled: true,
-            revokedAt: true,
-            releasedAt: true,
-            route: { select: { enabled: true, revokedAt: true } },
-        },
-    },
-} as const satisfies Prisma.PluginWebhookDeliverySelect;
-
 /**
  * Shared canonical authority guard for binding a newly enrolled preset sandbox
- * to an admitted target (Automation Run or durable Webhook Delivery).
+ * to an admitted target (Automation Run).
  * Supports both user-owned daemon controllers (`controller` set) and Home-owned
  * stateless `runtime_worker` jobs (`controller` omitted, zero fake user Machine).
  */
@@ -470,7 +425,6 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     requesterAccountId: string;
     managedId: string;
     enrolledMachineId: string;
-    includeMachineSetup?: boolean;
 }>) {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
@@ -482,15 +436,10 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
             controller: input.controller,
         });
     }
-    const managed = input.includeMachineSetup
-        ? await tx.managedMachine.findUnique({
-            where: { id: input.managedId },
-            select: MANAGED_PRESET_WEBHOOK_BIND_AUTHORITY_SELECT,
-        })
-        : await tx.managedMachine.findUnique({
-            where: { id: input.managedId },
-            select: MANAGED_PRESET_BIND_AUTHORITY_SELECT,
-        });
+    const managed = await tx.managedMachine.findUnique({
+        where: { id: input.managedId },
+        select: MANAGED_PRESET_BIND_AUTHORITY_SELECT,
+    });
     const controllerMatches = input.controller
         ? managed?.controllerMachineId === input.controller.machineId
             && managed?.controllerInstallationId === input.controller.installationId
@@ -534,7 +483,6 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
         guest,
         guestAccess,
         managed,
-        hasMachineSetup: 'machineSetup' in managed && managed.machineSetup !== null,
     };
 }
 
@@ -615,17 +563,6 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         },
     });
     if (updated.count !== 1) return { bound: false };
-    const linkedDelivery = await tx.pluginWebhookDelivery.findFirst({
-        where: { automationRunId: run.id, accountId: run.accountId },
-        select: LINKED_WEBHOOK_DELIVERY_PRESET_BIND_SELECT,
-    });
-    if (linkedDelivery) {
-        // Linked Delivery eligibility does not revoke the already-admitted Run.
-        await bindAdmittedPresetWebhookDeliveryInTx(tx, {
-            delivery: linkedDelivery, homeId: input.homeId, enrolledMachineId: guest.id,
-            installationId: guestAccess.installationId,
-        });
-    }
     await tx.automationRunAssignment.create({
         data: {
             runId: run.id,
@@ -654,108 +591,6 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         run,
         cursor: machineCursor.resolveCursor(),
     }));
-    return { bound: true };
-}
-
-/**
- * Atomically binds an enrolled sandbox Machine acquired for a durable
- * PluginWebhookDelivery (`ExecutionTargetV1` `managedPreset`, no pre-existing
- * Automation Run) so the newly enrolled installation can claim and execute it.
- */
-export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, input: Readonly<{
-    custodianAccountId: string;
-    homeId: string;
-    controller?: Readonly<{ machineId: string; installationId: string }>;
-    deliveryId: string;
-    presetId: string;
-    managedId: string;
-    enrolledMachineId: string;
-}>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
-    const delivery = await tx.pluginWebhookDelivery.findUnique({
-        where: { id: input.deliveryId },
-        select: {
-            ...LINKED_WEBHOOK_DELIVERY_PRESET_BIND_SELECT,
-            executionTarget: true,
-        },
-    });
-    const target = ExecutionTargetV1Schema.safeParse(delivery?.executionTarget);
-    if (!delivery || !target.success || target.data.kind !== 'managedPreset'
-        || target.data.homeId !== input.homeId || target.data.presetId !== input.presetId
-        || target.data.controllerMachineId !== input.controller?.machineId) {
-        throw new ManagedMachineError('admission_unavailable');
-    }
-    const { guest, guestAccess, hasMachineSetup } = await requireManagedPresetBindAuthorityInTx(tx, {
-        custodianAccountId: input.custodianAccountId,
-        homeId: input.homeId,
-        controller: input.controller,
-        requestId: input.deliveryId,
-        expectedPresetId: input.presetId,
-        requesterAccountId: delivery.accountId,
-        managedId: input.managedId,
-        enrolledMachineId: input.enrolledMachineId,
-        includeMachineSetup: true,
-    });
-    if (
-        delivery.targetMachineId === input.enrolledMachineId
-        && delivery.targetMachineInstallationId === guestAccess.installationId
-    ) {
-        return { bound: true, alreadyBound: true };
-    }
-    if (hasMachineSetup) {
-        const fullManaged = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
-        if (fullManaged && readManagedCreationSetup(fullManaged).runnable) {
-            return { bound: false };
-        }
-    }
-    return bindAdmittedPresetWebhookDeliveryInTx(tx, {
-        delivery, homeId: input.homeId, enrolledMachineId: guest.id, installationId: guestAccess.installationId,
-    });
-}
-
-async function bindAdmittedPresetWebhookDeliveryInTx(tx: Tx, input: Readonly<{
-    delivery: Readonly<{
-        id: string; accountId: string; state: string; revision: number; metadataDeleteAt: Date;
-        claimedByMachineId: string | null; targetMachineId: string | null;
-        targetMachineInstallationId: string | null;
-        targetPluginId: string; targetPluginVersion: string;
-        endpoint: Readonly<{ enabled: boolean; revokedAt: Date | null; releasedAt: Date | null;
-            route: Readonly<{ enabled: boolean; revokedAt: Date | null }> }>;
-    }>;
-    homeId: string; enrolledMachineId: string; installationId: string;
-}>): Promise<Readonly<{ bound: boolean }>> {
-    const { delivery } = input;
-    if (delivery.state !== 'queued' || delivery.claimedByMachineId !== null || delivery.targetMachineId !== null
-        || delivery.metadataDeleteAt <= new Date() || !delivery.endpoint.enabled || delivery.endpoint.revokedAt !== null
-        || delivery.endpoint.releasedAt !== null || !delivery.endpoint.route.enabled || delivery.endpoint.route.revokedAt !== null) {
-        return { bound: false };
-    }
-    const [materialization] = await resolveCurrentClaimablePluginMachineMaterializationsTx({
-        tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
-        machineId: input.enrolledMachineId, machineInstallationId: input.installationId,
-        pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion,
-        requiredMachineOperationCapability: 'pluginWebhookClaim', orderByMaterializationId: true,
-    });
-    if (!materialization) return { bound: false };
-    const updated = await tx.pluginWebhookDelivery.updateMany({
-        where: {
-            id: delivery.id,
-            state: 'queued',
-            claimedByMachineId: null,
-            targetMachineId: null,
-            revision: delivery.revision,
-        },
-        data: {
-            targetMachineId: input.enrolledMachineId,
-            targetMachineInstallationId: input.installationId,
-            targetMaterializationId: materialization.materializationId,
-            revision: { increment: 1 },
-        },
-    });
-    if (updated.count !== 1) return { bound: false };
-    await markPluginWebhookAccountChangedInTxV1(tx, {
-        accountId: delivery.accountId,
-        pluginId: delivery.targetPluginId,
-    });
     return { bound: true };
 }
 
@@ -1320,33 +1155,9 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     ...(run.executionInputEnvelope === null ? {} : { definitionEnvelope: run.executionInputEnvelope }),
                 });
             }
-            const deliveries = await tx.pluginWebhookDelivery.findMany({
-                where: {
-                    accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: null,
-                    metadataDeleteAt: { gt: now },
-                    AND: [
-                        { executionTarget: jsonPathEquals(['homeId'], request.homeId) },
-                        { executionTarget: jsonPathEquals(['controllerMachineId'], request.controller.machineId) },
-                    ],
-                    endpoint: { enabled: true, revokedAt: null, releasedAt: null, route: { enabled: true, revokedAt: null } },
-                },
-                select: { id: true, accountId: true, endpointId: true, revision: true, executionTarget: true },
-            });
-            for (const delivery of deliveries) {
-                const target = ExecutionTargetV1Schema.safeParse(delivery.executionTarget);
-                if (!target.success || target.data.kind !== 'managedPreset') continue;
-                presetAcquisitionCandidates.push({
-                    homeId: request.homeId, presetId: target.data.presetId,
-                    requestId: delivery.id, accountId: delivery.accountId, revision: delivery.revision,
-                    origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
-                    controller: request.controller, reason: 'admitted-work',
-                });
-            }
         }
     }
-    const candidateAccountId = (candidate: ManagedPresetAcquisitionWakeV1) =>
-        'runAccountId' in candidate ? candidate.runAccountId : candidate.accountId;
-    const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidateAccountId))];
+    const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidate => candidate.runAccountId))];
     const admissions = candidateAccountIds.length > 0
         ? await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
             actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
@@ -1354,7 +1165,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         : [];
     const allowed = new Set(admissions.flatMap(admission =>
         admission.kind === 'admitted' && admission.installationId === request.controller.installationId ? [admission.actorAccountId] : []));
-    const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidateAccountId(candidate)))
+    const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidate.runAccountId))
         .map(candidate => ManagedPresetAcquisitionWakeV1Schema.parse(candidate));
     return {
         targets,

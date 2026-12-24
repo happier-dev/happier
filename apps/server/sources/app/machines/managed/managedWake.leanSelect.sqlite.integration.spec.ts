@@ -17,7 +17,6 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { ManagedMachineError, storeOpaquePresetLaunch } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
-    bindPresetAcquiredMachineToWebhookDeliveryInTx,
 } from './managedWake';
 
 type ObservedQuery = Readonly<{
@@ -57,24 +56,6 @@ const UNUSED_MANAGED_MACHINE_RUN_BIND_JSON_COLUMNS = [
     'retention',
     'observation',
     'cleanup',
-] as const;
-
-const UNUSED_MANAGED_MACHINE_WEBHOOK_BIND_JSON_COLUMNS = [
-    'launch',
-    'reviewedFacts',
-    'resource',
-    'nativeOperationRef',
-    'recovery',
-    'bootstrapCredentialRef',
-    'retention',
-    'observation',
-    'cleanup',
-] as const;
-
-const UNUSED_WEBHOOK_DELIVERY_TOAST_COLUMNS = [
-    'payload',
-    'executionTarget',
-    'automationAdmissionUnresolved',
 ] as const;
 
 function readSelectObject(args: unknown): Record<string, unknown> | undefined {
@@ -174,7 +155,6 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
     async function createMachineFixture(params: Readonly<{
         accountId: string;
         host: string;
-        webhookClaimCapable?: boolean;
     }>) {
         const keys = tweetnacl.sign.keyPair();
         return db.machine.create({
@@ -192,52 +172,8 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
                     happyHomeDir: `/home/${params.host}/.happier`,
                 }),
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-                ...(params.webhookClaimCapable ? {
-                    pluginMaterializationRevision: 1n,
-                    operationProtocolCapabilitiesRevision: 1,
-                    operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
-                } : {}),
             },
         });
-    }
-
-    async function createMaterializedWebhookPlugin(params: Readonly<{
-        accountId: string;
-        machineId: string;
-        pluginId: string;
-        version: string;
-    }>) {
-        const archiveDigestSha256 = `sha256:${'a'.repeat(64)}`;
-        const materializationId = `mat_${randomUUID()}`;
-        await db.accountPluginRelease.create({
-            data: {
-                accountId: params.accountId,
-                pluginId: params.pluginId,
-                version: params.version,
-                archiveDigestSha256,
-                normalizedManifest: {},
-                collectionContracts: [],
-                uiSlots: [],
-            },
-        });
-        await db.pluginMachineMaterialization.create({
-            data: {
-                accountId: params.accountId,
-                serverIdentityId: homeId,
-                machineId: params.machineId,
-                materializationId,
-                pluginId: params.pluginId,
-                version: params.version,
-                sourceClass: 'registryPackage',
-                portableRelease: true,
-                archiveDigestSha256,
-                uiArtifacts: [],
-                enabled: true,
-                trustState: 'trusted',
-                observedAt: new Date(),
-            },
-        });
-        return materializationId;
     }
 
     async function createManagedSandboxFixture(params: Readonly<{
@@ -298,76 +234,12 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         });
     }
 
-    async function createWebhookDeliveryFixture(params: Readonly<{
-        accountId: string;
-        pluginId: string;
-        version: string;
-        automationRunId?: string;
-        executionTarget?: Record<string, unknown>;
-    }>) {
-        const route = await db.pluginWebhookRoute.create({
-            data: {
-                opaqueRouteId: `route_${randomUUID()}`,
-                verifierKind: 'github_hmac_sha256_v1',
-                routingKind: 'accountEndpoint',
-                enabled: true,
-            },
-        });
-        const endpoint = await db.pluginWebhookEndpoint.create({
-            data: {
-                id: `ep_${randomUUID()}`,
-                accountId: params.accountId,
-                pluginId: params.pluginId,
-                routeId: route.id,
-                routingKind: 'accountEndpoint',
-                enabled: true,
-            },
-        });
-        const now = new Date();
-        return db.pluginWebhookDelivery.create({
-            data: {
-                endpointId: endpoint.id,
-                accountId: params.accountId,
-                routeId: route.id,
-                deliveryIdentityDigest: `digest_${randomUUID()}`,
-                verifierKind: 'github_hmac_sha256_v1',
-                ...(params.executionTarget ? { executionTarget: params.executionTarget } : {}),
-                targetPluginId: params.pluginId,
-                targetPluginVersion: params.version,
-                endpointRevision: 1,
-                endpointWebhookContributionId: 'hook.main',
-                endpointHandlerActionId: 'action.handle',
-                endpointSourceInstanceId: 'src-1',
-                payloadKind: 'plain',
-                payload: { hugeWebhookPayload: 'p'.repeat(4096) },
-                payloadBytes: 4096n,
-                wireVersion: 1,
-                payloadVersion: 1,
-                state: 'queued',
-                nextAttemptAt: now,
-                metadataDeleteAt: new Date(now.getTime() + 600_000),
-                receivedAt: now,
-                automationAdmissionUnresolved: { note: 'u'.repeat(1024) },
-                ...(params.automationRunId ? { automationRunId: params.automationRunId } : {}),
-            },
-        });
-    }
-
-    it('omits unused TOAST/JSON columns on AutomationRun, ManagedMachine, and linked PluginWebhookDelivery during preset Run bind and idempotent replay', async () => {
+    it('omits unused TOAST/JSON columns on AutomationRun and ManagedMachine during preset Run bind and idempotent replay', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await createMachineFixture({ accountId: account.id, host: 'controller' });
         const guest = await createMachineFixture({
             accountId: account.id,
             host: 'sandbox-guest',
-            webhookClaimCapable: true,
-        });
-        const pluginId = 'fixture.webhook.plugin';
-        const version = '1.0.0';
-        const materializationId = await createMaterializedWebhookPlugin({
-            accountId: account.id,
-            machineId: guest.id,
-            pluginId,
-            version,
         });
         const presetId = `preset_${randomUUID()}`;
         const automation = await db.automation.create({
@@ -408,12 +280,6 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
                 cloudGrowthUsageReservation: { blob: 'u'.repeat(1024) },
             },
         });
-        const linkedDelivery = await createWebhookDeliveryFixture({
-            accountId: account.id,
-            pluginId,
-            version,
-            automationRunId: run.id,
-        });
         const managed = await createManagedSandboxFixture({
             custodianAccountId: account.id,
             enrolledMachineId: guest.id,
@@ -439,7 +305,7 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
 
         expect(bound.result).toEqual({ bound: true });
 
-        // Functional parity: Run, Assignment, and linked PluginWebhookDelivery are all atomically bound.
+        // Functional parity: the Run and its Assignment are atomically bound.
         const storedRun = await db.automationRun.findUniqueOrThrow({
             where: { id: run.id },
             include: { assignments: true },
@@ -450,16 +316,6 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         expect(storedRun.assignments[0]).toMatchObject({
             machineId: guest.id,
             admittedMachineInstallationId: guest.installationId,
-        });
-
-        const storedDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({
-            where: { id: linkedDelivery.id },
-        });
-        expect(storedDelivery).toMatchObject({
-            targetMachineId: guest.id,
-            targetMachineInstallationId: guest.installationId,
-            targetMaterializationId: materializationId,
-            revision: 1,
         });
 
         // 1) AutomationRun.findUnique uses explicit minimal select and omits TOAST/envelope columns in SQL.
@@ -482,18 +338,7 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         expect(managedSelectSqls).toHaveLength(1);
         assertSqlOmitsColumns(managedSelectSqls[0]!, UNUSED_MANAGED_MACHINE_RUN_BIND_JSON_COLUMNS, 'ManagedMachine');
 
-        // 3) PluginWebhookDelivery.findFirst uses explicit minimal select and omits payload/unused JSON in SQL.
-        const deliveryQueries = bound.queries.filter(
-            (q) => q.model === 'PluginWebhookDelivery' && q.action === 'findFirst',
-        );
-        expect(deliveryQueries).toHaveLength(1);
-        expect(deliveryQueries[0]!.select, 'PluginWebhookDelivery.findFirst must use explicit minimal select').toBeDefined();
-        expect(deliveryQueries[0]!.select!.payload).toBeUndefined();
-        const deliverySelectSqls = bound.sqlStatements.filter((sql) => isTableSelectSql(sql, 'PluginWebhookDelivery'));
-        expect(deliverySelectSqls).toHaveLength(1);
-        assertSqlOmitsColumns(deliverySelectSqls[0]!, UNUSED_WEBHOOK_DELIVERY_TOAST_COLUMNS, 'PluginWebhookDelivery');
-
-        // 4) Idempotent replay returns alreadyBound: true with lean AutomationRun & ManagedMachine selects.
+        // 3) Idempotent replay returns alreadyBound: true with lean AutomationRun & ManagedMachine selects.
         const replay = await observeBind(() =>
             inTx((tx) =>
                 bindPresetAcquiredMachineToAutomationRunInTx(tx, {
@@ -660,133 +505,4 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         expect((caught as ManagedMachineError).code).toBe('admission_unavailable');
     });
 
-    it('omits unused ManagedMachine and PluginWebhookDelivery JSON columns on standalone preset webhook bind and preserves machineSetup gating', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const controller = await createMachineFixture({ accountId: account.id, host: 'wh-controller' });
-        const guest = await createMachineFixture({
-            accountId: account.id,
-            host: 'wh-guest',
-            webhookClaimCapable: true,
-        });
-        const pluginId = 'fixture.webhook.standalone';
-        const version = '1.0.0';
-        const materializationId = await createMaterializedWebhookPlugin({
-            accountId: account.id,
-            machineId: guest.id,
-            pluginId,
-            version,
-        });
-        const presetId = `preset_wh_${randomUUID()}`;
-        const executionTarget = {
-            kind: 'managedPreset',
-            homeId,
-            presetId,
-            controllerMachineId: controller.id,
-        };
-
-        // 1) Fast path: machineSetup === null -> single lean ManagedMachine query omitting 9 unused JSON columns.
-        const delivery = await createWebhookDeliveryFixture({
-            accountId: account.id,
-            pluginId,
-            version,
-            executionTarget,
-        });
-        const managed = await createManagedSandboxFixture({
-            custodianAccountId: account.id,
-            enrolledMachineId: guest.id,
-            presetId,
-            requestId: delivery.id,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            machineSetup: null,
-        });
-
-        const bound = await observeBind(() =>
-            inTx((tx) =>
-                bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-                    custodianAccountId: account.id,
-                    homeId,
-                    controller: { machineId: controller.id, installationId: controller.installationId! },
-                    deliveryId: delivery.id,
-                    presetId,
-                    managedId: managed.id,
-                    enrolledMachineId: guest.id,
-                }),
-            ),
-        );
-        expect(bound.result).toEqual({ bound: true });
-
-        const storedDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
-        expect(storedDelivery).toMatchObject({
-            targetMachineId: guest.id,
-            targetMachineInstallationId: guest.installationId,
-            targetMaterializationId: materializationId,
-            revision: 1,
-        });
-
-        const managedSelectSqls = selectPrimaryManagedMachineByIdSqls(bound.sqlStatements);
-        expect(managedSelectSqls).toHaveLength(1);
-        assertSqlOmitsColumns(managedSelectSqls[0]!, UNUSED_MANAGED_MACHINE_WEBHOOK_BIND_JSON_COLUMNS, 'Webhook ManagedMachine');
-
-        const deliverySelectSqls = bound.sqlStatements.filter((sql) => isTableSelectSql(sql, 'PluginWebhookDelivery'));
-        expect(deliverySelectSqls).toHaveLength(1);
-        assertSqlOmitsColumns(deliverySelectSqls[0]!, ['payload', 'automationAdmissionUnresolved'], 'Standalone PluginWebhookDelivery');
-
-        // Idempotent replay.
-        const replay = await inTx((tx) =>
-            bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-                custodianAccountId: account.id,
-                homeId,
-                controller: { machineId: controller.id, installationId: controller.installationId! },
-                deliveryId: delivery.id,
-                presetId,
-                managedId: managed.id,
-                enrolledMachineId: guest.id,
-            }),
-        );
-        expect(replay).toEqual({ bound: true, alreadyBound: true });
-
-        // 2) Setup-gating parity: runnable machineSetup blocks bind until setup reaches 'succeeded'.
-        const delivery2 = await createWebhookDeliveryFixture({
-            accountId: account.id,
-            pluginId,
-            version,
-            executionTarget,
-        });
-        await db.managedMachine.update({
-            where: { id: managed.id },
-            data: {
-                admittedActionRequestId: delivery2.id,
-                machineSetup: { state: 'running' },
-            },
-        });
-        const whileRunning = await inTx((tx) =>
-            bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-                custodianAccountId: account.id,
-                homeId,
-                controller: { machineId: controller.id, installationId: controller.installationId! },
-                deliveryId: delivery2.id,
-                presetId,
-                managedId: managed.id,
-                enrolledMachineId: guest.id,
-            }),
-        );
-        expect(whileRunning).toEqual({ bound: false });
-
-        await db.managedMachine.update({
-            where: { id: managed.id },
-            data: { machineSetup: { state: 'succeeded' } },
-        });
-        const afterSucceeded = await inTx((tx) =>
-            bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-                custodianAccountId: account.id,
-                homeId,
-                controller: { machineId: controller.id, installationId: controller.installationId! },
-                deliveryId: delivery2.id,
-                presetId,
-                managedId: managed.id,
-                enrolledMachineId: guest.id,
-            }),
-        );
-        expect(afterSucceeded).toEqual({ bound: true });
-    });
 });

@@ -1,7 +1,6 @@
 import { randomBytes as nodeRandomBytes, randomUUID } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { AutomationPluginEventObservationTransportInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createPluginWebhookCheckIdDigestV1, createPluginWebhookIdentityFingerprintV1 as fingerprint } from './checkIdDigest';
@@ -332,7 +331,6 @@ function ensureFingerprint(params: Readonly<{
     return fingerprint({
         webhookContribution: params.input.webhookContribution,
         targetMaterialization: params.input.targetMaterialization,
-        ...(params.input.executionTarget ? { executionTarget: params.input.executionTarget } : {}),
         sourceInstanceId: params.input.sourceInstanceId,
         setupKind: params.input.setup.kind,
         ...(params.input.setup.kind === "capabilityUrlV1" ? { checkId: params.input.setup.checkId } : {}),
@@ -381,9 +379,6 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
         || params.input.targetMaterialization.materializationId !== params.target.materialization.materializationId
         || params.input.targetMaterialization.pluginId !== params.target.materialization.pluginId
         || params.target.materialization.pluginId !== params.contribution.pluginId
-        || (params.input.executionTarget?.kind === "materializedMachine"
-            && params.input.executionTarget.machineId !== params.target.materialization.machineId)
-        || (params.input.executionTarget?.kind === "managedPreset" && !isTelegramStatusNoticeContribution(params.contribution))
         || (params.input.setup.kind === "capabilityUrlV1") !== (params.contribution.verifierKind === "capabilityUrl_v1")
         || !isPluginWebhookRoutingPolicyCompatibleV1({
             verifierKind: params.contribution.verifierKind,
@@ -512,7 +507,6 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     ensureIdempotencyKey: params.input.idempotencyKey,
                     ensureRequestFingerprint: requestFingerprint,
                     setupKind: params.input.setup.kind,
-                    ...(params.input.executionTarget ? { executionTarget: params.input.executionTarget } : {}),
                     routeId: route.id,
                     routingKind: params.contribution.routingKind,
                     providerInstallationId: shared?.installationId ?? null,
@@ -1004,7 +998,6 @@ export async function retargetPluginWebhookEndpointV1(params: Readonly<{
                 targetMachineInstallationId: true,
                 targetMaterializationId: true,
                 targetPluginVersion: true,
-                executionTarget: true,
             },
         });
         if (!endpoint) return { kind: "revisionConflict" };
@@ -1037,8 +1030,6 @@ export async function retargetPluginWebhookEndpointV1(params: Readonly<{
                 targetMachineInstallationId: params.target.machineInstallationId,
                 targetMaterializationId: params.target.materialization.materializationId,
                 targetPluginVersion: params.target.pluginVersion,
-                ...(ExecutionTargetV1Schema.safeParse(endpoint.executionTarget).data?.kind === "materializedMachine"
-                    ? { executionTarget: { kind: "materializedMachine", machineId: params.target.materialization.machineId } } : {}),
                 revision: { increment: 1 },
             },
         });
