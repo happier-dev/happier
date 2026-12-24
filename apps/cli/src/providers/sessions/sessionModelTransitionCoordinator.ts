@@ -2145,13 +2145,31 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
   };
 
+  /** A step that throws still answers its proposal. Its sender would wait forever, and the start of a Session with it. */
+  const settleThrownProposal = async (proposal: Proposal, error: unknown): Promise<void> => {
+    const reason = projectSessionModelTransitionReason(error instanceof Error ? error.message : null, 'runtime_apply_failed');
+    const failureCause = projectSessionRuntimeFailureCause(error, 'turn_start');
+    if (!proposal.effectStarted) {
+      await settleBeforeRuntimeEffect(proposal, failure('apply_failed', activeTarget.selection, proposal.selection, reason, failureCause));
+      return;
+    }
+    reconciliationRequired = true;
+    reconciliationActiveSelection = null;
+    reconciliationTargets = [activeTarget];
+    proposal.resolve(reconciliationFailure(null, proposal.selection, reason, failureCause));
+  };
+
   const pump = async (): Promise<void> => {
     while (pending || readbackReconciliationRequested) {
       if (pending) {
         const proposal = pending;
         pending = null;
         current = proposal;
-        await processProposal(proposal);
+        try {
+          await processProposal(proposal);
+        } catch (error) {
+          await settleThrownProposal(proposal, error);
+        }
         expectedRuntimeEffectModelId = null;
         current = null;
         continue;

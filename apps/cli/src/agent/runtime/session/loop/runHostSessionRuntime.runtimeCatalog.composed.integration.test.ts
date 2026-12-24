@@ -11788,10 +11788,9 @@ describe('runHostSessionRuntime', () => {
       publishModels();
 
       await vi.waitFor(() => {
+        // The model an Agent changed to on its own is shown, but never becomes the confirmed choice.
         expect(metadata.sessionModelsV1.currentModelId).toBe('old-model');
-        expect(metadata.sessionModelsV1.activeSelectionV1).toMatchObject({
-          selection: { ...selection, modelId: 'old-model' }, source: 'runtime_readback',
-        });
+        expect(metadata.sessionModelsV1.activeSelectionV1).toBeUndefined();
       });
       expect(harness.runtime.updateSessionRuntimeConfig).toHaveBeenCalledOnce();
     };
@@ -11960,7 +11959,10 @@ describe('runHostSessionRuntime', () => {
       }));
       currentModelId = 'old-model';
       for (const listener of modelListeners) listener(readModels());
-      await vi.waitFor(() => expect(metadata.sessionModelsV1.activeSelectionV1?.selection.modelId).toBe('old-model'));
+      await vi.waitFor(() => {
+        expect(metadata.sessionModelsV1.currentModelId).toBe('old-model');
+        expect(metadata.sessionModelsV1.activeSelectionV1).toBeUndefined();
+      });
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -12382,15 +12384,17 @@ describe('runHostSessionRuntime', () => {
           : update;
       },
     );
-    harness.session.checkCurrentPublisherAuthority
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
     harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({
       status: 'applied',
       timing: 'current_window',
     });
 
     harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      // The start itself already asked; what counts here are the checks of this change.
+      harness.session.checkCurrentPublisherAuthority.mockClear();
+      harness.session.checkCurrentPublisherAuthority
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
       const transition = harness.handlers.get(
         SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
       );
@@ -12465,14 +12469,16 @@ describe('runHostSessionRuntime', () => {
           : update;
       },
     );
-    if (authority === 'withdrawn') harness.session.checkCurrentPublisherAuthority.mockResolvedValue(false);
-    else harness.session.checkCurrentPublisherAuthority.mockRejectedValue(Object.assign(new Error('private Home transport detail'), { failureCause }));
     harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({
       status: 'applied',
       timing: 'before_next_prompt',
     });
 
     harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      // The runner was current when it started; the answer changes afterwards.
+      harness.session.checkCurrentPublisherAuthority.mockClear();
+      if (authority === 'withdrawn') harness.session.checkCurrentPublisherAuthority.mockResolvedValue(false);
+      else harness.session.checkCurrentPublisherAuthority.mockRejectedValue(Object.assign(new Error('private Home transport detail'), { failureCause }));
       const transition = harness.handlers.get(
         SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
       );
@@ -14565,7 +14571,11 @@ describe('runHostSessionRuntime', () => {
           failureCause: expect.objectContaining({ phase: 'client_start', failureReason: 'unclassified_provider_error' }),
       }) }));
     expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalled();
-    expect(JSON.stringify(harness.session.enqueueAgentMessageCommitted.mock.calls)).not.toContain('PRIVATE_CONSTRUCTION_CONTEXT');
+    // The person reads the reason in the message; the issue facts beside it never carry it.
+    const [, body, facts] = harness.session.enqueueAgentMessageCommitted.mock.calls[0];
+    expect(body).toMatchObject({ type: 'message', message: expect.stringContaining('PRIVATE_CONSTRUCTION_CONTEXT') });
+    expect(JSON.stringify(facts)).toContain('runtimeIssueV1');
+    expect(JSON.stringify(facts)).not.toContain('PRIVATE_CONSTRUCTION_CONTEXT');
     expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
     expect(harness.session.close).toHaveBeenCalledOnce();
   });
