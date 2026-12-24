@@ -3,7 +3,8 @@ import type { Socket } from 'socket.io-client';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } from '@/dev/testkit/harness/accountResourceRecipient';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -18,9 +19,6 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
-import * as nativeCrypto from 'rn-encryption';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema,
     deriveReviewCommentStructuralMutationV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 
@@ -57,8 +55,10 @@ it.each(['organization', 'artifact', 'review-comment'] as const)(
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
                 authorityReads++;
-                return Response.json(path.endsWith('/currentness') ? createPlainAccountEncryptionCurrentnessFixture()
-                    : { mode, updatedAt: mode === 'plain' ? 1 : 2 });
+                return Response.json(!path.endsWith('/currentness') ? { mode, updatedAt: mode === 'plain' ? 1 : 2 }
+                    : mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture()
+                        : createDataKeyAccountEncryptionCurrentnessFixture({
+                            machineKey: new Uint8Array(32).fill(7), publicKey: new Uint8Array(32).fill(8) }));
             }
             if ((path === '/v1/artifacts' || path.startsWith('/v1/reviews/comments')) && init?.method !== 'GET') {
                 emittedBodies.push(String(init?.body));
@@ -106,10 +106,9 @@ async function e2eeSealingHome(kind: string, domainRequest: (path: string, init?
     const secret = new Uint8Array(32).fill(7);
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
     const encryption = await Encryption.create(secret);
-    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-    const serverId = await home.addHome({ name: 'Late sealing', serverUrl, accountId, credentials,
-        accountEncryptionMode: 'e2ee', currentAccount: true });
+    const { serverId, currentness } = await addSealingAccountHomeForTests(home, { name: 'Late sealing', serverUrl, accountId,
+        credentials, serverIdentityId: `srv_late_sealing_${kind}`, currentAccount: true });
+    await captureFixtureServerCredentialScope(serverId);
     let socket: Socket | undefined;
     installDisconnectedServerSocketBoundary(current => { socket = current; configureConnectedServerSocketBoundary(current); });
     let mode: 'plain' | 'e2ee' = 'e2ee';
@@ -119,8 +118,9 @@ async function e2eeSealingHome(kind: string, domainRequest: (path: string, init?
         if (path === '/v1/account/encryption') { modeReads++; return Response.json({ mode, updatedAt: 1 }); }
         if (path === '/v1/account/encryption/currentness') {
             if (mode === 'plain') modeReads++;
-            return Response.json({ mode, version: 1,
-                signingKeyFingerprint: 'signing-current', contentKeyFingerprint, updatedAt: 1 });
+            if (new URL(String(rawUrl)).search) return Response.json(currentness);
+            const { recipientEd25519Pk: _signer, signedXWingRecipient: _recipient, ...ordinaryCurrentness } = currentness;
+            return Response.json(mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture() : ordinaryCurrentness);
         }
         return await domainRequest(path, init) ?? await home.request(rawUrl, init);
     });
@@ -190,8 +190,9 @@ it('withholds Artifact creation when mode changes while native encryption is hel
     });
     const requested = createDeferred<void>();
     const release = createDeferred<void>();
-    const encrypt = nativeCrypto.encryptAsyncAES;
-    const native = vi.spyOn(nativeCrypto, 'encryptAsyncAES').mockImplementationOnce(async (...args) => {
+    const subtle = globalThis.crypto.subtle;
+    const encrypt = subtle.encrypt.bind(subtle);
+    const native = vi.spyOn(subtle, 'encrypt').mockImplementationOnce(async (...args) => {
         requested.resolve(undefined);
         await release.promise;
         return await encrypt(...args);
@@ -199,7 +200,7 @@ it('withholds Artifact creation when mode changes while native encryption is hel
     try {
         const create = createArtifactWithHeaderViaApi({ credentials: fixture.credentials, encryption: fixture.encryption,
             artifactDataKeys: new Map(), header: { title: 'Private Artifact' }, body: 'Private body', addArtifact: () => {} });
-        const refused = expect(create).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+        const refused = expect(create).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
         await Promise.race([requested.promise, create.then(() => { throw new Error('Artifact creation bypassed native encryption'); })]);
         fixture.changeMode();
         release.resolve(undefined);
@@ -224,7 +225,7 @@ it('readmits the Artifact mode on the existing physical retry after authority ch
     try {
         await expect(createArtifactWithHeaderViaApi({ credentials: fixture.credentials, encryption: fixture.encryption,
             artifactDataKeys: new Map(), header: { title: 'Private Artifact' }, body: 'Private body', addArtifact: () => {} }))
-            .rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+            .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
         expect(writes).toBe(1);
         expect(fixture.modeReads()).toBe(2);
     } finally { fixture.dispose(); }

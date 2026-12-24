@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+
+import { createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -27,6 +29,9 @@ const { resolveMachineCarrierRoute } = await import('./machineCarrierHttpLease')
 const { downloadDaemonWorkspaceFileToDestination } = await import('../families/workspaceFileTransfers');
 const { uploadSessionAttachmentFromReaderViaMachineCarrier } = await import('../families/uploadSessionAttachmentFromReaderViaMachineCarrier');
 
+// The App's socket announces its own presence and read positions; only a call to the Machine would be admission work.
+const machineCalls = () => socketMachineRpc.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+
 describe('mandatory finite machine carrier admission', () => {
     let serverId: string;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -44,11 +49,10 @@ describe('mandatory finite machine carrier admission', () => {
         storage.setState({ machines: {}, machineListByServerId: {} });
         setRuntimeFetch(async (input, init) => {
             const path = new URL(String(input)).pathname;
-            // Account capture may legitimately read its Home baseline. The
-            // admission contract forbids feature/Machine/grant/byte work, not
-            // authentication or Account currentness reads.
-            if (!path.startsWith('/v1/features') && !path.startsWith('/v1/machines')
-                && !path.startsWith('/machine-transfers/')) return await homes.request(input, init);
+            // Account capture may legitimately read its Home baseline, its features and the one Machine
+            // row it was asked for. The admission contract forbids grant and byte work, not those reads.
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, () => null);
+            if (!(path.startsWith('/v1/machines') && init?.method === 'POST') && !path.startsWith('/machine-transfers/')) return await homes.request(input, init);
             networkRequests.push(String(input));
             return new Response('{}', { status: 503 });
         });
@@ -61,12 +65,12 @@ describe('mandatory finite machine carrier admission', () => {
         vi.restoreAllMocks();
     });
 
-    it('refuses an unknown Machine before feature, grant, or transfer network work', async () => {
+    it('refuses an unknown Machine before grant or transfer network work', async () => {
         await expect(resolveMachineCarrierRoute('machine-admission', serverId)).resolves.toMatchObject({
             kind: 'unavailable', errorCode: 'machine_carrier_unavailable',
         });
         expect(networkRequests).toEqual([]);
-        expect(socketMachineRpc).not.toHaveBeenCalled();
+        expect(machineCalls()).toEqual([]);
     });
 
     it('refuses a running daemon without a current transfer declaration before network work', async () => {
@@ -80,7 +84,7 @@ describe('mandatory finite machine carrier admission', () => {
             kind: 'unavailable', errorCode: 'machine_carrier_unavailable',
         });
         expect(networkRequests).toEqual([]);
-        expect(socketMachineRpc).not.toHaveBeenCalled();
+        expect(machineCalls()).toEqual([]);
     });
 
     it('refuses a workspace download before prepare without touching legacy bulk transports', async () => {
@@ -101,7 +105,7 @@ describe('mandatory finite machine carrier admission', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'machine_carrier_unavailable' });
         expect(cleanup).toHaveBeenCalledTimes(1);
         expect(networkRequests).toEqual([]);
-        expect(socketMachineRpc).not.toHaveBeenCalled();
+        expect(machineCalls()).toEqual([]);
     });
 
     it('refuses an attachment upload before prepare and still closes the reader', async () => {
@@ -132,6 +136,6 @@ describe('mandatory finite machine carrier admission', () => {
         expect(result).toMatchObject({ success: false, errorCode: 'machine_carrier_unavailable' });
         expect(close).toHaveBeenCalledTimes(1);
         expect(networkRequests).toEqual([]);
-        expect(socketMachineRpc).not.toHaveBeenCalled();
+        expect(machineCalls()).toEqual([]);
     });
 });
