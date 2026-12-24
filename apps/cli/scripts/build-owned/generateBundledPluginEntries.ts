@@ -3287,7 +3287,8 @@ function assertUniqueBundledPluginIdentities(pluginPackages: readonly BundledPlu
   }
 }
 
-/** Read the last admitted catalog, without reopening foreign source or package artifacts. */
+/** Read the last admitted catalog, without reopening foreign source or package artifacts. The catalog omits which
+ * providers the Home can run, so that comes from each package.json, as in every other publication mode. */
 export async function readPublishedBundledPluginPackages(
   repoRoot: string,
   selectedPackageNames: ReadonlySet<string>,
@@ -3320,6 +3321,7 @@ export async function readPublishedBundledPluginPackages(
     return [{ pluginPackageId, pluginId, packageName,
       packageVersion: readRequiredString(row, 'packageVersion', metadataPath), manifest,
       ...(typeof row.agentId === 'string' ? { agentId: publishedAgentId(pluginId, row.agentId) } : {}),
+      ...readHomeRunnableProvisionerIds(readJson(resolve(repoRoot, 'packages/plugins', pluginPackageId, 'package.json'))),
     }];
   });
 }

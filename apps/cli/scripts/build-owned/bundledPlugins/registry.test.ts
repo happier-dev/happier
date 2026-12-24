@@ -57,6 +57,7 @@ describe('bundled manifest locator publication', () => {
       {
         pluginId: FLY_MANIFEST.id, pluginPackageId: 'machine-fly', packageName: '@happier-dev/plugins-machine-fly',
         packageVersion: FLY_MANIFEST.version, manifest: FLY_MANIFEST,
+        homeRunnableProvisionerIds: ['fly'],
       },
       {
         pluginId: OH_MY_PI_MANIFEST.id, pluginPackageId: 'ohmypi', packageName: '@happier-dev/plugins-ohmypi',
@@ -76,18 +77,25 @@ describe('bundled manifest locator publication', () => {
     for (const asset of renderCliBundledPluginManifestAssets({ pluginPackages })) {
       writeSandboxTextFile(join(sandbox.happyCliDir, asset.relativePath), asset.out);
     }
+    for (const entry of pluginPackages) {
+      writeWorkspacePackageFixture({
+        repoRoot: sandbox.repoRoot,
+        workspacePath: `packages/plugins/${entry.pluginPackageId}`,
+        packageName: entry.packageName,
+        manifestOverrides: {
+          version: entry.packageVersion,
+          ...(entry.homeRunnableProvisionerIds ? { happier: { hostedMachineProvisioners:
+            Object.fromEntries(entry.homeRunnableProvisionerIds.map(id => [id, {}])) } } : {}),
+        },
+      });
+    }
     const packageNames = pluginPackages.map(entry => entry.packageName);
     const retainedPackages = await readPublishedBundledPluginPackages(sandbox.repoRoot, new Set(), packageNames);
     expect.soft(retainedPackages.map(entry => entry.agentId), 'retained peers use published routing IDs').toEqual(
       pluginPackages.map(entry => entry.agentId));
 
     const ohMyPi = pluginPackages.find(entry => entry.pluginId === OH_MY_PI_MANIFEST.id)!;
-    const packageRoot = writeWorkspacePackageFixture({
-      repoRoot: sandbox.repoRoot,
-      workspacePath: `packages/plugins/${ohMyPi.pluginPackageId}`,
-      packageName: ohMyPi.packageName,
-      manifestOverrides: { version: ohMyPi.packageVersion },
-    });
+    const packageRoot = join(sandbox.repoRoot, 'packages/plugins', ohMyPi.pluginPackageId);
     writeSandboxTextFile(join(packageRoot, '.happier-plugin/plugin.json'), JSON.stringify(ohMyPi.manifest));
     const aggregate = await readSerializedBundledPluginPackages(sandbox.repoRoot, [ohMyPi.packageName], { protocol: { ingestPluginManifestV2 } });
     expect.soft(aggregate.failures).toEqual([]);
