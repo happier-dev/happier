@@ -140,7 +140,7 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
-  if (mode === 'encrypted') await accept(owner, 'machines.access.prepareKeys', machine.target);
+  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   // Everybody has accounts at the same AI service, and the guest has two, so a mix-up shows.
   const [guestAccount, otherGuestAccount, ownerAccount] = [await connectAccount(guest), await connectAccount(guest), await connectAccount(owner)];
   const { machineId } = machine.target;
