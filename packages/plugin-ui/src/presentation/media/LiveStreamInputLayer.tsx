@@ -126,13 +126,24 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const acceptedRef = React.useRef(inputAccepted);
     acceptedRef.current = inputAccepted;
 
+    // A click waits for a possible second one. Whatever the person does next must still follow it: a field is
+    // clicked and typed into well within that wait.
+    const sendPendingTap = React.useCallback(() => {
+        const waiting = pendingTap.current;
+        if (!waiting) return;
+        clearTimeout(waiting.timer);
+        pendingTap.current = null;
+        gestureCallback.current({ eventId: `tap:${Date.now()}:${++sequence.current}`, action: waiting.action });
+    }, []);
+
     const sendAction = React.useCallback((input: Readonly<{
         eventId: string;
         action: HappierLiveStreamInputGesture;
     }>) => {
         if (!acceptedRef.current) return;
+        if (input.action.kind !== 'move') sendPendingTap();
         gestureCallback.current(input);
-    }, []);
+    }, [sendPendingTap]);
 
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         if (props.viewport) return;
@@ -240,6 +251,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         const clipboardAction = key.toLowerCase() === 'c' ? 'copy' : key.toLowerCase() === 'x' ? 'cut' : key.toLowerCase() === 'v' ? 'paste' : null;
         if (command && !(event.altKey ?? event.nativeEvent?.altKey) && clipboardAction) {
             if (props.onClipboardShortcut) {
+                sendPendingTap();
                 props.onClipboardShortcut(clipboardAction);
                 event.preventDefault?.();
                 event.stopPropagation?.();
@@ -263,7 +275,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             event.preventDefault?.();
             event.stopPropagation?.();
         }
-    }, [inputAccepted, props.onClipboardShortcut, sendAction, supports]);
+    }, [inputAccepted, props.onClipboardShortcut, sendAction, sendPendingTap, supports]);
 
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;

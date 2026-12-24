@@ -156,6 +156,27 @@ describe('live stream keyboard focus', () => {
             expect(onGesture).toHaveBeenCalledTimes(1);
         } finally { mounted.unmount(); vi.useRealTimers(); }
     });
+    it('delivers a click before the text, keys, paste or scroll that follow it, even while a second click could still come', () => {
+        vi.useFakeTimers();
+        const sent: string[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted localZoom supports={() => true}
+            viewport={{ width: 800, height: 400 }} onGesture={({ action }) => sent.push(action.kind)}
+            onClipboardShortcut={action => sent.push(action)} testID="viewer" />);
+        const capture = mounted.container.querySelector<HTMLElement>('[data-testid="viewer-capture"]')!;
+        const key = (init: KeyboardEventInit) => () => capture.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+        try {
+            for (const next of [key({ key: 'a' }), key({ key: 'Enter' }), key({ key: 'v', ctrlKey: true }),
+                () => capture.dispatchEvent(new WheelEvent('wheel', { deltaY: 20, bubbles: true, cancelable: true }))]) {
+                act(() => {
+                    capture.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+                    capture.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+                });
+                act(() => { next(); });
+                act(() => vi.advanceTimersByTime(400));
+            }
+            expect(sent).toEqual(['tap', 'keyboard_text', 'tap', 'keyboard_key', 'tap', 'paste', 'tap', 'wheel']);
+        } finally { mounted.unmount(); vi.useRealTimers(); }
+    });
     it('coalesces distinct mouse and pen positions across host rerenders to the latest per frame, excluding touch and pressed pointers', async () => {
         const frames = new Map<number, FrameRequestCallback>();
         let nextFrame = 0;
