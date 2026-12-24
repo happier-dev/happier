@@ -165,7 +165,7 @@ import { useSessionRolesRailParams } from "@/components/roles/session/sessionRol
 import { useDaemonMergedProjectionInputs } from "@/agents/backendCatalog/useDaemonMergedProjectionInputs";
 import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAgentSessionCompactionAvailability, readAgentSessionUsageLimitRecoveryOperations, readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
-import { parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
+import { deriveLinkFromHostedMetadata, parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
 import { useInSessionAgentPickerControls } from "@/components/sessions/agentPicker/useInSessionAgentPickerControls";
 import { isAskHappierStatusOfferState } from "@/components/sessions/bots/askHappierEntry";
 import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOffer";
@@ -5147,6 +5147,13 @@ export function useSessionComposerController({
         ? sessionDisplayTitle(session, sessionRouteServerId) : null;
     const takeoverSourceAgentLabel = externalSessionIdentityPresentation.agentLabel;
     const takeoverSourceCheckout = typeof ownerMetadata?.path === 'string' ? ownerMetadata.path : null;
+    // Only a run of ours records where the Agent keeps the conversation, so its folder is the Session's own on
+    // this Machine. A conversation begun elsewhere may name a remote folder: there the home directory seeds the picker.
+    const takeoverDirectorySuggestion = React.useMemo(() => (
+        externalSessionRuntime.externalSessionLink && ownerMetadata
+            && deriveLinkFromHostedMetadata(ownerMetadata, { requireExactSource: true })
+            ? takeoverSourceCheckout : targetMachineHomeDir
+    ), [externalSessionRuntime.externalSessionLink, ownerMetadata, takeoverSourceCheckout, targetMachineHomeDir]);
     const takeoverSourceIdentity = React.useMemo(() => ({
         sessionTitle: takeoverSourceSessionTitle,
         agentLabel: takeoverSourceAgentLabel,
@@ -5160,10 +5167,7 @@ export function useSessionComposerController({
         externalSessionRuntime,
         sourceIdentity: takeoverSourceIdentity,
         targetMachineHomeDir,
-        // The linked session path may describe provider/remote source context.
-        // Takeover always starts from a user-confirmed local target on this
-        // fixed machine, so only its local home directory seeds the picker.
-        targetDirectorySuggestion: targetMachineHomeDir,
+        targetDirectorySuggestion: takeoverDirectorySuggestion,
         targetMachinePlatform,
     });
     const externalControlFooter = useSessionViewExternalControlFooter({

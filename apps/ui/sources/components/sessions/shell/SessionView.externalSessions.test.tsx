@@ -3281,6 +3281,30 @@ describe('SessionView (direct sessions)', () => {
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('offers a Session of ours its own folder when its conversation had moved to the computer', async () => {
+    const metadata = storageState.sessions.s1!.metadata! as Record<string, any>;
+    storageState.sessions.s1 = { ...storageState.sessions.s1!, metadata: {
+      ...metadata,
+      path: '/local/project',
+      homeDir: '/local/home',
+      codexSessionId: 'vendor-session-1',
+      // Only a run of ours records where the Agent keeps the conversation.
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {}, nativeExternalTranscriptSource: {
+        machineId: 'machine-1', remoteSessionId: 'vendor-session-1', source: metadata.externalSessionV1.source,
+      } },
+    } } as any;
+    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: null });
+    const screen = await renderSessionView();
+    const agentInput = findAgentInput(screen);
+    await act(async () => { agentInput.props.onChangeText('continue this session'); });
+    await act(async () => { await agentInput.props.onSend(); });
+    await settleExternalSessionView();
+
+    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
+      target: expect.objectContaining({ machineHomeDir: '/local/home', initialDirectory: '/local/project' }),
+    }));
+  });
+
   it('starts takeover on the selected fixed-machine path, never the remote source path', async () => {
     const remoteProviderDirectory = '/remote/provider/workspace';
     const localMachineHomeDirectory = '/local/linked-machine-home';
