@@ -4,7 +4,6 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
-import { applyTeamProjection } from '@/sync/store/teams/teamsSnapshots';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import * as React from 'react';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -22,6 +21,7 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { useApprovalReferenceLookup, useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { applyTeamProjection } = await import('@/sync/store/teams/teamsSnapshots');
 
 describe('approval principal names', () => {
     beforeEach(async () => { standardCleanup(); await harness.reset(); });
@@ -355,7 +355,9 @@ describe('approval principal names', () => {
             accountId: 'viewer', serverIdentityId: 'srv_administered_team' });
         // The Home's owner administers a Team without being its member, so it is no sharing recipient of theirs.
         harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });
-        applyTeamProjection({ scope: { serverId: home, accountId: 'viewer' }, address: { serverId: home, teamId },
+        // Team pages and approvals both key the Home by its identity, not by its address.
+        const scope = { serverId: 'srv_administered_team', accountId: 'viewer' };
+        applyTeamProjection({ scope, address: { serverId: scope.serverId, teamId },
             team: teamSummaryFixture({ id: teamId, name: 'Design studio' }), observedAt: 1 });
         const reference = { kind: 'team' as const, id: teamId };
         const hook = await renderHook(() => useApprovalReferenceReading(reference, reference.id, home), { flushOptions: { cycles: 25 } });
