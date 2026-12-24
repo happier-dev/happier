@@ -246,3 +246,28 @@ it('aligns read-only field values on the right when a long value wraps', async (
         host.remove();
     }
 });
+
+it('grows a first-line row with a control taller than its line, so the next row starts below it', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(
+            <View style={{ width: 600 }}>
+                <ListPresentationProvider value="page">
+                    <Item title="Agents" mode="info" showChevron={false} contentAlign="start"
+                        rightElement={<View testID="control" style={{ width: 240, height: 76 }} />} />
+                    <Item testID="next" title="Machines" mode="info" showChevron={false} />
+                </ListPresentationProvider>
+            </View>,
+        ));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 800, height: 400 }, texts: [], settle: (replay) => act(replay),
+        });
+        expect(layout.rect('control').bottom).toBeLessThanOrEqual(layout.rect('next').top);
+        expect(layout.rect('control').top).toBeGreaterThanOrEqual(0);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

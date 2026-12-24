@@ -1754,13 +1754,15 @@ function ItemRow(props: ItemProps & Readonly<{
     // A page row's trailing box bleeds into the row's padding band (`accessoryBleed`), so on a first-line row it spans
     // that band around the first line: a value, chevron or switch then centres on the title's line rather than a band
     // above it (owner 2026-12-01: values sat a padding above their labels). One line of value is held to the band, so
-    // a taller control (a switch's 44 px hit box) overflows it evenly; a wrapped value grows downward.
+    // a taller control (a switch's 44 px hit box) overflows it evenly; a wrapped value, and the control of a row that
+    // asked for first-line content (a field with its message under it), grow the row downward.
     const pageTrailingBleedPx = pageRowMetrics?.paddingVerticalPx ?? 0;
+    const growsWithTrailing = wrapDetail || (contentAlign === 'start' && rightElement != null);
     const firstLineBleedTrailingStyle = React.useMemo(() => (titleLineHeightPx === undefined || pageTrailingBleedPx === 0
         ? null
-        : wrapDetail
+        : growsWithTrailing
             ? { minHeight: titleLineHeightPx + 2 * pageTrailingBleedPx }
-            : { height: titleLineHeightPx + 2 * pageTrailingBleedPx }), [pageTrailingBleedPx, titleLineHeightPx, wrapDetail]);
+            : { height: titleLineHeightPx + 2 * pageTrailingBleedPx }), [growsWithTrailing, pageTrailingBleedPx, titleLineHeightPx]);
     const iconContainerBaseStyle = isTight
         ? [styles.iconContainer, styles.iconContainerTight, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
         : isCompact
