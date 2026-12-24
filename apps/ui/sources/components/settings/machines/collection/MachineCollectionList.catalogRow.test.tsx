@@ -108,6 +108,33 @@ it.each([false, true])('gives the machine its identity glyph and whole name row 
     expect(screen.getTextContent()).not.toContain('allMachines.rowTitle');
 });
 
+it.each([true, false])('leaves a shared machine its whole row: the group names the owner (online: %s)', async active => {
+    await home.reset();
+    const profileId = await home.addHome({
+        name: 'Studio Home', serverUrl: 'https://studio.example',
+        serverIdentityId: 'studio', accountId: 'account-a', active: true,
+    });
+    home.answer(profileId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    home.answer(profileId, '/v1/machines/pools/list', { body: { pools: [] } });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'studio' } } });
+    home.answer(profileId, '/v1/features', { body: features });
+    home.answer(profileId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId: profileId, snapshot: { status: 'ready', features } });
+    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [createMachineFixture({
+        id: `shared-${active}`, active, activeAt: active ? Date.now() : 0, isShared: true,
+        access: { custodian: { accountId: 'owner', displayName: 'Rowan' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Render box', host: 'render.internal', platform: 'linux' },
+    } as Parameters<typeof createMachineFixture>[0])]);
+    const screen = await renderScreen(<MachineCollectionRail />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Render box'));
+    const row = screen.tree.findAll(node => typeof node.type !== 'string'
+        && node.props.testID === `settings.machines.row.${profileId}.shared-${active}` && 'title' in node.props)[0]!;
+    expect(screen.getTextContent()).toContain('machines.destinations.shared');
+    expect(row.props.detail).toBe(active ? undefined : 'machineDetailPage.offline');
+    expect(row.props.accessibilityLabel).toContain('machines.destinations.owner');
+});
+
 // Owner 2026-11-15 (A5, ade8e626): a "Machines" label sat over "Your machines". The named group heads its machines.
 // (The column's search behind the magnifier is the shell column's one rule: CollectionList.navigationRow.test.ts.)
 it('heads the machines with their own group alone', async () => {

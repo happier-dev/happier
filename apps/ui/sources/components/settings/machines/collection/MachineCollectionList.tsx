@@ -214,9 +214,10 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     const thisComputerMachineId = useThisComputerMachineId();
     const isThisComputer = (row.kind === 'machine' ? row.machineId : row.enrolledMachineId) === thisComputerMachineId;
     // The rail's one word: a native word (Asleep) as the presence owner says it; a machine that is simply offline
-    // says Offline, its last-seen time staying in the accessible name and on its page.
+    // says Offline, its last-seen time staying in the accessible name and on its page. Whose machine it is stands in
+    // the group's heading and the accessible name: as an end word it took the name's room.
     const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
-        : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord) ?? row.ownership;
+        : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord);
     return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
             // The sidebar uses the same row for identity and presence, with readings in its popover.
