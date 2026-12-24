@@ -4,7 +4,7 @@ import {
     resolveSessionAccessForSessionsInTx,
     type EffectiveSessionAccess,
 } from "@/app/session/access/sessionAccess";
-import { backgroundDeliveryAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { teamReachAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 import {
@@ -18,10 +18,8 @@ import {
  * OS push, the content-free wake and the badge-refresh push all disclose the
  * same fact — that this exact Session changed — to a device that presented no
  * credential, so they share one decision rather than each reading access their
- * own way. It is the ordinary credential-qualified decision taken with the
- * evidence background delivery actually has (none), so owner, direct and
- * inherited-authentication arms admit exactly as before while a restricted Team
- * admits a recipient only while it qualifies without evidence.
+ * own way: current access, where a Team counts for its active members whatever
+ * sign-in it accepts.
  *
  * One event reaches every recipient of one Session, so the decision is taken
  * set-oriented: the access row is read once for a bounded batch of recipients
@@ -34,7 +32,7 @@ export async function admitSessionBackgroundDeliveryInTx(
     const accesses = await resolveSessionAccessForAccountsInTx(tx, {
         sessionId: params.sessionId,
         accountIds: params.accountIds,
-        authentication: backgroundDeliveryAuthentication(),
+        authentication: teamReachAuthentication(),
     });
     const admitted = new Map<string, EffectiveSessionAccess>();
     for (const [accountId, access] of accesses) {
@@ -78,7 +76,7 @@ export async function listSessionBadgeRefreshPushAccountIdsForSessions(
         const accessBySession = await resolveSessionAccessForSessionsInTx(tx, {
             sessionIds: [...trackedBySession.keys()],
             accountIds: allTrackedAccountIds,
-            authentication: backgroundDeliveryAuthentication(),
+            authentication: teamReachAuthentication(),
         });
         const admitted = new Set<string>();
         for (const [sessionId, trackedAccountIds] of trackedBySession) {

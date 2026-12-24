@@ -9,7 +9,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { resolveQualifiedSessionTeamIdsByAccountInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import {
     AccountJsonKvStoredContentModeMismatchError,
     assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode,
@@ -98,11 +98,12 @@ function taskGrantCandidate(facts: ReturnType<typeof taskGrantFacts<TaskCredenti
 async function qualifyTaskGrantCandidatesInTx(tx: Tx, candidates: readonly ReturnType<typeof taskGrantCandidate>[],
     authentication: SessionAccessAuthentication): Promise<TaskGrantAdmission[]> {
     const teams = new Map(candidates.flatMap(item => item.teams.map(team => [team.id, team] as const)));
-    const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, {
+    const qualifiedFor = await resolveQualifiedSessionTeamIdsByAccountInTx(tx, {
         accountIds: candidates.map(candidate => candidate.actorAccountId), teams: [...teams.values()], authentication,
     });
     return candidates.map(({ facts, structural, teams, actorAccountId }) => {
         if (!structural) return taskNotFound;
+        const qualified = qualifiedFor(actorAccountId);
         if (teams.every(team => qualified.has(team.id))) return { ok: true, value: structural };
         const admitted = resolveResourceGrantAccessFromFacts({ ...facts,
             teamGrants: facts.teamGrants.filter(grant => qualified.has(grant.team.id)),

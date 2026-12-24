@@ -377,11 +377,11 @@ export async function verifySparseSessionListing(provider: "sqlite" | "postgres"
             collectiveAccessSnapshot: access.collectiveAccessSnapshot,
         });
         return await countSessionPersonalAttentionRowsInTx(tx, {
-            accountId: viewer.id,
+            accountId: viewer.id, authentication: createPresentUserSessionAccessAuthentication(),
             where: conjoinSessionListWhereInputs(
                 access.where,
                 createSessionListStorageWhere(query.storage),
-                await createSessionListScopeWhere({ tx, accountId: viewer.id, scope: query.scope }),
+                await createSessionListScopeWhere({ tx, accountId: viewer.id, authentication: createPresentUserSessionAccessAuthentication(), scope: query.scope }),
                 audienceWhere,
                 createSessionViewerTagWhere({ accountId: viewer.id, tagIds: query.tagIds }),
             ),
@@ -444,11 +444,11 @@ export async function verifySparseSessionListing(provider: "sqlite" | "postgres"
                 authentication: { env: process.env, authority: "present_user", authenticationEvidence: undefined },
             }),
             createSessionListStorageWhere("active"),
-            await createSessionListScopeWhere({ tx, accountId: viewer.id, scope: "assigned_to_me" }),
+            await createSessionListScopeWhere({ tx, accountId: viewer.id, authentication: createPresentUserSessionAccessAuthentication(), scope: "assigned_to_me" }),
             createSessionViewerTagWhere({ accountId: viewer.id, tagIds: { include: [tag.id], exclude: [] } }),
         );
         const attention = createSessionPersonalAttentionQueryInTx(tx, {
-            accountId: viewer.id,
+            accountId: viewer.id, authentication: createPresentUserSessionAccessAuthentication(),
             qualifiedTeamIds: new Set([team.id, groupOnlyTeams[0]!.id]),
         });
         // Count statements at the real reader seam. `db`/`tx` are forwarding

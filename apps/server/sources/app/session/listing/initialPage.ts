@@ -105,6 +105,7 @@ export async function createV2SessionAttentionPage(params: Readonly<{
             const now = params.now ?? Date.now();
             const attention = createSessionPersonalAttentionQueryInTx(tx, {
                 accountId: params.userId,
+                authentication: params.authentication,
                 qualifiedTeamIds: access.qualifiedTeamIds,
                 now,
             });

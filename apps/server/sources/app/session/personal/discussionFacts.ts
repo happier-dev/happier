@@ -2,6 +2,7 @@ import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussio
 import { resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import type { Tx } from "@/storage/inTx";
+import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { loadDiscussionSessionFactsForAccountInTx } from "@/app/discussions/attentionFacts";
 
 /**
@@ -80,6 +81,7 @@ export function doesDiscussionViewerNeedAttention(facts: DiscussionAttentionFact
 export async function loadSessionPersonalDiscussionFactsInTx(tx: Tx, params: Readonly<{
     accountId: string;
     sessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
 }>): Promise<ReadonlyMap<string, SessionPersonalDiscussionFacts>> {
     const sessionIds = [...new Set(params.sessionIds)];
     const facts = new Map<string, SessionPersonalDiscussionFacts>();
@@ -88,6 +90,7 @@ export async function loadSessionPersonalDiscussionFactsInTx(tx: Tx, params: Rea
     const { participation, attention } = await loadDiscussionSessionFactsForAccountInTx(tx, {
         accountId: params.accountId,
         sessionIds,
+        authentication: params.authentication,
     });
     for (const sessionId of sessionIds) {
         const signals = projectDiscussionAttentionSignals(attention?.get(sessionId));

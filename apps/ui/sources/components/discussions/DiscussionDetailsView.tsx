@@ -818,8 +818,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         discussionId, repository, summary: discussion,
         enabled: participantsReadable });
     const refreshRoster = participantManagement.refresh;
+    // Somebody who reads this Discussion through a Team is in no roster, but a mention still needs their name.
+    const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set(messages.flatMap(message => message.content
+        ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedAccountIds : []))].sort()), [messages]);
+    const mentionedAccountIds = React.useMemo<readonly string[]>(() => JSON.parse(mentionedAccountIdsKey), [mentionedAccountIdsKey]);
     const participantProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: participantManagement.roster,
+        accountIds: mentionedAccountIds,
         participantAccounts: discussion?.participantAccounts,
         enabled: participantsReadable });
     const summaryParticipants = React.useMemo(() => ({

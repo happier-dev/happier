@@ -42,14 +42,15 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
     /**
      * The badge-refresh push is background delivery: it carries no request
      * credential, and its arrival tells the device that this exact Session
-     * changed. A follower whose only arm is a restricted Team it has not
-     * qualified for must therefore not be a recipient at all — withholding the
-     * count alone would still leak the timing.
+     * changed. An active member may know that whatever sign-in the Team
+     * accepts; a suspended one must not be a recipient at all — withholding
+     * the count alone would still leak the timing.
      */
     it("pushes only to tracked recipients background delivery may currently reach", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const restrictedFollower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const inheritFollower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const suspendedFollower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const restrictedTeam = await db.team.create({ data: {
             name: `refresh-restricted-${randomUUID()}`,
             authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "github" }] },
@@ -57,6 +58,7 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
         const inheritTeam = await db.team.create({ data: { name: `refresh-inherit-${randomUUID()}` } });
         await db.teamMembership.createMany({ data: [
             { teamId: restrictedTeam.id, accountId: restrictedFollower.id, role: "member" as const },
+            { teamId: restrictedTeam.id, accountId: suspendedFollower.id, role: "member" as const, status: "suspended" as const },
             { teamId: inheritTeam.id, accountId: inheritFollower.id, role: "member" as const },
         ] });
         const session = await db.session.create({ data: {
@@ -69,13 +71,14 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
         await db.sessionGrant.createMany({ data: ([restrictedTeam, inheritTeam].map(team => ({
             sessionId: session.id, teamId: team.id, accessLevel: "view" as const, effectiveAt: new Date(0),
         }))).map(data => ({ ...data, principalKind: 'team' })) });
-        await db.accountSessionFollow.createMany({ data: [restrictedFollower, inheritFollower].map(account => ({
+        await db.accountSessionFollow.createMany({ data: [restrictedFollower, inheritFollower, suspendedFollower].map(account => ({
             sessionId: session.id, accountId: account.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
         })) });
         await db.accountPushToken.createMany({ data: [
             { accountId: owner.id, token: `ExponentPushToken[${owner.id}]` },
             { accountId: restrictedFollower.id, token: `ExponentPushToken[${restrictedFollower.id}]` },
             { accountId: inheritFollower.id, token: `ExponentPushToken[${inheritFollower.id}]` },
+            { accountId: suspendedFollower.id, token: `ExponentPushToken[${suspendedFollower.id}]` },
         ] });
 
         scheduleTrackedSessionBadgeRefresh({ badgeAttentionChanged: true, sessionId: session.id });
@@ -85,6 +88,7 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
         expect(chunk.map(message => message.to).sort()).toEqual([
             `ExponentPushToken[${inheritFollower.id}]`,
             `ExponentPushToken[${owner.id}]`,
+            `ExponentPushToken[${restrictedFollower.id}]`,
         ].sort());
     });
 });

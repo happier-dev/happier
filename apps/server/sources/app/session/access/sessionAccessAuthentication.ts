@@ -7,7 +7,11 @@ import {
     qualifyTeamAuthenticationsInTx,
     type TeamAuthenticationQualificationV1,
 } from "@/app/auth/entry/qualifyTeamAuthentication";
+import { resolveTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
@@ -40,6 +44,11 @@ export type SessionAccessAuthentication = Readonly<{
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
     approvalDecisionAdmission?: ExternalActionExecutionAuthorizationBindingV1['approvalDecisionAdmission'];
+    /**
+     * Asks only whether this Account may be told that something happened: an active place in the
+     * Team counts, its accepted sign-in does not. Never set it where the answer lets somebody read.
+     */
+    teamReachOnly?: true;
     /** Verified external signature, including generic roots without decision admission. */
     externalActionExecutionAuthorized?: true;
 }>;
@@ -152,18 +161,12 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
 }
 
 /**
- * The credential context of background delivery: OS push, the content-free wake
- * and the badge refresh.
+ * The credential context of server-side work that acts for an Account without a request.
  *
- * These legs are produced by a committed server-side event, not by a request, so
- * there is no verified credential evidence to carry. Reading them through the
- * same canonical access owner as every request — rather than through a
- * structural entitlement projection that ignores Team authentication — keeps the
- * owner, direct and inherited-authentication arms delivering exactly as before
- * while a restricted Team admits a recipient only when it currently qualifies
- * with no evidence. What a restricted Team then withholds is delivery metadata
- * (that an event happened, for which Session, and the aggregate badge count);
- * no alert has ever carried Session content.
+ * There is no verified credential evidence to carry, so a restricted Team
+ * qualifies only when it does so with no evidence. Work that can give out
+ * content uses this; telling somebody that something happened uses
+ * `teamReachAuthentication`.
  *
  * `account_automation` is the honest authority for a server-side leg acting on
  * an Account's behalf: qualification is decided by the presented evidence, and
@@ -175,6 +178,16 @@ export function backgroundDeliveryAuthentication(): SessionAccessAuthentication 
         authority: "account_automation",
         authenticationEvidence: undefined,
     };
+}
+
+/**
+ * Who may be mentioned, and whose phone and badge follow a Session, Discussion or Task.
+ *
+ * An active member with access may know that something waits, whatever sign-in the
+ * Team accepts. Reading what it is still asks for that sign-in.
+ */
+export function teamReachAuthentication(): SessionAccessAuthentication {
+    return { ...backgroundDeliveryAuthentication(), teamReachOnly: true };
 }
 
 export async function qualifySessionTeamAuthenticationInTx(
@@ -196,6 +209,12 @@ export async function qualifySessionTeamAuthenticationsInTx(tx: Tx, input: Reado
     authentication: SessionAccessAuthentication;
 }>): Promise<ReadonlyMap<string, TeamAuthenticationQualificationV1>> {
     const authentication = input.authentication;
+    // The caller's rows already hold only active memberships.
+    if (authentication.teamReachOnly) {
+        const refused = (await readTeamsWhoseSignInRefusesAccountsInTx(tx, { ...input, accountIds: [input.accountId] })).get(input.accountId);
+        return new Map(input.teams.map(team => [team.id, refused?.has(team.id)
+            ? { status: "unavailable" } as const : { status: "satisfied", matched: null } as const]));
+    }
     return qualifyTeamAuthenticationsInTx(tx, {
         env: authentication.env,
         teams: input.teams,
@@ -203,6 +222,72 @@ export async function qualifySessionTeamAuthenticationsInTx(tx: Tx, input: Reado
         verifiedCredentialEvidence: authentication.authenticationEvidence,
         operationContext: { kind: authentication.authority },
     });
+}
+
+/**
+ * Teams whose required company sign-in last answered that this Account may not come in, and that
+ * accept nothing else the Account has. Only such a Team stops reaching the person; what they have
+ * outside it, and Teams that accept another of their sign-ins, are not affected.
+ */
+async function readTeamsWhoseSignInRefusesAccountsInTx(tx: Tx, input: Readonly<{
+    accountIds: readonly string[];
+    teams: readonly Readonly<{ id: string; authenticationPolicy: unknown }>[];
+    authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+    const result = new Map<string, Set<string>>();
+    const nativeMethods = new Map(resolveAuthMethodRegistry(input.authentication.env).map(method => [normalizeAuthMethodId(method.id), method]));
+    const restricted = [...new Map(input.teams.map(team => [team.id, team])).values()].flatMap(team => {
+        const policy = resolveTeamAuthenticationPolicy({ policy: team.authenticationPolicy, homeMethods: [], teamConnections: [] });
+        if (policy.status !== "restricted") return [];
+        const methodIds = policy.choices.flatMap(({ reference }) => reference.kind === "home_method" ? [normalizeAuthMethodId(reference.methodId)] : []);
+        // A method without an identity of its own (the account key) can't have been refused by a company.
+        if (methodIds.some(id => nativeMethods.has(id) && !nativeMethods.get(id)!.accountIdentityProviderId)) return [];
+        return [{ id: team.id, providers: methodIds.map(id => nativeMethods.get(id)?.accountIdentityProviderId ?? id),
+            connectionIds: policy.choices.flatMap(({ reference }) => reference.kind === "team_connection" ? [reference.connectionId] : []) }];
+    });
+    if (restricted.length === 0) return result;
+    const refusedAccountIds: string[] = [];
+    for (const ids of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        refusedAccountIds.push(...(await tx.accountIdentity.findMany({
+            where: { accountId: { in: [...ids] }, eligibilityStatus: "ineligible" }, select: { accountId: true }, distinct: ["accountId"],
+        })).map(row => row.accountId));
+    }
+    if (refusedAccountIds.length === 0) return result;
+    const identities = [];
+    for (const ids of portableQueryChunks({ values: refusedAccountIds, bindingsPerValue: 1 })) {
+        identities.push(...await tx.accountIdentity.findMany({ where: { accountId: { in: [...ids] } },
+            select: { accountId: true, provider: true, eligibilityStatus: true } }));
+    }
+    const connections = [];
+    for (const ids of portableQueryChunks({ values: restricted.flatMap(team => team.connectionIds), bindingsPerValue: 1 })) {
+        connections.push(...await tx.teamIdentityConnection.findMany({ where: { id: { in: [...ids] } }, select: { id: true, providerInstanceId: true } }));
+    }
+    const providerByConnection = new Map(connections.map(row => [row.id, normalizeAuthMethodId(row.providerInstanceId)]));
+    for (const accountId of refusedAccountIds) {
+        const own = identities.filter(row => row.accountId === accountId);
+        for (const team of restricted) {
+            const accepted = new Set([...team.providers, ...team.connectionIds.flatMap(id => providerByConnection.get(id) ?? [])]);
+            const held = own.filter(row => accepted.has(normalizeAuthMethodId(row.provider)));
+            if (held.length === 0 || held.some(row => row.eligibilityStatus !== "ineligible")) continue;
+            const teams = result.get(accountId) ?? new Set<string>();
+            result.set(accountId, teams.add(team.id));
+        }
+    }
+    return result;
+}
+
+/** The set reader below, for callers whose Accounts may differ: a company sign-in can have refused one of them. */
+export async function resolveQualifiedSessionTeamIdsByAccountInTx(tx: Tx, input: Parameters<typeof resolveQualifiedSessionTeamIdsInTx>[1],
+): Promise<(accountId: string) => ReadonlySet<string>> {
+    if (!input.authentication.teamReachOnly) {
+        const shared = await resolveQualifiedSessionTeamIdsInTx(tx, input);
+        return () => shared;
+    }
+    const all = new Set(input.teams.map(team => team.id));
+    const refused = await readTeamsWhoseSignInRefusesAccountsInTx(tx, { ...input, accountIds: [...new Set(input.accountIds)] });
+    const reachedByAccount = new Map([...refused].map(([accountId, teams]) =>
+        [accountId, new Set([...all].filter(id => !teams.has(id)))]));
+    return accountId => reachedByAccount.get(accountId) ?? all;
 }
 
 /**
@@ -227,8 +312,8 @@ export async function resolveQualifiedSessionTeamIdsInTx(
 ): Promise<ReadonlySet<string>> {
     const authentication = input.authentication;
     const accountIds = [...new Set(input.accountIds)];
-    if ((authentication.authenticationEvidence?.length ?? 0) > 0 && accountIds.length > 1) {
-        throw new Error("Presented credential evidence qualifies Teams for exactly one Account");
+    if ((authentication.teamReachOnly || (authentication.authenticationEvidence?.length ?? 0) > 0) && accountIds.length > 1) {
+        throw new Error("This credential context qualifies Teams for exactly one Account");
     }
     const qualified = new Set<string>();
     if (accountIds.length === 0 || input.teams.length === 0) return qualified;

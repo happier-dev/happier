@@ -45,6 +45,7 @@ export async function filterSessionPersonalAttentionRowsInTx<Row extends Session
     tx: Tx,
     params: Readonly<{
         accountId: string;
+        authentication: SessionAccessAuthentication;
         rows: readonly Row[];
         qualifiedTeamIds?: ReadonlySet<string>;
         now?: number;
@@ -56,6 +57,7 @@ export async function filterSessionPersonalAttentionRowsInTx<Row extends Session
     if (params.rows.length === 0) return [];
     const discussionFacts = await loadSessionPersonalDiscussionFactsInTx(tx, {
         accountId: params.accountId,
+        authentication: params.authentication,
         sessionIds: params.rows.map((row) => row.id),
     });
     const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, params.rows);
@@ -94,6 +96,7 @@ export async function filterSessionPersonalAttentionRowsInTx<Row extends Session
  */
 export function createSessionPersonalAttentionQueryInTx(tx: Tx, params: Readonly<{
     accountId: string;
+    authentication: SessionAccessAuthentication;
     qualifiedTeamIds?: ReadonlySet<string>;
     now?: number;
     /** Retain bounded observed facts only when the same request will project rows. */
@@ -112,6 +115,7 @@ export function createSessionPersonalAttentionQueryInTx(tx: Tx, params: Readonly
         admitRows: async <Row extends SessionPersonalAttentionProjectionRow>(rows: readonly Row[]) =>
             await filterSessionPersonalAttentionRowsInTx(tx, {
                 accountId: params.accountId,
+                authentication: params.authentication,
                 rows,
                 qualifiedTeamIds: params.qualifiedTeamIds,
                 now,
@@ -126,6 +130,7 @@ export function createSessionPersonalAttentionQueryInTx(tx: Tx, params: Readonly
 /** Exact count: bounded reads, but no semantic candidate ceiling. */
 export async function countSessionPersonalAttentionRowsInTx(tx: Tx, params: Readonly<{
     accountId: string;
+    authentication: SessionAccessAuthentication;
     where: Prisma.SessionWhereInput;
     qualifiedTeamIds?: ReadonlySet<string>;
     now?: number;
@@ -316,7 +321,7 @@ function sessionIdsWhere(...sets: ReadonlyArray<readonly string[]>): Prisma.Sess
  * A mention is deliberately absent: being named is My work relevance, not
  * participation (§4.3).
  */
-async function createSessionParticipationWhere(tx: Tx, accountId: string): Promise<readonly Prisma.SessionWhereInput[]> {
+async function createSessionParticipationWhere(tx: Tx, accountId: string, authentication: SessionAccessAuthentication): Promise<readonly Prisma.SessionWhereInput[]> {
     const shares = await tx.sessionGrant.findMany({
         where: { principalKind: 'account', accountId: accountId },
         select: { sessionId: true },
@@ -327,7 +332,7 @@ async function createSessionParticipationWhere(tx: Tx, accountId: string): Promi
         by: ["sessionId"],
         where: { authorAccountId: accountId, session: { accountId: { not: accountId } } },
     });
-    const discussionAuthorship = await createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId);
+    const discussionAuthorship = await createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId, authentication);
     return [
         { accountId },
         { responsibleAccountId: accountId },
@@ -339,21 +344,22 @@ async function createSessionParticipationWhere(tx: Tx, accountId: string): Promi
 /** Lane 07 composes these personal relations with the independent access predicate. */
 export async function createSessionListScopeWhere(params: Readonly<{
     accountId: string;
+    authentication: SessionAccessAuthentication;
     scope: SessionListScopeV1;
     tx?: Tx;
 }>): Promise<Prisma.SessionWhereInput> {
-    const { accountId, scope } = params;
+    const { accountId, authentication, scope } = params;
     const tx = params.tx ?? db;
     if (scope === "all_accessible") return {};
     if (scope === "assigned_to_me") return { responsibleAccountId: accountId };
     if (scope === "following") return sessionIdsWhere(await readActiveFollowSessionIds(tx, accountId));
-    if (scope === "involving_me") return { OR: [...await createSessionParticipationWhere(tx, accountId)] };
+    if (scope === "involving_me") return { OR: [...await createSessionParticipationWhere(tx, accountId, authentication)] };
     // My work is any personal relevance reason: participation plus the personal
     // interest and organization facts. An explicit attention standing may add a
     // row; a negative one only removes its own contribution, and neither changes
     // tracking (L09B-I8).
-    const participation = await createSessionParticipationWhere(tx, accountId);
-    const mentions = await createSessionsWithDiscussionMentionWhere(tx, accountId);
+    const participation = await createSessionParticipationWhere(tx, accountId, authentication);
+    const mentions = await createSessionsWithDiscussionMentionWhere(tx, accountId, authentication);
     const followRows = await tx.accountSessionFollow.findMany({
         where: {
             accountId,

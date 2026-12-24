@@ -355,6 +355,7 @@ export async function readSessionListOtherNamedCollaboratorFacts(
 export async function readSessionListViewerDiscussionFacts(
     rows: ReadonlyArray<Readonly<{ id: string }>>,
     userId: string,
+    authentication: SessionAccessAuthentication,
     reader: Tx = db,
     observedFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>,
 ): Promise<ReadonlyMap<string, SessionPersonalDiscussionFacts>> {
@@ -369,6 +370,7 @@ export async function readSessionListViewerDiscussionFacts(
     if (missingRows.length === 0) return facts;
     const loaded = await loadSessionPersonalDiscussionFactsInTx(reader, {
         accountId: userId,
+        authentication,
         sessionIds: missingRows.map((row) => row.id),
     });
     for (const row of missingRows) {

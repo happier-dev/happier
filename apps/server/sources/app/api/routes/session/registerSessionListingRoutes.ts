@@ -1302,7 +1302,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     candidates = candidates.map(session => ({ ...session, ...documents.get(session.id) }));
                 }
                 if (!omitViewer) candidates = await attachSessionPendingFromOthersInTx(tx, candidates, [userId]);
-                const discussionFacts = omitViewer ? undefined : await readSessionListViewerDiscussionFacts(candidates, userId, tx);
+                const discussionFacts = omitViewer ? undefined : await readSessionListViewerDiscussionFacts(candidates, userId, authentication, tx);
                 const latestFailureSequences = omitViewer ? undefined : await loadSessionLatestFailureSequencesInTx(tx, candidates);
                 const ruleReadStates = omitViewer || input.includePrivateRuleProjection === false ? undefined
                     : await loadSessionRuleReadStatesInTx(tx, { accountId: userId, authentication, rows: candidates, ruleRows });

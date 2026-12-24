@@ -16,7 +16,7 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
     roster: DiscussionParticipantRoster | null;
     /** Complete scoped profiles already admitted by the Discussion summary owner. */
     participantAccounts?: readonly SessionMessageAccountActorV1[];
-    /** Before a roster exists (a New Discussion's chosen people), the same profile read by id. */
+    /** People the roster doesn't name: a New Discussion's chosen people, or somebody mentioned who reads it through a Team. */
     accountIds?: readonly string[];
     enabled: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -31,10 +31,11 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
         () => accountLifetime?.isCurrent() === true && areServerAccountScopesEqual(accountLifetime.scope, scope),
         () => false);
     const viewerProfile = useShareViewerProfile(scope);
-    const accountIds = React.useMemo(() => roster
-        ? [...new Set([roster.ownerAccountId, ...roster.grants.flatMap(grant =>
-            grant.principal.kind === 'account' ? [grant.principal.accountId] : [])])].sort()
-        : [...new Set(input.accountIds ?? [])].sort(), [roster, input.accountIds]);
+    const accountIds = React.useMemo(() => [...new Set([
+        ...(roster ? [roster.ownerAccountId, ...roster.grants.flatMap(grant =>
+            grant.principal.kind === 'account' ? [grant.principal.accountId] : [])] : []),
+        ...(input.accountIds ?? []),
+    ])].sort(), [roster, input.accountIds]);
     const accountIdsKey = React.useMemo(() => JSON.stringify(accountIds), [accountIds]);
     const profileSubscriptionScope = React.useMemo(
         () => ({ profileScope: true as const, users: accountIds }),

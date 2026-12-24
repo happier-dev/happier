@@ -288,7 +288,7 @@ describe("Session listing predicate composition (SQLite)", () => {
                     mode: "effective_access_v1",
                     authentication: { env: process.env, authority: "present_user", authenticationEvidence: undefined },
                 }),
-                await createSessionListScopeWhere({ tx, accountId: viewer.id, scope: "following" }),
+                await createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: "following" }),
             ] } },
             orderBy: V2_SESSION_LIST_ORDER_BY, take: 1,
         }));
@@ -978,7 +978,7 @@ describe("Session listing predicate composition (SQLite)", () => {
         expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(2);
         expect(await loadSessionViewerProjection({ authentication,  accountId: viewer.id, sessionId: shared.id })).toBeNull();
         expect((await loadDiscussionAttentionForAccounts({
-            accountIds: [viewer.id], sessionIds: [shared.id],
+            accountIds: [viewer.id], sessionIds: [shared.id], authentication,
         })).get(viewer.id)?.get(shared.id)).toMatchObject({ unreadConversationCount: 1 });
         expect(await db.discussionReadState.count({
             where: { accountId: viewer.id, discussionId: tracked.id },
@@ -1110,6 +1110,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             const reader = createStatementCountingReader(tx, counts);
             const attention = createSessionPersonalAttentionQueryInTx(reader, {
                 accountId: owner.id,
+                authentication,
                 captureObservedDiscussionFacts: true,
             });
             const rows = await findV2SessionListRows({
@@ -1129,6 +1130,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             const discussionFacts = await readSessionListViewerDiscussionFacts(
                 rows,
                 owner.id,
+                authentication,
                 reader,
                 attention.observedDiscussionFacts,
             );
@@ -1210,7 +1212,7 @@ describe("Session listing predicate composition (SQLite)", () => {
                     rows,
                     userId: viewer.id,
                     ownerAccountModes: await readSessionListOwnerAccountModes(rows, reader),
-                    discussionFacts: await readSessionListViewerDiscussionFacts(rows, viewer.id, reader),
+                    discussionFacts: await readSessionListViewerDiscussionFacts(rows, viewer.id, authentication, reader),
                     otherNamedCollaboratorFacts: await readSessionListOtherNamedCollaboratorFacts(rows, viewer.id, reader),
                 }).sessions;
             });
@@ -1269,7 +1271,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             userId: viewer.id, where, pageRows, limit: 1,
             pinnedSessionIds: [foreign.id, shared.id], includeAttentionRows: true, attentionRowsLimit: 1,
             readOwnerAccountModes: (ids) => readSessionMetadataOwnerAccountModes(db, ids),
-            readViewerDiscussionFacts: (rows) => readSessionListViewerDiscussionFacts(rows, viewer.id),
+            readViewerDiscussionFacts: (rows) => readSessionListViewerDiscussionFacts(rows, viewer.id, authentication),
             readLatestFailureSequences: rows => loadSessionLatestFailureSequencesInTx(db, rows),
         });
         expect(page?.sessions.map((row) => row.id)).toEqual([shared.id]);
@@ -1374,7 +1376,7 @@ describe("Session listing predicate composition (SQLite)", () => {
                 includeAttentionRows: false,
                 includeActiveRows: false,
                 readOwnerAccountModes: (ids) => readSessionMetadataOwnerAccountModes(db, ids),
-                readViewerDiscussionFacts: (rows) => readSessionListViewerDiscussionFacts(rows, owner.id),
+                readViewerDiscussionFacts: (rows) => readSessionListViewerDiscussionFacts(rows, owner.id, authentication),
                 readLatestFailureSequences: rows => loadSessionLatestFailureSequencesInTx(db, rows),
             });
             expect(page?.sessions.map(row => row.id)).toEqual([s2.id, s1.id]);

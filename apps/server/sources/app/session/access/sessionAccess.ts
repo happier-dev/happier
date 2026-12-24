@@ -1,4 +1,4 @@
-import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { isDeepStrictEqual } from "node:util";
 import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
@@ -19,7 +19,7 @@ import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRun
 import { mayInjectSessionContextInTx } from './sessionContextInjection';
 import {
     qualifySessionTeamAuthenticationsInTx,
-    resolveQualifiedSessionTeamIdsInTx,
+    resolveQualifiedSessionTeamIdsByAccountInTx,
     type SessionAccessAuthentication,
 } from "./sessionAccessAuthentication";
 
@@ -1248,13 +1248,13 @@ export async function resolveSessionAccessForAccountsInTx(tx: Tx, input: Readonl
                     await readSessionAccessProjectionContextInTx(tx, batch))),
             }).then(decodeSessionStoredContent);
         if (!row || row.id !== input.sessionId) continue;
-        const qualifiedTeamIds = await resolveQualifiedSessionTeamIdsInTx(tx, {
+        const qualifiedTeamIdsFor = await resolveQualifiedSessionTeamIdsByAccountInTx(tx, {
             accountIds: batch,
             teams: sessionGrantTeams(row),
             authentication: input.authentication,
         });
         for (const accountId of batch) {
-            const access = projectEffectiveSessionAccess(row, accountId, { qualifiedTeamIds });
+            const access = projectEffectiveSessionAccess(row, accountId, { qualifiedTeamIds: qualifiedTeamIdsFor(accountId) });
             if (access) admitted.set(accountId, access);
         }
     }
@@ -1292,7 +1292,7 @@ export async function resolveSessionAccessForSessionsInTx(tx: Tx, input: Readonl
                     select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(accountBatch, projectionContext)),
                 }).then(decodeSessionStoredContent);
             const teams = rows.flatMap(sessionGrantTeams);
-            const qualifiedTeamIds = await resolveQualifiedSessionTeamIdsInTx(tx, {
+            const qualifiedTeamIdsFor = await resolveQualifiedSessionTeamIdsByAccountInTx(tx, {
                 accountIds: accountBatch,
                 teams,
                 authentication: input.authentication,
@@ -1300,7 +1300,7 @@ export async function resolveSessionAccessForSessionsInTx(tx: Tx, input: Readonl
             for (const row of rows) {
                 const perAccount = result.get(row.id) ?? new Map<string, EffectiveSessionAccess>();
                 for (const accountId of accountBatch) {
-                    const access = projectEffectiveSessionAccess(row, accountId, { qualifiedTeamIds });
+                    const access = projectEffectiveSessionAccess(row, accountId, { qualifiedTeamIds: qualifiedTeamIdsFor(accountId) });
                     if (access) perAccount.set(accountId, access);
                 }
                 if (perAccount.size > 0) result.set(row.id, perAccount);
@@ -1435,7 +1435,7 @@ export async function listCurrentSessionAudienceAccountsInTx(input: {
 /** Reach is decided against Session placement, never against the request's carrier. */
 export async function readSessionMachineDriveRefusalInTx(
     reader: Tx,
-    input: Readonly<{ accountId: string; sessionId: string; callerMachineId: string | null;
+    input: Readonly<{ accountId: string; sessionId: string; callerMachineId: MachineDriveCaller;
         targetMachineId?: string;
         verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null> }>,

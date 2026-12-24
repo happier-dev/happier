@@ -13,7 +13,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
-import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { resolveQualifiedSessionTeamIdsByAccountInTx, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
     type ResourceGrantStorageAdapter, type ResourceRecipientEnvelopeUse } from "@/app/teams/resourceGrantAccess";
@@ -752,14 +752,17 @@ export async function readDiscussionsRequiringRecipientKeyPreparationInTx(tx: Tx
     return required;
 }
 
-/** Set-wise admission serves mentions, private attention and grant-entry cursors. Keys are separate. */
+/**
+ * Set-wise admission serves mentions, private attention and grant-entry cursors. Keys are separate.
+ * With `teamReachAuthentication` it answers who may be told, never who may read.
+ */
 export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params: Readonly<{
-    discussionIds: readonly string[]; accountIds: readonly string[]; authentication?: SessionAccessAuthentication;
+    discussionIds: readonly string[]; accountIds: readonly string[]; authentication: SessionAccessAuthentication;
 }>): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
     const accountIds = [...new Set(params.accountIds)];
     const result = new Map(accountIds.map(accountId => [accountId, new Set<string>()]));
     if (accountIds.length === 0 || params.discussionIds.length === 0) return result;
-    const authentication = params.authentication ?? backgroundDeliveryAuthentication();
+    const { authentication } = params;
     if (authentication.apiTokenGrant?.targets != null
         || ((authentication.authenticationEvidence?.length ?? 0) > 0 && accountIds.length !== 1)) return result;
     const principal = authentication.sessionRuntimePrincipal;
@@ -771,8 +774,14 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     } })).map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }));
     const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
         ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } });
-    const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds, teams: teamsFromFacts(rows), authentication });
+    const qualifiedFor = await resolveQualifiedSessionTeamIdsByAccountInTx(tx, { accountIds, teams: teamsFromFacts(rows), authentication });
     const itemAudiences = await readCommentedItemAudiencesInTx(tx, rows);
+    // An item belongs to its audience, and the Team that owns it has a sign-in rule of its own.
+    const itemsReadBy = new Map<string, ReadonlyMap<string, unknown>>();
+    if (itemAudiences.size > 0) {
+        for (const account of accounts) itemsReadBy.set(account.id, await resolveArtifactAccessBatchInTx(tx, {
+            actorAccountId: account.id, authentication, artifactIds: [...itemAudiences.keys()] }));
+    }
     const taskRowIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
     const taskAccess = taskRowIds.length ? await resolveTaskGrantAccessForAccountsInTx(tx, {
         resourceIds: taskRowIds, accountIds: accounts.map(account => account.id), authentication,
@@ -788,10 +797,14 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
             }
             continue;
         }
-        const itemReaders = commentedItemReaders(row, itemAudiences);
-        const facts = discussionGrantFacts(row, qualified, itemReaders);
-        if (!facts.encryptionMode) continue;
+        const itemAudience = commentedItemReaders(row, itemAudiences);
+        const itemReaders = itemAudience?.filter(accountId => itemsReadBy.get(accountId)?.has(row.anchorArtifactId!));
+        const factsByTeams = new Map<ReadonlySet<string>, ResourceGrantAccessFacts>();
         for (const account of accounts) {
+            const qualified = qualifiedFor(account.id);
+            const facts = factsByTeams.get(qualified) ?? discussionGrantFacts(row, qualified, itemReaders);
+            factsByTeams.set(qualified, facts);
+            if (!facts.encryptionMode) break;
             if (account.id === row.ownerAccountId && itemReaders && !itemReaders.includes(account.id)) continue;
             if (resolveResourceGrantAccessFromFacts(facts, account.id)) result.get(account.id)?.add(row.id);
         }
@@ -800,7 +813,7 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
 }
 
 export async function filterAccountsWithCurrentDiscussionReadAccessInTx(tx: Tx, params: Readonly<{
-    discussionId: string; accountIds: readonly string[]; authentication?: SessionAccessAuthentication;
+    discussionId: string; accountIds: readonly string[]; authentication: SessionAccessAuthentication;
 }>): Promise<ReadonlySet<string>> {
     const result = await filterDiscussionsWithCurrentReadAccessInTx(tx, { ...params, discussionIds: [params.discussionId] });
     return new Set([...result].filter(([, ids]) => ids.has(params.discussionId)).map(([accountId]) => accountId));

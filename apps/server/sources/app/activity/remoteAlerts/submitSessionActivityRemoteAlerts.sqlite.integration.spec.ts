@@ -15,8 +15,10 @@ import { setAccountSessionFollow, removeAccountSessionFollow, acceptAccountSessi
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { refreshIdentity } from '@/app/auth/providers/accountIdentityLifecycle';
 import { listSessionPersonalEventRecipients } from '@/app/session/personal/eventEligibility';
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
@@ -525,6 +527,51 @@ describe("Home remote alert submission (SQLite)", () => {
         expect(JSON.stringify(payload)).not.toContain(session.tag);
         expect(payload?.title).toBe("Happier");
         expect(payload?.mutableContent).toBe(true);
+    });
+
+    /** Somebody only a Team that asks for a sign-in lets into the Session. */
+    const memberThroughTeam = async (sessionId: string, methodId = "github") => {
+        const member = await db.account.create({ data: { publicKey: randomUUID() } });
+        const team = await db.team.create({ data: { name: "Acme", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId }] } } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
+        await db.sessionGrant.create({ data: { principalKind: "team", sessionId, teamId: team.id, accessLevel: "edit", canApprovePermissions: true, effectiveAt: new Date(0) } });
+        await db.accountSessionFollow.create({ data: { sessionId, accountId: member.id, following: true, followPolicy: JSON.stringify({ preset: "everything" }) } });
+        await enrollRemoteAlerts(member.id, accountSettingsWithRemoteAlerts());
+        return { member, team };
+    };
+
+    it("keeps the request of a member whose Team asks for its own sign-in to be told once", async () => {
+        const { session } = await fixture();
+        const { member } = await memberThroughTeam(session.id);
+        const once = { sessionId: session.id, accountId: member.id };
+        await db.session.update({ where: { id: session.id }, data: { latestTurnId: "once-turn", latestTurnStatus: "completed" } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: "once-turn", status: "completed", startedAt: 1, updatedAt: 2, terminalAt: 2 } });
+        await db.accountSessionFollow.update({ where: { accountId_sessionId: once }, data: { following: false, followPolicy: null,
+            notifyOnce: JSON.stringify({ v: 1, state: "armed", once: { kind: "turn_finished", sourceTurnId: "once-turn" }, baseline: SESSION_FOLLOW_ZERO_FRONTIER_V1 }) } });
+        expect(await submitSessionActivityRemoteAlerts({ sessionId: session.id, event: "ready", committedTurnId: "once-turn",
+            committedMessage: { domain: "session_transcript", seq: 1 }, onceOnly: true,
+            onceOccurrence: { event: "ready", turnId: "once-turn", agentStateVersion: 0, transcriptSeq: 1 } })).toEqual([member.id]);
+        expect(submittedAlertPayloads()).toEqual([expect.objectContaining({ body: "A session you follow is ready." })]);
+    });
+
+    it("says nothing about the Team once its company sign-in refuses the person, and still tells them about their own Session", async () => {
+        const { session } = await fixture();
+        const company = `company-${randomUUID()}`;
+        const { member } = await memberThroughTeam(session.id, company);
+        const own = await db.session.create({ data: { accountId: member.id, tag: randomUUID(), metadata: "{}" } });
+        await db.accountSessionFollow.create({ data: { sessionId: own.id, accountId: member.id, following: true, followPolicy: JSON.stringify({ preset: "everything" }) } });
+        const identity = await db.accountIdentity.create({ data: { accountId: member.id, provider: company, providerUserId: randomUUID(), eligibilityStatus: "eligible" } });
+        const told = async (sessionId: string) => {
+            sendPushNotificationsAsyncSpy.mockClear();
+            await submitSessionActivityRemoteAlerts({ sessionId, event: "ready", committedMessage: { domain: "session_transcript", seq: 3 } });
+            return submittedPayloads().map(payload => payload.body);
+        };
+        expect(await told(session.id)).toEqual(["A session you follow is ready."]);
+
+        await refreshIdentity({ accountId: member.id, provider: company, identityId: identity.id, data: { eligibilityStatus: "ineligible" } });
+        expect(await told(session.id)).toEqual([]);
+        expect(await told(own.id)).toEqual(["A session you follow is ready."]);
     });
 
     it.each(['failed', 'cancelled', 'message', 'human_message'] as const)('keeps legacy %s fallback and delegates only supported explicitly declared semantic alerts', async event => {

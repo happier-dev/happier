@@ -11,7 +11,7 @@ import {
     countAccountPersonalAttentionRowsForAccountsInTx,
     type SessionPersonalAttentionAccountAdmission,
 } from "@/app/session/personal/queries";
-import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { teamReachAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readLiveNativeRequestCounts } from "@/app/session/personal/pendingRequestAttention";
 import { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 import {
@@ -182,17 +182,15 @@ export function didViewerActivityBadgeContributionChange(
  * Count viewer-private Session and first-class Discussion attention for
  * background badge refresh, deduplicating counted Session anchors.
  *
- * Background refresh presents no credential, so it reads the one access owner
- * with the evidence it actually has. A restricted Team therefore contributes to
- * a recipient's badge only while it qualifies without evidence; owner, direct
- * and inherited-authentication arms are unaffected.
+ * The number says only that something waits, so a Team counts for its active
+ * members whatever sign-in it accepts.
  */
 export async function computeAccountActivityBadgeCounts(
     accountIds: ReadonlyArray<string>,
 ): Promise<Map<string, number>> {
     return await computeAccountActivityBadgeCountsForAuthentication(
         accountIds,
-        backgroundDeliveryAuthentication(),
+        teamReachAuthentication(),
     );
 }
 

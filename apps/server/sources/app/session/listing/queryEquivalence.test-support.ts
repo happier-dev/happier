@@ -93,8 +93,8 @@ export async function verifySessionQueryEquivalence(): Promise<void> {
         await captureReadSnapshot(async tx => {
             const access = await resolveEffectiveSessionAccessWhere({ tx, accountId: viewer.id,
                 capability: 'readTranscript', mode: 'effective_access_v1', authentication });
-            const scopeWhere = await createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'my_work' });
-            const attention = createSessionPersonalAttentionQueryInTx(tx, { accountId: viewer.id,
+            const scopeWhere = await createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'my_work' });
+            const attention = createSessionPersonalAttentionQueryInTx(tx, { accountId: viewer.id, authentication,
                 qualifiedTeamIds: access.qualifiedTeamIds });
             for (const includeInactive of [true, false]) {
                 const filters = { accountId: viewer.id,

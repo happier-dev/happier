@@ -94,11 +94,12 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                         userId,
                     )
                     : undefined;
-                const discussionFacts = await readSessionListViewerDiscussionFacts(sessions, userId, tx);
+                const authentication = readSessionAccessAuthenticationFromRequest(request);
+                const discussionFacts = await readSessionListViewerDiscussionFacts(sessions, userId, authentication, tx);
                 const ownerRows = await attachSessionPendingFromOthersInTx(tx, sessions, [userId]);
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, sessions);
                 const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
-                    authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
+                    authentication, rows: sessions });
                 const matchedTags = matchExternalIdentity ? new Set(uniqueTags) : null;
                 const supporterEnabled = await readSessionResponsibilitySupporterDecision(sessions, { tx, request });
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({

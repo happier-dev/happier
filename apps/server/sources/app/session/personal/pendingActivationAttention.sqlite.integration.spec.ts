@@ -34,7 +34,7 @@ describe('failed pending activation attention (SQLite)', () => {
             .toMatchObject({ ok: true });
         const read = () => loadSessionViewerProjection({ accountId: account.id, sessionId: session.id, authentication });
         const membership = () => inTx(async tx => {
-            const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: account.id });
+            const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: account.id, authentication });
             const rows = await tx.session.findMany({ where: { AND: [{ id: session.id }, query.candidateWhere] },
                 select: createSessionPersonalAttentionProjectionSelect(account.id) });
             return (await query.admitRows(rows)).map(row => row.id);
@@ -58,7 +58,7 @@ describe('failed pending activation attention (SQLite)', () => {
         expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id } })).toMatchObject({ pendingBlockedCount: 0 });
         expect((await f.read())?.attention).toMatchObject({ needsAttention: true, primary: 'pending_blocked', reasons: ['pending_blocked'] });
         expect(await f.membership()).toEqual([f.session.id]);
-        expect(await inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId: f.account.id, where: { id: f.session.id } }))).toBe(1);
+        expect(await inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId: f.account.id, authentication, where: { id: f.session.id } }))).toBe(1);
     });
 
     it('clears failure attention when retry rearms the same pending input and Session', async () => {

@@ -168,7 +168,7 @@ export async function verifySessionAccessQueryCost(provider: 'postgres' | 'sqlit
                 tx, mode: 'effective_access_v1', accountId: viewer.id, capability: 'readTranscript', authentication,
             });
             return countSessionPersonalAttentionRowsInTx(tx, {
-                accountId: viewer.id, where: access.where, qualifiedTeamIds: access.qualifiedTeamIds,
+                accountId: viewer.id, authentication, where: access.where, qualifiedTeamIds: access.qualifiedTeamIds,
             });
         });
         console.info('SESSION_ACCESS_ATTENTION_COST', JSON.stringify({
@@ -186,7 +186,7 @@ export async function verifySessionAccessQueryCost(provider: 'postgres' | 'sqlit
                 tx, mode: 'effective_access_v1', accountId: viewer.id, capability: 'readTranscript', authentication,
             });
             return countSessionPersonalAttentionRowsInTx(tx, {
-                accountId: viewer.id, where: access.where, qualifiedTeamIds: access.qualifiedTeamIds,
+                accountId: viewer.id, authentication, where: access.where, qualifiedTeamIds: access.qualifiedTeamIds,
             });
         });
         expect(afterRewind).toBe(2);

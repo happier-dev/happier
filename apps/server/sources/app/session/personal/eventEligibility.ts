@@ -34,10 +34,8 @@ export type SessionPersonalEventRecipient = Readonly<{
  * Call only with an event and targets established by the committed semantic
  * mutation owner.
  *
- * Admission is the ordinary credential-qualified access decision taken with the
- * evidence background delivery actually has — none — so a recipient whose only
- * arm is a restricted Team is admitted only while that Team qualifies without
- * evidence. Owner, direct and inherited-authentication arms are unaffected.
+ * Admission is current access, where a Team counts for its active members
+ * whatever sign-in it accepts.
  */
 export async function listSessionPersonalEventRecipients(params: SessionPersonalEventRecipientsInput,
     options?: SessionPersonalEventRecipientOptions): Promise<readonly SessionPersonalEventRecipient[]> {

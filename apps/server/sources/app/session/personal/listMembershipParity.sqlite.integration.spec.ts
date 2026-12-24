@@ -36,7 +36,7 @@ describe("viewer projection equals list membership (SQLite)", () => {
         const readAttention = async () => {
             const viewer = await loadSessionViewerProjection({ accountId: account.id, sessionId, authentication });
             const admitted = await inTx(async tx => {
-                const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: account.id });
+                const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: account.id, authentication });
                 const rows = await tx.session.findMany({
                     where: { AND: [{ id: sessionId }, query.candidateWhere] },
                     select: createSessionPersonalAttentionProjectionSelect(account.id),
@@ -110,8 +110,8 @@ describe("viewer projection equals list membership (SQLite)", () => {
             const accessWhere = await buildSessionAccessWhere({ tx, accountId: viewer.id, capability: "readTranscript",
                 mode: "effective_access_v1", authentication });
             const myWorkRows = await tx.session.findMany({ where: { AND: [{ id: { in: ids } }, accessWhere,
-                await createSessionListScopeWhere({ tx, accountId: viewer.id, scope: "my_work" })] }, select: { id: true } });
-            const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: viewer.id });
+                await createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: "my_work" })] }, select: { id: true } });
+            const query = createSessionPersonalAttentionQueryInTx(tx, { accountId: viewer.id, authentication });
             const candidates = await tx.session.findMany({ where: { AND: [{ id: { in: ids } }, accessWhere, query.candidateWhere] },
                 select: createSessionPersonalAttentionProjectionSelect(viewer.id) });
             const admitted = await query.admitRows(candidates);

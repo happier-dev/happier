@@ -285,11 +285,10 @@ describe("personal event recipients", () => {
     });
 
     /**
-     * Background delivery carries no request credential, so a restricted Team is
-     * the one arm it cannot currently qualify. Owner, direct and inherited
-     * (unrestricted) arms keep delivering.
+     * Being told that something happened needs a place in the Team, not the
+     * sign-in it accepts; reading still does.
      */
-    it("admits a restricted-Team arm only when that Team qualifies without request evidence", async () => {
+    it("reaches an active member of a restricted Team, and nobody whose place there is suspended", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() } });
         const restrictedFollower = await db.account.create({ data: { publicKey: randomUUID() } });
         const inheritFollower = await db.account.create({ data: { publicKey: randomUUID() } });
@@ -315,13 +314,17 @@ describe("personal event recipients", () => {
         })) });
 
         expect((await listSessionPersonalEventRecipients({ sessionId: session.id, event: "ready" })).map(row => row.accountId).sort())
-            .toEqual([owner.id, inheritFollower.id, directFollower.id].sort());
-
-        // A one-shot target is not a second way in: the same unqualified arm
-        // decides the targeted event too.
-        expect(await listSessionPersonalEventRecipients({
+            .toEqual([owner.id, restrictedFollower.id, inheritFollower.id, directFollower.id].sort());
+        const mentioned = async () => (await listSessionPersonalEventRecipients({
             sessionId: session.id, event: "discussion_mention", targetAccountIds: [restrictedFollower.id],
-        })).toEqual([]);
+        })).map(row => row.accountId);
+        expect(await mentioned()).toEqual([restrictedFollower.id]);
+
+        await db.teamMembership.updateMany({ where: { accountId: restrictedFollower.id }, data: { status: "suspended" } });
+        expect((await listSessionPersonalEventRecipients({ sessionId: session.id, event: "ready" })).map(row => row.accountId).sort())
+            .toEqual([owner.id, inheritFollower.id, directFollower.id].sort());
+        // Naming somebody is not a second way in.
+        expect(await mentioned()).toEqual([]);
         expect((await listSessionPersonalEventRecipients({
             sessionId: session.id, event: "discussion_mention", targetAccountIds: [inheritFollower.id],
         })).map(row => row.accountId)).toEqual([inheritFollower.id]);
@@ -330,9 +333,8 @@ describe("personal event recipients", () => {
     /**
      * One background event fans out to every recipient of one Session, so the
      * admission reads that Session's access row once for the batch instead of
-     * once per recipient. The admitted set is the same credential-qualified
-     * answer: owner, direct and inherited arms in, a restricted-Team-only
-     * recipient out.
+     * once per recipient. The admitted set is the same: owner, direct and
+     * Team arms, whatever sign-in the Team accepts.
      */
     it("reads the Session access row once for a batch of recipients", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() } });
@@ -378,7 +380,7 @@ describe("personal event recipients", () => {
             sessionId: session.id,
             accountIds: [owner.id, inheritFollower.id, directFollower.id, restrictedFollower.id],
         });
-        expect([...admitted.keys()].sort()).toEqual([owner.id, inheritFollower.id, directFollower.id].sort());
+        expect([...admitted.keys()].sort()).toEqual([owner.id, inheritFollower.id, directFollower.id, restrictedFollower.id].sort());
         expect(sessionRowReads).toBe(1);
     });
 });

@@ -9,6 +9,7 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as storage from '@/storage/prisma';
+import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
@@ -401,7 +402,7 @@ export function discussionReadCostContracts() {
             };
             const readBatch = async () => {
                 const profile = await sqlProfile.measure(() => inReadSnapshot(tx =>
-                    loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id, peer.id], sessionIds: [session.id] })));
+                    loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id, peer.id], sessionIds: [session.id], authentication: teamReachAuthentication() })));
                 return { attention: profile.result, aggregates: aggregateCount(profile.statements) };
             };
             const caughtUpSession = await readSession();

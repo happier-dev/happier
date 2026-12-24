@@ -200,6 +200,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
         const attentionQuery = needsAttentionWhere
             ? createSessionPersonalAttentionQueryInTx(tx, {
                 accountId: params.userId,
+                authentication: params.authentication,
                 qualifiedTeamIds: accessResolution.qualifiedTeamIds,
                 now,
                 captureObservedDiscussionFacts: true,
@@ -360,6 +361,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         const discussionFacts = await readSessionListViewerDiscussionFacts(
             rows,
             userId,
+            params.authentication,
             params.readSource?.discussionReader,
             params.observedAttentionDiscussionFacts,
         );
@@ -405,6 +407,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         const discussionFacts = await readSessionListViewerDiscussionFacts(
             page.rows,
             userId,
+            params.authentication,
             params.readSource?.discussionReader,
             params.observedAttentionDiscussionFacts,
         );
@@ -467,6 +470,7 @@ async function listSessionRowsForAccount(params: Readonly<{
             readViewerDiscussionFacts: (pageRows) => readSessionListViewerDiscussionFacts(
                 pageRows,
                 userId,
+                params.authentication,
                 params.readSource?.discussionReader,
                 params.observedAttentionDiscussionFacts,
             ),
@@ -494,6 +498,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     const discussionFacts = await readSessionListViewerDiscussionFacts(
         page.rows,
         userId,
+        params.authentication,
         params.readSource?.discussionReader,
         params.observedAttentionDiscussionFacts,
     );
@@ -571,7 +576,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const now = Date.now();
         let scopeWhere;
         try {
-            scopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, scope: query.scope });
+            scopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: query.scope });
         } catch {
             throw new SessionListUnavailableQueryError("scope");
         }
@@ -581,6 +586,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             || query.attentionCursor !== undefined;
         const attentionQuery = createSessionPersonalAttentionQueryInTx(tx, {
             accountId: params.userId,
+            authentication: params.authentication,
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,
             now,
             captureObservedDiscussionFacts: true,
@@ -645,7 +651,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             } else {
                 let smartScopeWhere: Prisma.SessionWhereInput | undefined;
                 try {
-                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, scope: membershipFilter.scope });
+                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: membershipFilter.scope });
                 } catch {
                     membershipUnavailableReason = 'scope';
                 }

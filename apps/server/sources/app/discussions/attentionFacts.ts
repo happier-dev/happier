@@ -331,6 +331,7 @@ export type DiscussionAttentionByAccount =
 export async function loadDiscussionAttentionForAccounts(params: Readonly<{
     accountIds: readonly string[];
     sessionIds?: readonly string[];
+    authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAttentionByAccount> {
     return await inReadSnapshot(async (tx) => await loadDiscussionAttentionForAccountsInTx(tx, params));
 }
@@ -348,7 +349,7 @@ export async function loadDiscussionAttentionForAccounts(params: Readonly<{
 export async function loadDiscussionAttentionForAccountsInTx(tx: Tx, params: Readonly<{
     accountIds: readonly string[];
     sessionIds?: readonly string[];
-    authentication?: SessionAccessAuthentication;
+    authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAttentionByAccount> {
     const accountIds = [...new Set(params.accountIds)];
     const result = new Map<string, Map<string, DiscussionAttentionFactsV1>>();
@@ -444,7 +445,7 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
     accountIds: readonly string[];
     discussions: readonly DiscussionAttentionCandidate[];
     groupBy: "session" | "discussion";
-    authentication?: SessionAccessAuthentication;
+    authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAttentionByAccount> {
     const { accountIds, discussions } = params;
     const result = new Map<string, Map<string, DiscussionAttentionFactsV1>>();
@@ -606,8 +607,8 @@ export function createHumanDiscussionAuthorshipMessageWhere(accountId: string): 
 }
 
 /** The relational `Session` arm, applied before any list page limit. */
-export async function createSessionsWithHumanDiscussionAuthorshipWhere(tx: Tx, accountId: string): Promise<Prisma.SessionWhereInput> {
-    return await createAnchoredSessionParticipationWhere(tx, accountId, createHumanDiscussionAuthorshipMessageWhere(accountId));
+export async function createSessionsWithHumanDiscussionAuthorshipWhere(tx: Tx, accountId: string, authentication: SessionAccessAuthentication): Promise<Prisma.SessionWhereInput> {
+    return await createAnchoredSessionParticipationWhere(tx, accountId, authentication, createHumanDiscussionAuthorshipMessageWhere(accountId));
 }
 
 /**
@@ -617,16 +618,16 @@ export async function createSessionsWithHumanDiscussionAuthorshipWhere(tx: Tx, a
  * list-relevance fact. Whether a mention is still *actionable* is the separate
  * unread-mention fact above, which is derived from the private cursor.
  */
-export async function createSessionsWithDiscussionMentionWhere(tx: Tx, accountId: string): Promise<Prisma.SessionWhereInput> {
-    return await createAnchoredSessionParticipationWhere(tx, accountId, { mentions: { some: { accountId } } });
+export async function createSessionsWithDiscussionMentionWhere(tx: Tx, accountId: string, authentication: SessionAccessAuthentication): Promise<Prisma.SessionWhereInput> {
+    return await createAnchoredSessionParticipationWhere(tx, accountId, authentication, { mentions: { some: { accountId } } });
 }
 
-async function createAnchoredSessionParticipationWhere(tx: Tx, accountId: string, messageWhere: Prisma.DiscussionMessageWhereInput): Promise<Prisma.SessionWhereInput> {
+async function createAnchoredSessionParticipationWhere(tx: Tx, accountId: string, authentication: SessionAccessAuthentication, messageWhere: Prisma.DiscussionMessageWhereInput): Promise<Prisma.SessionWhereInput> {
     const rows = await tx.discussion.findMany({
         where: { anchorSessionId: { not: null }, messages: { some: messageWhere } },
         select: { id: true, anchorSessionId: true },
     });
-    const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, { accountIds: [accountId], discussionIds: rows.map(row => row.id) })).get(accountId);
+    const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, { accountIds: [accountId], authentication, discussionIds: rows.map(row => row.id) })).get(accountId);
     return { id: { in: [...new Set(rows.flatMap(row => row.anchorSessionId !== null && readable?.has(row.id) ? [row.anchorSessionId] : []))] } };
 }
 
@@ -648,6 +649,7 @@ export type DiscussionParticipationFactsV1 = Readonly<{
 export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: Readonly<{
     accountId: string;
     sessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
 }>): Promise<Readonly<{
     participation: ReadonlyMap<string, DiscussionParticipationFactsV1>;
     attention: ReadonlyMap<string, DiscussionAttentionFactsV1>;
@@ -665,7 +667,7 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
         }));
     }
     if (discussions.length === 0) return empty;
-    const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, { accountIds: [params.accountId], discussionIds: discussions.map(row => row.id) })).get(params.accountId);
+    const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, { accountIds: [params.accountId], authentication: params.authentication, discussionIds: discussions.map(row => row.id) })).get(params.accountId);
     const anchorByDiscussion = new Map(discussions.filter(row => readable?.has(row.id)).map(row => [row.id, row.anchorSessionId]));
     if (anchorByDiscussion.size === 0) return empty;
     const readableDiscussionIds = [...anchorByDiscussion.keys()];

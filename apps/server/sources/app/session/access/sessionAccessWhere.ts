@@ -13,7 +13,7 @@ import { createSessionTranscriptShareableWhere, isSessionTranscriptShareable, SE
 import { SESSION_CAPABILITY_RULES, SESSION_ACCESS_LEVEL_ORDER, SESSION_GROUP_TEAM_SELECT, buildSessionAccessMembershipWhere, isSessionCollaborationEnabled, sessionGroupCapabilityRequiresSeat, type SessionCapability } from "./sessionAccess";
 import {
     qualifySessionTeamAuthenticationInTx,
-    resolveQualifiedSessionTeamIdsInTx,
+    resolveQualifiedSessionTeamIdsByAccountInTx,
     type SessionAccessAuthentication,
 } from "./sessionAccessAuthentication";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
@@ -325,7 +325,7 @@ export async function resolveSessionCollectiveAccessSnapshotsInTx(
         },
         select: SESSION_COLLECTIVE_ACCESS_MEMBERSHIP_SELECT,
     });
-    const qualifiedTeamIds = await resolveQualifiedSessionTeamIdsInTx(tx, {
+    const qualifiedTeamIdsFor = await resolveQualifiedSessionTeamIdsByAccountInTx(tx, {
         accountIds,
         teams: memberships.map((membership) => ({
             id: membership.teamId,
@@ -343,7 +343,7 @@ export async function resolveSessionCollectiveAccessSnapshotsInTx(
             // An Account's qualified Teams stay its own memberships' Teams; the
             // batch only shares how the qualification was read.
             qualifiedTeamIds: new Set(own.flatMap((membership) =>
-                qualifiedTeamIds.has(membership.teamId) ? [membership.teamId] : [])),
+                qualifiedTeamIdsFor(accountId).has(membership.teamId) ? [membership.teamId] : [])),
         });
     }
     return snapshots;

@@ -14,7 +14,7 @@ import {
     buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveEffectiveSessionAccess,
     resolveSessionAccessForRowsInTx, resolveStructuralSessionAccessForAccountsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE,
 } from "@/app/session/access/sessionAccess";
-import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { teamReachAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
     beginViewerReadTrackingOnFollowEntriesInTx,
     beginViewerReadTrackingOnFollowEntryInTx,
@@ -671,7 +671,7 @@ export async function acceptAccountSessionFollowOnceDelivery(input: Readonly<{
     return inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true });
         if (!await activeAccount(tx, input.accountId)) return false;
-        const session = await readableSession(tx, { ...input, authentication: backgroundDeliveryAuthentication() });
+        const session = await readableSession(tx, { ...input, authentication: teamReachAuthentication() });
         if (!session || session.archivedAt !== null) return false;
         if (await isDeliveryMutedInTx(tx, {
             receiver: { kind: 'account' }, accountId: input.accountId,

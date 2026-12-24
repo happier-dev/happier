@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { teamReachAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { filterAccountsWithCurrentDiscussionReadAccessInTx } from "./access";
 import { initializeDiscussionReadBaselinesInTx } from "./readState";
 
@@ -18,7 +19,7 @@ export async function initializeDiscussionCursorsOnGrantEntryInTx(tx: Tx, params
         select: { messageSeq: true },
     });
     if (!discussion) return 0;
-    const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, params);
+    const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, { ...params, authentication: teamReachAuthentication() });
     const eligible = accountIds.filter(accountId => readable.has(accountId));
     if (eligible.length === 0) return 0;
     return await initializeDiscussionReadBaselinesInTx(tx, {

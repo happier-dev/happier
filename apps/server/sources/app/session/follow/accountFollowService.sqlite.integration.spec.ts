@@ -666,7 +666,7 @@ describe('Account Follow service', () => {
     it('projects create, update, Unfollow, and refollow into the Following list predicate', async () => {
         const { key, session } = await fixture();
         const followingIds = async () => (await db.session.findMany({
-            where: await createSessionListScopeWhere({ accountId: key.accountId, scope: 'following' }),
+            where: await createSessionListScopeWhere({ accountId: key.accountId, authentication: defaultAuthentication, scope: 'following' }),
             select: { id: true },
         })).map((row) => row.id);
 

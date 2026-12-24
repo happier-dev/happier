@@ -13,7 +13,7 @@ import { discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussi
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
@@ -465,7 +465,7 @@ export async function createDiscussionInTx(
     if (intent.replyTarget?.kind === 'message') return discussionFailure('discussion_invalid_reply_target');
     const readers = new Set([input.actorAccountId, ...(task?.audienceAccountIds ?? initial.value.participantAccountIds)]);
     const mentionAdmission = task && intent.mentionedAccountIds.length ? (await resolveTaskGrantAccessForAccountsInTx(tx, {
-        resourceIds: [task.row.id], accountIds: intent.mentionedAccountIds, authentication: backgroundDeliveryAuthentication(),
+        resourceIds: [task.row.id], accountIds: intent.mentionedAccountIds, authentication: teamReachAuthentication(),
     })).get(task.row.id) : undefined;
     if (intent.mentionedAccountIds.some(id => task ? mentionAdmission?.get(id)?.ok !== true : !readers.has(id))) return discussionFailure(task
         ? 'discussion_task_share_required' : 'discussion_invalid_mention');
@@ -848,7 +848,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (!await admitDiscussionAttachmentsInTx(tx, { ownerAccountId: context.ownerAccountId, mode: context.storageMode,
         request: parsed.data, plainReferences: intent.plainAttachmentReferences,
         prepared: input.preparedAttachments })) return discussionFailure('discussion_invalid_content');
-    const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, { discussionId: discussion.id, accountIds: intent.mentionedAccountIds });
+    const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, { discussionId: discussion.id, accountIds: intent.mentionedAccountIds,
+        authentication: teamReachAuthentication() });
     if (intent.mentionedAccountIds.some(id => !readable.has(id))) return discussionFailure(isManagedTaskDiscussionId(discussion.id)
         ? 'discussion_task_share_required' : 'discussion_invalid_mention');
     const postSourceAdapter = context.audienceAccountIds ? newDiscussionContextStorageAdapter({

@@ -25,6 +25,7 @@ function createValidatedRouteTestApp(userId: string): AppFastify {
     return app as unknown as AppFastify;
 }
 
+import { teamReachAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
     listSessionIdsWithDiscussionCursorsInTx,
     loadDiscussionAttentionForAccountsInTx,
@@ -119,13 +120,13 @@ describe("W55-F Pillars 3 & 4: Discussion attention P2029 & wide-blob select nar
         expect(cursorSessionIds).toEqual([session.id]);
 
         const attention = await inTx((tx) =>
-            loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id], sessionIds }),
+            loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id], sessionIds, authentication: teamReachAuthentication() }),
         );
         expect(attention.get(owner.id)?.get(session.id)?.unreadConversationCount).toBe(1);
         expect(attention.get(owner.id)?.get(session.id)?.unreadMentionCount).toBe(1);
 
         const sessionFacts = await inTx((tx) =>
-            loadDiscussionSessionFactsForAccountInTx(tx, { accountId: owner.id, sessionIds }),
+            loadDiscussionSessionFactsForAccountInTx(tx, { accountId: owner.id, sessionIds, authentication: teamReachAuthentication() }),
         );
         expect(sessionFacts.participation.get(session.id)).toEqual({ humanAuthored: true, mentioned: true });
         expect(sessionFacts.attention.get(session.id)?.unreadConversationCount).toBe(1);

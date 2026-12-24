@@ -383,6 +383,7 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
         });
         const discussion = await loadSessionPersonalDiscussionFactsInTx(tx, {
             accountId: params.accountId,
+            authentication: params.authentication,
             sessionIds: [params.sessionId],
         });
         return projectSessionViewer({

@@ -181,8 +181,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50 },
                         accessWhere: (await resolveEffectiveSessionAccessWhere({ tx, mode: 'effective_access_v1',
                             accountId: owner.id, capability: 'readTranscript', authentication: createPresentUserSessionAccessAuthentication() })).where,
-                        scopeWhere: await createSessionListScopeWhere({ tx, accountId: owner.id, scope: 'my_work' }),
-                        audienceWhere: {}, attentionWhere: createSessionPersonalAttentionQueryInTx(tx, { accountId: owner.id }).candidateWhere,
+                        scopeWhere: await createSessionListScopeWhere({ tx, accountId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), scope: 'my_work' }),
+                        audienceWhere: {}, attentionWhere: createSessionPersonalAttentionQueryInTx(tx, { accountId: owner.id, authentication: createPresentUserSessionAccessAuthentication() }).candidateWhere,
                     });
                     let branch = 0;
                     for (const part of createSessionTranscriptPublicationActivityQueryBranches()) {
@@ -310,8 +310,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 await captureReadSnapshot(async tx => {
                     const access = await resolveEffectiveSessionAccessWhere({ tx, mode: 'effective_access_v1',
                         accountId: owner.id, capability: 'readTranscript', authentication: createPresentUserSessionAccessAuthentication() });
-                    const attention = createSessionPersonalAttentionQueryInTx(tx, { accountId: owner.id });
-                    const scopeWhere = await createSessionListScopeWhere({ tx, accountId: owner.id, scope: 'my_work' });
+                    const attention = createSessionPersonalAttentionQueryInTx(tx, { accountId: owner.id, authentication: createPresentUserSessionAccessAuthentication() });
+                    const scopeWhere = await createSessionListScopeWhere({ tx, accountId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), scope: 'my_work' });
                     const filters = { accountId: owner.id,
                         query: { v: 1, storage: 'active', scope: 'my_work', attention: 'any', includeInactive: false,
                             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50 } satisfies SessionListQueryV1, accessWhere: access.where,

@@ -124,7 +124,7 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
                 expect(viewer?.attention.reasons).toContain('permission_required');
                 expect(viewer?.attention.reasons).not.toContain('user_action_required');
                 const attentionCount = (accountId: string) => inTx(tx => countSessionPersonalAttentionRowsInTx(tx,
-                    { accountId, where: { id: session.id } }));
+                    { accountId, authentication, where: { id: session.id } }));
                 expect(await attentionCount(owner.id)).toBe(1);
                 expect(await attentionCount(editor.id)).toBe(0);
                 const cold = createSessionFixture({ id: session.id, serverId: 'home', active: true, viewer: viewer!, agentState: null });

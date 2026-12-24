@@ -602,9 +602,9 @@ describe('W95A-5 readAccountDeliveryPresence & session/personal/queries SQL cost
         //    strictly serial (maxConcurrentTxOps === 1), total `my_work` SQL drops 8 -> 7,
         //    and AccountSessionFollow queries drop 2 -> 1.
         const involvingMeasured = await measureTxAndSql('scope:involving_me', () =>
-            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'involving_me' })));
+            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'involving_me' })));
         const myWorkMeasured = await measureTxAndSql('scope:my_work', () =>
-            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'my_work' })));
+            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'my_work' })));
         expect({
             involvingMeMaxConcurrentTxOps: involvingMeasured.maxConcurrentTxOps,
             involvingMeTotalTxOps: involvingMeasured.totalTxOps,
@@ -654,14 +654,14 @@ describe('W95A-5 readAccountDeliveryPresence & session/personal/queries SQL cost
         ].sort());
 
         const followingWhere = await inReadSnapshot((tx) =>
-            createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'following' }));
+            createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'following' }));
         expect(await resolveMatchingIds(followingWhere)).toEqual([
             persistentFollowSession.id,
             bothFollowAndNotifyOnceSession.id,
         ].sort());
 
         const assignedWhere = await inReadSnapshot((tx) =>
-            createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'assigned_to_me' }));
+            createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'assigned_to_me' }));
         expect(await resolveMatchingIds(assignedWhere)).toEqual([assignedSession.id]);
 
         // 4. Verify `my_work` stays strictly serial even when anchored discussions (authorship + mention) run access checks.
@@ -700,7 +700,7 @@ describe('W95A-5 readAccountDeliveryPresence & session/personal/queries SQL cost
         await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: discussedSession.id } });
 
         const myWorkWithDiscussionMeasured = await measureTxAndSql('scope:my_work:discussion', () =>
-            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, scope: 'my_work' })));
+            inReadSnapshot((tx) => createSessionListScopeWhere({ tx, accountId: viewer.id, authentication, scope: 'my_work' })));
         expect(myWorkWithDiscussionMeasured.maxConcurrentTxOps, JSON.stringify(myWorkWithDiscussionMeasured.overlaps)).toBe(1);
         expect(myWorkWithDiscussionMeasured.overlaps).toEqual([]);
         expect(myWorkWithDiscussionMeasured.countForModel('AccountSessionFollow')).toBe(1);

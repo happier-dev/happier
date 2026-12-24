@@ -91,13 +91,11 @@ describe("Account activity badge admission (SQLite)", () => {
     );
 
     /**
-     * The background badge count is produced with no request credential, so it
-     * admits a restricted Team only when that Team currently qualifies without
-     * evidence. Owner and inherited (unrestricted) Team arms keep contributing,
-     * and the background answer matches the request-bound one for the same
-     * recipient because both read the one access owner.
+     * The count on a phone's icon says only that something waits, so an active
+     * member of a restricted Team gets it like everybody else. A request still
+     * counts only what its own sign-in may read.
      */
-    it("contributes a restricted-Team session only for a currently qualified recipient", async () => {
+    it("counts a restricted-Team session for its members in the background, and for a request only with an accepted sign-in", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const restrictedFollower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const inheritFollower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -134,7 +132,7 @@ describe("Account activity badge admission (SQLite)", () => {
             .toEqual(new Map([
                 [owner.id, 1],
                 [inheritFollower.id, 1],
-                [restrictedFollower.id, 0],
+                [restrictedFollower.id, 1],
             ]));
         expect(await computeAuthenticatedAccountActivityBadgeCount(
             restrictedFollower.id,

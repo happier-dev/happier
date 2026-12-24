@@ -699,6 +699,14 @@ external tests, prior-value compare-and-swap, and the editor's own qualifying cr
 passed. A later policy change must first qualify against the policy currently protecting the
 Team; failure leaves the prior document unchanged rather than silently recovering to inherit.
 
+A restricted policy guards reading. Whether a member may be told that something happened
+(mention, push, content-free wake, badge) asks the same access owner with
+`teamReachAuthentication()`: an active membership with access counts, the presented evidence does
+not. `backgroundDeliveryAuthentication()` keeps the evidence rule for server-side work that can
+give out content. The notification itself is the ordinary one. A Team stops
+reaching a member whose identity at an accepted Home provider is `ineligible`, unless it accepts
+another sign-in they have; the rest of their Account is not affected.
+
 ## Open completion gates
 
 These are current source completion gaps, not planning intentions. The exact WorkOS/GitHub

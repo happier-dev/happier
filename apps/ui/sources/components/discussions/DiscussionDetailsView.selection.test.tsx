@@ -13,6 +13,7 @@ import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCo
 import { DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import type { DiscussionRepositoryMutationOutcome } from '@/sync/ops/discussions/discussionRepository';
 import type {
   DiscussionAnchorV1,
@@ -2790,6 +2791,37 @@ describe('DiscussionDetailsView selection', () => {
     );
   });
 
+  it('names somebody who was mentioned and reads the Discussion only through a Team', async () => {
+    const messages = snapshot.threads['discussion-a'].messages;
+    const { messageRef: _messageRef, ...message } = messages[0]!;
+    messages[0] = openedMessage({
+      ...message,
+      content: DiscussionMessageContentV1Schema.parse({
+        v: 1,
+        parts: [
+          { t: 'text', text: 'Please look ' },
+          { t: 'mention', participant: { kind: 'account', accountId: 'team-reader-789' } },
+        ],
+      }),
+    });
+    getStorage().setState({
+      users: {
+        'team-reader-789': UserProfileSchema.parse({ id: 'team-reader-789', firstName: 'Liam', lastName: 'Reed', name: 'Liam Reed',
+          username: 'liam', avatar: null, bio: null, status: 'none', publicKey: null }),
+      },
+    });
+
+    const screen = await renderScreen(
+      <DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+        active
+      />,
+    );
+
+    expect(screen.findAllByType('EnrichedMarkdownText').map((node) => node.props.markdown))
+      .toContain('Please look [Liam Reed](happier-ref:account:team-reader-789)');
+  });
+
   it('renders Account and Session mentions through the shared inline chips and opens the exact Home Session', async () => {
     const messages = snapshot.threads['discussion-a'].messages;
     const original = messages[0]!;
@@ -3317,7 +3349,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(
       screen.findByTestId('session-discussion-message-status-post-local-failed')
         ?.props.children,
-    ).toBe('Someone you mentioned can no longer read this Session.');
+    ).toBe('Someone you mentioned doesn’t have access to this Discussion.');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
     await press(screen, 'session-discussion-mutation-dismiss');

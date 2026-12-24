@@ -25,7 +25,7 @@ async function scopedSessionIds(accountId: string, scope: "my_work" | "involving
         const rows = await tx.session.findMany({
             where: { AND: [
                 await buildSessionAccessWhere({ tx, accountId, capability: "readTranscript", mode: "effective_access_v1", authentication }),
-                await createSessionListScopeWhere({ tx, accountId, scope }),
+                await createSessionListScopeWhere({ tx, accountId, authentication, scope }),
             ] },
             select: { id: true },
         });
@@ -214,7 +214,7 @@ describe("personal relevance producers and list scopes (SQLite)", () => {
         // their own, exactly as the collective-reader case below does.
         await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: discussed.id } });
         const select = async (accountId: string, scope: "my_work" | "involving_me") => (await db.session.findMany({
-            where: { AND: [{ id: discussed.id }, await createSessionListScopeWhere({ accountId, scope })] },
+            where: { AND: [{ id: discussed.id }, await createSessionListScopeWhere({ accountId, authentication, scope })] },
             select: { id: true },
         })).map((row) => row.id);
 
@@ -240,7 +240,7 @@ describe("personal relevance producers and list scopes (SQLite)", () => {
         // collective (Team/Group) reader is represented exactly: personal
         // organization facts are My work relevance, never participation.
         const select = async (scope: "my_work" | "involving_me") => (await db.session.findMany({
-            where: { AND: [{ id: collective.id }, await createSessionListScopeWhere({ accountId: viewer.id, scope })] },
+            where: { AND: [{ id: collective.id }, await createSessionListScopeWhere({ accountId: viewer.id, authentication, scope })] },
             select: { id: true },
         })).map((row) => row.id);
         expect(await select("my_work")).toEqual([collective.id]);
@@ -268,7 +268,7 @@ describe("personal relevance producers and list scopes (SQLite)", () => {
         const select = async () => (await db.session.findMany({
             where: { AND: [
                 { id: reminded.id },
-                await createSessionListScopeWhere({ accountId: viewer.id, scope: "my_work" }),
+                await createSessionListScopeWhere({ accountId: viewer.id, authentication, scope: "my_work" }),
             ] },
             select: { id: true },
         })).map((row) => row.id);

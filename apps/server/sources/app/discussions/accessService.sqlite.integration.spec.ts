@@ -380,7 +380,7 @@ describe("Discussion grant service (SQLite)", () => {
         expect(await getDiscussion({ actorAccountId: invitee.id, discussionId, authentication })).toMatchObject({ ok: true });
         expect(await db.discussionReadState.findUnique({ where: { discussionId_accountId: { discussionId, accountId: invitee.id } } })).toMatchObject({ lastReadSeq: 1 });
         const readable = await inTx(tx => filterDiscussionsWithCurrentReadAccessInTx(tx, {
-            discussionIds: [discussionId], accountIds: [owner.id, invitee.id, outsider.id],
+            discussionIds: [discussionId], accountIds: [owner.id, invitee.id, outsider.id], authentication,
         }));
         expect([...readable.get(invitee.id) ?? []]).toEqual([discussionId]);
         expect([...readable.get(outsider.id) ?? []]).toEqual([]);
