@@ -22,6 +22,7 @@ import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { createSessionBoardActionDeps } from '@/session/board/sessionBoardActionDeps';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -323,7 +324,12 @@ input: createCliWidgetInputActionDepsV1({
       },
       validateSession: async (session, signal, context) => {
         if (!isSameActionHomeId(session.serverId)) return false;
-        const transport = await resolveTransportForSession(session.sessionId, signal, { context, actionId: WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 });
+        // Home refusing this caller's signed read says nothing about the picked Session: the approved execution decides.
+        const transport = await resolveTransportForSession(session.sessionId, signal, { context, actionId: WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 })
+          .catch((error: unknown) => {
+            if (error instanceof SignedHomeAuthorizationHttpError && error.code !== 'approval_stale') return { ok: false as const, code: 'not_authenticated' };
+            throw error;
+          });
         return transport.ok ? transport.sessionId === session.sessionId
           : { status: 'unavailable', reasonCode: transport.code };
       },

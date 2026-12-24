@@ -15,7 +15,9 @@ import { createCliActionDeps } from './createCliActionDeps';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCounterWidgetFixture } from './widgetApproval.testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
 beforeEach(() => { installAxiosRequestMethodAdapter(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -166,7 +168,7 @@ describe('CLI widget Session input scope', () => {
       if (path.endsWith(`/v2/sessions/${sessionId}`)) {
         sessionReadAuthorities.push(isRequester(headers) ? 'requester' : 'daemon');
         if (isRequester(headers)) {
-          expect(headers?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(rootActionId);
+          expect([rootActionId, 'widgets.item.add']).toContain(headers?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]);
           expect(headers?.headers?.Authorization).toBeUndefined();
           return canRead ? { status: 200, data: { session } } : refusedEffect;
         }
@@ -210,5 +212,19 @@ describe('CLI widget Session input scope', () => {
       : { status: 'unavailable', fields: [{ path: 'session', reasonCode: 'not_authenticated' }] } });
     expect(sessionReadAuthorities).toContain('requester');
     expect(sessionReadAuthorities).not.toContain('daemon');
+    if (canRead) return;
+    // An Agent whose signed Action can't read the picked Session still reaches the person's approval.
+    const approvals: unknown[] = [];
+    const added = await createActionExecutor({ ...deps, actionAutomations: createEmptyActionAutomationPortV1('viewer'),
+      approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'widget-approval' }; } })
+      .execute('widgets.item.add', { surface: { serverId: homeIdentity, accountId: 'viewer', owner: { kind: 'home' } }, instance: { ...instance, id: 'added' } },
+        { surface: 'agent', authority: 'account_automation', serverId: homeIdentity, serverIdentityId: homeIdentity,
+          externalActionExecutionAuthorization: { ...authorization, binding: { ...authorization.binding, actionId: 'widgets.item.add' } },
+          externalActionTarget: { kind: 'machine', machineId: 'machine' },
+          runtimeAccountId: 'viewer', actionRequestId: authorization.binding.requestId,
+          signExternalActionApprovalInput: ({ input, target }) => signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
+            actionId: 'widgets.item.add', input, target, privateKey: installation.privateKey }) });
+    expect(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'widget-approval' } });
+    expect(approvals).toHaveLength(1);
   });
 });
