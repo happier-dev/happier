@@ -95,6 +95,25 @@ describe('EventsService contract', () => {
         expect(JSON.stringify(reports)).not.toContain('never-publish');
     });
 
+    it('names the refusal when the current definitions cannot be read', async () => {
+        const context = {
+            signal: new AbortController().signal,
+            services: { actions: { async execute() {
+                throw new PluginError({ code: 'automation_event_requester_unavailable', retryable: false,
+                    message: 'Private catalog diagnostic' });
+            } } },
+        } as unknown as PluginInvocationContext;
+        const observation = { eventRef: sourceDefinition('trigger-1').eventRef, sourceContractVersion: 1 };
+        const buildObservation = () => { throw new Error('An unread catalog has nothing to observe'); };
+        const refused = { kind: 'unsettled', failure: { code: 'automation_event_requester_unavailable', retryable: false } };
+        await expect(publicEvents.admitCheckpointedPluginEventObservationForSourcesV1({
+            ...observation, sourceInstanceIds: ['source:trigger-1'], buildObservation,
+        }, context)).resolves.toEqual(refused);
+        await expect(publicEvents.admitDurablePushPluginEventObservationForSourcesV1(
+            () => null, context, 'webhook-1',
+        )).resolves.toEqual(refused);
+    });
+
     it('retains an author-declared durable-push webhook reference through the public manifest', () => {
         const sourceConfigSchema = { type: 'object' as const, additionalProperties: false, properties: {
             delivery: { type: 'object' as const, additionalProperties: false, properties: { endpointId: { type: 'string' as const } } },

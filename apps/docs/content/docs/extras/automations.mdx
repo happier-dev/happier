@@ -993,6 +993,11 @@ For periodic samples, configure a separate schedule that runs the database's
 statistics read Action. Replaying the same observation does not start another
 Run.
 
+A read starts only the triggers of the person who made it, or whose Agent made
+it. When a teammate reads a database you shared, your triggers don't start. If
+their Account uses end-to-end encryption, a read that runs on your computer
+can't start their own triggers either, because their key isn't on it.
+
 #### Setting up durable push
 
 For Linear, create a webhook in Linear for Issue and Comment events using the
