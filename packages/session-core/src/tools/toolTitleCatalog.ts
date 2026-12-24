@@ -233,6 +233,10 @@ export function createToolTitleCatalog(context: ToolTitleContext = {}) {
             return t('tools.names.terminal');
         },
         "change_title": (opts: ToolTitleOptions) => t('tools.names.changeTitle'),
+        "Skill": ({ tool }: ToolTitleOptions) => {
+            const skill = typeof tool.input?.skill === 'string' ? tool.input.skill.trim() : '';
+            return skill ? `Skill: ${skill}` : 'Skill';
+        },
         "WorkspaceIndexingPermission": (opts: ToolTitleOptions) => t('tools.workspaceIndexingPermission.defaultTitle'),
         Task: (opts: ToolTitleOptions) => resolveSubagentToolPresentation(opts).title
     };
