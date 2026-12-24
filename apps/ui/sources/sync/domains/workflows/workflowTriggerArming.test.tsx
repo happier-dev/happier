@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -38,6 +38,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
 const harness = createHomeGovernanceHarness();
@@ -49,6 +50,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(harness);
+// The Sentence view asks Sync for the Machines it names.
+beforeAll(loadSyncSingletonForTests);
 
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -61,6 +64,7 @@ const { HostedWorkflowCustodySection } = await import('@/components/automations/
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { Modal } = await import('@/modal');
 const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
@@ -93,6 +97,8 @@ afterEach(async () => {
     await standardCleanup();
     retireActiveServerAccountScopeLifetime();
     await harness.reset();
+    // Every case signs in to the same Home: one that signed the person out must not hold up the next.
+    await resetServerReachabilitySupervisors();
     storage.setState(previous);
     publishAppliedActiveServerSnapshot(applied, available);
 });
@@ -524,7 +530,8 @@ describe('saving an unattended trigger held by Happier', () => {
             // UI preset selection and the trigger Action each have their own admission.
             // Within the trigger Action, feature resolution, consent and arm material share one baseline.
             expect(harness.requestsFor(accountSettingsPath).slice(before)).toHaveLength(3);
-            expect(harness.requestsFor(presetPath).slice(presetReadsBefore)).toHaveLength(1);
+            // The arm reuses the preset the save read; the saved Trigger names its owner from a read of its own.
+            expect(harness.requestsFor(presetPath).slice(presetReadsBefore)).toHaveLength(2);
         } finally {
             home.encryption.retireAccountMaterial();
         }
