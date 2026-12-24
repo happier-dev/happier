@@ -6,11 +6,13 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
 
@@ -65,6 +67,14 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
 export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'>): string | null {
   return reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
     : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null;
+}
+
+/** The same state where only a few words fit: a provider refusal's own title instead of its advice. */
+export function reviewRoundReviewerShortStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason' | 'failure'>): string | null {
+  const code = ProviderErrorCodeV1Schema.safeParse(reviewer.outcome === 'failed' ? reviewer.failure?.errorCode : undefined);
+  const refusal = code.success ? presentProviderError(code.data) : null;
+  // A cause the Agent named itself ("This model isn't available.") is already short and stays.
+  return refusal && reviewer.reason === t(refusal.descriptionKey) ? t(refusal.titleKey) : reviewRoundReviewerStateLabel(reviewer);
 }
 
 type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;

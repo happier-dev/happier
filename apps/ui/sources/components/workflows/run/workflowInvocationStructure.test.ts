@@ -68,6 +68,7 @@ describe('projectWorkflowInvocationStructure', () => {
         const { t } = await import('@/text');
         expect(state).toMatchObject({ lifecycle: 'completed', statusPresentation: {
             label: t('settingsProviders.errors.modelNotFoundTitle'),
+            detail: t('settingsProviders.errors.modelNotFoundDescription'),
             variant: 'warning', marker: { kind: 'icon', icon: 'warning-circle' },
         } });
     });

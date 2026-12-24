@@ -3,10 +3,13 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { reviewRoundReviewerStateLabel, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
+import { reviewRoundReviewerShortStateLabel, reviewRoundReviewerStateLabel, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
 import { describeWorkflowInvocationLifecycle, type WorkflowLifecyclePresentation } from '../presentation/workflowLifecyclePresentation';
 
-export type WorkflowReviewerStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'>;
+export type WorkflowReviewerStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
+  /** The whole sentence, for the opened step; the pill says `label`. */
+  detail: string;
+}>;
 
 /** Review settlement owns coverage; successful invocation mechanics do not imply a finished reviewer. */
 export function projectWorkflowReviewerStatuses(reviewers: readonly ReviewRoundReviewer[] | undefined): ReadonlyMap<string, WorkflowReviewerStatus> {
@@ -17,7 +20,8 @@ export function projectWorkflowReviewerStatuses(reviewers: readonly ReviewRoundR
       : describeWorkflowInvocationLifecycle(reviewer.outcome);
     return [[reviewer.reviewerId, {
       // Unknown outcomes were excluded above, so the shared presenter always supplies a label.
-      label: reviewRoundReviewerStateLabel(reviewer)!,
+      label: reviewRoundReviewerShortStateLabel(reviewer)!,
+      detail: reviewRoundReviewerStateLabel(reviewer)!,
       variant: presentation.variant,
       marker: presentation.marker,
     } satisfies WorkflowReviewerStatus] as const];

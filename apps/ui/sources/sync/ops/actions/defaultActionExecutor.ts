@@ -7083,6 +7083,10 @@ async function readActionAdmissionSettings(
     if (isTransientConnectivityError(error) || readServerUnreachableFetchCode(error)) {
       throw new ActionAdmissionHomeUnreachableError();
     }
+    // The Home answered and refused this Account's settings: the storage owner's typed refusal, not a thrown HTTP error.
+    if (error instanceof HappyError && (error.status === 401 || error.status === 403)) {
+      throw new AccountStorageCurrentnessUnavailableError(error, error.status === 401 ? 'unauthorized' : 'forbidden');
+    }
     throw error;
   }
 }

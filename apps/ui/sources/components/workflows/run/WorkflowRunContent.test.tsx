@@ -4461,10 +4461,14 @@ describe('WorkflowRunContent', () => {
     });
     const warnings = () => screen.findAllByType(StatusPill).filter(pill => pill.props.variant === 'warning')
       .map(pill => pill.props.label);
+    // The pill says what is wrong; what to do about it reads where the step is opened.
     expect(warnings()).toEqual(expect.arrayContaining(['reviewWalkthrough.collection.statePartial', 'settingsProviders.errors.modelNotFoundTitle']));
     expect(screen.getTextContent().replace(/\s/g, ' ')).toContain('Code review · Changes');
     await screen.update(<WorkflowRunContent {...screen.contentProps} view="steps" />);
     expect(warnings()).toEqual(expect.arrayContaining(['reviewWalkthrough.collection.statePartial', 'settingsProviders.errors.modelNotFoundTitle']));
+    expect(screen.getTextContent()).not.toContain('settingsProviders.errors.modelNotFoundDescription');
+    await screen.update(<WorkflowRunContent {...screen.contentProps} view="steps" selectedInvocationId="second-reviewer" />);
+    expect(screen.getTextContent()).toContain('settingsProviders.errors.modelNotFoundDescription');
     // Include the two reviewer rows beyond the structural rows in the recycler's measured viewport.
     virtualizedListState.renderItemLimit = 5;
     await screen.update(<WorkflowRunContent {...screen.contentProps} view="activity" />);
