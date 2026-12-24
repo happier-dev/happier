@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -8,9 +8,53 @@ import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAcpSdkEntryFromCwd } from '@/capabilities/probes/agentModelsProbe.testkit';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
+import {
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  serializeConnectedServiceChildSelections,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { logger } from '@/ui/logger';
+import { ensureGeminiAcpSession } from '../runtime/ensureGeminiAcpSession';
 
 import { createGeminiBackend } from './backend';
 import { probeAcpCatalogs } from '@/capabilities/probes/probeAcpCatalogs';
+import { executionRunBackendFactory } from '../executionRuns/executionRunBackendFactory';
+import { createGeminiBackendInstance } from '../runtime/createGeminiBackendInstance';
+import { findGeminiChatSessionFile } from '../connectedServices/geminiChatSessionFiles';
+
+const filesystem = vi.hoisted(() => ({
+  checkpointWithRemovalError: null as string | null,
+  failCheckpointPublication: false,
+  directoryWithSyncError: null as string | null,
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const file = await fs.open(...args);
+      if (args[0] === filesystem.directoryWithSyncError) {
+        vi.spyOn(file, 'sync').mockRejectedValue(Object.assign(new Error('Directory sync failed'), { code: 'EIO' }));
+      }
+      return file;
+    },
+    async rm(...args: Parameters<typeof fs.rm>) {
+      if (args[0] === filesystem.checkpointWithRemovalError) {
+        throw Object.assign(new Error('Checkpoint unlink failed'), { code: 'EIO' });
+      }
+      return fs.rm(...args);
+    },
+    async rename(...args: Parameters<typeof fs.rename>) {
+      if (filesystem.failCheckpointPublication && String(args[1]).endsWith('session-happier.jsonl')) {
+        throw Object.assign(new Error('Checkpoint publication failed'), { code: 'ENOSPC' });
+      }
+      return fs.rename(...args);
+    },
+  };
+});
 
 type AcpBackendLike = {
   options: {
@@ -24,6 +68,7 @@ type AcpBackendLike = {
 describe('createGeminiBackend auth method', () => {
   const envKeys = [
     'HOME',
+    'HAPPIER_HOME_DIR',
     'CI',
     'NO_BROWSER',
     'HAPPIER_GEMINI_PATH',
@@ -41,7 +86,11 @@ describe('createGeminiBackend auth method', () => {
   let envScope = createEnvKeyScope(envKeys);
 
   afterEach(() => {
+    filesystem.checkpointWithRemovalError = null;
+    filesystem.failCheckpointPublication = false;
+    filesystem.directoryWithSyncError = null;
     envScope.restore();
+    reloadConfiguration();
     envScope = createEnvKeyScope(envKeys);
   });
 
@@ -65,7 +114,7 @@ describe('createGeminiBackend auth method', () => {
   }
 
   async function withFakeGeminiAcpCli<T>(
-    params: { newSessionLogPath: string; authenticateLogPath?: string; catalogAuthentication?: 'cached' | 'missing'; browserLaunchPath?: string },
+    params: { newSessionLogPath: string; authenticateLogPath?: string; catalogAuthentication?: 'cached' | 'missing'; browserLaunchPath?: string; projectSlug?: string },
     fn: (geminiPath: string) => Promise<T> | T,
   ): Promise<T> {
     return await withTempDir('happier-gemini-bin-', async (dir) => {
@@ -74,7 +123,8 @@ describe('createGeminiBackend auth method', () => {
         dir,
         fileName: 'gemini',
         contents: `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Readable, Writable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
@@ -100,6 +150,7 @@ async function main() {
   const authenticateLogPath = ${JSON.stringify(params.authenticateLogPath ?? null)};
   const catalogAuthentication = ${JSON.stringify(params.catalogAuthentication ?? null)};
   const browserLaunchPath = ${JSON.stringify(params.browserLaunchPath ?? null)};
+  const projectSlug = ${JSON.stringify(params.projectSlug ?? null)};
 
   const app = acp.agent({ name: 'happier-gemini-auth-test-agent' })
     .onRequest('initialize', async () => {
@@ -111,7 +162,7 @@ async function main() {
           { id: 'vertex-ai', name: 'Vertex AI' },
           { id: 'gateway', name: 'AI API Gateway', _meta: { gateway: { protocol: 'google', restartRequired: 'false' } } },
         ],
-        agentCapabilities: { loadSession: false },
+        agentCapabilities: { loadSession: Boolean(projectSlug) },
       };
     })
     .onRequest('authenticate', async ({ params }) => {
@@ -159,12 +210,39 @@ async function main() {
         },
       }) + '\\n', 'utf8');
       const sessionId = randomUUID();
+      if (projectSlug) {
+        const geminiDir = join(process.env.GEMINI_CLI_HOME, '.gemini');
+        const projectDir = join(geminiDir, 'tmp', projectSlug);
+        const chatsDir = join(projectDir, 'chats');
+        mkdirSync(chatsDir, { recursive: true });
+        writeFileSync(join(projectDir, '.project_root'), params.cwd);
+        writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { [params.cwd]: projectSlug } }));
+        writeFileSync(join(chatsDir, 'session-test-' + sessionId.slice(0, 8) + '.jsonl'), [
+          JSON.stringify({ sessionId }),
+          JSON.stringify({ type: 'message', content: 'Saved history for ' + sessionId }),
+          '',
+        ].join('\\n'));
+      }
       if (catalogAuthentication === 'cached') {
         await client.notify('session/update', { sessionId, update: {
           sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'native-review', description: 'Review the project' }],
         } });
       }
       return { sessionId };
+    })
+    .onRequest('session/load', async ({ params, client }) => {
+      const geminiDir = join(process.env.GEMINI_CLI_HOME, '.gemini');
+      const slug = JSON.parse(readFileSync(join(geminiDir, 'projects.json'), 'utf8')).projects[params.cwd];
+      const chatsDir = join(geminiDir, 'tmp', slug, 'chats');
+      if (!readdirSync(chatsDir).some((name) =>
+        JSON.parse(readFileSync(join(chatsDir, name), 'utf8').split('\\n', 1)[0]).sessionId === params.sessionId
+      )) {
+        throw new Error('Invalid session identifier');
+      }
+      await client.notify('session/update', { sessionId: params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Restored conversation' },
+      } });
+      return {};
     })
     .onRequest('session/prompt', async ({ params, client }) => {
       await client.notify('session/update', {
@@ -818,6 +896,237 @@ main().catch((error) => {
           } finally {
             await result.backend.dispose().catch(() => {});
           }
+        });
+      });
+    });
+  }, 15_000);
+
+  it('reopens two cleanly stopped conversations without sharing the native journal', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({
+          newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
+          projectSlug: 'custom-workspace-slug',
+        }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = {
+            cwd,
+            processEnv: { GEMINI_CLI_HOME: homeDir },
+            mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(new FakePermissionSession().asApiSessionClient(), {
+              logPrefix: '[Gemini journal fixture]',
+            }),
+            permissionMode: 'default' as const,
+            model: null,
+          };
+          const sessions = await Promise.all(['first', 'second'].map(async (happierSessionId) => {
+            const { backend } = await createGeminiBackendInstance({ ...options, happierSessionId });
+            const { sessionId } = await backend.startSession().finally(() => backend.dispose());
+            return { happierSessionId, sessionId };
+          }));
+          expect(existsSync(join(homeDir, '.gemini', 'tmp'))).toBe(false);
+
+          await Promise.all(sessions.map(async ({ happierSessionId, sessionId }) => {
+            const reopened = await createGeminiBackendInstance({ ...options, happierSessionId });
+            try {
+              const resumed = await ensureGeminiAcpSession({
+                backend: reopened.backend,
+                session: new FakePermissionSession().asApiSessionClient(),
+                permissionHandler: options.permissionHandler,
+                messageBuffer: new MessageBuffer(),
+                storedResumeId: sessionId,
+                deferReplayImport: true,
+                onDebug: () => {},
+              });
+              expect(resumed.acpSessionId).toBe(sessionId);
+              expect(resumed.deferredReplay).toHaveLength(1);
+              const reopenedHome = (reopened.backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+              if (!reopenedHome) throw new Error('Missing private Gemini launch home');
+              const restored = await findGeminiChatSessionFile({ cwd, sessionId, geminiDir: join(reopenedHome, '.gemini') });
+              if (!restored) throw new Error('Missing restored Gemini journal');
+              expect(readFileSync(restored.filePath, 'utf8')).toContain('Saved history for ' + sessionId);
+            } finally {
+              await reopened.backend.dispose();
+            }
+          }));
+        });
+      });
+    });
+  }, 15_000);
+
+  it('closes a loaded ACP session when its checkpoint cannot be retired', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const original = createGeminiBackend(options);
+          const { sessionId } = await original.backend.startSession().finally(() => original.backend.dispose());
+          const checkpoints = join(configuration.activeServerDir, 'gemini-journals');
+          const [checkpointDir] = readdirSync(checkpoints);
+          if (!checkpointDir) throw new Error('Missing the saved Gemini checkpoint');
+          const checkpoint = join(checkpoints, checkpointDir, 'session-happier.jsonl');
+
+          const { backend } = createGeminiBackend(options);
+          try {
+            filesystem.checkpointWithRemovalError = checkpoint;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).rejects.toMatchObject({ code: 'EIO' });
+            await expect(backend.sendPrompt(sessionId, 'Still closed')).rejects.toThrow('Session not started');
+            expect(existsSync(checkpoint)).toBe(true);
+            filesystem.checkpointWithRemovalError = null;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+          } finally {
+            filesystem.checkpointWithRemovalError = null;
+            await backend.dispose();
+          }
+        });
+      });
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('resumes when only the checkpoint directory sync fails after unlink', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const original = createGeminiBackend(options);
+          const { sessionId } = await original.backend.startSession().finally(() => original.backend.dispose());
+          const checkpoints = join(configuration.activeServerDir, 'gemini-journals');
+          const [checkpointDir] = readdirSync(checkpoints);
+          if (!checkpointDir) throw new Error('Missing the saved Gemini checkpoint');
+          const directory = join(checkpoints, checkpointDir);
+          const { backend } = createGeminiBackend(options);
+          try {
+            filesystem.directoryWithSyncError = directory;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+            expect(existsSync(join(directory, 'session-happier.jsonl'))).toBe(false);
+          } finally {
+            filesystem.directoryWithSyncError = null;
+            await backend.dispose();
+          }
+        });
+      });
+    });
+  }, 20_000);
+
+  it.each(['save fails', 'session is being replaced'] as const)('removes the private launch when %s', async (scenario) => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const { backend } = createGeminiBackend(options);
+          const cliHomeDir = (backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+          if (!cliHomeDir) throw new Error('Missing private Gemini launch home');
+          await backend.startSession();
+          const warn = vi.spyOn(logger, 'warnFile');
+          try {
+            if (scenario === 'save fails') {
+              filesystem.failCheckpointPublication = true;
+              await expect(backend.dispose()).resolves.toBeUndefined();
+              expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining('Could not save the native conversation checkpoint'),
+                expect.objectContaining({ code: 'ENOSPC' }),
+              );
+            } else {
+              await backend.dispose({ preserveProviderSession: false, saveNativeJournal: false });
+              expect(existsSync(join(configuration.activeServerDir, 'gemini-journals'))).toBe(false);
+            }
+            expect(existsSync(cliHomeDir)).toBe(false);
+          } finally {
+            warn.mockRestore();
+          }
+        });
+      });
+    });
+  }, 15_000);
+
+  it.each(['resume', 'terminate during resume'] as const)('uses the exact materialized connected journal on %s', async (operation) => {
+    await withTempDir('happier-gemini-connected-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          const sessionId = '12345678-9abc-4def-89ab-0123456789ab';
+          const geminiDir = join(homeDir, '.gemini');
+          const chatsDir = join(geminiDir, 'tmp', 'workspace', 'chats');
+          const sourceFile = join(chatsDir, 'session-connected-12345678.jsonl');
+          const journal = `${JSON.stringify({ sessionId })}\n`;
+          mkdirSync(chatsDir, { recursive: true });
+          writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { [cwd]: 'workspace' } }));
+          writeFileSync(sourceFile, journal);
+          const { backend } = createGeminiBackend({
+            cwd,
+            env: {
+              GEMINI_CLI_HOME: homeDir,
+              [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelections(new Map([
+                ['gemini', { kind: 'profile', serviceId: 'gemini', profileId: 'selected' }],
+              ])) ?? undefined,
+            },
+          });
+          const cliHomeDir = (backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+          if (!cliHomeDir) throw new Error('Missing private Gemini launch home');
+          try {
+            const loading = backend.loadSessionWithReplayCapture(sessionId);
+            if (operation === 'terminate during resume') {
+              await Promise.all([
+                expect(loading).rejects.toThrow('Backend has been disposed'),
+                backend.dispose(),
+              ]);
+            } else {
+              await expect(loading).resolves.toMatchObject({ sessionId });
+            }
+          } finally {
+            await backend.dispose();
+          }
+          expect(existsSync(cliHomeDir)).toBe(false);
+          expect(readFileSync(sourceFile, 'utf8')).toBe(journal);
+        });
+      });
+    });
+  }, 15_000);
+
+  it.each(['a connected session', 'an execution run'] as const)('keeps the journal disposable for %s', async (launch) => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({
+          newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
+          projectSlug: 'workspace',
+        }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const permissionHandler = new ProviderEnforcedPermissionHandler(new FakePermissionSession().asApiSessionClient(), {
+            logPrefix: '[Gemini journal fixture]',
+          });
+          const backend = launch === 'a connected session'
+            ? (await createGeminiBackendInstance({
+                cwd,
+                happierSessionId: 'connected',
+                processEnv: {
+                  GEMINI_CLI_HOME: homeDir,
+                  [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelections(new Map([
+                    ['gemini', { kind: 'profile', serviceId: 'gemini', profileId: 'selected' }],
+                  ])) ?? undefined,
+                },
+                mcpServers: {},
+                permissionHandler,
+                permissionMode: 'default',
+                model: null,
+              })).backend
+            : executionRunBackendFactory({
+                cwd,
+                backendId: 'gemini',
+                permissionMode: 'default',
+                permissionHandler,
+                isolation: { env: { GEMINI_CLI_HOME: homeDir } },
+              });
+          await backend.startSession().finally(() => backend.dispose());
+          expect(existsSync(join(configuration.activeServerDir, 'gemini-journals'))).toBe(false);
+          expect(existsSync(join(homeDir, '.gemini', 'tmp'))).toBe(false);
+          expect(existsSync(join(homeDir, '.gemini', 'projects.json'))).toBe(false);
         });
       });
     });

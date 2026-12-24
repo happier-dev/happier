@@ -1446,6 +1446,20 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
+For an interactive Gemini session using native authentication, each ACP launch
+gets private settings and its own project registry. On an orderly stop,
+Happier waits for the ACP child to close and saves the matching conversation
+journal in protected local state. Before resume, the Gemini journal importer
+restores that file into the new private launch home. The checkpoint is consumed
+once Gemini opens the same conversation, so an abrupt stop cannot resume an
+older copy. This handoff is local to the same Happier session and native profile
+home. Standalone Gemini keeps its own history. Happier delivers MCP servers
+through ACP and leaves native MCP OAuth grants in the source home.
+Connected-service Gemini sessions and execution runs use disposable ACP homes.
+For connected resume, the same importer stages the exact conversation from the
+verified materialized home into the private launch. Direct ACP loads and the
+interactive replay-capture path use the same journal handoff.
+
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does
 not authorize borrowing another Session's binding or materialization identity,

@@ -2601,6 +2601,13 @@ export class AcpBackend implements AgentBackend {
 
   /** Resume the requested native session with replay capture, required mode and source ownership; never substitute a new session. */
   async loadSession(sessionId: SessionId): Promise<StartSessionResult> {
+    return this.loadAcpSession(sessionId);
+  }
+
+  protected async loadAcpSession(
+    sessionId: SessionId,
+    finalizeLoad?: (sessionId: SessionId) => Promise<void>,
+  ): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -2659,6 +2666,7 @@ export class AcpBackend implements AgentBackend {
       await this.initializeSessionControls(sessionResponse);
 
       await this.startProviderTurnSource();
+      if (finalizeLoad) await finalizeLoad(normalized);
       this.emitIdleStatus();
       return { sessionId: normalized };
     } catch (error) {
