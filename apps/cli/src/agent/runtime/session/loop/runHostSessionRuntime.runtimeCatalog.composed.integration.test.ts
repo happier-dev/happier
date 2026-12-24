@@ -7005,6 +7005,71 @@ describe('runHostSessionRuntime', () => {
     }));
   });
 
+  it.each([
+    { during: 'while the next message is sent', sending: true, moved: false },
+    { during: 'while the next message is sent, at a new launch address', sending: true, moved: true },
+    { during: 'between messages', sending: false, moved: false },
+  ])('reopens an Agent that has answered with a Provider model for changed instructions $during', async ({ sending, moved }) => {
+    const harness = createHarness();
+    const agentTargetKey = 'agent:happier.agent.qwen/qwen';
+    const launched = lateExternalProviderBindingHandoff({ connectionId: 'pc_gateway', modelId: 'vendor/bound-model', agentTargetKey });
+    const movedLaunch = { ...launched, materialization: { ...launched.materialization, engineConfig: { model_provider: { name: 'moved-gateway' } } } };
+    const selection = { agentTargetKey, providerConnectionId: launched.sessionBindingMetadata.connectionId, modelId: 'vendor/bound-model' };
+    harness.opts.backendTarget = { kind: 'backend', backendId: 'qwen', sourceKind: 'built_in' };
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection };
+    harness.config.providerBindingAdmission = 'runtime';
+    harness.deps.daemonModelTransitionAuthorizer = async input => ({
+      selection: input.selection, policy: 'live', model: launched.sessionBindingMetadata.model,
+      sessionBindingMetadata: launched.sessionBindingMetadata, runtimeBindingBasis: launched.sessionBindingMetadata.runtimeBindingBasis,
+    });
+    let modelSnapshot: AgentSessionModelsSnapshot = { currentModelId: null, models: [{ id: selection.modelId, name: selection.modelId }] };
+    const modelListeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
+    harness.runtime.models = { read: () => modelSnapshot, subscribe: (listener: (snapshot: AgentSessionModelsSnapshot) => void) => {
+      modelListeners.add(listener); listener(modelSnapshot); return { dispose: () => { modelListeners.delete(listener); } };
+    } };
+    harness.runtime.readAppliedTeamCredentialModel = () => null;
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied' });
+    let opens = 0;
+    const contributions = createExternalContributionFixtures('qwen');
+    const plan = await createNativeAgentHostSessionRuntimePlan({
+      backend: contributions.backend, agent: contributions.agent, policyAgentId: 'qwen',
+      createSessionRuntime: () => {
+        opens += 1;
+        // Each opened Agent process reports its model anew.
+        modelSnapshot = { ...modelSnapshot, currentModelId: null };
+        return { operations: harness.runtime, nativeRuntime: harness.runtime,
+          admittedProviderBindingHandoff: moved && opens > 1 ? movedLaunch : launched };
+      },
+      sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: harness.opts.directory }),
+    });
+    harness.config.createSessionRuntime = plan.config.createSessionRuntime;
+    const answered: string[] = [];
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      const answer = async (text: string, before?: () => Promise<void>): Promise<void> => {
+        const sent = await params.transitionModelSelectionBeforePrompt!(selection, async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+            await before?.();
+            modelSnapshot = { ...modelSnapshot, currentModelId: selection.modelId, currentModelEvidence: 'provider_observed' };
+            for (const listener of modelListeners) listener(modelSnapshot);
+            answered.push(text);
+          } });
+        });
+        expect(sent).toMatchObject({ ok: true });
+      };
+      const reopen = async (): Promise<void> => await params.runtime.resetOrDisposeRuntime('session_closed', {
+        kind: 'resume', providerSessionId: 'native-1', importHistory: false,
+        startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 2, instructions: 'You coordinate this work.' },
+      });
+      await answer('first');
+      if (!sending) await reopen();
+      await answer('after the change', sending ? reopen : undefined);
+      await answer('later');
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect({ answered, opens }).toEqual({ answered: ['first', 'after the change', 'later'], opens: 2 });
+  });
+
   it('fails closed when a provider-bound model selection reaches the host without its validated binding handoff', async () => {
     const harness = createHarness();
     harness.opts.backendTarget = { kind: 'backend', backendId: 'qwen', sourceKind: 'built_in' };

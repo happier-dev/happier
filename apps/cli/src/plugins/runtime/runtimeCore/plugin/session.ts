@@ -60,6 +60,8 @@ import { logger } from '@/ui/logger';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
     resolveReleasedCodexStartupOverridesCacheV1Compatibility,
@@ -786,6 +788,13 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error,
                         startupPhase: 'client_start' });
                     if (issue.code === 'agent_session_error') {
+                        // The person sees the general failure; its place stays in our log, without its text.
+                        const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+                        logger.infoFile('[AgentRuntime] Agent replacement failed', {
+                            errorClass: diagnostic.errorClass,
+                            errorCode: diagnostic.errorCode,
+                            sourceLocations: projectProviderFailureSourceLocations(diagnostic),
+                        });
                         throw new PluginError({ code: 'agent_startup_failed',
                             message: issue.failureCause?.providerErrorMessage ?? 'Agent replacement failed',
                             retryable: false, details: { failureCause: { ...issue.failureCause,

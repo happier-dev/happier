@@ -480,6 +480,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     ? null : params.initialActiveTarget;
   let current: Proposal | null = null;
   let pending: Proposal | null = null;
+  // The current proposal has handed its prompt over: its model is settled, and preparing
+  // that prompt may still reopen the Agent.
+  let promptHandedOver = false;
   let pumpPromise: Promise<void> | null = null;
   let transitionOrdinal = 0;
   let accepting = true;
@@ -959,6 +962,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         try {
           const transfer = await runWithCurrentPublisherPermit(async () => {
             transferInvoked = true;
+            promptHandedOver = true;
             return await params.transferPromptAdmission(
               fenceEpochId,
               dispatchOpts,
@@ -971,6 +975,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           }
           return transfer.value;
         } finally {
+          promptHandedOver = false;
           // The transfer owner consumes this exact admission on dispatch
           // success, cancellation, and Provider error.
           if (
@@ -2194,15 +2199,20 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       runtimeReplacement.target = target;
       return;
     }
+    // Closing the previous runtime starts a readback of its cleared model. It changes no
+    // selection, so the successor follows it.
+    while (pumpPromise && current === null && pending === null) await pumpPromise;
     if (
       !accepting
       || !isCurrent()
       || reconciliationRequired
       || runtimeObservedDriftModelId !== null
-      || activeFenceEpochId !== null
-      || current !== null
-      || pending !== null
-      || pumpPromise !== null
+      || (!promptHandedOver && (
+        activeFenceEpochId !== null
+        || current !== null
+        || pending !== null
+        || pumpPromise !== null
+      ))
       || stableActiveTargetEffect
     ) {
       throw new Error('replacement_target_admission_unavailable');
