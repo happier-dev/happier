@@ -40,9 +40,9 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(() => boundary.dispose());
 
 describe('Send now on an inactive shared Session', () => {
-    it.each(['guest-sent', 'owner-sent', 'owner-signed-out', 'view-only', 'wake-refused'] as const)('settles Send now for %s', async (outcome) => {
+    it.each(['owner-sent', 'owner-signed-out', 'guest', 'view-only'] as const)('settles Send now for %s', async (outcome) => {
         const owner = outcome === 'owner-sent' || outcome === 'owner-signed-out';
-        const sent = outcome === 'guest-sent' || outcome === 'owner-sent';
+        const sent = outcome === 'owner-sent';
         const level = owner ? 'owner' : outcome === 'view-only' ? 'view' : 'edit';
         const serverUrl = 'https://guest-pending-wake.example.test';
         const serverIdentityId = 'srv_guest_pending_wake';
@@ -100,17 +100,9 @@ describe('Send now on an inactive shared Session', () => {
             ...(owner ? {} : { custodian: { accountId: 'session-owner', displayName: 'Owner' }, accessClass: 'full' as const }),
             actionId: 'session.open', tokenEpoch: 0, encryption: author, requesterInvocation: 'credentials',
             execute(input, context) {
-                expect(input).toMatchObject({ sessionId, intent: 'resume' });
-                expect(context.requestId).toBe(localId);
-                expect(acceptedOriginal).toBe(localId);
-                guestWakes.push(localId);
-                if (outcome === 'wake-refused') return null;
-                delivered.push(localId);
+                guestWakes.push(context.requestId ?? JSON.stringify(input));
                 return { status: 'opened', sessionId, serverId: serverIdentityId };
             },
-            failure: () => outcome === 'wake-refused'
-                ? { errorCode: 'content_unavailable', error: 'The receiving Machine could not open the session content' }
-                : null,
         });
         const connection = await restoreServerAccountForTest({
             serverUrl, serverIdentityId, accountId, credentials,
@@ -123,7 +115,6 @@ describe('Send now on an inactive shared Session', () => {
                 }
                 if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: wireSession });
                 if (url.pathname === `/v2/sessions/${sessionId}/pending/${original.localId}/action`) {
-                    if (!access.capabilities.submitAgentInput) return Response.json({ error: 'session-not-found' }, { status: 404 });
                     expect(init?.method).toBe('PATCH');
                     expect(JSON.parse(String(init?.body))).toEqual({ requestedAction: { v: 1, kind: 'send_now' } });
                     acceptedOriginal = original.localId;
@@ -153,7 +144,8 @@ describe('Send now on an inactive shared Session', () => {
                 sessionId, serverId: lifetime.scope.serverId, expectedAccountId: accountId, executor,
                 session: storage.getState().sessions[sessionId] ?? null, message: original, deliveryIntent: 'interrupt_and_send',
             });
-            expect(execute).toHaveBeenCalledOnce();
+            // Only its owner starts a Session on a computer: the Home gives a guest's message no start of its own.
+            expect(execute).toHaveBeenCalledTimes(owner ? 1 : 0);
             const result = await execute.mock.results[0]?.value;
             if (sent) {
                 expect(result, result?.ok === false ? result.error : undefined).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
@@ -165,11 +157,10 @@ describe('Send now on an inactive shared Session', () => {
                     t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'tester.local' }), t('machineAgents.draftKept'),
                     expect.arrayContaining([expect.objectContaining({ text: t('machineAgents.actionSignIn') })]));
             } else {
-                const errorCode = outcome === 'view-only' ? 'session-not-found' : 'content_unavailable';
-                expect(result).toMatchObject({ ok: false, errorCode });
-                expect(Modal.alert).toHaveBeenCalledExactlyOnceWith(expect.any(String), result?.ok === false ? result.error : undefined);
+                expect(acceptedOriginal).toBeUndefined();
+                expect(Modal.alert).not.toHaveBeenCalled();
             }
-            expect(guestWakes).toEqual(owner || outcome === 'view-only' ? [] : [localId]);
+            expect(guestWakes).toEqual([]);
             expect(delivered).toEqual(sent ? [localId] : []);
             const ownerWakes = boundary.requests.filter(({ method }) =>
                 method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
