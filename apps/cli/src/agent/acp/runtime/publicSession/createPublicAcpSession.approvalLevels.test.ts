@@ -17,6 +17,7 @@ import { configuration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { FX_PERMISSION_MODE_MAPPING } from '../../../../../../../packages/plugins/fx/src/agent/acp/permissionModes';
 import { PLUGIN_MANIFEST as FX_MANIFEST } from '../../../../../../../packages/plugins/fx/src/manifest';
+import { createDroidAcpDefinition } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
 import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from '../../../../../../../packages/plugins/qwen/src/agent/acp/approvalMode';
 import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
@@ -34,6 +35,9 @@ const AGENTS = {
     lockedOption: readLockedOption(QWEN_MANIFEST.contributes.agents) },
   // Only the ids Devin's permission mapping proves.
   devin: { modes: ['ask', 'smart', 'bypass', 'plan'], mapping: DEVIN_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping,
+    lockedOption: undefined },
+  // The mode ids of Droid 1.40.0.
+  droid: { modes: ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'], mapping: createDroidAcpDefinition().permissionModeMapping,
     lockedOption: undefined },
   // The mode ids of FX 0.0.14.
   fx: { modes: ['auto', 'ask', 'full-access'], mapping: FX_PERMISSION_MODE_MAPPING,
@@ -102,6 +106,7 @@ describe('native approval levels sent as a Mode', () => {
   it.each([
     ['qwen', 'plan', ['auto-edit', 'auto', 'yolo']],
     ['devin', 'ask', ['smart', 'bypass']],
+    ['droid', 'normal', ['auto-low', 'auto-medium', 'auto-high']],
     ['fx', 'ask', ['full-access', 'auto']],
   ] as const)('keeps %s read only', async (agentId, readOnlyMode, approvalLevels) => {
     await withTempDir('approval-levels-', async dir => {
@@ -119,6 +124,7 @@ describe('native approval levels sent as a Mode', () => {
   it.each([
     ['qwen', 'auto', 'safe-yolo', 'plan'],
     ['devin', 'bypass', 'yolo', 'ask'],
+    ['droid', 'auto-medium', 'yolo', 'normal'],
     ['fx', 'full-access', 'yolo', 'ask'],
   ] as const)('runs %s in %s only while the permission mode allows it', async (agentId, level, permission, readOnlyMode) => {
     await withTempDir('approval-levels-', async dir => {

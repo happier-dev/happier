@@ -90,12 +90,14 @@ it.each(cases)('reopens the $id conversation from the home its Session used', as
   const [home, ambient, cwd] = [join(root, 'session-home'), join(root, 'daemon-home'), join(root, 'project')];
   const script = writeAcpTestAgentScript({ dir: root, fileName: 'agent.mjs', source: `
     import { createInterface } from 'node:readline';
+    const modes = ${JSON.stringify(testCase.id === 'droid' ? { modes: { currentModeId: 'auto-medium', availableModes: [{ id: 'normal', name: 'Normal' }, { id: 'auto-medium', name: 'Auto (Medium)' }] } } : {})};
     for await (const line of createInterface({ input: process.stdin })) {
       const request = JSON.parse(line);
       if (request.id === undefined) continue;
       const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: { loadSession: true },
         authMethods: [{ id: 'cursor_login', name: 'Cursor login' }] }
-        : request.method === 'session/new' ? { sessionId: ${JSON.stringify(testCase.providerSessionId)} } : {};
+        : request.method === 'session/new' ? { sessionId: ${JSON.stringify(testCase.providerSessionId)}, ...modes }
+        : request.method === 'session/load' ? modes : {};
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
     }
   ` });

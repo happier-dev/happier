@@ -10,6 +10,7 @@ import { PLUGIN_MANIFEST as DEVIN_PLUGIN_MANIFEST } from '../../../../../package
 import { DEVIN_UI_DESCRIPTOR } from '../../../../../packages/plugins/devin/src/ui/descriptor';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
 import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '../../../../../packages/plugins/droid/src/manifest';
+import { DROID_PERMISSION_MODE_MAPPING } from '../../../../../packages/plugins/droid/src/agent/acp/permissionModes';
 import { DROID_UI_DESCRIPTOR } from '../../../../../packages/plugins/droid/src/ui/descriptor';
 import { PLUGIN_MANIFEST as CLAUDE_PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
@@ -84,7 +85,7 @@ describe('bundled Agent permission mapping projection', () => {
         });
         expect(emittedCorePermissionMapping(ui, 'DEVIN_CORE')).toEqual(DEVIN_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping);
         expect(emittedCorePermissionMapping(ui, 'QWEN_CORE')).toEqual(QWEN_ACP_RUNTIME_DEFINITION.permissionModeMapping);
-        expect(emittedCorePermissionMapping(ui, 'DROID_CORE')).toBeUndefined();
+        expect(emittedCorePermissionMapping(ui, 'DROID_CORE')).toEqual(DROID_PERMISSION_MODE_MAPPING);
         expect(emittedCorePermissionMapping(ui, 'CLAUDE_CORE')).toBeUndefined();
     });
 });

@@ -12,7 +12,7 @@ describe('Factory Droid plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'droid',
-        runtime: { kind: 'custom', cloud: true },
+        runtime: { kind: 'custom', cloud: true, permissionModeMapping: { default: 'normal', 'read-only': 'normal', 'safe-yolo': 'auto-low', yolo: 'auto-high', plan: 'spec' } },
         connectedAccounts: expect.arrayContaining([
           expect.objectContaining({ purpose: 'openai-api-key', materializationKinds: ['environment'] }),
         ]),

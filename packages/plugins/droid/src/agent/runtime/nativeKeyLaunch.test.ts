@@ -52,6 +52,7 @@ describe('Droid selected native key launch', () => {
       fixture = createAcpMcpPolicyFixture({ agent: declaration, pluginId: DROID_PLUGIN.manifest.id, toolWireFormat: 'underscore',
         models: { currentModelId: 'custom:Happier-provider-selected-model-0',
           availableModels: [{ modelId: 'custom:Happier-provider-selected-model-0', name: 'Happier provider: selected-model' }] },
+        modes: { currentModeId: 'auto-medium', availableModes: [{ id: 'normal', name: 'Normal' }, { id: 'auto-medium', name: 'Auto (Medium)' }] },
         async factory(context) {
           const native = await registration.factory!(context);
           if (!native.sessions) throw new Error('Missing Agent Session factory');

@@ -6,6 +6,7 @@ import { DROID_ACP_COMMAND } from './agent/preflight.js';
 import { droidExternalSessionObservation, droidExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { FACTORY_CLOUD_SOURCE_KIND } from './agent/externalSessions/factoryCloud.js';
 import { DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from './agent/providerBinding/settings.js';
+import { DROID_PERMISSION_MODE_MAPPING } from './agent/acp/permissionModes.js';
 import { createDroidAgentRuntime } from './agent/runtime/factory.js';
 import { DROID_CONNECTED_ACCOUNT_PURPOSES, DROID_CONNECTED_ACCOUNT_LAUNCH, prepareDroidConnectedAccount } from './agent/runtime/connectedAccount.js';
 import { factoryCloudAccountDescriptor } from './connectedAccounts/cloudAccount.js';
@@ -31,7 +32,7 @@ export const DROID_PLUGIN = definePlugin({
     declaration: {
       title: { key: 'agentInput.agent.droid', fallback: 'Factory Droid' },
       description: { key: 'profiles.aiBackend.droidSubtitleExperimental', fallback: 'Factory Droid (experimental)' },
-      runtime: { kind: 'custom', cloud: true },
+      runtime: { kind: 'custom', cloud: true, permissionModeMapping: DROID_PERMISSION_MODE_MAPPING },
       connectedAccounts: [
         ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
         { purpose: FACTORY_NATIVE_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, title: { key: 'plugins.droid.text.factoryApiKey', fallback: 'Factory API key' }, credentialKinds: ['token'], materializationKinds: ['environment'], required: false },

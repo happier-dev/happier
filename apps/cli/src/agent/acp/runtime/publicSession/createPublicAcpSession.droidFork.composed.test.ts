@@ -30,6 +30,7 @@ function nativeDroidFixture(cwd: string, version: string) {
     const update = (sessionId, sessionUpdate, text, messageId) => send({
       method: 'session/update', params: { sessionId, update: { sessionUpdate, messageId, content: { type: 'text', text } } },
     });
+    const modes = { currentModeId: 'auto-medium', availableModes: [{ id: 'normal', name: 'Normal' }, { id: 'auto-medium', name: 'Auto (Medium)' }] };
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method, params } = JSON.parse(line);
       if (id === undefined) continue;
@@ -39,7 +40,7 @@ function nativeDroidFixture(cwd: string, version: string) {
           agentCapabilities: { loadSession: true, sessionCapabilities: { fork: {} } } };
       } else if (method === 'session/new') {
         write(parentId, []);
-        result = { sessionId: parentId };
+        result = { sessionId: parentId, modes };
       } else if (method === 'session/prompt') {
         const turns = read(params.sessionId);
         const prompt = params.prompt[0].text;
@@ -65,12 +66,14 @@ function nativeDroidFixture(cwd: string, version: string) {
           continue;
         }
         write(childId, turns.slice(0, cutoff + 1));
-        result = { sessionId: childId };
+        result = { sessionId: childId, modes };
       } else if (method === 'session/load') {
         for (const { prompt, replies } of read(params.sessionId)) {
           update(params.sessionId, 'user_message_chunk', prompt);
           for (const reply of replies) update(params.sessionId, 'agent_message_chunk', reply.text, reply.id);
         }
+        result = { modes };
+      } else if (method === 'session/set_mode') {
         result = {};
       } else {
         send({ id, error: { code: -32601, message: method } });

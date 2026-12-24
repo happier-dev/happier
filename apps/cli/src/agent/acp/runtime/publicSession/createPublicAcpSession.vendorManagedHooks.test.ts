@@ -50,11 +50,12 @@ it.each([
 
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'hooks-agent.mjs', source: String.raw`
       import { createInterface } from 'node:readline';
+      const modes = ${JSON.stringify(agentId === 'droid' ? { modes: { currentModeId: 'auto-medium', availableModes: [{ id: 'normal', name: 'Normal' }, { id: 'auto-medium', name: 'Auto (Medium)' }] } } : {})};
       for await (const line of createInterface({ input: process.stdin })) {
         const {id, method} = JSON.parse(line);
         if (id === undefined) continue;
         const result = method === 'initialize' ? {protocolVersion:1, agentCapabilities:{loadSession:true}}
-          : method === 'session/new' ? {sessionId:'native-session'} : {};
+          : method === 'session/new' ? {sessionId:'native-session', ...modes} : method === 'session/load' ? modes : {};
         process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\n');
       }
     ` });

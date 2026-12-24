@@ -110,6 +110,7 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
       let result = {}; let error;
       if (r.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {} };
       if (r.method === 'session/new') result = { sessionId: 'native-models', configOptions,
+        ...(process.env.AGENT_MODE === 'droid' ? { modes: { currentModeId: 'auto-medium', availableModes: [{ id: 'normal', name: 'Normal' }, { id: 'auto-medium', name: 'Auto (Medium)' }] } } : {}),
         ...(['ohmypi','opencode'].includes(process.env.AGENT_MODE) ? { models: { currentModelId: nativeModel,
           availableModels: [{modelId: nativeModel, name:'Native default'}, {modelId:process.env.AGENT_MODE === 'opencode' ? 'openai/selected-initial' : 'happier-provider/vendor/selected-model',name:'Selected'}] } } : {}) };
       if (r.method === 'session/set_model') nativeModel = r.params.modelId;

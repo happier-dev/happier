@@ -5,6 +5,7 @@ import type { AgentAcpConversationLaunch, AgentAcpRuntimeOptions, AgentExecution
 import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
 import { DROID_ACP_HISTORY } from '../acp/fork.js';
 import { DROID_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
+import { DROID_ASK_MODE_ID, DROID_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -20,6 +21,7 @@ const MISSING_SESSION_REQUEST_ERROR = Object.freeze({ code: -32602, message: 'In
 export function createDroidAcpDefinition() {
   return {
     modelConfigOptionId: 'model',
+    permissionModeMapping: DROID_PERMISSION_MODE_MAPPING,
     mcp: { policy: 'pass_through' },
     history: DROID_ACP_HISTORY,
     managedHookFiles: DROID_ACP_MANAGED_HOOK_FILES,
@@ -37,6 +39,7 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
   const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = createDroidAcpDefinition();
   const options = {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }, args },
+    initialSessionModeId: DROID_ASK_MODE_ID,
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),
     definition,
   } satisfies AgentAcpRuntimeOptions;
