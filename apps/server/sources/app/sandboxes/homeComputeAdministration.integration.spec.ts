@@ -1,0 +1,224 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { db } from '@/storage/db';
+import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
+
+const homeId = `srv_${'h'.repeat(32)}`;
+const initialEnv = snapshotEnv();
+let harness: LightSqliteHarness | undefined;
+
+beforeEach(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-admin-', initAuth: true, initEncrypt: true,
+        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+}, 120_000);
+afterEach(async () => { vi.unstubAllGlobals(); try { await harness?.close(); } finally { restoreEnv(initialEnv); } });
+
+const e2b = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+const key = 'e2b_operator_key';
+
+/** An operator and a person on one Home. Only the provider's web address is a stand-in. */
+async function openHome() {
+    const web = createE2bWeb(homeId);
+    web.state.acceptedKey = key;
+    vi.stubGlobal('fetch', web.request);
+    const signIn = async (homeRole: 'owner' | 'admin' | 'member') => {
+        const { id } = await db.account.create({ data: { encryptionMode: 'plain', homeRole } });
+        const token = await auth.createToken(id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const post = async (url: string, payload: object) => {
+            let answer: { status: number; body: any; text: string } | undefined;
+            await withAuthenticatedTestApp(app => {
+                machinesRoutes(app);
+                registerHomeComputeRoutes(app);
+                registerHomeSettingsRoutes(app, { authEmailDelivery: { deliver: async () => { throw new Error('No mail here'); } } as never });
+            }, async app => {
+                const response = await app.inject({ method: 'POST', url, payload,
+                    headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' } });
+                answer = { status: response.statusCode, body: response.json(), text: response.body };
+            }, { authentication: 'real' });
+            return answer!;
+        };
+        return { id, post };
+    };
+    const owner = await signIn('owner');
+    const read = async () => {
+        const answer = await owner.post('/v1/home/compute/get', {});
+        expect(answer.status, answer.text).toBe(200);
+        return HomeComputeReadV1Schema.parse(answer.body);
+    };
+    const connect = async (extra: object = {}) => owner.post('/v1/home/compute/providers/connect',
+        { expectedRevision: (await read()).revision, provider: e2b, key, ...extra });
+    return { web, owner, signIn, read, connect };
+}
+
+async function orderComputer({ owner, web }: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = web.request) {
+    const presetId = randomUUID();
+    const saved = await owner.post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner.id },
+        contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
+    expect(saved.status, saved.text).toBe(200);
+    const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ redisEnabled: false, fetch, onError });
+    onTestFinished(() => worker.stop());
+    const requestId = randomUUID();
+    const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+    const originalActionEnvelope = { v: 1 as const, requestId, input };
+    const pressed = await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+    expect(pressed.status, pressed.text).toBe(200);
+    const managedId: string = pressed.body.machine.id;
+    const isAt = async (status: string) => { await vi.waitFor(async () => {
+        expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).status,
+            onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n')).toBe(status);
+    }, { timeout: 20_000 }); };
+    return { managedId, isAt, worker };
+}
+
+async function openComputer(home: Awaited<ReturnType<typeof openHome>>) {
+    const ordered = await orderComputer(home);
+    await ordered.isAt('running');
+    return ordered;
+}
+
+it('connects a provider with a key the provider accepts, and never shows the key again', async () => {
+    const home = await openHome();
+    expect((await home.read()).choices).toContainEqual({ provider: e2b, name: 'E2B', service: { pluginId: e2b.pluginId, localId: 'e2b-account' } });
+    const refused = await home.connect({ key: 'e2b_wrong_key' });
+    expect(refused).toMatchObject({ status: 400, body: { error: 'home_compute_key_refused' } });
+    home.web.state.failure = 500;
+    expect(await home.connect()).toMatchObject({ status: 503, body: { error: 'home_compute_provider_unavailable' } });
+    home.web.state.failure = undefined;
+    expect((await home.read()).providers).toEqual([]);
+
+    const connected = await home.connect();
+    expect(connected.status, connected.text).toBe(200);
+    expect(HomeComputeReadV1Schema.parse(connected.body).providers).toMatchObject([{ entry: { provider: e2b, state: 'active' }, name: 'E2B', hasKey: true, running: 0, stopped: 0 }]);
+    const audit = await home.owner.post('/v1/home/audit/list', {});
+    expect(HomeAuditListResultV1Schema.parse(audit.body).items.map(item => item.target?.id)).toContain('HAPPIER_COMPUTE_PROVIDER_KEYS');
+    const settings = await home.owner.post('/v1/home/settings/get', {});
+    for (const { text } of [refused, connected, audit, settings, await home.owner.post('/v1/home/compute/get', {})]) {
+        expect(text).not.toContain('operator_key');
+        expect(text).not.toContain('wrong_key');
+    }
+}, 60_000);
+
+it('keeps the order, state and limits the operator saves, and refuses a second provider that way or from an old page', async () => {
+    const home = await openHome();
+    await home.connect();
+    await home.connect();
+    const { revision, providers } = await home.read();
+    const [first, second] = providers.map(({ entry }) => entry);
+    const next = [{ ...second!, state: 'draining', standardHourUsd: 0.4, monthlySpendUsd: 200 }, { ...first!, machinesAtOnce: 5 }];
+    const save = (body: object) => home.owner.post('/v1/home/compute/providers/set', body);
+    expect(await save({ expectedRevision: revision, providers: next })).toMatchObject({ status: 200 });
+    expect((await home.read()).providers.map(({ entry }) => entry)).toEqual(next);
+    expect(await save({ expectedRevision: revision, providers: next })).toMatchObject({ status: 409, body: { error: 'home_settings_revision_conflict' } });
+    expect(await save({ expectedRevision: revision + 1, providers: [...next, { id: 'smuggled', provider: e2b, state: 'active' }] })).toMatchObject({ status: 400 });
+    // The general settings page can't write around these rules.
+    expect(await home.owner.post('/v1/home/settings/set', { expectedRevision: revision + 1, values: { HAPPIER_COMPUTE_PROVIDERS: [] } })).toMatchObject({ status: 400 });
+}, 60_000);
+
+it('lets the operator say who may start computers', async () => {
+    const home = await openHome();
+    const { revision, access } = await home.read();
+    expect(access).toEqual({ who: 'everyone' });
+    const next = { who: 'everyone', machinesAtOncePerPerson: 2, standardHoursPerPersonPerMonth: 40 };
+    expect(await home.owner.post('/v1/home/compute/access/set', { expectedRevision: revision, access: next })).toMatchObject({ status: 200, body: { access: next } });
+    expect((await home.read()).access).toEqual(next);
+}, 60_000);
+
+it.each(['admin', 'member'] as const)('refuses every read and write to a Home %s, and asks no provider for them', async role => {
+    const home = await openHome();
+    await home.connect();
+    const { revision, providers } = await home.read();
+    const { id } = providers[0]!.entry;
+    const other = await home.signIn(role);
+    const asked = home.web.calls.length;
+    for (const [path, body] of [
+        ['get', {}], ['providers/set', { expectedRevision: revision, providers: [] }],
+        ['providers/connect', { expectedRevision: revision, provider: e2b, key }],
+        ['providers/key/replace', { expectedRevision: revision, providerId: id, key }],
+        ['providers/remove', { expectedRevision: revision, providerId: id }],
+        ['access/set', { expectedRevision: revision, access: { who: 'nobody' } }],
+        ['machines/list', {}], ['machines/stop', { managedId: 'any' }],
+    ] as const) expect(await other.post(`/v1/home/compute/${path}`, body), path).toMatchObject({ status: 403, body: { error: 'home_governance_forbidden' } });
+    expect(home.web.calls).toHaveLength(asked);
+    expect((await home.read()).revision).toBe(revision);
+}, 60_000);
+
+it('changes nothing where the deployment sets the providers itself', async () => {
+    const home = await openHome();
+    process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{ id: 'from-env', provider: e2b, state: 'active' }]);
+    expect(await home.read()).toMatchObject({ isDeploymentLocked: true, providers: [{ entry: { id: 'from-env' }, hasKey: false }] });
+    expect(await home.connect()).toMatchObject({ status: 409, body: { error: 'home_compute_deployment_locked' } });
+}, 60_000);
+
+it('shows a computer that is on, stops it, and only lets go of the provider or its account once no computer is left', async () => {
+    const home = await openHome();
+    await home.connect();
+    const { managedId, isAt } = await openComputer(home);
+    const { revision, providers: [connected] } = await home.read();
+    const { id } = connected!.entry;
+    expect(connected).toMatchObject({ running: 1, stopped: 0, lastStart: { result: 'started' } });
+    const operator = await home.signIn('owner');
+    const listed = HomeComputeMachinesListResultV1Schema.parse((await operator.post('/v1/home/compute/machines/list', {})).body);
+    expect(listed).toMatchObject({ items: [{ managedId, accountId: home.owner.id, providerId: id, size: 'small', status: 'running' }], nextCursor: null });
+
+    const remove = async () => home.owner.post('/v1/home/compute/providers/remove', { expectedRevision: (await home.read()).revision, providerId: id });
+    const replace = async (next: string) => home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: id, key: next });
+    expect(await remove()).toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+    // Another account's key works, but the computers there would be out of reach.
+    home.web.state.seesNothing = true;
+    expect(await replace(key)).toMatchObject({ status: 409, body: { error: 'home_compute_key_other_account' } });
+    home.web.state.seesNothing = false;
+    home.web.state.acceptedKey = 'e2b_new_key';
+    expect(await replace('e2b_new_key')).toMatchObject({ status: 200 });
+
+    // The operator, who has no rights on this computer, stops it with the new key; its person sees who did.
+    expect(await operator.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+    expect((await home.read()).providers).toMatchObject([{ running: 0, stopped: 1 }]);
+    expect(await db.homeAdministrationEvent.findFirst({ where: { targetId: managedId, action: 'machine.infrastructure_action' }, orderBy: { at: 'desc' } }))
+        .toMatchObject({ actorAccountId: operator.id });
+    expect(await remove()).toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+
+    const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    const deleted = await home.owner.post('/v1/machines/managed/controller/admit-control', { action: 'machines.managed.delete', requestId: randomUUID(),
+        input: { homeId, managedId, when: 'now', expectedRevision: intentRevision, intent: 'delete', reviewedDependencies: true } });
+    expect(deleted.status, deleted.text).toBe(200);
+    await isAt('settled');
+    expect(await remove()).toMatchObject({ status: 200, body: { providers: [] } });
+    expect((await home.connect({ key: 'e2b_new_key' })).body.providers[0].entry.id).not.toBe(id);
+}, 90_000);
+
+it('keeps the key while a start is open whose answer got lost, because another account could never say whether that computer exists', async () => {
+    const home = await openHome();
+    await home.connect();
+    home.web.state.losesCreate = true;
+    // The provider makes the computer, its answer gets lost, and it can't be asked from then on.
+    const { managedId, worker } = await orderComputer(home, async (url, init) => {
+        const answer = await home.web.request(url, init);
+        if (home.web.state.created > 0) home.web.state.failure = 500;
+        return answer;
+    });
+    await vi.waitFor(async () => { expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).toMatchObject({ allocation: 'may-exist' });
+        expect(home.web.state.failure).toBe(500); }, { timeout: 20_000 });
+    await worker.stop();
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'reserved', providerResourceId: null });
+
+    Object.assign(home.web.state, { failure: undefined, acceptedKey: 'e2b_other_account', seesNothing: true });
+    const { revision, providers } = await home.read();
+    expect(await home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: providers[0]!.entry.id, key: 'e2b_other_account' }))
+        .toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+}, 60_000);

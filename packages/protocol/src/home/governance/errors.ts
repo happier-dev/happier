@@ -67,6 +67,19 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'plans_config_invalid',
   /** The deployment sets the plan limit overrides itself, so the Home cannot change them. */
   'plans_overrides_deployment_locked',
+  /** The deployment sets the compute providers itself, so the Home cannot change them. */
+  'home_compute_deployment_locked',
+  'home_compute_provider_not_found',
+  /** The provider did not accept the key. */
+  'home_compute_key_refused',
+  /** The key works, but none of the computers made with the old one is known to it. */
+  'home_compute_key_other_account',
+  /** The provider could not be asked, so nothing was saved. */
+  'home_compute_provider_unavailable',
+  /** The provider still has computers of this Home. */
+  'home_compute_provider_has_machines',
+  /** The computer is gone or changed in the meantime. */
+  'home_compute_machine_changed',
   /** A Plans editor change the Home could not prepare; the three codes below name the cause when it knows it. */
   'invalid_plan_change',
   'invalid_plan_field',
@@ -177,6 +190,9 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_account_not_found: 404,
   home_plans_unavailable: 404,
   home_billing_provider_unavailable: 503,
+  home_compute_key_refused: 400,
+  home_compute_provider_not_found: 404,
+  home_compute_provider_unavailable: 503,
   account_erasure_not_started: 503,
   home_account_inactive: 409,
   home_billing_provider_managed: 409,
@@ -186,6 +202,10 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_billing_quota_unavailable: 409,
   plans_config_invalid: 409,
   plans_overrides_deployment_locked: 409,
+  home_compute_deployment_locked: 409,
+  home_compute_key_other_account: 409,
+  home_compute_provider_has_machines: 409,
+  home_compute_machine_changed: 409,
   home_governance_setup_required: 409,
   home_owner_transfer_required: 409,
   team_owner_transfer_required: 409,

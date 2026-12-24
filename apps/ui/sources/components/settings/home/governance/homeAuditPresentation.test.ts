@@ -119,3 +119,11 @@ describe('billing administration activity', () => {
         expect(isHomeBillingEvent(role)).toBe(false);
     });
 });
+
+describe('compute settings activity', () => {
+    it('names the Cloud computers page and never prints a list as a value', () => {
+        const event = HomeAdministrationEventV1Schema.parse({ ...base, action: 'home.settings.set', target: null,
+            summary: { key: 'HAPPIER_COMPUTE_PROVIDERS', secret: false, from: [], to: [{ id: 'entry' }] } });
+        expect(presentHomeAuditEvent(event)).toMatchObject({ area: 'homeGovernance.compute.title', changes: [] });
+    });
+});

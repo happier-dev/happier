@@ -9,6 +9,7 @@ import {
     homeAdministrationActivityPath,
     homeAdministrationBillingPath,
     homeAdministrationCommunityReportsPath,
+    homeAdministrationComputePath,
     homeAdministrationDataPath,
     homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
@@ -41,6 +42,7 @@ export type HomeConsoleDestinationId =
     | 'happier-cloud'
     | 'data'
     | 'runtime'
+    | 'compute'
     | 'server-settings'
     | 'activity'
     | 'usage'
@@ -102,6 +104,8 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'happier-cloud', titleKey: 'homeGovernance.cloud.title', icon: 'cloud', path: homeAdministrationHappierCloudPath, available: (p, features) => features.cloudSwitches && p.capabilities.viewAdministration },
         { id: 'data', titleKey: 'homeGovernance.data.title', icon: 'hard-drives', path: homeAdministrationDataPath, available: viewsAdministration },
         { id: 'runtime', titleKey: 'homeGovernance.runtime.title', icon: 'cpu', path: homeAdministrationRuntimePath, available: viewsAdministration },
+        // The Home's provider accounts and their keys: only its owners read or change them (the route's own check).
+        { id: 'compute', titleKey: 'homeGovernance.compute.title', icon: 'desktop', path: homeAdministrationComputePath, available: (p) => p.capabilities.manageHomeSettings },
         { id: 'server-settings', titleKey: 'homeGovernance.console.serverSettings', icon: 'sliders-horizontal', path: homeAdministrationServerSettingsPath, available: viewsAdministration },
     ],
     [

@@ -17,6 +17,8 @@ describe('declared built-in confidential Action inputs', () => {
     { actionId: 'secrets.create', input: { name: 'Deployment token', kind: 'token' }, path: 'value' },
     { actionId: 'identity.providers.secret.replace', input: { owner: { kind: 'home' }, id: 'company', expectedRevision: 1 }, path: 'clientSecret' },
     { actionId: 'home.settings.set', input: { expectedRevision: 1, values: {}, secrets: { WORKOS_API_KEY: {} } }, path: 'secrets.WORKOS_API_KEY.replace' },
+    { actionId: 'home.compute.providers.connect', input: { expectedRevision: 1, provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } }, path: 'key' },
+    { actionId: 'home.compute.providers.key.replace', input: { expectedRevision: 1, providerId: 'e2b' }, path: 'key' },
   ] as const)('asks privately for $actionId without admitting malformed public operands', async ({ actionId, input, path }) => {
     const requests: ApprovalRequest[] = [];
     const executor = createActionExecutor({

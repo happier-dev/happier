@@ -108,6 +108,7 @@ import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { readHomeConfigEnv, readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { registerHomeSettingsRoutes } from "./routes/home/homeSettingsRoutes";
 import { registerHomePlanEditorRoutes } from "@/app/plans/registerHomePlanEditorRoutes";
+import { registerHomeComputeRoutes } from "@/app/sandboxes/registerHomeComputeRoutes";
 import { registerHomeRetentionRoutes } from "./routes/home/homeRetentionRoutes";
 import { registerHomeReachabilityRoutes } from "./routes/home/homeReachabilityRoutes";
 import { startHomeSearchLifecycle, type HomeSearchLifecycle } from "@/app/search/homeSearchLifecycle";
@@ -287,6 +288,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerHomeIdentityRoutes(typed);
     registerHomeSettingsRoutes(typed, { authEmailDelivery: authEmail.delivery });
     registerHomePlanEditorRoutes(typed);
+    registerHomeComputeRoutes(typed);
     registerHomeRetentionRoutes(typed);
     registerHomeReachabilityRoutes(typed);
     registerHomeEconomicsRoutes(typed);

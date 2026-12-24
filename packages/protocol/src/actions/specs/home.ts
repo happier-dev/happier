@@ -96,6 +96,10 @@ import { HomeEconomicsCsvInputV1Schema, HomeEconomicsCsvV1Schema, HomeEconomicsO
   HomeEconomicsFixedCostsApplyInputV1Schema, HomeEconomicsFixedCostsApplyResultV1Schema } from '../../home/economics.js';
 import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
+import { HomeComputeGetInputV1Schema, HomeComputeReadV1Schema, HomeComputeProvidersSetInputV1Schema, HomeComputeProviderConnectInputV1Schema,
+  HomeComputeProviderKeyReplaceInputV1Schema, HomeComputeProviderRemoveInputV1Schema, HomeComputeAccessSetInputV1Schema,
+  HomeComputeMachinesListInputV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeMachineStopInputV1Schema,
+  HomeComputeMachineStopResultV1Schema } from '../../home/governance/compute.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
@@ -372,6 +376,96 @@ function createHomeGovernanceActionSpecs() {
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.get', approval: { result: 'required' },
+    title: 'Get compute providers', description: 'Read the providers this Home makes computers with, their use this month and who may use them. Keys report presence only.',
+    inputHints: { description: 'See the providers this Home makes computers with, their use this month and who may use them.', fields: [], },
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'compute', 'get'], path: '/v1/home/compute/get',
+    inputSchema: HomeComputeGetInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.providers.set', approval: { result: 'required' },
+    title: 'Save compute providers', description: 'Save the start order, state and limits of the connected compute providers.',
+    inputHints: { description: 'Save the start order, state and limits of the connected compute providers.', fields: [
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providers', 'Providers', { widget: 'json', required: true }),
+    ] },
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
+    cliPath: ['home', 'compute', 'providers', 'set'], path: '/v1/home/compute/providers/set',
+    inputSchema: HomeComputeProvidersSetInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.providers.connect', approval: { result: 'required' },
+    title: 'Connect a compute provider', description: 'Check a key at its provider and add the provider at the end of the start order.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    inputHints: { description: 'Check the key at the provider and let this Home make computers there.', fields: [
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('provider.pluginId', 'Provider plugin', { required: true }),
+      approvalField('provider.localId', 'Provider', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
+    cliPath: ['home', 'compute', 'providers', 'connect'], path: '/v1/home/compute/providers/connect',
+    inputSchema: HomeComputeProviderConnectInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.providers.key.replace', approval: { result: 'required' },
+    title: 'Replace a compute provider key', description: 'Check a new key at the provider, make sure it knows the computers already there, and use it from now on.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    inputHints: { description: 'Use a new key for this provider. It must belong to the same provider account.', fields: [
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
+    cliPath: ['home', 'compute', 'providers', 'key', 'replace'], path: '/v1/home/compute/providers/key/replace',
+    inputSchema: HomeComputeProviderKeyReplaceInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.providers.remove', approval: { result: 'required' }, irreversible: true,
+    title: 'Remove a compute provider', description: 'Remove a provider that has no computers left and delete its stored key. Nothing changes at the provider.',
+    inputHints: { description: 'Remove this provider and delete its stored key. Nothing changes at the provider.', fields: [
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+    ] },
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
+    cliPath: ['home', 'compute', 'providers', 'remove'], path: '/v1/home/compute/providers/remove',
+    inputSchema: HomeComputeProviderRemoveInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.access.set', approval: { result: 'required' },
+    title: 'Set who may use this Home’s computers', description: 'Choose who can start computers this Home pays for, and the limits for each person. On a Home with plans, plans decide.',
+    inputHints: { description: 'Choose who can start computers this Home pays for, and the limits for each person.', fields: [
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('access.who', 'Who can use them', { required: true }),
+      approvalField('access.machinesAtOncePerPerson', 'Computers at once per person', { widget: 'integer' }),
+      approvalField('access.standardHoursPerPersonPerMonth', 'Hours per person each month', { widget: 'integer' }),
+    ] },
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
+    cliPath: ['home', 'compute', 'access', 'set'], path: '/v1/home/compute/access/set',
+    inputSchema: HomeComputeAccessSetInputV1Schema, outputSchema: HomeComputeReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.machines.list', approval: { result: 'required' },
+    title: 'List running Home computers', description: 'Page the computers this Home pays for that are on, with their person, provider and size.',
+    inputHints: { description: 'See the computers this Home pays for that are on.', fields: [], },
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'compute', 'machines', 'list'], path: '/v1/home/compute/machines/list',
+    inputSchema: HomeComputeMachinesListInputV1Schema, outputSchema: HomeComputeMachinesListResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.compute.machines.stop', approval: { result: 'required' },
+    title: 'Stop a Home computer', description: 'Stop one computer this Home pays for. Its files stay and its person can start it again.',
+    inputHints: { description: 'Stop this computer now. Its files stay and its person can start it again.', fields: [
+      approvalField('managedId', 'Computer ID', { required: true }),
+    ] },
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
+    cliPath: ['home', 'compute', 'machines', 'stop'], path: '/v1/home/compute/machines/stop',
+    inputSchema: HomeComputeMachineStopInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
   }),
   homeDomainActionRow({
     id: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, approval: {result: 'required'},

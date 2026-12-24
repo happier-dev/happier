@@ -33,3 +33,4 @@ export * from './claim.js';
 export * from './reachability.js';
 export * from './publicProfiles.js';
 export * from './plansEditor.js';
+export * from './compute.js';

@@ -86,6 +86,8 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'happier-cloud', navigator: 'home/[serverId]', titleKey: 'homeGovernance.cloud.title' },
     { name: 'data', navigator: 'home/[serverId]', titleKey: 'homeGovernance.data.title' },
     { name: 'runtime', navigator: 'home/[serverId]', titleKey: 'homeGovernance.runtime.title' },
+    { name: 'compute/index', navigator: 'home/[serverId]', titleKey: 'homeGovernance.compute.title' },
+    { name: 'compute/[providerId]', navigator: 'home/[serverId]', titleKey: 'homeGovernance.compute.title' },
     { name: 'server-settings', navigator: 'home/[serverId]', titleKey: 'homeGovernance.console.serverSettings' },
     { name: 'activity', navigator: 'home/[serverId]', titleKey: 'homeGovernance.activity.title' },
     { name: 'community-reports', navigator: 'home/[serverId]', titleKey: 'homeGovernance.communityReports.title' },

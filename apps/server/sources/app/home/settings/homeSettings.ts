@@ -1,6 +1,7 @@
 import * as privacyKit from "privacy-kit";
 import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -286,7 +287,7 @@ async function projectRecordInTx(
     return {
         revision: record.revision,
         startedAt: startup?.snapshot.appliedAt ?? null,
-        entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key)),
+        entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key) && !COMPUTE_ROUTED_SETTING_KEYS.has(entry.key)),
         featureDecisions,
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
         ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
@@ -329,6 +330,8 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
  */
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
 export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
+export const COMPUTE_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key,
+    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key]);
 
 /** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
 function isPlansConfigSettingKey(key: string): boolean {
@@ -500,7 +503,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
             return { status: "invalid", key, reason: "not_home_editable" };
         }
-        if ((REACHABILITY_ROUTED_SETTING_KEYS.has(key) || PLANS_ROUTED_SETTING_KEYS.has(key)) && !input.routedKeys?.has(key)) {
+        if ((REACHABILITY_ROUTED_SETTING_KEYS.has(key) || PLANS_ROUTED_SETTING_KEYS.has(key) || COMPUTE_ROUTED_SETTING_KEYS.has(key)) && !input.routedKeys?.has(key)) {
             return { status: "invalid", key, reason: "not_home_editable" };
         }
     }

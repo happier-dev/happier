@@ -1,0 +1,238 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { accountDisplayProfileFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+
+import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const routerBoundary = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
+const modal = createModalModuleMock({ confirmResult: true });
+installSettingsViewCommonModuleMocks({
+    storage: 'real',
+    modal: () => modal.module,
+    router: async () => ({ useRouter: () => routerBoundary, useNavigation: () => ({ setOptions: vi.fn() }), useLocalSearchParams: () => ({}) }),
+});
+
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
+const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { HomeAdministrationComputeScreen } = await import('./HomeAdministrationComputeScreen');
+const { HomeAdministrationComputeProviderScreen } = await import('./HomeAdministrationComputeProviderScreen');
+const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+
+const PATH = '/v1/home/compute';
+const e2b = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, name: 'E2B', service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' } };
+const boat = { provider: { pluginId: 'happier.machine.boat', localId: 'boat' }, name: 'Boat', service: { pluginId: 'happier.machine.boat', localId: 'boat-account' } };
+const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV1['providers'][number]> = {}): HomeComputeReadV1['providers'][number] => ({
+    entry: { id, provider: choice.provider, state: 'active' }, name: choice.name, service: choice.service,
+    hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0, ...more,
+});
+const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
+
+/** A Home that keeps what is written to it and refuses a write made against an older state. */
+async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Partial<HomeComputeReadV1>; machines?: readonly object[] }> = {}) {
+    const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada' });
+    const projection = homeGovernanceProjectionFixture();
+    harness.answer(serverId, '/v1/home/governance/get', { body: options.role === 'admin'
+        ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } } : projection });
+    let read: HomeComputeReadV1 = { revision: 3, isDeploymentLocked: false, providers: [], choices: [boat, e2b], access: { who: 'everyone' }, plansDecide: false, ...options.read };
+    const refusals = new Map<string, { status: number; body: { error: string } }>();
+    harness.answer(serverId, `${PATH}/get`, { select: () => ({ body: read }) });
+    const onWrite = (path: string, next: (input: any) => Partial<HomeComputeReadV1>) => harness.answer(serverId, `${PATH}/${path}`, { select: (input) => {
+        const refusal = refusals.get(path);
+        if (refusal) return refusal;
+        if ((input as { expectedRevision: number }).expectedRevision !== read.revision) return { status: 409, body: { error: 'home_settings_revision_conflict' } };
+        read = { ...read, ...next(input), revision: read.revision + 1 };
+        return { body: read };
+    } });
+    onWrite('providers/set', ({ providers }) => ({ providers: providers.map((entry: HomeComputeReadV1['providers'][number]['entry']) =>
+        ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) }));
+    onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
+    onWrite('providers/key/replace', () => ({}));
+    onWrite('providers/remove', ({ providerId }) => ({ providers: read.providers.filter(({ entry }) => entry.id !== providerId) }));
+    onWrite('access/set', ({ access }) => ({ access }));
+    let machines = [...options.machines ?? []];
+    harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
+    harness.answer(serverId, `${PATH}/machines/stop`, { select: () => { machines = []; return { body: { ok: true } }; } });
+    resetHomeGovernanceEngineForTests();
+    return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }), allow: (path: string) => refusals.delete(path) };
+}
+
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+const ids = (screen: Screen) => collectRenderedTestIds(screen.tree.toJSON());
+const sent = (path: string) => harness.requestsFor(`${PATH}/${path}`).map((request) => request.input as any);
+const appears = (screen: Screen, testID: string) => waitForHomeGovernance(() => expect(ids(screen)).toContain(testID));
+const field = (screen: Screen, testID: string) => screen.tree.findAll((node) => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!;
+async function fill(screen: Screen, testID: string, text: string) {
+    await act(async () => { field(screen, testID).props.onChangeText(text); });
+    await act(async () => { field(screen, testID).props.onBlur(); });
+}
+/** The sheet the page opened, with its footer's primary. */
+async function openedSheet() {
+    const { component, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
+    const onClose = vi.fn();
+    const setChrome = vi.fn();
+    const Sheet = component;
+    const screen = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
+    const save = async () => {
+        const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
+        await act(async () => { footer.findByTestId('home-compute-key-save')?.props.onPress(); });
+        await footer.unmount();
+    };
+    return { screen, save, onClose };
+}
+
+beforeEach(async () => {
+    const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+    resetHomeGovernanceSnapshotsForTests();
+    resetServerFeaturesClientForTests();
+    await harness.reset();
+    vi.clearAllMocks();
+});
+afterEach(() => { standardCleanup(); });
+
+describe('Cloud computers', () => {
+    it('connects the first provider, and keeps the sheet open with the reason while the provider refuses the key', async () => {
+        const home = await openHome();
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-empty');
+        await page.pressByTestIdAsync('home-compute-empty-add');
+        const { screen, save, onClose } = await openedSheet();
+        await screen.pressByTestIdAsync('home-compute-choice:happier.machine.e2b/e2b');
+        await act(async () => { field(screen, 'home-compute-key-input').props.onChangeText(' e2b_key '); });
+
+        home.refuse('providers/connect', 400, 'home_compute_key_refused');
+        await save();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.compute.refusedKey'));
+        expect(onClose).not.toHaveBeenCalled();
+
+        home.allow('providers/connect');
+        await save();
+        await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalled());
+        expect(sent('providers/connect').at(-1)).toEqual({ expectedRevision: 3, provider: e2b.provider, key: 'e2b_key' });
+        await appears(page, 'home-compute-provider:added');
+    });
+
+    it('saves the order the operator makes, with each provider as it was', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-provider:second');
+        const { binding } = page.tree.findAll((node) => node.props?.testID === 'home-compute-order' && node.props?.binding)[0]!.props;
+        const admission = binding.resolve('second', { placement: 'before', anchorId: 'first' });
+        await act(async () => { expect(await binding.execute(admission.effect)).toEqual({ status: 'applied' }); });
+        expect(sent('providers/set')).toEqual([{ expectedRevision: 3, providers: [
+            { id: 'second', provider: e2b.provider, state: 'active' }, { id: 'first', provider: boat.provider, state: 'active' }] }]);
+        const shown = ids(page).filter((id) => /^home-compute-provider:\w+$/.test(id));
+        expect([...new Set(shown)]).toEqual(['home-compute-provider:second', 'home-compute-provider:first']);
+    });
+
+    it('drains a provider and saves its limits, a spending limit only with a price', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-state');
+        expect(field(page, 'home-compute-spend-limit.input').props.editable).toBe(false);
+        await page.pressByTestIdAsync('home-compute-state:draining');
+        await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(1));
+        await fill(page, 'home-compute-at-once.input', '2.5');
+        expect(page.getTextContent()).toContain('homeGovernance.compute.wholeNumber');
+        await fill(page, 'home-compute-at-once.input', '5');
+        await fill(page, 'home-compute-hour-price.input', '0,4');
+        await waitForHomeGovernance(() => expect(field(page, 'home-compute-spend-limit.input').props.editable).toBe(true));
+        await fill(page, 'home-compute-spend-limit.input', '200');
+        await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(4));
+        expect(sent('providers/set').at(-1).providers).toEqual([
+            { id: 'first', provider: boat.provider, state: 'draining', machinesAtOnce: 5, standardHourUsd: 0.4, monthlySpendUsd: 200 },
+            { id: 'second', provider: e2b.provider, state: 'active' }]);
+        await waitForHomeGovernance(() => expect(field(page, 'home-compute-spend-limit.input').props.value).toBe('200'));
+        await fill(page, 'home-compute-hour-price.input', '');
+        expect(page.getTextContent()).toContain('homeGovernance.compute.spendLimitFirst');
+        expect(sent('providers/set')).toHaveLength(4);
+    });
+
+    it('says when a new key belongs to another account', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-key-replace');
+        await page.pressByTestIdAsync('home-compute-key-replace');
+        home.refuse('providers/key/replace', 409, 'home_compute_key_other_account');
+        const { screen, save } = await openedSheet();
+        await act(async () => { field(screen, 'home-compute-key-input').props.onChangeText('other_key'); });
+        await save();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.compute.refusedOtherAccount'));
+        expect(sent('providers/key/replace')).toEqual([{ expectedRevision: 3, providerId: 'first', key: 'other_key' }]);
+    });
+
+    it('removes a provider only once it has no computers left', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const busy = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(busy, 'home-compute-remove');
+        expect(busy.getTextContent()).toContain('homeGovernance.compute.removeFirst(count=1)');
+        expect(busy.findByTestId('home-compute-remove')?.props.disabled).toBe(true);
+        await busy.unmount();
+        const free = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="second" />);
+        await appears(free, 'home-compute-remove');
+        await free.pressByTestIdAsync('home-compute-remove');
+        await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${home.serverId}/compute`));
+        expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, providerId: 'second' }]);
+    });
+
+    it('shows whose computers are on and stops one', async () => {
+        const home = await openHome({ read: { providers: twoProviders() }, machines: [{ managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'large', status: 'running', since: Date.now() - 2 * 3_600_000 }] });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-machine:m1');
+        expect(page.getTextContent()).toContain('Mia Chen');
+        await page.pressByTestIdAsync('home-compute-stop:m1');
+        await appears(page, 'home-compute-running-empty');
+        expect(sent('machines/stop')).toEqual([{ managedId: 'm1' }]);
+    });
+
+    it('saves who may start computers and what each person gets', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        await fill(page, 'home-compute-person-hours.input', '40');
+        await waitForHomeGovernance(() => expect(sent('access/set')).toHaveLength(1));
+        await page.pressByTestIdAsync('home-compute-who:nobody');
+        await waitForHomeGovernance(() => expect(sent('access/set')).toHaveLength(2));
+        expect(sent('access/set').at(-1)).toEqual({ expectedRevision: 4, access: { who: 'nobody', standardHoursPerPersonPerMonth: 40 } });
+        await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-person-hours'));
+    });
+
+    it('leaves access to the plans on a Home that has them, and offers no choice of its own', async () => {
+        const home = await openHome({ read: { providers: twoProviders(), plansDecide: true } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        await appears(page, 'home-compute-plans-decide');
+        expect(ids(page)).not.toContain('home-compute-who');
+    });
+
+    it('asks the Home nothing for an administrator who is not an owner', async () => {
+        const home = await openHome({ role: 'admin' });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-forbidden');
+        expect(sent('get')).toEqual([]);
+    });
+
+    it('shows what the deployment set and changes none of it', async () => {
+        const home = await openHome({ read: { providers: twoProviders(), isDeploymentLocked: true } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-locked');
+        expect(ids(page)).toContain('home-compute-provider:first');
+        expect(ids(page)).not.toContain('home-compute-add');
+        expect(ids(page)).not.toContain('home-compute-provider:first.grip');
+    });
+});

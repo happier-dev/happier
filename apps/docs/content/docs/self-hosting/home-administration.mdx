@@ -353,6 +353,31 @@ ignored at startup with a reason; an explicit environment value takes precedence
 **Activity** records administration changes with the actor. Secrets are recorded
 as set or unset, never as their contents.
 
+## Cloud computers
+
+Connect a compute provider once, and the people you allow can start cloud computers
+on it. They never see the key. Only the Home's owners can open this page.
+
+- **Providers** lists the connected accounts in start order. Drag one to change the
+  order. A computer starts on the first provider that is active, under its limits and
+  offers the size. If that start fails, Happier tries the next one.
+- **Draining** makes no new computers; the ones it has keep working and can start
+  again. **Paused** also keeps stopped computers off. Running computers finish in both.
+- **Limits** cap how many computers run at once and what the Home spends there in a
+  month. A spending limit needs the price of a standard hour (4 vCPU, 8 GB), which you
+  enter yourself. Without a price, the page says that spend is not tracked.
+- **Key** can be replaced, not read. While the provider still has computers, the new
+  key must belong to the same provider account.
+- **Remove** works once the provider has no computers left. It deletes the stored key
+  and nothing at the provider.
+- **Running** shows whose computers are on, where, and for how long. An owner can stop
+  one. Its files are kept.
+- **Access** says who may start computers and how much each person gets. On a Home with
+  plans, the plans decide.
+
+If the deployment sets these values itself, the page shows them and changes nothing. See
+[Cloud computers](/self-hosting/env#cloud-computers) for the settings behind it.
+
 ## When it goes wrong
 
 - **You cannot administer this Home.** Your account holds no Home administration

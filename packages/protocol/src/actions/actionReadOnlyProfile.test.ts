@@ -36,7 +36,7 @@ const UNDECLARED_READ_ACTION_IDS: readonly string[] = Object.freeze([
   'discussion.access.grants.list', 'discussion.list.view.get', 'discussion.settings.get', 'file.view.get',
   'follow.preferences.get', 'follow.preview', 'github.star.status', 'growth.social.post.get',
   'growth.social.post.list', 'home.accounts.list', 'home.accounts.search', 'home.billing.bulk.preview',
-  'home.billing.people.get', 'home.billing.people.list', 'home.billing.queue.list', 'home.economics.analysis.read',
+  'home.billing.people.get', 'home.billing.people.list', 'home.billing.queue.list', 'home.compute.get', 'home.compute.machines.list', 'home.economics.analysis.read',
   'home.economics.fixedCosts.read', 'home.economics.overview.read', 'home.economics.period.read',
   'home.economics.rates.read', 'home.emptiness.get', 'home.governance.eligibility.get', 'home.governance.get',
   'home.identity.connections.list', 'home.identity.connections.remove.preview', 'home.mailDelivery.get',

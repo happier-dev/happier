@@ -385,6 +385,20 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.plansEditor.refused.invalidDate');
         case 'plan_lowering_notice_required':
             return t('homeGovernance.plansEditor.refused.loweringNotice');
+        case 'home_compute_deployment_locked':
+            return t('homeGovernance.compute.lockedBody');
+        case 'home_compute_key_refused':
+            return t('homeGovernance.compute.refusedKey');
+        case 'home_compute_key_other_account':
+            return t('homeGovernance.compute.refusedOtherAccount');
+        case 'home_compute_provider_unavailable':
+            return t('homeGovernance.compute.refusedUnavailable');
+        case 'home_compute_provider_has_machines':
+            return t('homeGovernance.compute.refusedHasMachines');
+        case 'home_compute_provider_not_found':
+            return t('homeGovernance.compute.refusedGone');
+        case 'home_compute_machine_changed':
+            return t('homeGovernance.compute.refusedMachineChanged');
         case 'plans_overrides_deployment_locked':
             return t('homeGovernance.plansEditor.locked.body');
         case 'plans_config_invalid':

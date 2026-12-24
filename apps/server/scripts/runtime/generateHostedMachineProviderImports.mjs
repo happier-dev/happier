@@ -33,7 +33,7 @@ export function renderHostedMachineProviderImports() {
         'export type HostedMachineProviderModule = Readonly<{',
         "    PLUGIN: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];",
         '    ACCOUNT_ID: string;',
-        "    connectedAccountRuntime: Pick<ConnectedAccountRuntime, 'materialize'>;",
+        "    connectedAccountRuntime: Pick<ConnectedAccountRuntime, 'materialize' | 'status'>;",
         '}>;',
         'type HostedMachineProviderImport = Readonly<{',
         '    name: string;',

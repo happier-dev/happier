@@ -111,6 +111,14 @@ describe('the Home console viewer', () => {
     expect(isHomeConsoleDestinationAvailable(page, homeOwner, { ...selling, paidPlans: false })).toBe(false);
   });
 
+  it('offers Cloud computers to owners only, whether or not the Home sells anything', () => {
+    const answered = { answered: true, setupRequired: false } as const;
+    const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner }))).toContain('compute');
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: owner }))).not.toContain('compute');
+    expect(resolveActiveHomeConsoleDestination('/settings/home/srv/compute/entry-1', 'srv')).toBe('compute');
+  });
+
   it('offers Happier Cloud after Features to administrators of a self-hosted Home, and not on Happier Cloud itself', () => {
     const answered = { answered: true, setupRequired: false } as const;
     const selfHosted = { communityIndex: false, paidPlans: false, cloudSwitches: true };

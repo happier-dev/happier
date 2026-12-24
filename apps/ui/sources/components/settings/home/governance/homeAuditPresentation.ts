@@ -74,7 +74,17 @@ const EMAIL_FIELD_LABEL: Readonly<Record<HomeEmailField, () => string>> = {
     fromName: () => t('homeGovernance.email.fromName'),
 };
 
+/** The Home's compute settings, by their names on the Cloud computers page. */
+const COMPUTE_SETTING_LABEL: Readonly<Record<string, () => string>> = {
+    [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key]: () => t('homeGovernance.compute.providers'),
+    [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key]: () => t('homeGovernance.compute.key'),
+    [SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key]: () => t('homeGovernance.compute.access'),
+};
+
 function settingLabel(key: string): string {
+    const compute = COMPUTE_SETTING_LABEL[key];
+    if (compute) return compute();
+
     const field = homeEmailFieldForKey(key);
     return field ? EMAIL_FIELD_LABEL[field]() : homeServerSettingTitle(key);
 }
@@ -207,6 +217,7 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
             // One setting per event: the sentence names it, the line under it says where it lives.
             const summary = event.summary;
             const email = summary.key.startsWith(EMAIL_KEY_PREFIX);
+            const compute = Object.hasOwn(COMPUTE_SETTING_LABEL, summary.key);
             const setting = settingLabel(summary.key);
             const change: HomeAuditChangeLine = summary.secret
                 ? {
@@ -225,11 +236,13 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                     : t('homeGovernance.activity.changedSetting', { setting }),
                 area: email
                     ? t('homeGovernance.activity.areaEmail')
+                    : compute ? t('homeGovernance.compute.title')
                     // The Home's name is edited on Overview; every other setting lives on Server settings.
                     : summary.key === SERVER_CONFIG.HAPPIER_HOME_DISPLAY_NAME.key
                         ? t('homeGovernance.overview')
                         : t('homeGovernance.activity.areaServerSettings'),
-                changes: [change],
+                // A list of providers has no one-line reading; the page it names shows it.
+                changes: compute && !summary.secret ? [] : [change],
             };
         }
         case 'hosted_worker.secret_used':

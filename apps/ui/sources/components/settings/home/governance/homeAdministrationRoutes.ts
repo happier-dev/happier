@@ -113,6 +113,15 @@ export function homeAdministrationPlansPath(serverId: string): `/settings/home/$
     return `${homeAdministrationOverviewPath(serverId)}/plans`;
 }
 
+/** The providers this Home makes cloud computers with, what runs there and who may use them (owners only). */
+export function homeAdministrationComputePath(serverId: string): `/settings/home/${string}/compute` {
+    return `${homeAdministrationOverviewPath(serverId)}/compute`;
+}
+
+export function homeAdministrationComputeProviderPath(serverId: string, providerId: string): `/settings/home/${string}/compute/${string}` {
+    return `${homeAdministrationComputePath(serverId)}/${encodeURIComponent(providerId)}`;
+}
+
 /** What a Happier Cloud Home earned, what it cost to run and what is left, one month at a time (owners only). */
 export function homeAdministrationEconomicsPath(serverId: string): `/settings/home/${string}/economics` {
     return `${homeAdministrationOverviewPath(serverId)}/economics`;
