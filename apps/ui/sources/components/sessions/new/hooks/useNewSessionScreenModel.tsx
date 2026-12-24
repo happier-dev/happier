@@ -2858,10 +2858,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectCloudPlacement: entry => setCloudModeForTarget(entry.backendTargetKey, true),
             setSessionMode: setAcpSessionModeIdAndRemember, setConfigOption: setAcpConfigOptionOverrideAndRemember }),
         applyModelIntent: async intent => {
+            // A model chosen for the Agent on screen chooses that Agent too: a default nobody chose may still move to
+            // another Agent once the computer answers, which dropped the model.
+            const chooseAgentOnScreen = () => setBackendTarget(currentEngineSelectionRef.current.backendTarget);
             if (intent.kind === 'team') {
                 if (intent.selection) return await selectTeamCredentialModel(intent.selection);
                 setSelectedTeamCredentialModel(null);
             } else if (intent.kind === 'mode') {
+                chooseAgentOnScreen();
                 setModelModeAndRemember(intent.modelId);
             } else {
                 if (!applyDraftConnectedAccountBinding(intent.ref, intent.connectedAccountBinding)) return false;
@@ -2881,6 +2885,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     setSelectedTeamCredentialModel(null);
                     setModelSelection(selection);
                 } else {
+                    chooseAgentOnScreen();
                     setModelSelectionAndRemember(selection);
                 }
             }

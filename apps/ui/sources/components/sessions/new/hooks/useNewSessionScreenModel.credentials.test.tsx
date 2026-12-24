@@ -1715,9 +1715,12 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             await act(async () => {
                 const setModelMode = simple().setModelMode;
                 if (!setModelMode) throw new Error('Expected the simple launcher model control');
+                rememberLastUsedBackendSelection(storage.getState().settingsScope, { lastUsedAgent: null, lastUsedBackendTarget: null });
                 setModelMode('opus');
             });
             expect(simple().modelMode).toBe('opus');
+            // Its Agent is the person's choice too: the next composer must not open on it and then move to another one.
+            await vi.waitFor(() => expect(readLastUsedBackendSelection(storage.getState().settingsScope).lastUsedAgent).toBe('claude'));
             await act(async () => { publish('haiku'); });
             expect(simple().modelMode).toBe('opus');
             expect(fixture.accountSettingsWrites() - writesBefore).toBe(0);
