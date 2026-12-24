@@ -215,6 +215,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             requiredSessionId: 'own-session', sessionManager: terminals,
         } });
         const cliDeps = createCliActionDeps({ token: account.credentials.token, sessionId: 'own-session', serverId: creatorProfile,
+            // The running Session knows its own computer and folder; its approval settings are read through them.
+            getCurrentSessionMetadata: () => ({ machineId, path: database.baseDir }),
             mode: 'plain', ctx: null, machineActionDirectTargetTransport: {
                 machineId, invoke: (method: string, payload: unknown, options?: Parameters<RpcHandlerManager['invokeLocal']>[2]) => rpc.invokeLocal(method, payload, options),
             } });
@@ -272,7 +274,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             const executed = await account.fetchArtifact(pending.artifactId);
             if (!executed || typeof executed.body !== 'string') throw new Error('Missing executed Artifact');
             const stored: ApprovalRequest = ApprovalRequestSchema.parse(JSON.parse(executed.body));
-            expect(stored).toMatchObject({ actionArgs: input, executionOriginV1: { serverId: creatorProfile } });
+            // The finished receipt drops the input; the pane still has to recognise its terminal.
+            expect(stored).toMatchObject({ actionArgs: null, executionOriginV1: { serverId: creatorProfile } });
             expect(inspectMachineTerminalMemberApproval({ artifact: executed, pending, machineId, request })).not.toBeNull();
             expect(await continuation.onExecuted(executed)).toBe('consumed');
             const receipt = DaemonTerminalEnsureResponseSchema.parse(stored.execution?.result);
@@ -320,8 +323,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const requesterKeys = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret));
         const requester = targetKind === 'own-session' || targetKind === 'own-restart' ? owner : await db.account.create({ data: { encryptionMode: requesterMode,
             ...(requesterMode === 'e2ee' ? createSignedAccountContentBinding(requesterKeys.publicKey) : {}) } });
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const requesterCredentials = { token: requesterToken,
             ...(requesterMode === 'e2ee' ? { secret: encodeBase64(requester.id === owner.id ? ownerSecret : requesterSecret, 'base64') } : {}) };
         const ownerCredentials = { token: ownerToken, encryption: ownerMode === 'e2ee'
@@ -333,7 +336,10 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }) : null;
         const codec = createMachineContentCodec(ownerMode === 'e2ee'
             ? { encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' } : { encryptionMode: 'plain' });
-        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        // The Home admits a computer's connection only through the sign-in that computer belongs to.
+        const ownerSignInId = (await auth.verifyToken(ownerToken))?.signIn?.id;
+        if (!ownerSignInId) throw new Error('Owner sign-in missing');
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId: ownerSignInId,
             installationId: crypto.randomUUID(), active: true,
             metadata: codec.encodeStored({ host: 'r35-terminal', platform: 'linux', happyCliVersion: '0.3',
                 homeDir: database.baseDir, happyHomeDir: database.baseDir }),
@@ -832,7 +838,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         // deciding its retained approval still uses the requester's Account login.
         const pairedCredentials = targetKind === 'paired-terminal' ? {
             token: await auth.createToken(requester.id, { session: 'r55-paired-terminal' },
-                { kind: 'terminal', authority: 'account_automation' }),
+                { kind: 'terminal', authority: 'account_automation', signIn: 'new' }),
             encryption: { type: 'legacy' as const, secret: requesterSecret },
         } : null;
         const dispatchPairedClose = async (input: unknown) => {
@@ -884,7 +890,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const artifact = await account.fetchArtifact(artifactId);
         if (!artifact || typeof artifact.body !== 'string') throw new Error('Executed original Artifact missing');
         const approval = ApprovalRequestSchema.parse(JSON.parse(artifact.body));
-        expect(approval.actionArgs).toEqual(pendingApproval.actionArgs);
+        expect(approval.actionArgs).toBeNull();
         expect(approval.v === 2 && approval.executionOriginV1).toEqual(pendingApproval.v === 2 && pendingApproval.executionOriginV1);
         const outputSchema = getActionSpec(actionId).outputSchema;
         if (!outputSchema) throw new Error('Terminal Action output schema missing');
