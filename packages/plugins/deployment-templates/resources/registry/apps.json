@@ -40,7 +40,7 @@
         "category": "database",
         "documentationUrl": "https://www.postgresql.org/docs/17/",
         "compose": {
-          "document": "{\"services\":{\"database\":{\"image\":\"postgres:17\",\"environment\":{\"POSTGRES_USER\":\"${DB_USER}\",\"POSTGRES_PASSWORD\":\"${DB_PASSWORD}\",\"POSTGRES_DB\":\"${DB_NAME}\"},\"ports\":[{\"target\":5432,\"host_ip\":\"127.0.0.1\",\"protocol\":\"tcp\"}],\"volumes\":[\"postgres-data:/var/lib/postgresql/data\"],\"healthcheck\":{\"test\":[\"CMD-SHELL\",\"pg_isready -U \\\"$$POSTGRES_USER\\\" -d \\\"$$POSTGRES_DB\\\"\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}},\"pgbouncer\":{\"image\":\"edoburu/pgbouncer:v1.25.2-p0\",\"environment\":{\"DB_HOST\":\"${DB_HOST}\",\"DB_PORT\":\"${DB_PORT}\",\"DB_NAME\":\"${DB_NAME}\",\"DB_USER\":\"${DB_USER}\",\"AUTH_TYPE\":\"scram-sha-256\",\"AUTH_FILE\":\"/etc/pgbouncer/userlist.txt\",\"POOL_MODE\":\"transaction\",\"MAX_PREPARED_STATEMENTS\":\"200\"},\"secrets\":[{\"source\":\"pgbouncer_auth_file\",\"target\":\"/etc/pgbouncer/userlist.txt\",\"uid\":\"70\",\"gid\":\"70\",\"mode\":384}],\"depends_on\":{\"database\":{\"condition\":\"service_healthy\"}}}},\"secrets\":{\"pgbouncer_auth_file\":{\"environment\":\"HAPPIER_PGBOUNCER_AUTH_FILE\",\"x-happier-pgbouncer-auth\":{\"username\":\"${DB_USER}\",\"password\":\"${DB_PASSWORD}\"}}},\"volumes\":{\"postgres-data\":{}}}",
+          "document": "{\"services\":{\"database\":{\"image\":\"postgres:17\",\"restart\":\"unless-stopped\",\"environment\":{\"POSTGRES_USER\":\"${DB_USER}\",\"POSTGRES_PASSWORD\":\"${DB_PASSWORD}\",\"POSTGRES_DB\":\"${DB_NAME}\"},\"ports\":[{\"target\":5432,\"host_ip\":\"127.0.0.1\",\"protocol\":\"tcp\"}],\"volumes\":[\"postgres-data:/var/lib/postgresql/data\"],\"healthcheck\":{\"test\":[\"CMD-SHELL\",\"pg_isready -U \\\"$$POSTGRES_USER\\\" -d \\\"$$POSTGRES_DB\\\"\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}},\"pgbouncer\":{\"image\":\"edoburu/pgbouncer:v1.25.2-p0\",\"restart\":\"unless-stopped\",\"environment\":{\"DB_HOST\":\"${DB_HOST}\",\"DB_PORT\":\"${DB_PORT}\",\"DB_NAME\":\"${DB_NAME}\",\"DB_USER\":\"${DB_USER}\",\"AUTH_TYPE\":\"scram-sha-256\",\"AUTH_FILE\":\"/etc/pgbouncer/userlist.txt\",\"POOL_MODE\":\"transaction\",\"MAX_PREPARED_STATEMENTS\":\"200\"},\"secrets\":[{\"source\":\"pgbouncer_auth_file\",\"target\":\"/etc/pgbouncer/userlist.txt\",\"uid\":\"70\",\"gid\":\"70\",\"mode\":384}],\"depends_on\":{\"database\":{\"condition\":\"service_healthy\"}}}},\"secrets\":{\"pgbouncer_auth_file\":{\"environment\":\"HAPPIER_PGBOUNCER_AUTH_FILE\",\"x-happier-pgbouncer-auth\":{\"username\":\"${DB_USER}\",\"password\":\"${DB_PASSWORD}\"}}},\"volumes\":{\"postgres-data\":{}}}",
           "profiles": [],
           "services": [
             "database"
@@ -218,7 +218,7 @@
         "category": "database",
         "documentationUrl": "https://dev.mysql.com/doc/refman/8.4/en/",
         "compose": {
-          "document": "services:\n  mysql:\n    image: mysql:8.4\n    environment:\n      MYSQL_USER: ${MYSQL_APP_USER}\n      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}\n      MYSQL_DATABASE: ${MYSQL_APP_DATABASE}\n      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}\n    volumes:\n      - mysql-data:/var/lib/mysql\n    healthcheck:\n      test: [CMD-SHELL, 'mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent']\n      interval: 10s\n      timeout: 5s\n      start_period: 1m\n      retries: 5\nvolumes:\n  mysql-data: {}\n",
+          "document": "services:\n  mysql:\n    image: mysql:8.4\n    restart: unless-stopped\n    environment:\n      MYSQL_USER: ${MYSQL_APP_USER}\n      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}\n      MYSQL_DATABASE: ${MYSQL_APP_DATABASE}\n      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}\n    volumes:\n      - mysql-data:/var/lib/mysql\n    healthcheck:\n      test: [CMD-SHELL, 'mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent']\n      interval: 10s\n      timeout: 5s\n      start_period: 1m\n      retries: 5\nvolumes:\n  mysql-data: {}\n",
           "profiles": [],
           "services": [
             "mysql"
@@ -365,7 +365,7 @@
         "category": "database",
         "documentationUrl": "https://redis.io/docs/latest/",
         "compose": {
-          "document": "services:\n  redis:\n    image: redis:7\n    environment:\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n    command: [sh, -c, 'exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes']\n    volumes:\n      - redis-data:/data\n    healthcheck:\n      test: [CMD-SHELL, 'redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG']\n      interval: 10s\n      timeout: 5s\n      retries: 5\nvolumes:\n  redis-data: {}\n",
+          "document": "services:\n  redis:\n    image: redis:7\n    restart: unless-stopped\n    environment:\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n    command: [sh, -c, 'exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes']\n    volumes:\n      - redis-data:/data\n    healthcheck:\n      test: [CMD-SHELL, 'redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG']\n      interval: 10s\n      timeout: 5s\n      retries: 5\nvolumes:\n  redis-data: {}\n",
           "profiles": [],
           "services": [
             "redis"
@@ -558,7 +558,7 @@
         "category": "database",
         "documentationUrl": "https://mariadb.com/docs/server",
         "compose": {
-          "document": "{\"services\":{\"mariadb\":{\"image\":\"mariadb:11.8\",\"environment\":{\"MARIADB_USER\":\"${MARIADB_APP_USER}\",\"MARIADB_PASSWORD\":\"${MARIADB_APP_PASSWORD}\",\"MARIADB_DATABASE\":\"${MARIADB_APP_DATABASE}\",\"MARIADB_ROOT_PASSWORD\":\"${MARIADB_ROOT_PASSWORD}\"},\"volumes\":[\"mariadb-data:/var/lib/mysql\"],\"healthcheck\":{\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5,\"test\":[\"CMD\",\"healthcheck.sh\",\"--connect\",\"--innodb_initialized\"]}}},\"volumes\":{\"mariadb-data\":{}}}",
+          "document": "{\"services\":{\"mariadb\":{\"image\":\"mariadb:11.8\",\"restart\":\"unless-stopped\",\"environment\":{\"MARIADB_USER\":\"${MARIADB_APP_USER}\",\"MARIADB_PASSWORD\":\"${MARIADB_APP_PASSWORD}\",\"MARIADB_DATABASE\":\"${MARIADB_APP_DATABASE}\",\"MARIADB_ROOT_PASSWORD\":\"${MARIADB_ROOT_PASSWORD}\"},\"volumes\":[\"mariadb-data:/var/lib/mysql\"],\"healthcheck\":{\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5,\"test\":[\"CMD\",\"healthcheck.sh\",\"--connect\",\"--innodb_initialized\"]}}},\"volumes\":{\"mariadb-data\":{}}}",
           "profiles": [],
           "services": [
             "mariadb"
@@ -705,7 +705,7 @@
         "category": "database",
         "documentationUrl": "https://www.mongodb.com/docs/v8.0/",
         "compose": {
-          "document": "{\"services\":{\"mongodb\":{\"image\":\"mongo:8.0\",\"environment\":{\"MONGO_INITDB_ROOT_USERNAME\":\"${MONGO_USER}\",\"MONGO_INITDB_ROOT_PASSWORD\":\"${MONGO_PASSWORD}\",\"MONGO_INITDB_DATABASE\":\"${MONGO_DATABASE}\"},\"volumes\":[\"mongodb-data:/data/db\",\"mongodb-config:/data/configdb\"],\"healthcheck\":{\"test\":[\"CMD\",\"mongosh\",\"--quiet\",\"--eval\",\"quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}}},\"volumes\":{\"mongodb-data\":{},\"mongodb-config\":{}}}",
+          "document": "{\"services\":{\"mongodb\":{\"image\":\"mongo:8.0\",\"restart\":\"unless-stopped\",\"environment\":{\"MONGO_INITDB_ROOT_USERNAME\":\"${MONGO_USER}\",\"MONGO_INITDB_ROOT_PASSWORD\":\"${MONGO_PASSWORD}\",\"MONGO_INITDB_DATABASE\":\"${MONGO_DATABASE}\"},\"volumes\":[\"mongodb-data:/data/db\",\"mongodb-config:/data/configdb\"],\"healthcheck\":{\"test\":[\"CMD\",\"mongosh\",\"--quiet\",\"--eval\",\"quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}}},\"volumes\":{\"mongodb-data\":{},\"mongodb-config\":{}}}",
           "profiles": [],
           "services": [
             "mongodb"

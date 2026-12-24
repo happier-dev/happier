@@ -51,6 +51,19 @@ describe('bundled data-service registry source', () => {
     const app = DeploymentTemplateV1Schema.parse(catalog.apps.find(entry => entry.itemId === 'mongodb')?.app);
     expect(app.data?.logicalBackup).toEqual({ adapter: 'mongo-v1', database: app.data?.variables?.database });
   });
+  it('starts every offered service again after the server reboots', async () => {
+    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: { itemId: string; app: unknown }[];
+    };
+    const stopped: string[] = [];
+    for (const entry of catalog.apps) {
+      const { services } = await parseDeploymentComposeSourceV1(DeploymentTemplateV1Schema.parse(entry.app).compose.document);
+      for (const [name, service] of Object.entries(services as Record<string, { restart?: string }>)) {
+        if (service.restart !== 'unless-stopped') stopped.push(`${entry.itemId}/${name}`);
+      }
+    }
+    expect(stopped).toEqual([]);
+  });
   it('gives fresh MySQL storage time to initialize without accepting socket-only readiness', async () => {
     const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
       apps: { itemId: string; app: unknown }[];
