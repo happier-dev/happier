@@ -141,6 +141,7 @@ describe('ExecutionRunHostBridge retained structured input', () => {
                             },
                             observeProviderInputSettlement: async () => true,
                             readHomeConnection: () => 1,
+                            waitForHomeConnection: async () => {},
                             readDurableProviderInputAcceptanceV1: async () => 'unknown' as const,
                             dispose: () => undefined,
                         };

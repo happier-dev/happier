@@ -402,6 +402,8 @@ export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession &
     readDurableProviderInputAcceptanceV1: (localId: string, runId?: string) => Promise<DurableProviderInputAcceptanceV1>;
     /** The live connection to the Home, or null while there is none. */
     readHomeConnection: () => number | null;
+    /** Settles with the next live connection; rejects when this Session won't get one, or on `signal`. */
+    waitForHomeConnection: (signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 
@@ -515,6 +517,7 @@ const SESSION_SYNC_SERVER_CONTRACT_EVENT = 'session-sync-server-contract';
 const SESSION_RUNTIME_CONTROLS_EVENT = 'session-runtime-controls';
 const EXECUTION_RUN_WORKER_UPDATE_SOURCE_EVENT = 'execution-run-worker-update-source';
 type SessionSocketAckWriteEvent =
+    | 'execution-run-pending-look'
     | 'session-publisher-authority-check'
     | 'session-runtime-activity-snapshot'
     | 'transcript-baseline'
@@ -6047,6 +6050,9 @@ export class ApiSessionClient extends EventEmitter {
             readDurableProviderInputAcceptanceV1: (localId) => binding.isCurrent()
                 ? this.readDurableProviderInputAcceptanceV1(localId, runId) : Promise.resolve('unknown'),
             readHomeConnection: () => this.socket?.connected === true ? this.sessionConnectionEpoch : null,
+            waitForHomeConnection: (signal) => this.waitForSessionSocketOnlineForAckWrite(
+                'execution-run-pending-look', signal, () => this.socket?.connected === true,
+            ),
             dispose: () => {
                 disposed = true;
                 if (this.executionRunPendingBindings.get(runId) === binding) this.executionRunPendingBindings.delete(runId);

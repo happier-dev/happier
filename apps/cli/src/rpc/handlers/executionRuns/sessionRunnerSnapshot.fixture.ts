@@ -87,6 +87,7 @@ export function createSnapshotSessionPendingTransport(authorAccountId = 'snapsho
           return true;
         },
         readHomeConnection: () => 1,
+        waitForHomeConnection: async () => {},
         readDurableProviderInputAcceptanceV1: async localId => binding.isCurrent() && accepted.get(runId)?.has(localId) ? 'accepted' : 'unknown',
         dispose: () => { if (bindings.get(runId) === binding) bindings.delete(runId); },
       };

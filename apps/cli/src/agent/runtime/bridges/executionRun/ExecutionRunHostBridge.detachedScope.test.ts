@@ -256,6 +256,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
             },
             observeProviderInputSettlement: async () => true,
             readHomeConnection: () => 1,
+            waitForHomeConnection: async () => {},
             readDurableProviderInputAcceptanceV1: async () => 'unknown', dispose() {},
           }),
         },

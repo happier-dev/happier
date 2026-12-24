@@ -27,6 +27,8 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     readDurableProviderInputAcceptanceV1: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
     /** The live connection to the Home, or null while there is none. */
     readHomeConnection: () => number | null;
+    /** Settles with the next live connection; rejects when this Session won't get one, or on `signal`. */
+    waitForHomeConnection: (signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 
@@ -300,6 +302,18 @@ export function createExecutionRunPendingInputConsumer(
                 const pass = await drainAdapter.drainPending();
                 if (pass.stoppedReason !== 'error' || disposed || !options.isCurrent()
                     || pass.retryAfterMs !== undefined && connection !== null && port.readHomeConnection() === connection) break;
+                if (port.readHomeConnection() === null) {
+                    // Nobody answers in an outage: ask again when the Session is connected, not on a timer.
+                    try {
+                        await port.waitForHomeConnection(abortController.signal);
+                    } catch (error) {
+                        logger.debug('[executionRunPendingInput] look ended without a connection', {
+                            runId: options.recipient.runId, error: error instanceof Error ? error.message : String(error),
+                        });
+                        break;
+                    }
+                    if (port.readHomeConnection() !== null) continue;
+                }
                 await waitForSessionMetadataRetryBackoff({ abortSignal: abortController.signal,
                     backoffMs: pass.retryAfterMs ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs });
             }

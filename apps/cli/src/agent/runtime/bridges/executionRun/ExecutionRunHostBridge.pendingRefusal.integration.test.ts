@@ -135,6 +135,7 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
               return true;
             },
             readHomeConnection: () => 1,
+            waitForHomeConnection: async () => {},
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const
               : rejectedInputs.has(localId) ? 'not_accepted' as const : 'unknown' as const,
             dispose() {} };

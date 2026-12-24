@@ -24,7 +24,10 @@ type QueuedRow = Readonly<{
  * A fake of the SessionClient custody boundary only. Claim ordering, one-in-flight
  * custody, and durable acceptance are the real contract this consumer depends on.
  */
-function createPortFake(rows: QueuedRow[], options: { commitDurableAnchorOnSettlement?: boolean } = {}) {
+function createPortFake(rows: QueuedRow[], options: {
+    commitDurableAnchorOnSettlement?: boolean;
+    home?: Pick<ExecutionRunPendingInputPortLike, 'materializeNextPendingMessageSafely' | 'readHomeConnection' | 'waitForHomeConnection'>;
+} = {}) {
     const commitDurableAnchorOnSettlement = options.commitDurableAnchorOnSettlement ?? true;
     const metadata = createTestMetadata();
     const settlements: SessionProviderInputOutcome[] = [];
@@ -71,10 +74,12 @@ function createPortFake(rows: QueuedRow[], options: { commitDurableAnchorOnSettl
             return true;
         },
         readHomeConnection: () => 1,
+        waitForHomeConnection: async () => {},
         readDurableProviderInputAcceptanceV1: async (localId) => durable.get(localId) ?? 'unknown',
         dispose: () => {
             disposed = true;
         },
+        ...options.home,
     };
 
     return {
@@ -415,5 +420,52 @@ describe('createExecutionRunPendingInputConsumer', () => {
         await settleMicrotasks();
         expect(delivery.delivered.map((input) => input.localId)).toEqual(['input-1']);
         await consumer.dispose();
+    });
+
+    it.each([
+        { ends: 'the Home is back', looksAfter: 1 },
+        { ends: 'the Session gives its connection up', looksAfter: 0 },
+    ])('asks the Home once in an outage and is done when $ends', async ({ looksAfter }) => {
+        vi.useFakeTimers();
+        try {
+            let connection: number | null = null;
+            let looks = 0;
+            let endOutage!: () => void;
+            const fake = createPortFake([], { home: {
+                readHomeConnection: () => connection,
+                waitForHomeConnection: async () => await new Promise<void>((resolve, reject) => {
+                    endOutage = () => {
+                        if (looksAfter === 0) return reject(new Error('session is closed'));
+                        connection = 1;
+                        resolve();
+                    };
+                }),
+                materializeNextPendingMessageSafely: async () => {
+                    looks += 1;
+                    return connection === null ? { type: 'retryable_transport' } : { type: 'no_pending' };
+                },
+            } });
+            const consumer = createExecutionRunPendingInputConsumer({
+                recipient: { kind: 'execution_run', runId: 'run-a' },
+                sidechainId: 'chain-a',
+                bindPendingInput: (binding) => fake.bind(binding),
+                readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: true }),
+                isCurrent: () => true,
+                delivery: createDeliveryFake(() => ({ status: 'accepted', userMessageSeq: 1 })).delivery,
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            looks = 0;
+
+            const look = consumer.drain();
+            await vi.advanceTimersByTimeAsync(10 * 60_000);
+            expect(looks).toBe(1);
+
+            endOutage();
+            await look;
+            expect(looks).toBe(1 + looksAfter);
+            await consumer.dispose();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
