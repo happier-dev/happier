@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { storage } from '@/sync/domains/state/storageStore';
 import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -74,7 +74,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 }));
 
 import { SideChatHost } from './SideChatHost';
-import { SideChatContext } from './SideChatProvider';
+import { SideChatContext, useSideChatRecordSession } from './SideChatProvider';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -204,6 +204,55 @@ describe('SideChatHost on a desktop window', () => {
       expect(Number(chatFrame.style.zIndex)).toBeGreaterThan(Number(draftFrame!.style.zIndex));
     } finally {
       await host.dispose();
+      getPersistenceStorage().delete(deviceKey);
+    }
+  });
+
+  it('gives a chat reopened after a restart back to the record it was saved with, and to no other', async () => {
+    await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
+    const { sync } = await import('@/sync/sync');
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const appliedBefore = applied.getAppliedActiveServerSnapshot();
+    const availableBefore = applied.isAppliedActiveServerRuntimeAvailable();
+    const storageBefore = storage.getState();
+    const { serverId } = scope;
+    applied.publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://side-chat-reopen.test', generation: 1 });
+    applied.publishAppliedActiveServerRuntimeAvailability(true);
+    storage.setState({ profileScope: scope });
+    const target = { serverId, sessionId: 'reopened-for-workflow' };
+    const saved = { kind: 'workflow', id: 'workflow-a' };
+    // The Home answers the reopen with the Session as saved: this window's earlier route and the record's pin.
+    const ensure = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async () => {
+      storage.setState(state => ({ sessions: { ...state.sessions, [target.sessionId]: createSessionFixture({
+        id: target.sessionId, serverId, metadata: {
+          host: 'runner', path: '/workspace', sideChatUiRouteV1: { rendererId: null, recordPin: saved },
+        },
+      }) } }));
+      return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    });
+    const patch = vi.spyOn(sync, 'patchSessionMetadataWithRetry').mockImplementation(async (sessionId, update) => {
+      if (typeof update === 'function') await update(storage.getState().sessions[sessionId]!.metadata!);
+    });
+    let context: React.ContextType<typeof SideChatContext> = null;
+    const found: Record<string, string | undefined> = {};
+    function ReadRecords() {
+      context = React.useContext(SideChatContext);
+      found.a = useSideChatRecordSession(context, saved)?.sessionId;
+      found.b = useSideChatRecordSession(context, { kind: 'workflow', id: 'workflow-b' })?.sessionId;
+      return null;
+    }
+    const host = await renderDesktopHost(<ReadRecords />);
+    try {
+      // Recents know only the Session, never which record it was opened for.
+      await act(async () => { expect(await context!.open(target)).toEqual({ status: 'applied' }); });
+      expect(found).toEqual({ a: target.sessionId, b: undefined });
+    } finally {
+      await host.dispose();
+      ensure.mockRestore();
+      patch.mockRestore();
+      storage.setState(storageBefore);
+      applied.publishAppliedActiveServerSnapshot(appliedBefore);
+      applied.publishAppliedActiveServerRuntimeAvailability(availableBefore);
       getPersistenceStorage().delete(deviceKey);
     }
   });

@@ -383,6 +383,10 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
                 });
             },
+            readSavedRecord: ({ sessionId }) => {
+                const session = storage.getState().sessions[sessionId];
+                return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined;
+            },
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
