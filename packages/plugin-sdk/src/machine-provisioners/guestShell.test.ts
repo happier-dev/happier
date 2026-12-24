@@ -51,6 +51,8 @@ it.skipIf(process.platform === 'win32')('installs a shared preparation payload w
 
   expect((await stat(installRoot)).mode & 0o777).toBe(0o755);
   expect((await stat(binaryPath)).mode & 0o777).toBe(0o755);
+  // Root builds the image; the daemon keeps its plugins and Agents here as the computer's own user.
+  expect((await stat(join(installRoot, 'tools'))).mode & 0o7777).toBe(0o1777);
   expect(execFileSync(binaryPath, [], { encoding: 'utf8' })).toBe('prepared\n');
   expect(await readdir(home)).toEqual([]);
   expect((await readdir(root)).sort()).toEqual(['bootstrap home', 'opt-happier', 'staging']);

@@ -142,7 +142,9 @@ describe('Daytona credential-free snapshot preparation HTTP boundary', () => {
       // Substitute only OS identity/privilege adapters. The generated shell and
       // both canonical scripts execute unchanged, without privileged host writes.
       writeFileSync(join(directory, 'id'), '#!/bin/sh\nprintf ' + uid + '\n', { mode: 0o755 });
-      writeFileSync(join(directory, 'chmod'), '#!/bin/sh\n[ "$1" = -R ] && [ "$2" = a+rX ] && [ "$3" = /opt/happier ] && exit 0\nPATH=' + JSON.stringify(process.env.PATH ?? '') + ' exec chmod "$@"\n', { mode: 0o755 });
+      for (const program of ['mkdir', 'chmod']) {
+        writeFileSync(join(directory, program), '#!/bin/sh\nfor path; do :; done\ncase "$path" in /opt/happier|/opt/happier/tools) exit 0 ;; esac\nPATH=' + JSON.stringify(process.env.PATH ?? '') + ' exec ' + program + ' "$@"\n', { mode: 0o755 });
+      }
       writeFileSync(join(directory, 'sudo'), '#!/bin/sh\n[ "$1" = -n ] && [ "$2" = -- ] || exit 99\nshift 2\nexec "$@"\n', { mode: 0o755 });
       const result = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH } });
       expect(result.error).toBeUndefined();

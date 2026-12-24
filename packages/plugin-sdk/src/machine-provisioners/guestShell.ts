@@ -1,5 +1,6 @@
 /** @moduleRealm any */
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { FIRST_PARTY_MANAGED_TOOLS_DIR_NAME } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
 import { projectMachineProvisionerGuestCommandFailure } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { PluginError } from '../errors.js';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '../exec.js';
@@ -204,7 +205,13 @@ export function buildMachineProvisionerPreparationInstallScript(input: Readonly<
     '  HAPPIER_HOME_DIR="$preparation_home" sh -ec ' + quote(input.cli.installScript),
     ')',
     'test -x ' + quote(input.cli.binaryPath),
-    ...(input.readableRoot === undefined ? [] : ['chmod -R a+rX ' + quote(input.readableRoot)]),
+    ...(input.readableRoot === undefined ? [] : [
+      // Root owns the image, but the computer's own user installs plugins and Agents beside the CLI.
+      // A dedicated daemon user takes this folder over at enrollment.
+      'mkdir -p ' + quote(input.readableRoot + '/' + FIRST_PARTY_MANAGED_TOOLS_DIR_NAME),
+      'chmod -R a+rX ' + quote(input.readableRoot),
+      'chmod 1777 ' + quote(input.readableRoot + '/' + FIRST_PARTY_MANAGED_TOOLS_DIR_NAME),
+    ]),
     ...(input.setupScript === undefined ? [] : ['sh -ec ' + quote(input.setupScript)]),
   ].join('\n') + '\n';
 }

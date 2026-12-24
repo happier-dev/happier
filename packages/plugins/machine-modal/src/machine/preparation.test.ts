@@ -79,6 +79,7 @@ describe('Modal native preparation', () => {
       writeFileSync(join(directory, 'id'), '#!/bin/sh\nprintf "%s\\n" "${TEST_GUEST_UID:-1000}"\n', { mode: 0o755 });
       writeFileSync(join(directory, 'sudo'), '#!/bin/sh\nshift 2\nexport TEST_GUEST_UID=0\nexec "$@"\n', { mode: 0o755 });
       writeFileSync(join(directory, 'chmod'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(directory, 'mkdir'), '#!/bin/sh\nfor path; do :; done\n[ "$path" = /opt/happier/tools ] && exit 0\nPATH=' + JSON.stringify(process.env.PATH ?? '') + ' exec mkdir "$@"\n', { mode: 0o755 });
       writeFileSync(join(directory, 'uname'), '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; else echo x86_64; fi\n', { mode: 0o755 });
       const { client, roles, sandbox } = boundary();
       vi.mocked(sandbox.filesystem.writeBytes).mockImplementation(async (data, path) => {
@@ -86,7 +87,7 @@ describe('Modal native preparation', () => {
         writeFileSync(path, data);
       });
       await roles.prepareBuild({ ...input, operationId: basename(directory), input: { ...input.input,
-        cli: { ...input.input.cli, files: [], installScript },
+        cli: { ...input.input.cli, files: [], installScript, binaryPath: join(directory, 'uname') },
         setupScript: 'test "$(id -u)" = 0' } });
       const command = vi.mocked(client.sandboxes.create).mock.calls[0]![2]!.command!;
       const run = spawnSync(command[0]!, command.slice(1), { env: { ...process.env, PATH: directory + ':' + process.env.PATH,
