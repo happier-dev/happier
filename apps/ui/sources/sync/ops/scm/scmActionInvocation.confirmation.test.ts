@@ -124,7 +124,7 @@ describe('invokeUiScmAction approval custody', () => {
         authority: 'present_user',
         signal: controller.signal,
       }),
-    ).toMatchObject({ success: false, errorCode: 'result_unavailable' });
+    ).toMatchObject({ success: false, errorCode: 'COMMAND_CANCELLED' });
     expect(record).toEqual({ confirmations: 0, dispatches: 0, approvals: [] });
   });
 

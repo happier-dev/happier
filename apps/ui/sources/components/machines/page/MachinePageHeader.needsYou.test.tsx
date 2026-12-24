@@ -8,6 +8,7 @@ import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixtur
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 // Modal presentation is the platform boundary.
@@ -21,7 +22,7 @@ const { MachineWorkingCountsProvider } = await import('@/components/machines/wor
 afterEach(() => standardCleanup());
 
 const calm = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
-const pressure = { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory', nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: false }] };
+const pressure = { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory', kind: 'memory_pressure', pressure: 'critical', swapping: false }] };
 
 async function renderPressedHeader(tab?: 'overview' | 'security') {
     const serverUrl = 'https://needs-you.test';
@@ -29,7 +30,7 @@ async function renderPressedHeader(tab?: 'overview' | 'security') {
     const shell = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'owner',
         machineId: 'pressed', actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials',
         execute: () => ({ ok: true, terminals: [], machineShell: { ok: true, cwd: '/home/qa' } }) });
-    const machine = createHydratedPlainMachineFixture({ id: 'pressed', accountId: 'owner', machine: { active: true, activeAt: Date.now(), isShared: false,
+    const machine = createHydratedPlainMachineFixture({ id: 'pressed', accountId: 'owner', machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1, isShared: false,
         installationPublicKey: shell.machine.installationPublicKey,
         metadata: { ...createMachineFixture({ id: 'pressed' }).metadata!, homeDir: '/home/qa' },
         daemonState: { resources: { ...calm, attention: pressure } } } });
@@ -49,7 +50,9 @@ async function renderPressedHeader(tab?: 'overview' | 'security') {
     const store = getStorage();
     const previous = store.getState();
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
-    const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine, online: true,
+    // The page reads the Home's stored row, which carries the presence Home answered.
+    const stored = resolveServerScopedMachine(store.getState(), serverId, machine.id)!;
+    const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine: stored, online: true,
         machineName: 'Pressed', machineSentenceName: 'Pressed', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const screen = await renderScreen(<ModalProvider>
         <MachineWorkingCountsProvider>
@@ -85,7 +88,7 @@ it('keeps the header actions in the Overview order on every tab', async () => {
     const order = async (tab: 'overview' | 'security') => {
         const { screen, dispose } = await renderPressedHeader(tab);
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('machine-detail-needs-you-action')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('machine-detail-needs-you-action'), screen.getTextContent()).not.toBeNull());
             const drawn = JSON.stringify(screen.tree.toJSON());
             return ['"machine-detail-start-session"', '"machine-detail-needs-you-action"'].map(id => drawn.indexOf(id));
         } finally {

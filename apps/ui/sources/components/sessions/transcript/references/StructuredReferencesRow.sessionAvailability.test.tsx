@@ -17,7 +17,8 @@ function renderScreen(element: React.ReactElement) {
     return renderWithSessionTranscriptSource(element, createTestSessionTranscriptSource({ sessionId: 'host-session', navigate: routerPushSpy }));
 }
 
-vi.mock('@/utils/platform/responsive', () => ({
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()),
     useDeviceType: () => 'tablet',
 }));
 

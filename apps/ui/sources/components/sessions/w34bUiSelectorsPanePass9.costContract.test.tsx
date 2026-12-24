@@ -117,7 +117,8 @@ vi.mock('@/components/ui/lists/Item', () => ({
         return React.createElement('Item', props);
     },
 }));
-vi.mock('@/components/workflows/screens/WorkflowEditorBody', () => ({
+vi.mock('@/components/workflows/screens/WorkflowEditorBody', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/workflows/screens/WorkflowEditorBody')>()),
     WorkflowEditorBody: (props: { reviewPlanRun?: { reportLabel?: string } | null; runReviewSheet?: { reportBack?: { label?: string } } | null }) => {
         harnessState.workflowEditorBodyRenders += 1;
         harnessState.lastWorkflowPlanReportLabel = props.runReviewSheet?.reportBack?.label ?? null;

@@ -19,7 +19,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal
     useIsFocused: () => true,
 }));
 
-vi.mock('@/auth/context/AuthContext', () => ({
+vi.mock('@/auth/context/AuthContext', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/auth/context/AuthContext')>()),
     getCurrentAuth: () => null,
     useAuth: () => ({ refreshFromActiveServer: async () => undefined }),
 }));

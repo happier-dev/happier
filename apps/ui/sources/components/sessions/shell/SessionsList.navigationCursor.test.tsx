@@ -34,7 +34,8 @@ vi.mock('./sessionListVirtualizedContent', () => ({
     SessionListVirtualizedContent: () => null,
 }));
 
-vi.mock('@/auth/context/AuthContext', () => ({
+vi.mock('@/auth/context/AuthContext', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/auth/context/AuthContext')>()),
     getCurrentAuth: () => null,
     useAuth: () => ({ refreshFromActiveServer: async () => undefined }),
 }));

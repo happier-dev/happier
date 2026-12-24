@@ -9,7 +9,8 @@ const runtimeState = vi.hoisted(() => ({
     listeners: new Set<() => void>(),
 }));
 
-vi.mock('@/utils/runtime/isRuntimeActive', () => ({
+vi.mock('@/utils/runtime/isRuntimeActive', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/runtime/isRuntimeActive')>()),
     isRuntimeActive: () => runtimeState.active,
     subscribeToRuntimeActiveChange: (listener: () => void) => {
         runtimeState.listeners.add(listener);

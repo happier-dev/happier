@@ -10,7 +10,8 @@ import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceC
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
     useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
 }));
 

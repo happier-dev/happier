@@ -36,7 +36,8 @@ vi.mock('react-native-keyboard-controller', () => ({
     useKeyboardState: () => nativeState.keyboard,
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
     useSafeAreaInsets: () => nativeState.safeArea,
 }));
 

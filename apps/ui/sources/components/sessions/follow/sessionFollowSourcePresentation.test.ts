@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
@@ -37,8 +38,8 @@ describe('resolveSessionFollowSourceRuntimeState', () => {
 
     it('shows a destination request failure only for its exact Account and Home', () => {
         const scope = { serverId: 'follow-home', accountId: 'follow-account' };
-        const machine = { id: 'runner', active: true, activeAt: Date.now(),
-            operationProtocolCapabilities: { sessionFollow: { contextV1: true } } };
+        const machine = createAnsweredMachineFixture({ id: 'runner', activeAt: Date.now(),
+            operationProtocolCapabilities: { sessionFollow: { contextV1: true } } });
         recordMachineRequestFailed({ ...scope, machineId: machine.id });
         try {
             expect(resolveSessionFollowSourceRuntimeState({ deliveryState: 'eligible', machine, accountScope: scope }))
@@ -53,18 +54,18 @@ describe('resolveSessionFollowSourceRuntimeState', () => {
         expect(resolveSessionFollowSourceRuntimeState({
             deliveryState: 'eligible',
             accountScope: followScope,
-            machine: { id: 'runner-a', active: true, operationProtocolCapabilities: {} },
+            machine: createAnsweredMachineFixture({ id: 'runner-a', activeAt: Date.now(), operationProtocolCapabilities: {} }),
         })).toBe('runtime_unsupported');
         expect(resolveSessionFollowSourceRuntimeState({
             deliveryState: 'eligible',
             accountScope: followScope,
-            machine: { id: 'runner-a', active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } } },
+            machine: createAnsweredMachineFixture({ id: 'runner-a', activeAt: Date.now(), operationProtocolCapabilities: { sessionFollow: { contextV1: true } } }),
         })).toBe('eligible');
         expect(resolveSessionFollowSourceRuntimeState({
             deliveryState: 'eligible',
             accountScope: followScope,
             hasPendingUpdates: true,
-            machine: { id: 'runner-a', active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } } },
+            machine: createAnsweredMachineFixture({ id: 'runner-a', activeAt: Date.now(), operationProtocolCapabilities: { sessionFollow: { contextV1: true } } }),
         })).toBe('catch_up_pending');
         expect(resolveSessionFollowSourceRuntimeState({
             deliveryState: 'eligible',
@@ -76,24 +77,24 @@ describe('resolveSessionFollowSourceRuntimeState', () => {
             deliveryState: 'eligible',
             accountScope: followScope,
             sourceEncryptionMode: 'e2ee',
-            machine: {
+            machine: createAnsweredMachineFixture({
                 id: 'runner-a',
-                active: true,
+                activeAt: Date.now(),
                 kind: 'ephemeral_session_runner',
                 operationProtocolCapabilities: { sessionFollow: { contextV1: true } },
-            },
+            }),
         })).toBe('waiting_for_source_key');
         expect(resolveSessionFollowSourceRuntimeState({
             deliveryState: 'eligible',
             accountScope: followScope,
             sourceEncryptionMode: 'e2ee',
             preparedInUiLifetime: true,
-            machine: {
+            machine: createAnsweredMachineFixture({
                 id: 'runner-a',
-                active: true,
+                activeAt: Date.now(),
                 kind: 'ephemeral_session_runner',
                 operationProtocolCapabilities: { sessionFollow: { contextV1: true } },
-            },
+            }),
         })).toBe('eligible');
     });
 

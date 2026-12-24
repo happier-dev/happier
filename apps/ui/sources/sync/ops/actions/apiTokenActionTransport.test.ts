@@ -130,11 +130,17 @@ describe('API-token Action transport', () => {
         expect(acknowledgements).toBe(0);
     });
 
-    it('refuses next-prompt mode with Send guidance before requesting the Home', async () => {
-        const request: ServerFetch = async () => { throw new Error('Refused timing must not reach the Home'); };
-        expect(await executeApiTokenAction({ request }, 'session.permission_mode.set', {
+    it('sends the Home the chosen next-prompt timing for a permission mode', async () => {
+        const bodies: unknown[] = [];
+        const request: ServerFetch = async (_path, init) => {
+            bodies.push(JSON.parse(String(init?.body)));
+            return Response.json({ v: 1, actionId: 'session.permission_mode.set',
+                execution: { ok: false, errorCode: 'permission_mode_not_granted', error: 'permission_mode_not_granted' } });
+        };
+        await executeApiTokenAction({ request }, 'session.permission_mode.set', {
             sessionId: 'session-1', permissionMode: 'read_only', applyTiming: 'next_prompt',
-        }, { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: expect.stringContaining('session.message.send') });
+        }, { surface: 'ui' });
+        expect(bodies).toMatchObject([{ input: { sessionId: 'session-1', applyTiming: 'next_prompt' } }]);
     });
     it('uses the canonical spawn public projection without adding a CORS authority header', async () => {
         let body: unknown;

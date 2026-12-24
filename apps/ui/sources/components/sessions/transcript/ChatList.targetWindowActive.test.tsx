@@ -30,7 +30,8 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
     ...(await import('@/dev/testkit/harness/chatListHarness')).createLegendChatListModuleMock(),
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
     initialWindowMetrics: null,
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));

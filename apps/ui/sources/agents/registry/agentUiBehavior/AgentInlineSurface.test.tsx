@@ -38,7 +38,8 @@ vi.mock('@/sync/domains/plugins/ui/surfacePlacementSelectors', () => ({
     }],
 }));
 
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>()),
     useSessionMachineTarget: () => ({ machineId: 'machine-b', basePath: '/repo' }),
     useSessionMachineDisplayTarget: () => ({ machineId: 'machine-b', basePath: '/repo' }),
 }));

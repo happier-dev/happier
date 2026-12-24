@@ -76,7 +76,7 @@ describe('template candidate authoring', () => {
             <BotTemplateMemorySection buffer={buffer} save={save} /></React.Profiler><BotTemplateSkillsSection buffer={buffer} save={save} /></>, {
             wrapper: ({ children }) => <ListPresentationProvider value="page">{children}</ListPresentationProvider>,
         });
-        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft)).toMatchObject({ memoryRules: [], skills: [] });
+        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft)).toMatchObject({ memoryRules: [], startsAs: { skills: [] } });
         await act(async () => { screen.findByTestId('bot-template-memory:rule')?.props.onValueChange(true); });
         await screen.pressByTestIdAsync('bot-template-tools');
         await screen.pressByTestIdAsync('bot-template-skill:skill:general_copy');
@@ -89,10 +89,10 @@ describe('template candidate authoring', () => {
             .toBe(encodeBase64(new TextEncoder().encode(text)));
         const projected = projectBotTemplateContentV1(buffer.getSnapshot().draft);
         expect(projected.memoryRules).toEqual([{ key: 'rule', text: 'Review changed files' }]);
-        expect(projected.skills[0]?.entries[1]).toEqual(draft.candidates.skills[0]?.entries[1]);
+        expect(projected.startsAs.skills[0]?.entries[1]).toEqual(draft.candidates.skills[0]?.entries[1]);
         expect(draft.candidates.skills[0]?.entries[0]?.contentBase64).toBe(encodeBase64(new TextEncoder().encode(sourceText)));
         await screen.pressByTestIdAsync('bot-template-skill:skill:private');
-        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).skills).toEqual([]);
+        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).startsAs.skills).toEqual([]);
     });
     it('folds the skills into one Tools row that names what travels and opens each choice in place', async () => {
         const skill = (key: string, title: string, selection: 'private' | 'as_is') => ({ key, title, bundleSchemaId: 'skills.skill_md_v1', selection,

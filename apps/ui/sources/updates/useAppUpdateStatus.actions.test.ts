@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AppUpdateActionOutputSchemas, AppUpdateStatusResultSchema } from '@happier-dev/protocol/actions/appUpdateActionFamily';
 import { createRootLayoutFeaturesResponse, renderHook } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { useAppUpdateStatus } from './useAppUpdateStatus';
@@ -75,7 +76,7 @@ it('executes desktop skip, check, update, retry and restart through the mounted 
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
-            return null;
+            return createEmptyActionAutomationIndexHttpResponse(url.pathname);
         } });
     const execute = createFrontDoorActionExecute();
     const executor = { execute };

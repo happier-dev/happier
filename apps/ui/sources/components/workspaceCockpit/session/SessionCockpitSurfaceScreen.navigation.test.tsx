@@ -343,7 +343,8 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineControlTargetState: () => ({ status: 'unavailable' as const }),
     useSessionMachineTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
 }));
-vi.mock('@/components/sessions/plugins/useSessionPluginRuntime', () => ({
+vi.mock('@/components/sessions/plugins/useSessionPluginRuntime', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/sessions/plugins/useSessionPluginRuntime')>()),
     useSessionPluginRuntime: ({ address }: { address: { serverId: string; sessionId: string } | null }) => {
         const runtime = Object.freeze({
             ...cockpitPluginProjectionState.value,

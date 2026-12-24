@@ -154,6 +154,7 @@ describe('Sync authoring-memory runtime', () => {
         let pendingRows: ReturnType<typeof createDeferred<Response>> | null = null;
         network.request.mockImplementation(async (path, init) => {
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness' && mode === 'plain') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/authoring-memory') return Response.json({ rows: [{
                 key: buildProjectLastOpenedMemoryKeyV1({ serverId: scope.serverId, projectKey: ref.id }),
                 revision: 1, content: { t: 'plain', v: 42 },

@@ -30,7 +30,10 @@ const { MachinePageHeader } = await import('./MachinePageHeader');
 const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 
+let reachedMs = 0;
+
 afterEach(() => {
+  reachedMs = Math.max(reachedMs, Date.now());
   vi.useRealTimers();
   standardCleanup();
 });
@@ -52,7 +55,8 @@ async function withMachineHeader({ online, ageMs, bootAgeMs, readAttention }: {
 ) {
   // The shared clock keeps the wall time it last read, so the fake clock starts from the real one.
   // One second past a wall-clock minute, so the minute ticks land at known ages.
-  vi.useFakeTimers({ now: (Math.floor(Date.now() / 60_000) + 1) * 60_000 + 1_000 });
+  // It never runs backwards: each case starts after the time the previous one reached.
+  vi.useFakeTimers({ now: (Math.floor(Math.max(Date.now(), reachedMs) / 60_000) + 1) * 60_000 + 1_000 });
   const homes = await serveAccountHomes({
     homes: [{ key: 'a', serverUrl: 'https://offline-age.test', serverIdentityId: 'srv_offline_age', accountId: 'owner', currentAccount: true }],
     route: async () => undefined,

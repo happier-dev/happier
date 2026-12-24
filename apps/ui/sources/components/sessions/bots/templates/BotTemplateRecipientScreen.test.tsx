@@ -256,7 +256,8 @@ describe('recipient template page', () => {
                 if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: presetGuard() });
                 if (path === PROFILE_RECORD_READ_ROUTE_V1) {
                     const row = presets.find(({ id }) => id === ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).id);
-                    return Response.json(row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' });
+                    return Response.json({ row: row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' },
+                        transferControl: { status: 'absent' } });
                 }
                 if (path === PROFILE_RECORDS_ROUTE_V1) {
                     const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));

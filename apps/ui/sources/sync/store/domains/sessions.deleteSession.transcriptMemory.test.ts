@@ -14,6 +14,9 @@ vi.mock('react-native-mmkv', () => {
         delete(key: string) {
             mmkvStore.delete(key);
         }
+        getAllKeys() {
+            return [...mmkvStore.keys()];
+        }
         clearAll() {
             mmkvStore.clear();
         }

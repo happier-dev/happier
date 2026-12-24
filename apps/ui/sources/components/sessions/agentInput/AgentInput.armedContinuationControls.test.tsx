@@ -23,7 +23,8 @@ installAgentInputCommonModuleMocks({
     },
 });
 
-vi.mock('@/agents/registry/AgentIcon', () => ({
+vi.mock('@/agents/registry/AgentIcon', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/agents/registry/AgentIcon')>()),
     AgentIcon: (props: Record<string, unknown>) => React.createElement('AgentIcon', props),
     AgentGlyphSlotMark: (props: Record<string, unknown>) => React.createElement('AgentGlyphSlotMark', props),
 }));

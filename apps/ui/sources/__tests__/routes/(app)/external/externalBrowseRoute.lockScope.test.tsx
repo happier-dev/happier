@@ -95,7 +95,8 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: () => ({ state: 'enabled' }),
 }));
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/store/hooks')>()),
     useProfile: () => ({ connectedServicesV2: [] }),
     useMachine: (machineId: string) => machineId
         ? { id: machineId, metadata: { displayName: 'Devin box' } }

@@ -33,7 +33,8 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
     useSafeAreaInsets: () => ({ bottom: runtime.bottomInset, left: 0, right: 0, top: 0 }),
 }));
 

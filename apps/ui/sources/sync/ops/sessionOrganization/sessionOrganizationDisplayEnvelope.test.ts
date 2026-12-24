@@ -9,6 +9,8 @@ import {
 
 const secret = new Uint8Array(32).fill(7);
 const credentials = { token: 'token-a', secret: encodeBase64(secret, 'base64url') };
+// A plain Account's device holds no Account encryption key.
+const plainCredentials = { token: 'token-a' };
 
 function currentnessRequest(mode: 'plain' | 'e2ee' = 'e2ee') {
     const currentness = mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture()
@@ -25,7 +27,7 @@ describe('session organization display envelopes', () => {
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
 
         await expect(prepareSessionOrganizationDisplayEnvelope({
-            credentials,
+            credentials: plainCredentials,
             request,
             value: { label: 'Project A' },
         })).resolves.toEqual({ t: 'plain', v: { label: 'Project A' } });
@@ -43,7 +45,7 @@ describe('session organization display envelopes', () => {
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
 
         await expect(prepareSessionOrganizationDisplayEnvelope({
-            credentials,
+            credentials: plainCredentials,
             request,
             value,
         })).rejects.toThrow();

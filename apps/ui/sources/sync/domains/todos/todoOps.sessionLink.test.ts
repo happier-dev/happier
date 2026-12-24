@@ -31,7 +31,7 @@ describe('accepted-create association through the same semantic owner as the Act
         const request: ServerFetch = async (path, init) => {
             if (path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/kv/todo.task-a') return Response.json({ key: 'todo.task-a', value: encoded(), version });
+            if (path === '/v1/kv/bulk') return Response.json({ values: [{ key: 'todo.task-a', value: encoded(), version }] });
             if (path === '/v1/kv' && init?.method === 'POST') {
                 writes += 1;
                 if (writes === 1) {
@@ -61,9 +61,9 @@ describe('accepted-create association through the same semantic owner as the Act
         const request: ServerFetch = async path => {
             if (path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/kv/todo.task-a') {
+            if (path === '/v1/kv/bulk') {
                 storage.getState().activateProfileScope({ ...scope, accountId: 'new-account' });
-                return new Response(null, { status: 404 });
+                return Response.json({ values: [] });
             }
             throw new Error('Unexpected write');
         };

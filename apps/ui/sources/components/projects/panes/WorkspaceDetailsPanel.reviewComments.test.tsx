@@ -36,7 +36,8 @@ vi.mock('@expo/vector-icons', async () => {
     return createExpoVectorIconsMock();
 });
 
-vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
+vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/appShell/panes/hooks/useAppPaneScope')>()),
     useAppPaneScope: () => ({
         scopeState: { right: { isOpen: false, activeTabId: null, tabState: {} }, details: { tabState: {} } },
         closeDetails: vi.fn(),

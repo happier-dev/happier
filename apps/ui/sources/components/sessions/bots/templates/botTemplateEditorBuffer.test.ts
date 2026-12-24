@@ -59,22 +59,22 @@ describe('template editor committed edits', () => {
             skills: [{ key: 'skill', title: 'Gardening', bundleSchemaId: 'skills.skill_md_v1', entries, selection: 'private' }],
         } };
         const buffer = createBotTemplateEditorBuffer({ draft: source, revision: { headerVersion: 1, bodyVersion: 1 } });
-        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft)).toMatchObject({ memoryRules: [], skills: [] });
+        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft)).toMatchObject({ memoryRules: [], startsAs: { skills: [] } });
         buffer.selectMemory('rule', true);
         buffer.selectSkill('skill', 'general_copy');
         buffer.editSkillFile('skill', 'SKILL.md', '---\nname: gardening\ndescription: Garden advice\n---\nReusable advice');
         const portable = projectBotTemplateContentV1(buffer.getSnapshot().draft);
         expect(portable.memoryRules).toEqual([{ key: 'rule', text: 'Water at dusk' }]);
-        expect(portable.skills[0]).toMatchObject({ key: 'skill', title: 'Gardening', entries: [
+        expect(portable.startsAs.skills[0]).toMatchObject({ key: 'skill', title: 'Gardening', entries: [
             { path: 'SKILL.md', contentBase64: encodeBase64(new TextEncoder().encode('---\nname: gardening\ndescription: Garden advice\n---\nReusable advice')) }, entries[1],
         ] });
         expect(source.candidates.skills[0]?.entries).toBe(entries);
         expect(source.candidates.skills[0]?.selection).toBe('private');
         expect(buffer.getSnapshot().draft.content).toBe(source.content);
         buffer.selectSkill('skill', 'as_is');
-        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).skills[0]?.entries).toBe(entries);
+        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).startsAs.skills[0]?.entries).toBe(entries);
         buffer.selectSkill('skill', 'private');
-        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).skills).toEqual([]);
+        expect(projectBotTemplateContentV1(buffer.getSnapshot().draft).startsAs.skills).toEqual([]);
     });
 
     it('retains keystrokes locally, writes once on commit and adopts the acknowledged revision without rereading', async () => {
