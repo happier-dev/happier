@@ -111,6 +111,21 @@ async function isBorrowedDependencyLink(path, main, file) {
     && (await observeDirectory(join(installed, 'package.json')))?.isFile();
 }
 
+/**
+ * What hstack-exec puts into a checkout without packages of its own, marked by node_modules/.borrowed: links into
+ * the main checkout, links between workspace packages, and copies of the small files in .bin.
+ */
+async function isBorrowedByLauncher(path, main, file) {
+  if (!await observeDirectory(join(path, 'node_modules/.borrowed'))) return false;
+  const entry = await observeDirectory(join(path, file));
+  if (entry?.isSymbolicLink()) {
+    return installedDependency.test(file) || within(main, resolve(dirname(join(path, file)), await readlink(join(path, file))));
+  }
+  if (!entry?.isFile() || !/(?:^|\/)node_modules\/\.bin\/[^/]+$/u.test(file)) return false;
+  const original = await readFile(join(main, file)).catch(() => null);
+  return original?.equals(await readFile(join(path, file))) === true;
+}
+
 function isReproducibleIgnoredBuildOutput(file, protectedScratch) {
   if (file === embeddedPoliciesOutput) return true;
   if (!ignoredBuildOutput.test(file) || file.endsWith('/')) return false;
@@ -659,6 +674,7 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
     for (const ignored of [false, true]) {
       for await (const file of untrackedPaths(path, gitEnv, ignored)) {
         const protectedScratch = protectedScratchName.test(file);
+        if (ignored && await isBorrowedByLauncher(path, main, file)) continue;
         if (protectedName(file)) {
           if (ignored && await isReproducibleIgnoredDependency(path, main, file)) continue;
         } else {

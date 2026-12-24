@@ -24,10 +24,10 @@ function checkout(t) {
   };
   write('package.json', '{"name":"root","private":true}');
   write('pnpm-workspace.yaml', 'packages: [packages/*]\nnodeLinker: hoisted\n');
-  write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.0","main":"index.js"}');
-  write('packages/a/index.js', 'module.exports = "committed";\n');
-  write('packages/c/package.json', '{"name":"plain-name","version":"1.0.0","main":"index.js"}');
-  write('packages/c/index.js', 'module.exports = "linked";\n');
+  write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.0","main":"src/index.js"}');
+  write('packages/a/src/index.js', 'module.exports = "committed";\n');
+  write('packages/c/package.json', '{"name":"plain-name","version":"1.0.0","main":"src/index.js"}');
+  write('packages/c/src/index.js', 'module.exports = "linked";\n');
   write('packages/b/package.json', JSON.stringify({ name: '@happier-dev/b', version: '1.0.0',
     dependencies: { '@happier-dev/a': 'workspace:*', 'plain-name': 'workspace:*' }, scripts: { greet: 'node -p "process.argv.slice(1).join()"' } }));
   write('gone.txt', 'here');
@@ -59,6 +59,18 @@ exit $status
     run: (...options) => spawnSync(args[0], options, { cwd: repo, env, encoding: 'utf8' }),
     start: (...options) => spawn(args[0], options, { cwd: repo, env, stdio: ['ignore', 'pipe', 'inherit'] }),
   };
+}
+
+/** A lane: a linked checkout that holds only package b and an edited package a, without node_modules. */
+function lane({ repo, base }) {
+  const path = join(base, 'lane');
+  const git = (...args) => execFileSync('git', args, { cwd: path, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
+  execFileSync('git', ['worktree', 'add', '-q', '--no-checkout', '--detach', path], { cwd: repo });
+  git('sparse-checkout', 'set', '--no-cone', 'package.json', 'pnpm-*.yaml', '.gitignore', 'packages/*/package.json', 'packages/a', 'packages/b');
+  git('checkout', '-q');
+  writeFileSync(join(path, 'packages/a/src/index.js'), 'module.exports = "edited in the lane";\n');
+  return path;
 }
 
 const alive = marker => spawnSync('pgrep', ['-f', `^sleep ${marker}$`]).status === 0;
@@ -95,15 +107,15 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   const first = run(...show);
   assert.equal(first.status, 3, first.stderr);
   assert.deepEqual(first.stdout.split('\n'), ['committed', 'linked', '../../gone.txt', '2', '']);
-  write('packages/a/index.js', 'module.exports = require("./new");\n');
-  write('packages/a/new.js', 'module.exports = "edited";\n');
+  write('packages/a/src/index.js', 'module.exports = require("./new");\n');
+  write('packages/a/src/new.js', 'module.exports = "edited";\n');
   rmSync(join(repo, 'gone.txt'));
   const second = run(...show);
   assert.deepEqual(second.stdout.split('\n'), ['edited', 'linked', '3', ''], second.stderr);
   assert.doesNotMatch(second.stderr, /installing dependencies/);
 
   // Tests leave folders behind that nobody may write to.
-  const locked = run('--target=w', '--', 'sh', '-c', 'mkdir -p left/locked; ln packages/a/index.js left/locked/; chmod 555 left/locked packages/a');
+  const locked = run('--target=w', '--', 'sh', '-c', 'mkdir -p left/locked; ln packages/a/src/index.js left/locked/; chmod 555 left/locked packages/a');
   assert.equal(locked.status, 0, locked.stderr);
 
   const marker = 200_000 + process.pid;
@@ -117,8 +129,8 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   const [mirror] = readdirSync(join(worker, '.happier-stack/run/mirrors'));
   const copy = join(worker, '.happier-stack/run/mirrors', mirror, 'src');
   assert.equal(existsSync(join(copy, 'gone.txt')), false);
-  assert.equal(readFileSync(join(copy, 'packages/a/index.js'), 'utf8'), 'module.exports = require("./new");\n');
-  assert.equal(statSync(join(copy, 'packages/a/index.js')).mode, statSync(join(repo, 'packages/a/index.js')).mode);
+  assert.equal(readFileSync(join(copy, 'packages/a/src/index.js'), 'utf8'), 'module.exports = require("./new");\n');
+  assert.equal(statSync(join(copy, 'packages/a/src/index.js')).mode, statSync(join(repo, 'packages/a/src/index.js')).mode);
   assert.match(readFileSync(join(copy, 'packages/a/package.json'), 'utf8'), /1\.0\.0/);
 });
 
@@ -148,13 +160,13 @@ test('the bytes that arrive on a worker are those of the last edit', { skip }, t
 test('a run stops when the folder of an earlier one cannot be removed', { skip: skip || (process.getuid() === 0 && 'root may remove everything') }, t => {
   const { run, worker } = checkout(t);
   const runs = join(worker, '.happier-stack/run/runs');
-  mkdirSync(join(runs, '1/old'), { recursive: true });
+  mkdirSync(join(runs, 'large-1/old'), { recursive: true });
   chmodSync(runs, 0o555);
   const result = run('--target=w', '--', 'echo', 'started');
   chmodSync(runs, 0o755);
   assert.equal(result.status, 75, result.stderr);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /could not remove \S+\/runs\/1 on /);
+  assert.match(result.stderr, /could not remove \S+\/runs\/large-1 on /);
 });
 
 test('a lost connection is not reported as the result of the command', { skip }, t => {
@@ -177,6 +189,147 @@ test('a script goes to a worker from a checkout whose runs wait for memory, and 
   const here = run('--cwd=packages/b', '--local', '--local-reason=measures this host', '--script=greet', 'x');
   assert.equal(here.stdout.trim(), 'x', here.stderr);
   assert.doesNotMatch(here.stderr, /running on/);
+});
+
+test('a checkout without packages of its own runs with those of the main one, and with its own sources', t => {
+  const fixture = checkout(t);
+  const { run, repo } = fixture;
+  const path = lane(fixture);
+  const show = (...options) => {
+    const result = run(`--repo=${path}`, '--cwd=packages/b', ...options, '--', 'node', '-p',
+      '[require("@happier-dev/a"), require("plain-name"), (() => { try { return require("later"); } catch { return "missing"; } })()].join()');
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  assert.equal(show(), 'edited in the lane,linked,missing');
+  assert.equal(execFileSync('git', ['status', '--short'], { cwd: path, encoding: 'utf8' }), ' M packages/a/src/index.js\n');
+  // An installation in the main checkout.
+  mkdirSync(join(repo, 'node_modules/later'));
+  writeFileSync(join(repo, 'node_modules/later/index.js'), 'module.exports = "installed";\n');
+  execFileSync('touch', ['-d', '+2 seconds', join(repo, 'node_modules/.modules.yaml')]);
+  assert.equal(show(), 'edited in the lane,linked,installed');
+  // The lane adds a package to its files.
+  execFileSync('git', ['sparse-checkout', 'add', 'packages/c'], { cwd: path });
+  writeFileSync(join(path, 'packages/c/src/index.js'), 'module.exports = "c of the lane";\n');
+  assert.equal(show(), 'edited in the lane,c of the lane,installed');
+});
+
+test('a worker gets the files that a partial checkout leaves out, from its commit', { skip }, t => {
+  const fixture = checkout(t);
+  const path = lane(fixture);
+  fixture.write('packages/c/src/index.js', 'module.exports = "edited in the main checkout";\n');
+  const show = () => fixture.run(`--repo=${path}`, '--target=w', '--cwd=packages/b', '--', 'sh', '-c',
+    'node -p "require(\'@happier-dev/a\') + require(\'plain-name\')"; cat ../../gone.txt');
+  const first = show();
+  assert.equal(first.stdout, 'edited in the lanelinked\nhere', first.stderr);
+  writeFileSync(join(path, 'packages/a/src/index.js'), 'module.exports = "edited again";\n');
+  // The main checkout uses the same copy on the worker in between.
+  const main = fixture.run('--target=w', '--cwd=packages/b', '--', 'node', '-p', 'require("@happier-dev/a") + require("plain-name")');
+  assert.equal(main.stdout, 'committededited in the main checkout\n', main.stderr);
+  const second = show();
+  assert.equal(second.stdout, 'edited againlinked\nhere', second.stderr);
+});
+
+test('an edit made and taken back while files are copied does not stay on the worker', { skip }, t => {
+  const { run, write, base, repo } = checkout(t);
+  const rsync = execFileSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/rsync'),
+    `#!/bin/sh\n[ ! -e ${base}/edit ] || { rm ${base}/edit; echo halfway >gone.txt; }\nexec ${rsync} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(base, 'edit'), '');
+  const show = () => run('--target=w', '--', 'cat', 'gone.txt').stdout;
+  assert.equal(show(), 'halfway\n');
+  write('gone.txt', 'here');
+  execFileSync('git', ['status', '--short'], { cwd: repo });
+  assert.equal(show(), 'here');
+});
+
+test('a command for a phone runs on the named host without a copy of the files', t => {
+  const { run, worker, base, repo } = checkout(t);
+  writeFileSync(join(base, 'worker-bin/adb'), '#!/bin/sh\nprintf "<%s>" "$@"; exit 4\n', { mode: 0o755 });
+  writeFileSync(join(base, 'others.json'), JSON.stringify({ targets: [{ name: 'mac-host', ssh: 'mac' }] }));
+  const result = run(`--workers=${join(base, 'others.json')}`, '--target=mac-host', '--', 'adb', 'shell', 'a b', '$HOME');
+  assert.equal(result.stdout, '<shell><a b><$HOME>', result.stderr);
+  assert.equal(result.status, 4);
+  assert.equal(existsSync(join(worker, '.happier-stack')), false);
+  const unknown = run('--target=elsewhere', '--', 'true');
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /no worker is called elsewhere/);
+  execFileSync('git', ['config', 'happier.workerConfig', join(base, 'none.json')], { cwd: repo });
+  writeFileSync(join(base, 'none.json'), '{"commandExecution":{"targets":[]},"targets":[]}');
+  assert.equal(run('--worker', '--', 'true').status, 1);
+});
+
+test('a worker runs a patch on a commit, without the open edits of the checkout and without a checkout of its own', { skip }, t => {
+  const { run, write, repo, base } = checkout(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all');
+  write('packages/a/src/index.js', 'module.exports = "patched";\n');
+  write('packages/a/src/new.txt', 'new');
+  git('add', '-N', 'packages/a/src/new.txt');
+  writeFileSync(join(base, 'try.patch'), git('diff'));
+  write('packages/a/src/index.js', 'module.exports = "an open edit";\n');
+  write('packages/c/src/index.js', 'module.exports = "another open edit";\n');
+  rmSync(join(repo, 'packages/a/src/new.txt'));
+  const before = git('status', '--short');
+  const show = (...options) => run('--target=w', '--cwd=packages/b', ...options, '--', 'sh', '-c',
+    'node -p "require(\'@happier-dev/a\') + require(\'plain-name\')"; ls ../a/src');
+  const patched = show('--base=HEAD', `--patch=${join(base, 'try.patch')}`);
+  assert.equal(patched.stdout, 'patchedlinked\nindex.js\nnew.txt\n', patched.stderr);
+  assert.equal(show('--base=HEAD').stdout, 'committedlinked\nindex.js\n');
+  assert.equal(show().stdout, 'an open editanother open edit\nindex.js\n');
+  assert.equal(git('status', '--short'), before);
+  writeFileSync(join(base, 'old.patch'), readFileSync(join(base, 'try.patch'), 'utf8').replace('committed', 'something else'));
+  const refused = show(`--patch=${join(base, 'old.patch')}`);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /old\.patch does not apply/);
+});
+
+test('a run that names its test files does not wait for a large one', { skip }, async t => {
+  const { start, run, write } = checkout(t);
+  write('a.test.js', 'console.log(process.cwd())');
+  const marker = 300_000 + process.pid;
+  const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
+  await new Promise(resolve => large.stdout.once('data', resolve));
+  const small = run('--target=w', '--', 'node', 'a.test.js');
+  assert.match(small.stdout, /\/runs\/small-1\n/, small.stderr);
+  large.kill('SIGKILL');
+  await gone(marker);
+});
+
+test('a run that lost a process to its memory limit says so instead of failing like a test', { skip }, t => {
+  const { run, repo } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestMemory', '200M'], { cwd: repo });
+  const result = run('--', 'sh', '-c', 'node -e "Buffer.alloc(6e8, 1)"; echo "1 failed"; exit 1');
+  assert.equal(result.status, 137, result.stderr);
+  assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result/);
+  assert.doesNotMatch(run('--', 'sh', '-c', 'exit 1').stderr, /OUT OF MEMORY/);
+});
+
+test('a worker uses the pnpm set up for it, and one without pnpm says so before anything is copied', {
+  skip: skip || (existsSync('/usr/bin/pnpm') && 'this host has a system pnpm'),
+}, t => {
+  const { base, repo, worker, run } = checkout(t);
+  const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
+  symlinkSync('../nowhere/pnpm.js', join(base, 'worker-bin/pnpm'));
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['w'] },
+    targets: [{ name: 'w', ssh: 'w', places: 1, remotePath: [join(base, 'worker-bin'), dirname(process.execPath)] }] }));
+  const missing = run('--target=w', '--', 'node', '-p', '"ran"');
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /worker has no pnpm/);
+  assert.doesNotMatch(missing.stderr, /no connection|running on/);
+  assert.ok(!existsSync(join(worker, '.happier-stack/run/mirrors')));
+  // The folder is one level deeper on some workers.
+  for (const [folder, choice] of [['w', '--target=w'], ['w/0.3', '--worker']]) {
+    const bin = join(worker, '.happier/dev-targets', folder, 'cache/pnpm-toolchain/bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\nexec '${pnpm}' "$@"\n`, { mode: 0o755 });
+    const result = run(choice, '--', 'sh', '-c', 'command -v pnpm');
+    assert.equal(result.stdout, `${join(bin, 'pnpm')}\n`, result.stderr);
+    rmSync(join(worker, '.happier/dev-targets'), { recursive: true });
+  }
 });
 
 test('the module cache keeps what was read last, also when that was not the first time', { skip }, async t => {
@@ -207,4 +360,39 @@ test('the module cache keeps what was read last, also when that was not the firs
   await add('new');
   await trim(() => !existsSync(join(cache, 'cold')) || !existsSync(join(cache, 'hot')));
   assert.deepEqual(readdirSync(cache).filter(name => name.length < 5).sort(), ['hot', 'new']);
+});
+
+test('a file deleted while files are copied is gone on the worker too, and a test named in the command is missed', { skip }, t => {
+  const { run, write, base, repo } = checkout(t);
+  const rsync = execFileSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/rsync'), `#!/bin/sh
+while read -r file; do rm -f "$file"; done <${base}/delete; : >${base}/delete
+exec ${rsync} "$@"\n`, { mode: 0o755 });
+  const files = ['packages/a/kept.test.js', 'packages/a/named.test.js', 'packages/a/other.txt'];
+  const all = ['--target=w', '--', 'sh', '-c', 'cat packages/a/*.t*'];
+  // The worker holds a copy; then every file changes, so that all are sent again, and one goes away meanwhile.
+  const second = (gone, ...command) => {
+    writeFileSync(join(base, 'delete'), '');
+    for (const file of files) write(file, 'old\n');
+    assert.equal(run(...all).stdout, 'old\nold\nold\n');
+    for (const file of files) write(file, 'new text\n');
+    writeFileSync(join(base, 'delete'), `${join(repo, gone)}\n`);
+    return run(...command);
+  };
+  const unrelated = second(files[2], ...all);
+  assert.equal(unrelated.stdout, 'new text\nnew text\n', unrelated.stderr);
+  assert.equal(unrelated.status, 0);
+  // Vitest passes when one of two named files is missing.
+  const named = second(files[1], '--target=w', '--', 'sh', '-c', 'cd packages/a; echo ran', 'vitest', 'run', 'kept.test.js', 'named.test.js');
+  assert.notEqual(named.status, 0, named.stdout);
+  assert.match(named.stderr, /packages\/a\/named\.test\.js .*deleted/);
+  assert.doesNotMatch(named.stdout, /ran/);
+  // The same for a file Git knows; a run of a commit still has it.
+  const git = (...args) => execFileSync('git', args, { cwd: repo });
+  for (const file of files) write(file, 'new text\n');
+  git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all');
+  const tracked = second(files[1], ...all);
+  assert.equal(tracked.stdout, 'new text\nnew text\n', tracked.stderr);
+  const commit = run('--base=HEAD', ...all);
+  assert.equal(commit.stdout, 'new text\nnew text\nnew text\n', commit.stderr);
 });

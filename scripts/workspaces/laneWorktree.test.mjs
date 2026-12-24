@@ -1214,6 +1214,38 @@ test('release distinguishes borrowed log package links from protected data and e
   assert.equal(await readFile(join(installed, 'index.js'), 'utf8'), 'retained');
 });
 
+test('release removes what the launcher borrowed and still reports files that somebody put there', async t => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\ntools/\n');
+  repo.git('add', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'ignored dependencies');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-BORROWED-LINKS');
+  const main = join(repo.repo, 'node_modules');
+  const lane = join(item.path, 'node_modules');
+  for (const folder of [join(main, 'proc-log'), join(main, '.bin'), join(repo.repo, 'tools'),
+    join(lane, '@happier-dev'), join(lane, '.bin'), join(item.path, 'tools')]) await mkdir(folder, { recursive: true });
+  await writeFile(join(main, '.bin', 'session-tool'), 'tool');
+  await writeFile(join(repo.repo, 'tools', 'session-holder'), 'built');
+  await symlink(join(main, 'proc-log'), join(lane, 'proc-log'));
+  await symlink('../../selected', join(lane, '@happier-dev', 'session-core'));
+  await writeFile(join(lane, '.bin', 'session-tool'), 'tool');
+  await symlink(join(repo.repo, 'tools', 'session-holder'), join(item.path, 'tools', 'session-holder'));
+  await assert.rejects(run('remove', item.path), /protected or unclassified/u);
+  await writeFile(join(lane, '.borrowed'), '');
+
+  for (const [file, text] of [['node_modules/session.jsonl', 'private'], ['tools/session-notes', 'private'],
+    ['node_modules/.bin/session-tool', 'changed']]) {
+    await writeFile(join(item.path, file), text);
+    await assert.rejects(run('remove', item.path), /protected or unclassified/u, file);
+    if (file.endsWith('session-tool')) await writeFile(join(item.path, file), 'tool');
+    else await rm(join(item.path, file));
+  }
+  await run('release', item.path);
+  assert.deepEqual(await run('list'), []);
+  assert.equal(await readFile(join(repo.repo, 'tools', 'session-holder'), 'utf8'), 'built');
+});
+
 test('list and sweep reconcile lanes already closed outside the registry', async (t) => {
   const repo = await fixture(t);
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });

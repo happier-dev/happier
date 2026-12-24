@@ -1,28 +1,31 @@
 #!/bin/sh
 # Runs a command in this checkout, or on another machine.
 #
-#   hstack-exec [--cwd=DIR] [--env=K=V] [--repo=CHECKOUT] -- COMMAND [ARG...]   here
+#   hstack-exec [--cwd=DIR] [--env=K=V] -- COMMAND [ARG...]                     here
 #   hstack-exec --worker -- COMMAND [ARG...]                                    on the freest worker
 #   hstack-exec --target=NAME -- COMMAND [ARG...]                               on that worker
+#   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
+# --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs to a worker unless --local is given. happier.workerConfig names the JSON file that lists the workers.
+# and sends --script runs to a worker unless --local is given. happier.workerConfig names the JSON file that lists the
+# workers; --workers=FILE names another one.
 
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here local='' script='' cwd='' env_names=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
   for one in "$@"; do
     case "$one" in
       --|--script=*|[!-]*) break ;;
-      # Its commands use the Mac's lasting checkout: device builds, Metro, release tools.
+      # Until its callers are moved: it still uses the Mac's lasting checkout there.
       --target=mac-host) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
-      --worker|--target=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*) ;;
+      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*) ;;
       *) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
     esac
   done
@@ -31,6 +34,11 @@ parse() {
       --) shift; break ;;
       --worker) where=worker target='' ;;
       --target=?*) where=worker target=${1#--target=} ;;
+      --base=?*) base=${1#--base=} ;;
+      --patch=?*) one=$(cd "$(dirname "${1#--patch=}")" && pwd -P)/${1##*/}; [ -f "$one" ] || { say "no file $one"; exit 1; }
+        patches="$patches$one
+" base=${base:-HEAD} ;;
+      --workers=?*) config=${1#--workers=} ;;
       --cwd=?*) cwd=${1#--cwd=} ;;
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
       --repo=?*) root=$(cd "${1#--repo=}" && pwd -P) || exit 1; cwd=${cwd:-.} ;;
@@ -54,9 +62,66 @@ parse() {
     if [ "$direct$local" = true ]; then where=worker target=${target-}; fi
   fi
   if [ $# = 0 ]; then say 'name a command after --, or --script=NAME'; exit 64; fi
+  if [ -n "$base" ] && [ "$where" = here ]; then
+    if [ "${HSTACK_RUNNING-}" = worker ]; then say '--base and --patch start a run on a worker, not inside one'; exit 64; fi
+    where=worker target=''
+  fi
   export HSTACK_RUNNING="${HSTACK_RUNNING:-here}"
+  [ "$where" = worker ] || borrow_modules
   if [ "$where$direct" = here ]; then exec "$@"; fi
   if [ "$where" = here ]; then run_here "$@"; else run_there "$@"; fi
+}
+
+# Fills a node_modules folder with links to an installed one. The names given, and links there, are copied as they
+# are: they lead to packages of the checkout, by relative paths.
+link_modules() { # installed folder name...
+  from=$1 to=$2; shift 2
+  mkdir -p "$to"
+  copied="$* $(cd "$from" && find . -maxdepth 1 -type l | sed 's,^./,,')"
+  for own in $copied; do rm -rf "${to:?}/$own"; done
+  ln -sfn "$from/"* "$to/"
+  for own in $copied; do
+    [ ! -e "$from/$own" ] && [ ! -L "$from/$own" ] || { rm -f "$to/$own"; cp -RpP "$from/$own" "$to/"; }
+  done
+}
+
+# Lane checkouts have neither node_modules nor all packages. They use those of the main checkout; a package whose
+# folders are in the lane is taken from the lane. Repeated when either side changed.
+borrow_modules() {
+  borrowed=$root/node_modules/.borrowed
+  if [ -e "$root/node_modules" ] && [ ! -e "$borrowed" ]; then return; fi
+  main=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && main=${main%/.git}
+  [ -d "$main/node_modules" ] && [ "$main" != "$root" ] || return 0
+  mine=$(cd "$root" && for folder in apps/*/*/ packages/*/*/ packages/plugins/*/*/; do
+    package=${folder%/*/}
+    case "$folder" in */node_modules/) ;; *) [ ! -f "$package/package.json" ] || echo "$package" ;; esac
+  done | uniq)
+  if [ "$(cat "$borrowed" 2>/dev/null)" = "$mine" ] && [ "$borrowed" -nt "$main/node_modules/.modules.yaml" ]; then return; fi
+  mkdir -p "$root/node_modules"; echo changing >"$borrowed"
+  link_modules "$main/node_modules" "$root/node_modules" @happier-dev .bin .modules.yaml
+  ln -sfn "$main/node_modules/.pnpm" "$main/node_modules/.prisma" "$root/node_modules/"
+  for package in $mine; do
+    [ ! -d "$main/$package/node_modules" ] || link_modules "$main/$package/node_modules" "$root/$package/node_modules" @happier-dev .bin
+  done
+  # The copied links lead to packages of the lane. Those it does not have are in the main checkout.
+  for package in . $mine; do
+    modules=$package/node_modules
+    find "$root/$modules" -maxdepth 2 -type l ! -lname '/*' 2>/dev/null | while IFS= read -r link; do
+      [ ! -f "$link" ] || continue
+      target=$(cd "$link" 2>/dev/null && pwd -P); target=${target#"$root"/}
+      case "
+$mine
+" in *"
+${target:-none}
+"*) ;; *) target=$(readlink -f "$main/$modules/${link#"$root/$modules/"}"); [ ! -e "$target" ] || ln -sfn "$target" "$link" ;; esac
+    done
+  done
+  # The native helpers of the CLI, and the notes that say which sources they were built from.
+  [ ! -d "$root/apps/cli/src" ] || (cd "$main" && find apps/cli/tools/unpacked packages/iroh-native/native \
+    apps/cli/.project/tmp/*-publication.json -type f 2>/dev/null) | while IFS= read -r file; do
+    [ -f "$root/$file" ] && [ ! -L "$root/$file" ] || { mkdir -p "$root/${file%/*}"; ln -sfn "$main/$file" "$root/$file"; }
+  done
+  printf '%s\n' "$mine" >"$borrowed"
 }
 
 # The part above also works in a plain sh, for images without bash.
@@ -76,8 +141,14 @@ run_scoped() { # memory-limit folders(newline separated) command...
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   if systemctl --user show-environment >/dev/null 2>&1; then
+    # The system may kill one process of a run for memory, and the rest then looks like a failed test.
+    # The scope counts such kills; the shell in it reads the number.
     set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" --slice=happier-jobs.slice \
-      --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -- "$@"
+      --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -p OOMPolicy=continue -- bash -c '
+        "$@"; status=$?
+        grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events" 2>/dev/null || exit "$status"
+        echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result." >&2
+        exit 137' hstack-run "$@"
     stop="systemctl --user stop $unit.scope"
   else
     # Without systemd the command gets a process group of its own.
@@ -88,7 +159,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
     printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || discard "$folder"; done)
   "$@" <&0 9>&- & child=$!
   wait "$child" 2>/dev/null; status=$?
-  [ "$status" != 137 ] || say "killed. If the run was too large: its memory limit is $limit."
+  [ "$status" != 137 ] || say 'the run was killed; what it printed is not a result'
   return "$status"
 }
 
@@ -155,7 +226,10 @@ list_files() {
   tr '\n' '\0' | xargs -0 "$@" 2>/dev/null | LC_ALL=C sort
 }
 
-cut_fields() { sed -E "s/([|][^|]*){$1}\$//"; }
+# The files of a mirror. Runs link to them, which changes the change time; size, time, mode and inode stay.
+list_mirror() { (cd "$1/src" && find . -type f -o -type l | sed 's,^\./,,' | list_files | sed -E 's/[|][^|]*([|][^|]*)$/\1/'); }
+
+names() { sed 's/[|].*//' | LC_ALL=C sort -u; }
 
 # macOS has no flock command.
 lock() {
@@ -167,15 +241,22 @@ free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
-# How many runs a worker takes: one per 32 GB. A run may use 16 GB, so other work keeps at least half of the machine.
-default_places() { places=$(memory_gb MemTotal); places=$((${places:-0} / 32)); [ "$places" -ge 1 ] || places=1; echo "$places"; }
+# How many runs a worker takes: one large one per 32 GB, which may use 16 GB, and one small one per 16 GB, which may
+# use 8 GB. Small are runs that name their test files and runs of a patch.
+default_places() { # size
+  places=$(memory_gb MemTotal); [ "$1" = small ] && places=$((${places:-0} / 16)) || places=$((${places:-0} / 32))
+  [ "$places" -ge 1 ] || places=1; echo "$places"
+}
 
-# Prints the memory in GB when this worker can take a run now: a place, the 16 GB of a run and 8 more, 20 GB of disk.
-probe_worker() { # caller places
+# What has to be free, in GB, before a run starts.
+needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
+
+# Prints the free memory in GB when this worker can take a run now: a place, enough memory, 20 GB of disk.
+probe_worker() { # caller size places
   [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
-  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge 24 ] || return
-  for place in $(seq "${2:-$(default_places)}"); do
-    if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$place"; then echo "$memory"; return; fi
+  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || return
+  for place in $(seq "${3:-$(default_places "$2")}"); do
+    if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then echo "$memory"; return; fi
   done
 }
 
@@ -189,8 +270,9 @@ build_native() {
 }
 
 # Runs on the worker. Standard input is the line to the caller: file list, then "go", then open until the caller ends.
-serve() { # checkout-id folder wait places command...
-  id=$1 folder=$2 wait=$3 places=$4; shift 4
+serve() { # checkout-id folder wait size places command...
+  id=$1 folder=$2 wait=$3 size=$4 places=$5; shift 5
+  command -v pnpm >/dev/null || { say "$(hostname) has no pnpm"; exit 1; }
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$mirror/src" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and mirrors that nobody used for three days.
@@ -200,37 +282,42 @@ serve() { # checkout-id folder wait places command...
     (lock -n 6 && rm -rf "${old%/used}") 6>"${old%/used}/lock"
   done
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  places=${places:-$(default_places)}
+  places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
   while :; do
     memory=$(memory_gb MemAvailable)
-    if [ "${memory:-24}" -ge 24 ]; then
-      for place in $(seq "$places"); do exec 5>"places/$place"; lock -n 5 && break 2; done
+    if [ "${memory:-$needed}" -ge "$needed" ]; then
+      for place in $(seq "$places"); do place=$size-$place; exec 5>"places/$place"; lock -n 5 && break 2; done
     fi
     if [ "$wait" = 0 ]; then echo full; exit 0; fi
-    [ -n "$said" ] || say "all $places places are taken or less than 24 GB of memory is free; waiting"
-    said=1; read -r -t 3 _; [ $? -gt 128 ] || exit 1
+    [ -n "$said" ] || say "all $places places for $size runs are taken or less than $needed GB of memory is free; waiting"
+    # At the end of the input, read returns at once; the exit code differs between versions of bash.
+    said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
   exec 6>"$mirror/lock"; lock 6
-  # Which files does the caller have to send? Those that changed since they were sent, and those that are not
-  # here as they were sent. The rest is already here.
+  # The caller names every file with a mark of its content. It has to send those whose mark differs from what was
+  # sent last, and those that are no longer here as they were left.
   echo ready; read -r bytes; head -c "$bytes" | gzip -dc >"$mirror/files"
-  (cd "$mirror/src" && find . -type f -o -type l | sed 's,^\./,,' | list_files) >"$mirror/have"
-  touch "$mirror/sent"
-  { LC_ALL=C comm -13 "$mirror/sent" "$mirror/files" | cut_fields 5
-    cut_fields 2 <"$mirror/have" | LC_ALL=C sort >"$mirror/have.short"
-    cut_fields 2 <"$mirror/files" | LC_ALL=C sort | LC_ALL=C comm -13 "$mirror/have.short" - | cut_fields 3; } | sort -u >"$mirror/send"
-  cut_fields 5 <"$mirror/files" | LC_ALL=C sort >"$mirror/names"
-  cut_fields 5 <"$mirror/have" | LC_ALL=C sort | LC_ALL=C comm -23 - "$mirror/names" \
-    | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f)
-  wc -l <"$mirror/send"; cat "$mirror/send"; read -r go; [ "$go" = go ] || exit 1
-  mv "$mirror/files" "$mirror/sent"
+  touch "$mirror/sent" "$mirror/kept"
+  list_mirror "$mirror" >"$mirror/have"
+  names <"$mirror/files" >"$mirror/names"
+  { LC_ALL=C comm -13 "$mirror/sent" "$mirror/files"; LC_ALL=C comm -3 "$mirror/kept" "$mirror/have" | tr -d '\t'; } \
+    | names | LC_ALL=C comm -12 - "$mirror/names" >"$mirror/send"
+  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f)
+  wc -l <"$mirror/send"; cat "$mirror/send"; read -r go bytes deleted; [ "$go" = go ] || exit 1
+  # Files edited while they were copied: their mark no longer tells the content.
+  head -c "$bytes" >"$mirror/late"; head -c "$deleted" >"$mirror/gone"
+  (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f)
+  LC_ALL=C comm -23 "$mirror/names" "$mirror/gone" >"$mirror/names.new"; mv "$mirror/names.new" "$mirror/names"
+  awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
+  list_mirror "$mirror" >"$mirror/kept"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
   state=$(cd "$mirror/src" && grep -E '(^|/)package\.json$|^pnpm-(lock|workspace)\.yaml$|^patches/|^apps/server/prisma/schema\.prisma$|^(apps/cli/native|packages/iroh-native)/.*(\.(rs|go|toml|lock|mod|sum|mjs)|/Cargo\.lock)$' \
     "$mirror/names" | tr '\n' '\0' | xargs -0 cksum | cksum | tr ' ' -)
   installed=$mirror/deps-$state
-  for old in "$mirror"/deps-*[0-9]; do
-    [ "$old" = "$installed" ] || [ ! -d "$old" ] || (lock -n 7 && rm -rf "$old" "$old.ok") 7>"$old.lock"
+  # The two used last stay: checkouts of an older version take turns with the main one.
+  for old in $(ls -t "$mirror"/deps-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +2); do
+    old=${old%.ok}; (lock -n 7 && rm -rf "$old" "$old.ok") 7>"$old.lock"
   done
   exec 7>"$installed.lock"
   if [ ! -f "$installed.ok" ] || [ ! -d "$installed" ]; then
@@ -244,8 +331,8 @@ serve() { # checkout-id folder wait places command...
     # Only what the installation added stays.
     mv "$installed/files/node_modules" "$installed/"
     (cd "$installed/files" && tr '\n' '\0' <"$mirror/names" | xargs -0 rm -f)
-    touch "$installed.ok"
   fi
+  touch "$installed.ok"
   lock -s 7
   # The run's own folder: hard links, and real copies of what a build may write again in place. The sources come
   # last, so that they win over an installed file of the same name.
@@ -257,11 +344,13 @@ serve() { # checkout-id folder wait places command...
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
   $link "$mirror/src/." "$run/" || exit 1
   grep -iE 'generated|(^|/)package\.json$' "$mirror/names" | tar -C "$mirror/src" -cf - -T - | tar -C "$run" -xf -
-  mkdir "$run/node_modules"; ln -s "$installed/node_modules/"* "$run/node_modules/"
-  # Links to workspace packages have to lead into this folder.
-  for own in @happier-dev @prisma .prisma .bin .modules.yaml $(cd "$installed/node_modules" && find . -maxdepth 1 -type l); do
-    rm -f "$run/node_modules/$own"; [ ! -e "$installed/node_modules/$own" ] && [ ! -L "$installed/node_modules/$own" ] || cp -RpP "$installed/node_modules/$own" "$run/node_modules/"
-  done
+  link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
+  # Generating the database clients writes into this one.
+  if [ -d "$installed/node_modules/@prisma/client" ]; then
+    rm "$run/node_modules/@prisma"; mkdir "$run/node_modules/@prisma"
+    ln -s "$installed/node_modules/@prisma/"* "$run/node_modules/@prisma/"
+    rm "$run/node_modules/@prisma/client"; cp -Rp "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
+  fi
   # For commands that ask Git for the list of files.
   (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
   exec 6>&-
@@ -270,7 +359,8 @@ serve() { # checkout-id folder wait places command...
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
   trap 'exit 143' TERM
-  run_scoped 16G "$run
+  [ "$size" = small ] && limit=8G || limit=16G
+  run_scoped "$limit" "$run
 $temporary" "$@" </dev/null
   status=$?
   # 255 is how ssh reports a lost connection.
@@ -279,22 +369,35 @@ $temporary" "$@" </dev/null
 }
 
 run_there() {
-  config=$(git -C "$root" config --path happier.workerConfig) || { say 'no workers: git config happier.workerConfig FILE'; exit 1; }
+  [ -n "$config" ] || config=$(git -C "$root" config --path happier.workerConfig) || { say 'no workers: git config happier.workerConfig FILE'; exit 1; }
   folder=$(pwd -P); case "$folder" in "$root") folder=. ;; "$root"/*) folder=${folder#"$root"/} ;; *) folder=. ;; esac
   own=$(mktemp -d "${TMPDIR:-/tmp}/hs-send.XXXXXX") || exit 1
   trap 'rm -rf "$own"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
+  # A commit with patches: an index of its own names the files; the checkout is not touched.
+  if [ -n "$base" ]; then
+    export GIT_INDEX_FILE="$own/git-index"
+    git -C "$root" read-tree "$base" || exit 1
+    while IFS= read -r one; do
+      [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
+    done <<<"$patches"
+  fi
+  size=large; [ -z "$base" ] || size=small
+  case "$*" in *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;; esac
   # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
   node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), auto = c.commandExecution?.targets;
     for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null",
-      t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers"
-  id=${root##*/}-$(printf %s "$(hostname):$root" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard lock free_disk_mb memory_gb default_places probe_worker list_files cut_fields run_scoped build_native serve)
+      t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
+  # All checkouts of one repository share a mirror: they differ in a few files.
+  id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
+  id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
+  functions=$(declare -f say discard link_modules lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
+  if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
   while :; do
     name=$target
     if [ -z "$name" ]; then
       while IFS=$'\t' read -r one host ssh_config places path auto; do
         [ "$auto" = true ] || continue
-        ({ prelude; echo "probe_worker $(hostname) ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
+        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
           2>/dev/null | sed -n "s/^\([0-9][0-9]*\)\$/\1 $one/p" >"$own/free.$one") &
       done <"$own/workers"
       wait
@@ -306,6 +409,11 @@ run_there() {
     fi
     IFS=$'\t' read -r _ host ssh_config places path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
+    [ "$size" = large ] || places=-
+    # Commands for a phone or a simulator need no files of the checkout.
+    case "${1##*/}" in adb|xcrun)
+      ssh -F "$ssh_config" -o BatchMode=yes "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
+    esac
     connect "$@" && return "$status"
   done
 }
@@ -313,7 +421,10 @@ run_there() {
 # What every script on a worker starts with.
 prelude() {
   [ "$path" = - ] || printf 'export PATH=%q\n' "$path:/usr/bin:/bin"
-  printf 'export PATH="$HOME/.local/bin:$PATH"\n%s\n' "$functions"
+  printf 'export PATH="$HOME/.local/bin:$PATH"\n'
+  # The pnpm set up for this worker comes first: the one of the system may be a dead link.
+  printf 'for bin in "$HOME"/.happier/dev-targets/%q{,/*}/cache/pnpm-toolchain/bin; do [ ! -x "$bin/pnpm" ] || PATH=$bin:$PATH; done\n' "$name"
+  printf '%s\n' "$functions"
 }
 
 # One session with a worker; it bears five minutes of silence from a busy host. Fails when its places were taken meanwhile.
@@ -324,18 +435,45 @@ connect() {
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
-    printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "${places#-}" "$@"; echo
+    printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$@"; echo
   } >&3
-  read -r answer <&4 || { wait "$session"; status=$?; say "no connection to $name"; return 0; }
+  read -r answer <&4 || { wait "$session"; status=$?; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi
   say "running on $name"
-  (cd "$root" && git -c core.quotePath=false ls-files -co --exclude-standard | grep -v '/$' | sort -u | list_files | gzip -1) >"$own/files"
+  # A file without edits is marked with the name of its content in Git, so it is equal in every checkout, and may be
+  # missing in a partial one.
+  (cd "$root" && [ -z "$base" ] && { git -c core.quotePath=false diff-files --name-only
+    git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort -u) >"$own/edited"
+  (cd "$root" && { list_files <"$own/edited"
+    git -c core.quotePath=false ls-files --format='%(path)|%(objectmode)|%(objectname)' \
+      | awk -F'|' -v edited="$own/edited" 'BEGIN { while ((getline name <edited) > 0) skip[name] } !($1 in skip)'; } \
+    | LC_ALL=C sort | gzip -1) >"$own/files"
   { wc -c <"$own/files"; cat "$own/files"; } >&3
   read -r count <&4; head -n "$count" <&4 >"$own/send"
-  [ "$count" = 0 ] || rsync -lptz --ignore-times --force --ignore-missing-args --files-from="$own/send" -e "ssh -F '$ssh_config' -o BatchMode=yes" "$root/" "$host:.happier-stack/run/mirrors/$id/src/"
-  # 24: somebody deleted a file meanwhile.
-  case $? in 0|24) ;; *) say "could not copy the files to $name"; status=1; return 0 ;; esac
-  echo go >&3
+  (cd "$root" && while IFS= read -r file; do [ -e "$file" ] || [ -L "$file" ] || printf '%s\n' "$file"; done) <"$own/send" >"$own/left-out"
+  [ -z "$base" ] || cp "$own/send" "$own/left-out"
+  mkdir -p "$own/index"
+  (umask 022; cd "$root" && git checkout-index --quiet --ignore-skip-worktree-bits --stdin --prefix="$own/index/") <"$own/left-out"
+  for from in "$root" "$own/index"; do
+    list=$own/left-out; [ "$from" != "$root" ] || { list=$own/send; [ -z "$base" ] || continue; }
+    [ ! -s "$list" ] || rsync -lptz --ignore-times --force --ignore-missing-args --files-from="$list" -e "ssh -F '$ssh_config' -o BatchMode=yes" \
+      --rsync-path="PATH='${path#-}':\$PATH rsync" "$from/" "$host:.happier-stack/run/mirrors/$id/src/"
+    # 24: somebody deleted a file meanwhile.
+    case $? in 0|24) ;; *) say "could not copy the files to $name"; status=1; return 0 ;; esac
+  done
+  # Files deleted since the list was made go there too. The files of a commit cannot change.
+  : >"$own/gone"
+  [ -n "$base" ] || (cd "$root" && { git -c core.quotePath=false diff-files --name-only --diff-filter=D; cat "$own/edited"; } \
+    | while IFS= read -r file; do [ -e "$file" ] || [ -L "$file" ] || printf '%s\n' "$file"; done | LC_ALL=C sort -u \
+    | LC_ALL=C comm -12 - <(gzip -dc "$own/files" | names)) >"$own/gone"
+  # Vitest passes when one of several named files is missing.
+  missing=$(printf '%s\n' "$*" | tr -s ' \t"'"'" '\n' | sed -nE 's,^(\.\.?/)+,,; s/:[0-9]+$//; /\.(test|spec)\.[cmjt]/p' | while IFS= read -r word; do
+    awk -v word="/${word#"$root"/}" 'substr("/" $0, length($0) + 2 - length(word)) == word' "$own/gone"; done)
+  if [ -n "$missing" ]; then
+    say "$(echo $missing) was deleted while the files were copied; the command was not started"; status=1; return 0
+  fi
+  { [ -n "$base" ] || git -C "$root" -c core.quotePath=false diff-files --name-only; cat "$own/gone"; echo; } >"$own/late"
+  { echo "go $(wc -c <"$own/late") $(wc -c <"$own/gone")"; cat "$own/late" "$own/gone"; } >&3
   cat <&4 3>&- & output=$!
   exec 4<&-
   wait "$session"; status=$?
