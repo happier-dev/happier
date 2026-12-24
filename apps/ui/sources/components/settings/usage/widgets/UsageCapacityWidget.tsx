@@ -780,8 +780,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       {/* With nothing drawn the states line is the body: it leads, the unread accounts one press under it. */}
       {drawn.length === 0 ? accountStates : null}
       {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
-          (acceptance 11-22 #45). Under the pooled bar the count joins its one line. */}
-      {unreadNames.length > 0 && !equalRows && !compact && !(pooledHeadline !== null && pooled) ? (
+          (acceptance 11-22 #45). Under the pooled bar the count joins its one line. With nothing else to draw it is the body at every size. */}
+      {unreadNames.length > 0 && (drawn.length === 0 && !nothingRead || !equalRows && !compact && !(pooledHeadline !== null && pooled)) ? (
         <UsagePlanDisclosure title={nothingRead ? t('common.details') : t('usage.board.plans.capacityNotRead', { count: unreadNames.length })} testID={`${props.testID}.unread`}>
           <Text style={[styles.subline, text.detail]}>{unreadNames.join(', ')}</Text>
         </UsagePlanDisclosure>

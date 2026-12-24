@@ -714,6 +714,17 @@ it.each([['loaded_data', true], ['loaded_empty', false], ['not_loaded', false]] 
     expect(screen.findByTestId('capacity.unread-header')?.props.accessibilityLabel)
       .toContain(t('usage.board.plans.capacityNotRead', { count: 1 }));
     expect(screen.getTextContent()).not.toContain('1970');
+    // A card on the Usage page says the same line: its header never stands over an empty body.
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    const { UsageWidgetPageHeaderContext } = await import('./usageWidgetPageContext');
+    const card = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetPageHeaderContext.Provider value>
+        <WidgetFrameBodyRowsContext.Provider value={4}>
+          <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="card" />
+        </WidgetFrameBodyRowsContext.Provider>
+      </UsageWidgetPageHeaderContext.Provider>
+    </InjectedAuthProvider>);
+    expect(card.getTextContent()).toContain(t('usage.board.plans.capacityNotRead', { count: 1 }));
   }
 });
 
