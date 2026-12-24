@@ -1177,7 +1177,7 @@ describe('signed Account Action transport purpose', () => {
     registerAccountSessionsSignOutEverywhereRoute(app);
     artifactsRoutes(app);
     const signedRequest = async (actionId: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>,
-      caller = { account: guest, session }) => {
+      caller: Readonly<{ account: typeof guest; session: typeof session; sender?: string }> = { account: guest, session }) => {
       const requestId = crypto.randomUUID();
       const installationId = machine.installationId!;
       const target = { kind: 'machine', machineId: machine.id } as const;
@@ -1185,7 +1185,9 @@ describe('signed Account Action transport purpose', () => {
         authentication: { kind: 'terminal', tokenEpoch: caller.account.tokenEpoch }, actionId,
         machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
         sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: caller.session.id, starterDepth: 0, turnDepth: 0 },
-          sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+          sourceTurnId: 'turn', callerPermissionMode: null, requestId,
+          ...(caller.sender ? { actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: homeId, accountId: caller.sender },
+            persona: { serverId: homeId, sessionId: caller.session.id }, origin: null } } : {}) },
         sessionActionSource: { machineId: machine.id, installationId },
       }, { resolveCurrentSessionMachine });
       return app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: {
@@ -1201,7 +1203,7 @@ describe('signed Account Action transport purpose', () => {
     return { app, owner, guest, machine, ownerToken, makeToken, signedPost, signedRequest };
   }
 
-  it('keeps a document a guest asked for on another person\'s Machine in the guest\'s own Account', async () => {
+  it('keeps a document from a person\'s own Session on another person\'s Machine in that person\'s Account', async () => {
     const { app, owner, guest, machine, signedRequest } = await createForeignMachineSecurityMutationFixture();
     const record = () => ({ id: crypto.randomUUID(), kind: deriveArtifactStoredKindV1({ kind: 'doc' }),
       header: encodePlainArtifactStoredContent({ kind: 'doc', title: 'Note' }), body: encodePlainArtifactStoredContent({ body: 'hello' }),
@@ -1226,6 +1228,14 @@ describe('signed Account Action transport purpose', () => {
       const byOwner = await signedRequest('artifact.create', 'POST', '/v1/artifacts', ownerNote, { account: owner, session: ownerSession });
       expect(byOwner.statusCode, byOwner.body).toBe(200);
       expect(await accountOf(ownerNote.id)).toBe(owner.id);
+
+      // In the owner's Session the owner's root carries the work of whoever sent the message; a guest's document isn't the owner's.
+      for (const [sender, status] of [[owner.id, 200], [guest.id, 401]] as const) {
+        const sent = record();
+        const response = await signedRequest('artifact.create', 'POST', '/v1/artifacts', sent, { account: owner, session: ownerSession, sender });
+        expect(response.statusCode, response.body).toBe(status);
+        expect(await accountOf(sent.id)).toBe(status === 200 ? owner.id : undefined);
+      }
 
       // The guest reaches neither the owner's Account nor the owner's document, and a Team keeps its own rule.
       for (const [label, body] of [

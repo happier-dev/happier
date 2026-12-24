@@ -5206,7 +5206,9 @@ function isOwnArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: E
     const { binding, effectActionId } = verified;
     if ('authentication' in binding) {
         if (binding.actionId !== ARTIFACT_CREATE_ACTION_ID_V1 || effectActionId !== ARTIFACT_CREATE_ACTION_ID_V1) return null;
-        // The person may be a guest of the Machine that signs, so the document goes to their own Account only.
+        // A shared Session's root is its owner's; a guest who sent the message stands only in the attribution.
+        const sender = binding.sessionActionOrigin?.actionRequestAttributionV1?.requester;
+        if (sender && sender.accountId !== binding.accountId) return false;
         const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
         const owner = create.success ? create.data.owner : undefined;
         return isOrdinaryArtifactCreateHttpPurpose(proof)

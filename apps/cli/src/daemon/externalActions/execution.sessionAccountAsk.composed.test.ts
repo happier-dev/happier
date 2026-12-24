@@ -45,11 +45,13 @@ async function forwardAccountAction(
   options: Readonly<{
     permissionMode: 'default' | 'read-only';
     mintedInstallationId?: string;
-    action?: typeof grantUsageReset;
+    action?: typeof grantUsageReset | 'artifact.create';
+    /** Who sent the message this turn answers; the Session belongs to `requester`. */
+    sender?: string;
   }>,
 ) {
   const actionId = options.action ?? 'session.list';
-  const input = options.action ? {
+  const input = options.action === 'artifact.create' ? { header: { kind: 'document.v1', title: 'Fern' }, body: 'Fern' } : options.action ? {
     accountId: 'requester', meter: 'hosted_ingress_events', amount: 1,
   } : {};
   const effectRoute = options.action ? getActionSpec(actionId).serverTransport?.path : '/v2/sessions/query';
@@ -252,6 +254,8 @@ async function forwardAccountAction(
         turnDepth: 0,
       },
       callerPermissionMode: options.permissionMode,
+      ...(options.sender ? { actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: homeId, accountId: options.sender },
+        persona: { serverId: homeId, sessionId: h.sessionId }, origin: null } } : {}),
     },
   });
   const store = createCliApprovalsArtifactStore({
@@ -323,4 +327,16 @@ it('parks an Agent Billing Reset as a signed approval before calling the grant r
     },
   });
   expect(run.effects).toEqual([]);
+});
+
+// The Home signs this turn's root for the Session's owner, so a document would land in the owner's Account.
+it('refuses a new document that a guest of the Session asked for before anybody is asked, and still asks its owner', async () => {
+  const guest = await forwardAccountAction({ permissionMode: 'default', action: 'artifact.create', sender: 'guest' });
+  expect(guest.outcome, JSON.stringify(guest.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: 'permission_denied',
+    error: expect.stringContaining('Ask the Session owner to send this request') } } });
+  expect(await guest.readRequest()).toBeNull();
+
+  const owner = await forwardAccountAction({ permissionMode: 'default', action: 'artifact.create', sender: 'requester' });
+  expect(owner.outcome, JSON.stringify(owner.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created' } } } });
+  expect(await owner.readRequest()).toMatchObject({ status: 'open', actionId: 'artifact.create' });
 });

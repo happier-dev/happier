@@ -53,6 +53,8 @@ describe('Actions that change what belongs to the executing Account', () => {
     expect(accountChanges).toEqual(expect.arrayContaining(['settings.set', 'secrets.create', 'session.access.grant.set', 'teams.create',
       // Saved content that later starts or steers the owner's work, an imported sign-in, and what the owner publishes.
       'workflow.definition.update', 'workflow.definition.edit', 'workflow.definition.delete', 'workflow.store.updates.apply',
+      // A new document lands in the owner's Account too, whoever asked for it.
+      'artifact.create', 'artifact.publish_from_file', 'prompt_doc.create',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
       'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
   });
@@ -111,8 +113,6 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['deployments.health.monitorPlacement.set', [{ placement: 'server' }], []],
     ['template.draft', [{ owner: team }], [{ owner: own }]],
     ['template.release', [{ share: { recipients: people } }], [{ version: '1.0.0' }]],
-    ['artifact.create', [{ owner: team }], [{ header: { title: 'Notes' } }, { owner: own }]],
-    ['prompt_doc.create', [{ owner: team }], [{ title: 'Notes' }]],
     ['session.model.set', [{ teamVisibilityGrantConsent: { teamId: 'team' } }], [{ modelId: 'model' }]],
     ['providers.probe', [{ template: { endpointTemplates: [] }, savedSecretId: 'secret' }], [{ connectionId: 'connection' }, { template: {}, savedSecretId: null }]],
   ];
