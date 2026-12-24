@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
-import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -320,6 +321,20 @@ function readRunAdmission(
   // A Home that names the owner never sends a start with only this receipt.
   return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt && !ownsSession
     && !carriesNonLocalRequesterAuthority(withoutReceipt) ? 'session_receipt' : undefined };
+}
+
+/**
+ * Whose accounts a Run started by another Run's Agent works on, when that Run is kept off this Machine's own sign-in.
+ * Its Agent speaks through the Session, so its call names the owner whoever asked. Only the owner's own request does.
+ */
+function readCallingRunRequester(
+  callingRun: ExecutionRunState | null,
+  caller: RpcActionExecutorContext | undefined,
+  runtimeAccountId: string | undefined,
+): ExecutionRunState | undefined {
+  if (!callingRun || resolveExecutionRunLaunchAuthority({ run: callingRun, installedAccountId: runtimeAccountId }) !== 'requester') return undefined;
+  const asker = caller?.actionRequestAttributionV1?.requester.accountId;
+  return asker !== undefined && asker === runtimeAccountId ? undefined : callingRun;
 }
 
 /** Who a Session's Run works for. A person's own request, such as a start in the App, names them only through its admission. */
@@ -677,23 +692,28 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         return beforeStart(invalidParams());
       }
       // Qualify the admitted requester once, before any Session effect.
-      const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
-        ?? actionOptions?.externalActionExecutionAuthorization;
       const caller: (RpcActionExecutorContext & RunInvocationContext) | undefined = actionOptions?.runtimeAccountContext;
-      const starterAccountId = caller?.[personRunStarterAccountId];
+      const callingRunId = actionOptions?.agentStartContext?.caller.kind === 'session'
+        && actionOptions.agentStartContext.caller.sessionId === sessionId
+        ? actionOptions.agentStartContext.attachedCallerRunId : undefined;
+      const callingRunRequester = callingRunId
+        ? readCallingRunRequester(params.manager.get(callingRunId), caller, params.context.runtimeAccountId) : undefined;
+      const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
+        ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
+      const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
-      const qualification = sessionId === null ? undefined
+      const qualification = sessionId === null || callingRunRequester ? undefined
         : invocation?.requesterQualification
           ?? await qualifyAttachedRunRequester(params.context, sessionId, caller, attachedRequesterAuthorization);
       if (qualification && 'ok' in qualification) return beforeStart(qualification);
-      const nativeRequester = qualification?.nativeRequester;
+      const nativeRequester = callingRunRequester ? callingRunRequester.nativeRequester : qualification?.nativeRequester;
       // A detached Run belongs to the admitted requester it runs for, including a local child's
       // carried Action. The same choice selects its Account settings and defaults.
       const runRequester = readRequesterAccountActionContext(readRunRequesterAuthorization({
         callerInputAuthorization: caller?.callerInputAuthorization,
         localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization } }));
-      const requesterWorkAttributionV1 = sessionId === null ? actionOptions?.requesterWorkAttributionV1
+      const requesterWorkAttributionV1 = callingRunRequester ? callingRunRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1
         ?? (runRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: runRequester.authorization },
           params.context.serverId) : undefined)
         : qualification?.carriedRequester
@@ -709,7 +729,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           return beforeStart({ ok: false, errorCode: 'present_user_required', error: 'Only a person can ask about a Session outside it' });
         }
       }
-      const runAdmission = readRunAdmission(sessionId, caller,
+      const runAdmission = callingRunRequester ? { admittedAccountId: callingRunRequester.admittedAccountId,
+        admittedWithoutAccount: callingRunRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
         attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
@@ -809,10 +830,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const reviewCaller = actionOptions?.runtimeAccountContext
         ?? { ...actionOptions, serverId: actionOptions?.serverId ?? params.context.serverId };
       const reviewAccountId = params.context.runtimeAccountId ?? null;
-      const installedReviewCustodyRefused = reviewBound
-        && !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
+      const installedReviewCustodyRefused = reviewBound && (callingRunRequester !== undefined
+        || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
-          isRecord(reviewRound) ? reviewRound : undefined);
+          isRecord(reviewRound) ? reviewRound : undefined));
       const started = await params.manager.start({
         ...runStartRequest,
         requestedBy: readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId),
@@ -867,10 +888,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : {}),
         ...(workflowObservationSink ? { workflowObservationSink } : {}),
         // Explicitly replace any passthrough request field with host-only proof.
-        workerUpdateParentRunId: actionOptions?.agentStartContext?.caller.kind === 'session'
-          && actionOptions.agentStartContext.caller.sessionId === sessionId
-          ? actionOptions.agentStartContext.attachedCallerRunId
-          : undefined,
+        workerUpdateParentRunId: callingRunId,
         workflowRunId: actionOptions?.workflowRunId,
         workflowScope: actionOptions?.workflowScope,
         workflowOriginSessionId: readAdmittedWorkflowOriginSessionId(sessionId, actionOptions),

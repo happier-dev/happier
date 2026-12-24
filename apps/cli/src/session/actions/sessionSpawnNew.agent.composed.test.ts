@@ -265,9 +265,11 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
     reviewers: [{ kind: 'engine', engineId, modelId: 'applied-model' }],
   });
   expect(reviewed, JSON.stringify(reviewed)).toMatchObject({ ok: true, result: { results: [choiceRequired] } });
-  expect(await invokeSibling('session.spawn_new', inheritedCodexInput)).toMatchObject({
-    ok: false, errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'engine_unavailable' },
-  });
+  // A Role and a new Session name the same cause as a plain Run, not a missing Agent.
+  for (const refused of [await invokeSibling('session.spawn_new', inheritedCodexInput), await invoke({ roleId: 'second_opinion' })]) {
+    expect(refused).toMatchObject({ ok: false, errorCode: 'execution_run_child_choice_required',
+      error: expect.stringContaining("Team credential that can't be passed on") });
+  }
   for (const reason of ['not_registered', 'validation_failed'] as const) {
     appliedSelection = { status: 'unavailable', reason };
     expect(await invoke({})).toMatchObject({ ok: false, errorCode: 'target_unavailable',

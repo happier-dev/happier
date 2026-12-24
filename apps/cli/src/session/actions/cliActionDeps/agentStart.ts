@@ -1,6 +1,6 @@
 import type { CliActionDepsParams } from './types';
 import type { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
-import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRoleEngineModelRefV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -122,6 +122,7 @@ export function createCliAgentStartContext(
       const attachedReviewRoleId = !scopeOnly && !hasRoleBaseline && !appliedSelectionHasDirectCustody
         ? options?.attachedReviewRoleId : undefined;
       if (!scopeOnly && !hasRoleBaseline && !inheritsFromRun && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
+        if (appliedSelectionHasDirectCustody) return { teamCredentialUnavailable: true } as const;
         return {
           refusalReason: 'engine_unavailable',
           failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
@@ -174,6 +175,7 @@ export function createCliAgentStartContext(
       throw error;
     }
     context.signal?.throwIfAborted();
+    if (prepared.teamCredentialUnavailable) return agentStartTeamCredentialUnavailableV1(context);
     if (prepared.refusalReason) return refuse(prepared.refusalReason, prepared.failureCause);
     const { roles, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles } = prepared;
     if (!scopeOnly && params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
@@ -211,6 +213,7 @@ export function createCliAgentStartContext(
       const role = resolved.roles[attachedReviewRoleId];
       const modelSelection = role?.engine && readRoleEngineModelRefV1(role.engine);
       if (role && executionRunChildSelectionNeedsAppliedParent({ lifecycle: 'attached', modelSelection })) {
+        if (appliedChildSelection?.status === 'unavailable' && appliedChildSelection.reason === 'direct_custody') return agentStartTeamCredentialUnavailableV1(context);
         return refuse('engine_unavailable', appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined);
       }
     }

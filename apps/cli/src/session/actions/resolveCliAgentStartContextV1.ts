@@ -12,7 +12,7 @@ import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 
 /** Host-produced identity; never accepted from an Action's input payload. */
 export type AgentStartRunCallerBinding =
@@ -114,8 +114,10 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
         availableAgentTargetKeys: input.availableAgentTargetKeys });
       if (selected.ok) roles[selected.selection.roleId] = selected.selection;
       else if (selected.refusal.reason) {
-        const failureCause = selected.refusal.reason === 'engine_unavailable' && !selected.refusal.agentTargetKey
-          && input.appliedChildSelection?.status === 'unavailable' ? input.appliedChildSelection.failureCause : undefined;
+        const parentRefusal = selected.refusal.reason === 'engine_unavailable' && !selected.refusal.agentTargetKey
+          && input.appliedChildSelection?.status === 'unavailable' ? input.appliedChildSelection : undefined;
+        if (parentRefusal?.reason === 'direct_custody') return agentStartTeamCredentialUnavailableV1(input);
+        const failureCause = parentRefusal?.failureCause;
         return refuse(selected.refusal.reason, failureCause);
       }
     } else {

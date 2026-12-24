@@ -464,10 +464,15 @@ it.each([
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Tidy up.',
       permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
     const children: Awaited<ReturnType<typeof call>>[] = [];
+    const followed: Awaited<ReturnType<typeof call>>[] = [];
     let turns = 0;
     const failures = serveRunAgents(fixture, async (tools, request) => {
       opened.push(request);
-      if (++turns === 2) children.push(await call(tools, 'execution.run.start', start));
+      if (++turns !== 2) return;
+      const child = await call(tools, 'execution.run.start', start);
+      children.push(child);
+      // The Agent that started it can still follow it.
+      if (!child.isError) followed.push(await call(tools, 'execution.run.get', { runId: (JSON.parse(child.text) as { runId: string }).runId }));
     });
     let runId: string;
     if (starter === 'alice') {
@@ -510,13 +515,15 @@ it.each([
         expect(environment).toMatchObject(starter === 'guest' ? guestHome : ownerSignIn);
         if (starter === 'guest') expect(environment).not.toHaveProperty('OPENAI_API_KEY');
       }
-      // Its child is work of the Session's Agent, on the owner's sign-in like every message to the shared Session, never on the guest's.
-      expect(environments[2]).toMatchObject(ownerSignIn);
-      expect(environments[2]).not.toHaveProperty('ATTRIBUTION_AGENT_HOME');
+      // A child gets what its Run has. Only the owner's own request takes their sign-in back, and never a guest's.
+      const childOwner = starter === 'guest' && taker === 'guest' ? 'guest' : 'alice';
+      expect(environments[2]).toMatchObject(childOwner === 'guest' ? guestHome : ownerSignIn);
+      expect(environments[2]).not.toHaveProperty(childOwner === 'guest' ? 'OPENAI_API_KEY' : 'ATTRIBUTION_AGENT_HOME');
+      expect(followed).toMatchObject([{ isError: false }]);
       const [run, child] = await Promise.all([runId, childId].map(async id => (await readRetainedExecutionRunRecord(id))?.state));
       const asked = { actionRequestAttributionV1: { requester: { accountId: taker } } };
       expect(run).toMatchObject({ admittedAccountId: starter, launch: asked });
-      expect(child).toMatchObject({ admittedAccountId: 'alice', launch: asked });
+      expect(child).toMatchObject({ admittedAccountId: childOwner, launch: asked });
     } finally { await agent.close(); }
   } });
 }, 240_000);

@@ -1776,7 +1776,9 @@ describe('daemon Account Action Session caller context', () => {
           details: { code: 'role_target_unavailable', roleId: unavailableRoleId } });
       } else {
         const refusal = await start;
-        expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+        expect(refusal).toMatchObject('failureCause' in parent
+          ? { ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } }
+          : { ok: false, errorCode: 'execution_run_child_choice_required' });
         expect(refusal && typeof refusal === 'object' && 'failureCause' in refusal ? refusal.failureCause : undefined)
           .toEqual('failureCause' in parent ? parent.failureCause : undefined);
       }

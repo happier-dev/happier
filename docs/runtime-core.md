@@ -4777,7 +4777,11 @@ start executes in the daemon, which asks the calling Session's host for that Run
 over the private start-selection RPC; a host that no longer holds the Run
 refuses with `caller_run_unavailable`. The caller's requester and work depth
 stay in force, and a child cannot inherit a Team credential the Run holds
-directly. A side question still reads the Session, whose conversation it
+directly: every one of these starts refuses with
+`execution_run_child_choice_required`. A Run kept off this computer's own sign-in,
+such as one a guest started in the App, passes its own requester identity on to
+the Runs its Agent starts in the same Session, unless the owner asked for the
+turn; then they run on the owner's sign-in. A side question still reads the Session, whose conversation it
 continues.
 
 The start is also held to the calling Run's limits: denied workspace writes stay
