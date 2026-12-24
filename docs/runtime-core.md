@@ -4359,7 +4359,15 @@ and [Pending delivery owner](pending-delivery.md). Pending activation owns any
 required runtime attachment; restarting an idle runner alone is not continuation.
 Queue admission and Agent acceptance are intermediate outcomes, not recovery
 proof. The existing credential-qualified outcome owner must observe successful
-execution.
+execution. An Agent with its own outcome check decides that itself. For every other
+Agent a finished assistant message settles the wait when the launch selected exactly
+one account; a pool or several selected accounts still need a quota reading, because
+the message does not say which account served it.
+
+The Session card shows `resetAtMs` of the recovery record when one belongs to the
+current issue, and the issue's own reset otherwise. Account meters show `resetAtMs`
+of the latest accepted quota reading. A used-up limit without either says that no
+reset time was given.
 
 Claude's native account-usage delivery does not hold primary failure reporting or
 terminal readiness behind a quota transport acknowledgement. A primary failure

@@ -35,7 +35,7 @@ describe('verifyProviderActivityOutcome', () => {
     runtime = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
       runtimeOptions: {
-        pluginIds: ['happier.agent.gemini', 'happier.agent.antigravity'],
+        pluginIds: ['happier.agent.gemini', 'happier.agent.antigravity', 'happier.agent.claude'],
       },
     });
   });
@@ -116,6 +116,31 @@ describe('verifyProviderActivityOutcome', () => {
         ? result.targets.map((outcomeTarget) => outcomeTarget.serviceId)
         : []).toEqual(providerCase.expectedServiceIds);
     }
+  });
+
+  it('takes a finished Claude turn as proof for its one launched account, and not for a pool or for two accounts', async () => {
+    const revision = 'csr_abcdefghijklmnopqrstuv';
+    const profile = { kind: 'profile', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', credentialRevision: revision };
+    const verify = async (selections: readonly unknown[], event: 'task_started' | 'assistant_message_end' = 'assistant_message_end') => {
+      const raw = JSON.stringify(selections);
+      return await verifyProviderActivityOutcome({
+        target: {
+          ...target(), agentId: 'claude',
+          connectedServiceSelectionsEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: raw },
+          connectedServiceSelections: selections as VerificationTarget['connectedServiceSelections'],
+        },
+        reportedSelectionsEnvRaw: raw,
+        event,
+      });
+    };
+    await expect(verify([profile])).resolves.toEqual({ status: 'verified', targets: [{
+      serviceId: profile.serviceId, profileId: 'work', groupId: null, groupGeneration: null, credentialRevision: revision,
+    }] });
+    await expect(verify([profile], 'task_started')).resolves.toMatchObject({ status: 'unsupported' });
+    await expect(verify([profile, { ...profile, serviceId: 'happier.agent.codex/openai-codex' }])).resolves.toMatchObject({ status: 'unsupported' });
+    // A pool can change the account inside a running turn.
+    await expect(verify([{ kind: 'group', serviceId: profile.serviceId, groupId: 'pool', activeProfileId: 'work',
+      fallbackProfileId: 'backup', generation: 7, credentialRevision: revision }])).resolves.toMatchObject({ status: 'unsupported' });
   });
 
   it('rejects a delayed old-process envelope before entering provider mechanics', async () => {

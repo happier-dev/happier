@@ -69,13 +69,24 @@ export async function verifyProviderActivityOutcome(input: Readonly<{
     return { status: 'unavailable', reason: 'runtime_agent_identity_missing' };
   }
   const adapter = await (input.loadAdapter ?? getConnectedServiceRuntimeAuthAdapter)(input.target.agentId);
-  if (!adapter?.verifyProviderOutcome) return { status: 'unsupported' };
   const registeredRaw = input.target.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
   if (!registeredRaw || !input.reportedSelectionsEnvRaw) {
     return { status: 'unavailable', reason: 'runtime_selection_epoch_missing' };
   }
   if (registeredRaw !== input.reportedSelectionsEnvRaw) {
     return { status: 'unavailable', reason: 'runtime_selection_epoch_mismatch' };
+  }
+
+  if (!adapter?.verifyProviderOutcome) {
+    // A launch with one fixed account finished its turn with that account. A pool can change
+    // accounts inside a turn, and with several accounts the turn does not say which one served
+    // it, so those need the Agent's own proof.
+    const [selection] = input.target.connectedServiceSelections;
+    if (input.event !== 'assistant_message_end' || selection?.kind !== 'profile'
+      || input.target.connectedServiceSelections.length !== 1) return { status: 'unsupported' };
+    const expected = expectedTarget(selection);
+    return expected ? { status: 'verified', targets: [expected] }
+      : { status: 'unavailable', reason: 'runtime_selection_revision_missing' };
   }
 
   const result = await adapter.verifyProviderOutcome({
