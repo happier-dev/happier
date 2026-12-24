@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { projectAccountSessionFollowEditorStateV1, type PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import type { SetSessionFollowRequest } from '@happier-dev/protocol/sessions/follow/api';
 import type { FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
 
 import { HappierDivider, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -22,7 +21,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { FollowPolicyEditorBinding, FollowPolicySection } from './FollowPolicyEditorBinding';
-import { projectAccountSessionFollowPolicyEditor, type AccountSessionFollowEditorSnapshot } from './accountSessionFollowController';
+import { projectAccountSessionFollowPolicyEditor, type AccountSessionFollowEdit, type AccountSessionFollowEditorSnapshot } from './accountSessionFollowController';
 import type { AccountVoiceFollowReadiness } from './accountVoiceFollowReadiness';
 
 /** What the editor hands its host: the header's words and mark, the scrolling body and the fixed footer. */
@@ -46,7 +45,7 @@ export type AccountSessionFollowEditorProps = Readonly<{
      * attached, so the editor says so instead of promising delivery.
      */
     externalBackgroundSyncOff?: boolean;
-    onSet(preferences: SetSessionFollowRequest): void;
+    onSet(preferences: AccountSessionFollowEdit): void;
     onRemove(): void;
     onRetry(): void;
     onOpenNotificationSettings(): void;
@@ -90,7 +89,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
     const policyModel = editorState.model;
     const deliveryEnabled = editorState.deliveryEnabled;
     // Voice is read from the canonical editor projection and written as a policy edit.
-    const includeInVoice = state.draft?.includeInVoice ?? effective?.includeInVoice ?? false;
+    const includeInVoice = effective?.includeInVoice ?? false;
     const canManage = state.projection?.capabilities.manageFollow === true;
     const canEdit = canManage && !props.archived;
     const disabled = !state.online || state.saving || !canEdit;
@@ -227,7 +226,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
             disabled={!state.online || state.saving || !state.projection || !canManage || props.archived}
             onPress={() => {
                 if (props.archived) return;
-                props.onSet({ notificationLevel: 'important', includeInVoice: false });
+                props.onSet({ policy: { preset: 'important' } });
             }}
         /> : <RoundButton testID="session-follow-done" title={t('common.done')} onPress={() => props.onClose?.()} />}
     >{deliveryEnabled ? <RoundButton

@@ -16,7 +16,7 @@ const IMPORTANT: AccountSessionFollowEditorSnapshot = {
         capabilities: { manageFollow: true },
         voiceInitialSnapshotPending: false,
     },
-    draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+    loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
 };
 const NOOP = () => {};
 const NOTIFY_ONCE = { sourceTurnId: null, onOnce: NOOP };

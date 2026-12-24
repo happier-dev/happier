@@ -1,4 +1,4 @@
-import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectAccountSessionFollowEditorStateV1, type PersonalFollowOnceV1, type SessionFollowNotificationLevel } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectAccountSessionFollowEditorStateV1, type PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type {
     GetSessionFollowResponse,
     RemoveSessionFollowResponse,
@@ -17,8 +17,11 @@ import {
     type SessionFollowMutationIntentEvent,
 } from './sessionFollowMutationIntent';
 
+/** What a person can change here: exactly what the `follow.set` Action takes for a Session. */
+export type AccountSessionFollowEdit = Pick<SetSessionFollowRequest, 'policy' | 'once'>;
+
 type AccountSessionFollowIntent =
-    | Readonly<{ kind: 'set'; preferences: SetSessionFollowRequest }>
+    | Readonly<{ kind: 'set'; preferences: AccountSessionFollowEdit }>
     | Readonly<{ kind: 'remove' }>;
 
 type FollowTransportError = SessionFollowErrorCodeV1 | 'credential_scope_denied' | 'unavailable';
@@ -29,14 +32,13 @@ export type FollowTransportResult<T> =
 
 export type AccountSessionFollowTransport = Readonly<{
     get(address: SessionAddress): Promise<FollowTransportResult<GetSessionFollowResponse>>;
-    set(address: SessionAddress, preferences: SetSessionFollowRequest): Promise<FollowTransportResult<SetSessionFollowResponse>>;
+    set(address: SessionAddress, preferences: AccountSessionFollowEdit): Promise<FollowTransportResult<SetSessionFollowResponse>>;
     remove(address: SessionAddress): Promise<FollowTransportResult<RemoveSessionFollowResponse>>;
 }>;
 
 export type AccountSessionFollowEditorSnapshot = Readonly<{
     projection: GetSessionFollowResponse | null;
     /** An uncommitted form selection. Never publishes Follow interest or read state. */
-    draft: Readonly<{ notificationLevel: SessionFollowNotificationLevel; includeInVoice: boolean }> | null;
     policyDraft?: FollowPolicyV1 | null;
     loading: boolean;
     saving: boolean;
@@ -79,7 +81,6 @@ export function createAccountSessionFollowController(
     const target = Object.freeze({ ...address });
     let snapshot: AccountSessionFollowEditorSnapshot = Object.freeze({
         projection: null,
-        draft: null,
         policyDraft: null,
         loading: false,
         saving: false,
@@ -111,8 +112,6 @@ export function createAccountSessionFollowController(
         mutation = reduceSessionFollowMutationIntent(mutation, event);
         const outstanding = mutation.pending ?? mutation.failed;
         update({
-            draft: outstanding?.kind === 'set' && outstanding.preferences.notificationLevel !== undefined && outstanding.preferences.includeInVoice !== undefined
-                ? { notificationLevel: outstanding.preferences.notificationLevel, includeInVoice: outstanding.preferences.includeInVoice } : null,
             policyDraft: outstanding?.kind === 'set' ? outstanding.preferences.policy ?? null : null,
             error: mutation.error,
             ...patch,
@@ -170,7 +169,7 @@ export function createAccountSessionFollowController(
         await refresh();
     }
 
-    async function set(preferences: SetSessionFollowRequest): Promise<void> {
+    async function set(preferences: AccountSessionFollowEdit): Promise<void> {
         if (disposed || !snapshot.online || snapshot.saving || snapshot.projection?.capabilities.manageFollow !== true) return;
         activeRead = null;
         applyMutation({ kind: 'started', intent: { kind: 'set', preferences } }, { saving: true, loading: false });

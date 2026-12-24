@@ -24,7 +24,7 @@ function createTransport(overrides: Partial<AccountSessionFollowTransport> = {})
         set: async (target, preferences) => ({ kind: 'ok', value: {
             changed: true,
             follow: { ...initial.follow!, sessionId: target.sessionId, following: true, ...preferences },
-            voiceInitialSnapshotPending: preferences.includeInVoice ?? false,
+            voiceInitialSnapshotPending: preferences.policy?.voice === true,
         } }),
         remove: async () => ({ kind: 'ok', value: { changed: true } }),
         ...overrides,
@@ -113,17 +113,17 @@ describe('Account Session Follow controller', () => {
         expect(controller.getSnapshot().voiceInitialSnapshotPending).toBe(false);
     });
 
-    it('keeps Voice independent from notifications and rolls a failed edit back to the confirmed preference', async () => {
+    it('keeps a failed edit as a draft over the confirmed preference', async () => {
         const response = createDeferred<FollowTransportResult<SetSessionFollowResponse>>();
         const controller = createAccountSessionFollowController(address, createTransport({ set: async () => response.promise }));
         await controller.refresh();
-        const save = controller.set({ notificationLevel: 'none', includeInVoice: true });
+        const save = controller.set({ policy: { preset: 'quiet', voice: true } });
         // A Home wake during the save must not hide the failed edit's retry.
         await controller.refresh();
         expect(controller.getSnapshot()).toMatchObject({
             saving: true,
             projection: initial,
-            draft: { notificationLevel: 'none', includeInVoice: true },
+            policyDraft: { preset: 'quiet', voice: true },
         });
         response.resolve({ kind: 'failed', error: 'unavailable' });
         await save;
@@ -131,35 +131,35 @@ describe('Account Session Follow controller', () => {
             saving: false,
             projection: initial,
             error: 'unavailable',
-            draft: { notificationLevel: 'none', includeInVoice: true },
+            policyDraft: { preset: 'quiet', voice: true },
         });
     });
 
     it('retries the edited preferences on the captured Home and preserves the successful Voice choice on a later edit', async () => {
-        const submitted: Array<Readonly<{ serverId: string; sessionId: string; includeInVoice: boolean; notificationLevel: string }>> = [];
+        const submitted: unknown[] = [];
         let fail = true;
         const transport = createTransport({ set: async (target, preferences) => {
-            submitted.push({ ...target, notificationLevel: preferences.notificationLevel ?? 'none', includeInVoice: preferences.includeInVoice ?? false });
+            submitted.push({ ...target, ...preferences });
             if (fail) return { kind: 'failed', error: 'unavailable' };
             return { kind: 'ok', value: {
                 changed: true,
                 follow: { ...initial.follow!, sessionId: target.sessionId, following: true, ...preferences },
-                voiceInitialSnapshotPending: preferences.includeInVoice ?? false,
+                voiceInitialSnapshotPending: preferences.policy?.voice === true,
             } };
         } });
         const controller = createAccountSessionFollowController(address, transport);
         await controller.refresh();
-        await controller.set({ notificationLevel: 'none', includeInVoice: true });
+        await controller.set({ policy: { preset: 'quiet', voice: true } });
         fail = false;
         await controller.retry();
-        expect(controller.getSnapshot().projection?.follow).toMatchObject({ notificationLevel: 'none', includeInVoice: true });
+        expect(controller.getSnapshot().projection?.follow).toMatchObject({ policy: { preset: 'quiet', voice: true } });
         expect(controller.getSnapshot().projection?.voiceInitialSnapshotPending).toBe(true);
         expect(controller.getSnapshot().voiceInitialSnapshotPending).toBe(true);
-        await controller.set({ notificationLevel: 'all_messages', includeInVoice: true });
+        await controller.set({ policy: { preset: 'everything', voice: true } });
         expect(submitted).toEqual([
-            { ...address, notificationLevel: 'none', includeInVoice: true },
-            { ...address, notificationLevel: 'none', includeInVoice: true },
-            { ...address, notificationLevel: 'all_messages', includeInVoice: true },
+            { ...address, policy: { preset: 'quiet', voice: true } },
+            { ...address, policy: { preset: 'quiet', voice: true } },
+            { ...address, policy: { preset: 'everything', voice: true } },
         ]);
     });
 
@@ -171,10 +171,10 @@ describe('Account Session Follow controller', () => {
         }));
         await controller.refresh();
         const refresh = controller.refresh();
-        await controller.set({ notificationLevel: 'none', includeInVoice: true });
+        await controller.set({ policy: { preset: 'quiet', voice: true } });
         read.resolve({ kind: 'ok', value: initial });
         await refresh;
-        expect(controller.getSnapshot().projection?.follow).toMatchObject({ notificationLevel: 'none', includeInVoice: true });
+        expect(controller.getSnapshot().projection?.follow).toMatchObject({ policy: { preset: 'quiet', voice: true } });
     });
 
     it.each(['session_not_found', 'credential_scope_denied'] as const)('keeps an unavailable refresh visible, then clears private state after %s', async (denial) => {
@@ -188,7 +188,7 @@ describe('Account Session Follow controller', () => {
         expect(controller.getSnapshot().projection).toEqual(initial);
         failure = denial;
         await controller.refresh();
-        expect(controller.getSnapshot()).toMatchObject({ projection: null, draft: null, error: denial });
+        expect(controller.getSnapshot()).toMatchObject({ projection: null, policyDraft: null, error: denial });
     });
 
     it('retains an explicit Unfollow and never sends writes while offline', async () => {

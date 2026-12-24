@@ -15,6 +15,8 @@ import { inTx } from '../../../../../server/sources/storage/inTx';
 import { observePendingAccountVoiceFollowInTx } from '../../../../../server/sources/app/session/follow/accountFollowService';
 import { resolveSessionFollowFactsInTx } from '../../../../../server/sources/app/session/personal/followFacts';
 import { AccountSessionFollowEditor } from './AccountSessionFollowEditor';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { createAccountSessionFollowController, type AccountSessionFollowTransport } from './accountSessionFollowController';
 
 installSettingsViewCommonModuleMocks();
@@ -48,7 +50,12 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
         };
         const transport: AccountSessionFollowTransport = {
             get: async () => ({ kind: 'ok', value: GetSessionFollowResponseSchema.parse(await request('GET')) }),
-            set: async (_target, preferences) => ({ kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request('PUT', preferences)) }),
+            set: async (target, preferences) => {
+                // The App reaches the route through the follow.set Action, so its input contract decides first.
+                const { body } = resolveSessionFollowActionRequest('follow.set', SessionFollowActionInputSchemasV1['follow.set'].parse({
+                    receiver: { kind: 'account' }, source: { kind: 'session', sessionId: target.sessionId }, ...preferences }));
+                return { kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request('PUT', body)) };
+            },
             remove: async () => ({ kind: 'ok', value: RemoveSessionFollowResponseSchema.parse(await request('DELETE')) }),
         };
         const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
@@ -91,7 +98,7 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
             expect(screen.findByTestId('session-follow-voice-delivery')).toBeNull();
             expect(await observe()).toEqual([]);
             // An unselected Custom event never becomes Voice through a stale legacy bit.
-            await request('PUT', { policy: { preset: 'custom', events: { finished: { delivery: 'off', voice: true } } } });
+            await request('PUT', { policy: { preset: 'custom', events: { finished: { delivery: 'off' } } } });
             await db.accountSessionFollow.update({ where: { accountId_sessionId: { accountId: account.id, sessionId: source.id } }, data: { includeInVoice: true } });
             await act(async () => { await controller.refresh(); });
             expect(screen.findByTestId('session-follow-voice')?.props.value).toBe(false);
@@ -117,7 +124,12 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
         };
         const transport: AccountSessionFollowTransport = {
             get: async () => ({ kind: 'ok', value: GetSessionFollowResponseSchema.parse(await request('GET')) }),
-            set: async (_target, preferences) => ({ kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request('PUT', preferences)) }),
+            set: async (target, preferences) => {
+                // The App reaches the route through the follow.set Action, so its input contract decides first.
+                const { body } = resolveSessionFollowActionRequest('follow.set', SessionFollowActionInputSchemasV1['follow.set'].parse({
+                    receiver: { kind: 'account' }, source: { kind: 'session', sessionId: target.sessionId }, ...preferences }));
+                return { kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request('PUT', body)) };
+            },
             remove: async () => ({ kind: 'ok', value: RemoveSessionFollowResponseSchema.parse(await request('DELETE')) }),
         };
         const controller = createAccountSessionFollowController({ serverId: 'home', sessionId: source.id }, transport);

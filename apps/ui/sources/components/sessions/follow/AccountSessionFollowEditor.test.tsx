@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import type { GetSessionFollowResponse, SetSessionFollowRequest } from '@happier-dev/protocol/sessions/follow/api';
-import { normalizeAccountFollowNotificationChoiceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { GetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -10,17 +9,9 @@ import { t } from '@/text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 
 import { AccountSessionFollowEditor, type AccountSessionFollowEditorParts } from './AccountSessionFollowEditor';
-import { createAccountSessionFollowController, type AccountSessionFollowEditorSnapshot, type AccountSessionFollowTransport } from './accountSessionFollowController';
+import { createAccountSessionFollowController, type AccountSessionFollowEdit, type AccountSessionFollowEditorSnapshot, type AccountSessionFollowTransport } from './accountSessionFollowController';
 
 installSettingsViewCommonModuleMocks();
-
-function legacyEditorPreferences(input: SetSessionFollowRequest) {
-    const { notificationLevel, includeInVoice } = input;
-    if (notificationLevel === undefined || includeInVoice === undefined) {
-        throw new Error('This legacy editor fixture requires both preference fields');
-    }
-    return { notificationLevel, includeInVoice };
-}
 
 type Screen = Awaited<ReturnType<typeof renderSettingsView>>;
 /** The shared editor's preset segment (the pressable radio), by preset id. */
@@ -32,7 +23,7 @@ function presetSegment(screen: Screen, preset: string) {
 describe('Account Follow editor', () => {
     it('presents a scope refusal with the existing denial notice and disabled controls', async () => {
         const screen = await renderSettingsView(<AccountSessionFollowEditor state={{
-            projection: null, draft: null, loading: false, saving: false, online: true,
+            projection: null, loading: false, saving: false, online: true,
             error: 'credential_scope_denied', voiceInitialSnapshotPending: false,
         }} voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}}
             onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}} />);
@@ -42,7 +33,7 @@ describe('Account Follow editor', () => {
     });
     it('claims no Follow state while the first read is pending', async () => {
         const screen = await renderSettingsView(<AccountSessionFollowEditor state={{
-            projection: null, draft: null, loading: true, saving: false, online: true,
+            projection: null, loading: true, saving: false, online: true,
             error: null, voiceInitialSnapshotPending: false,
         }} voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}}
             onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}} />);
@@ -65,21 +56,9 @@ describe('Account Follow editor', () => {
                 voiceInitialSnapshotPending: stored?.following === true && stored.includeInVoice,
             } }),
             set: async (target, preferences) => {
-                if (preferences.policy) {
-                    // A policy edit keeps the row's level ingress and stores the chosen policy beside it.
-                    writes.push(`policy:${preferences.policy.preset}`);
-                    stored = { sessionId: target.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: preferences.policy };
-                    return { kind: 'ok', value: { changed: true, follow: stored, voiceInitialSnapshotPending: false } };
-                }
-                const legacy = legacyEditorPreferences(preferences);
-                writes.push(`set:${preferences.notificationLevel}`);
-                // The Home persists a scalar edit as its canonical policy and projects both.
-                stored = { sessionId: target.sessionId, following: true, ...preferences, ...legacy, policy: normalizeAccountFollowNotificationChoiceV1(legacy) };
-                return { kind: 'ok', value: {
-                    changed: true,
-                    follow: stored,
-                    voiceInitialSnapshotPending: legacy.includeInVoice,
-                } };
+                writes.push(`policy:${preferences.policy?.preset}`);
+                stored = { sessionId: target.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: preferences.policy };
+                return { kind: 'ok', value: { changed: true, follow: stored, voiceInitialSnapshotPending: false } };
             },
             remove: async (target) => {
                 writes.push('remove');
@@ -113,7 +92,7 @@ describe('Account Follow editor', () => {
         expect(presetSegment(screen, 'important')).toBeUndefined();
         await act(async () => { screen.findByTestId('session-follow-follow')?.props.onPress(); });
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
-        expect(writes).toEqual(['set:important', 'policy:everything', 'remove', 'set:important']);
+        expect(writes).toEqual(['policy:important', 'policy:everything', 'remove', 'policy:important']);
         await screen.unmount();
     });
 
@@ -200,7 +179,7 @@ describe('Account Follow editor', () => {
                 // No stored row: the Home still tracks the owner and treats them as
                 // Important-eligible, so an Off switch would be a false statement.
                 projection: { follow: null, isSessionOwner: true, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={onEditPolicy}
         />);
@@ -220,7 +199,7 @@ describe('Account Follow editor', () => {
         let follow: GetSessionFollowResponse['follow'] = {
             sessionId: address.sessionId, following: false, notificationLevel: 'none', includeInVoice: false,
         };
-        const writes: SetSessionFollowRequest[] = [];
+        const writes: AccountSessionFollowEdit[] = [];
         const controller = createAccountSessionFollowController(address, {
             get: async () => ({ kind: 'ok', value: { follow, isSessionOwner: true,
                 capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false } }),
@@ -246,7 +225,7 @@ describe('Account Follow editor', () => {
         expect(screen.findByTestId('session-follow-owner-note')).toBeNull();
         await act(async () => { screen.findByTestId('session-follow-follow')?.props.onPress(); });
         await act(async () => { await controller.refresh(); });
-        expect(writes).toEqual([{ notificationLevel: 'important', includeInVoice: false }]);
+        expect(writes).toEqual([{ policy: { preset: 'important' } }]);
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
         await screen.unmount();
     });
@@ -255,7 +234,7 @@ describe('Account Follow editor', () => {
         const screen = await renderSettingsView(<AccountSessionFollowEditor
             state={{
                 projection: { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
         />);
@@ -275,7 +254,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: true },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible" archived onSet={() => {}} onRemove={onRemove} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
         />);
@@ -297,7 +276,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: true },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible"
             archived
@@ -323,7 +302,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: false },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
         />);
@@ -340,7 +319,7 @@ describe('Account Follow editor', () => {
                 capabilities: { manageFollow: true },
                 voiceInitialSnapshotPending: false,
             },
-            draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+            loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
         };
         const screen = await renderSettingsView(<AccountSessionFollowEditor
             state={state}
@@ -360,7 +339,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: true },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible"
             archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
@@ -378,7 +357,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: true },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible"
             archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
@@ -402,7 +381,7 @@ describe('Account Follow editor', () => {
                     capabilities: { manageFollow: true },
                     voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="provider_withheld"
             archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}} onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
@@ -420,7 +399,7 @@ describe('Account Follow editor', () => {
                 capabilities: { manageFollow: true },
                 voiceInitialSnapshotPending: false,
             },
-            draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+            loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
         };
         const quiet = await renderSettingsView(<AccountSessionFollowEditor
             state={state}
@@ -451,7 +430,7 @@ describe('Account Follow editor', () => {
         const onEditPolicy = vi.fn();
         const state = {
             projection: { follow: { sessionId: 'session-a', following: true, notificationLevel: 'important', includeInVoice: false, policy: { preset: 'important' } }, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false },
-            draft: null, policyDraft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+            policyDraft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
         } as unknown as AccountSessionFollowEditorSnapshot;
         const screen = await renderSettingsView(
             <ListPresentationProvider value="page">
@@ -479,7 +458,7 @@ describe('Account Follow editor', () => {
                     follow: { sessionId: 'session-a', following: true, notificationLevel: 'important', includeInVoice: false, policy: { preset: 'important' } },
                     isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false,
                 },
-                draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+                loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
             }}
             voiceReadiness="eligible" archived={false} onSet={() => {}} onRemove={() => {}} onRetry={() => {}}
             onOpenNotificationSettings={() => {}} onEditPolicy={() => {}}
@@ -509,7 +488,7 @@ describe('Account Follow editor', () => {
                 follow: { sessionId: 'session-a', following: true, notificationLevel: 'important' as const, includeInVoice: false, policy: { preset: 'important' as const } },
                 isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false,
             },
-            draft: null, loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
+            loading: false, saving: false, online: true, error: null, voiceInitialSnapshotPending: false,
         };
         for (const alsoFollowing of [null, { people: 0, sessions: 0 }]) {
             const screen = await renderSettingsView(<AccountSessionFollowEditor state={state}
