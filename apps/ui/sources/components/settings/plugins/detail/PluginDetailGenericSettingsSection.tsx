@@ -94,9 +94,8 @@ function compareSettingsFields(
 ): number {
     const leftOrder = typeof left.order === 'number' ? left.order : Number.POSITIVE_INFINITY;
     const rightOrder = typeof right.order === 'number' ? right.order : Number.POSITIVE_INFINITY;
-    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-    const titleDelta = left.title.localeCompare(right.title);
-    return titleDelta !== 0 ? titleDelta : left.key.localeCompare(right.key);
+    // Fields without an order keep the order their plugin declares them in.
+    return leftOrder === rightOrder ? 0 : leftOrder - rightOrder;
 }
 
 function compareSettingsGroups(
