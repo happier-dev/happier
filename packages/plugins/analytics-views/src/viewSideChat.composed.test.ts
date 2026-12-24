@@ -55,15 +55,20 @@ describe('saved Analytics View Side Chat', () => {
             const affordance = JSON.parse(String(await widget.read(readContext))).root.children
                 .find((node: { kind: string; action?: string }) => node.kind === 'action' && node.action === ANALYTICS_VIEW_OPEN_ACTION_ID);
             expect(affordance).toMatchObject({ input: launchInput });
-            await handler(affordance.input, {
+            const invocation: Parameters<PluginClientActionHandler>[1] = {
                 plugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: plugin.manifest.version },
                 contribution: { id: ANALYTICS_VIEW_OPEN_ACTION_ID, qualifiedId: `${ANALYTICS_VIEWS_PLUGIN_ID}:${ANALYTICS_VIEW_OPEN_ACTION_ID}` },
                 invocationSurface: 'ui', signal, ephemeralSharedScope: null,
                 ui: { openSurface, executeAction: unused, version: unused, context: unused, selectActionInput: unused,
                     openNewSession: unused, openAutomationEvent: unused, revealSessionInput: unused,
                     readSession: unused, readComposer: unused, applyComposer: unused },
-            });
-            expect(openSurface).toHaveBeenCalledWith(ANALYTICS_VIEW_DETAIL_ID, launchInput, { signal });
+            };
+            await handler(affordance.input, invocation);
+            // Filter values never enter the page address, and an address without them would show other numbers.
+            expect(openSurface).toHaveBeenLastCalledWith(ANALYTICS_VIEW_DETAIL_ID, launchInput, { signal });
+            const dated = { artifactId: 'private-view', range: { from: 1000, to: 2000 } };
+            await handler(dated, invocation);
+            expect(openSurface).toHaveBeenLastCalledWith(ANALYTICS_VIEW_DETAIL_ID, dated, { signal, subPath: 'private-view/1000/2000' });
 
             const payload = JSON.parse(String(await resource.read(readContext)));
             expect(payload.document.root.children).toEqual(expect.arrayContaining([

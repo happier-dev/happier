@@ -825,7 +825,7 @@ describe('saved queries in the Console', () => {
     });
     // The new View has no list of its own: saving it is the way to it.
     await vi.waitFor(() => expect(openSurface.mock.calls.map(([call]) => call)).toEqual([
-      expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' } })]));
+      expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' }, subPath: 'data-view' })]));
   });
 
   it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
@@ -1167,6 +1167,43 @@ describe('saved queries in the Console', () => {
       input: { artifactId },
     })));
     expect(writes).toHaveLength(2);
+  });
+
+  it('reads the addressed Data View and its dates after a browser reload dropped the launch input', async () => {
+    const reads: unknown[] = [];
+    const bytes = new TextEncoder().encode(JSON.stringify({
+      document: { version: 1, root: { kind: 'text', text: 'Orders by status' } },
+      detail: { sourceKind: 'database-query', dimensions: [] },
+    }));
+    const digest = `sha256:${computeSha256HexDigest(bytes)}`;
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'reloaded-view', mountNonce: 'reloaded-view' },
+      authorPlugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: '0.0.0' },
+      surface: renderSavedView,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: {
+          pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID,
+        }, container: 'appPage' },
+        target: { kind: 'app' },
+      }),
+      subPath: 'data-view/1000/2000',
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        readResource: async request => {
+          reads.push(request.input);
+          return { digest, contentType: 'application/json', bytes };
+        },
+        watchResource: async request => {
+          reads.push(request.input);
+          return { digest };
+        },
+        publishCurrentUiContext: () => {},
+      },
+    });
+    cleanups.push(() => page.dispose());
+    await vi.waitFor(async () => expect(await page.queryByText('Orders by status')).toBeDefined());
+    expect(reads.length).toBeGreaterThan(0);
+    for (const input of reads) expect(input).toEqual({ artifactId: 'data-view', range: { from: 1000, to: 2000 } });
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {

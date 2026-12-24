@@ -1,3 +1,4 @@
+import { analyticsViewDetailLocationV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -37,7 +38,8 @@ export const openAnalyticsViewAction = {
 export function activateAnalyticsViewDetail(api: PluginClientApi): void {
     api.actions.register(ANALYTICS_VIEW_OPEN_ACTION_ID, async (raw, { ui, signal }) => {
         const input = AnalyticsViewWidgetInputV1Schema.parse(raw);
-        await ui.openSurface(ANALYTICS_VIEW_DETAIL_ID, projectNativeJsonValueForTransport(input), { signal });
+        await ui.openSurface(ANALYTICS_VIEW_DETAIL_ID, projectNativeJsonValueForTransport(input),
+            { signal, ...analyticsViewDetailLocationV1(input) });
         return null;
     });
 }

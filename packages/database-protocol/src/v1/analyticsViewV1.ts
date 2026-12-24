@@ -239,6 +239,34 @@ export const analyticsViewInputFields = {
     parameters: AnalyticsViewParametersV1Schema.optional(),
     range: AnalyticsViewRangeV1Schema.optional(),
 };
+const analyticsViewDetailInputSchema = defineProtocolObject(analyticsViewInputFields, closed);
+type AnalyticsViewDetailInput = ProtocolSchemaOutput<typeof analyticsViewDetailInputSchema>;
+
+/**
+ * The detail page's own address, which survives a reload where its one-shot launch input does not. Filter values stay
+ * out of it, and so does a View opened with them: its address alone would show other numbers.
+ */
+export function analyticsViewDetailLocationV1(input: AnalyticsViewDetailInput): Readonly<{ subPath?: string }> {
+    if (input.parameters !== undefined) return {};
+    const { artifactId, range } = input;
+    return { subPath: [encodeURIComponent(artifactId), ...(range ? [range.from, range.to] : [])].join('/') };
+}
+
+/** The View an address names, or undefined at the page's root and for an address this page never wrote. */
+export function readAnalyticsViewDetailLocationV1(subPath: string | undefined): AnalyticsViewDetailInput | undefined {
+    if (!subPath) return undefined;
+    const [artifactId = '', from, to, ...rest] = subPath.split('/');
+    if (rest.length > 0) return undefined;
+    try {
+        const parsed = analyticsViewDetailInputSchema.safeParse({
+            artifactId: decodeURIComponent(artifactId),
+            ...(from === undefined ? {} : { range: { from: Number(from), to: Number(to) } }),
+        });
+        return parsed.success ? parsed.data : undefined;
+    } catch {
+        return undefined;
+    }
+}
 const analyticsViewReadOptions = {
     range: analyticsViewInputFields.range,
     includeTrust: defineProtocolLiteral(true).optional(),

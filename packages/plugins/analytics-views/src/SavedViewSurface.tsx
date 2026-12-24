@@ -1,54 +1,39 @@
 import { useMemo, useState } from 'react';
-import { DATABASE_WORKBENCH_CHART_EDITOR_V1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_WORKBENCH_CHART_EDITOR_V1, readAnalyticsViewDetailLocationV1 } from '@happier-dev/database-protocol/v1';
 import {
     Action, Button, defineUiSurface, ErrorState, LoadingState, Screen, ScrollArea, Stack,
-    useLivePluginResourceProjection, usePluginTheme, usePluginTranslation, usePublishCurrentUiContext,
+    usePluginTheme, usePluginTranslation, usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
 import { renderInertDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 
-import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
-import { activateAnalyticsViewDetail, analyticsViewContext, AnalyticsViewDetailSchema } from './viewDetail.js';
+import { activateAnalyticsViewDetail, analyticsViewContext } from './viewDetail.js';
+import { useAnalyticsViewDetail } from './viewDetailRead.js';
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 
 export const activate = activateAnalyticsViewDetail;
 
-const detailResource = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_RESOURCE_ID } as const;
-const detailProjection = {
-    decode(content: ResourceContent) {
-        const contentValue: unknown = JSON.parse(new TextDecoder().decode(content.bytes));
-        if (typeof contentValue !== 'object' || contentValue === null
-            || !('document' in contentValue) || !('detail' in contentValue)) {
-            throw new TypeError('Invalid saved view Resource');
-        }
-        const { document } = contentValue;
-        if (typeof document !== 'object' || document === null || !('root' in document)
-            || !('version' in document) || document.version !== 1) {
-            throw new TypeError('Invalid saved view document');
-        }
-        return { root: document.root, detail: AnalyticsViewDetailSchema.parse(contentValue.detail) };
-    },
-};
 const labels = { success: 'Success', warning: 'Warning', error: 'Error', incomplete: 'Some results are unavailable.' };
 
-export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SavedViewSurface({ hostApi, launchInput }) {
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SavedViewSurface({ hostApi, launchInput, subPath }) {
     const theme = usePluginTheme();
     const t = usePluginTranslation();
-    const input = useMemo(() => AnalyticsViewWidgetInputV1Schema.safeParse(launchInput), [launchInput]);
-    const { value: resource, refresh } = useLivePluginResourceProjection(detailResource, detailProjection, snapshot => snapshot, {
-        enabled: input.success,
-    });
-    const result = resource.freshness === 'fresh' ? resource.value : undefined;
-    const enrichment = useMemo(() => input.success && result ? analyticsViewContext(input.data, result.detail) : null,
+    const input = useMemo(() => {
+        const addressed = readAnalyticsViewDetailLocationV1(subPath);
+        if (addressed) return addressed;
+        const launched = AnalyticsViewWidgetInputV1Schema.safeParse(launchInput);
+        return launched.success ? launched.data : undefined;
+    }, [launchInput, subPath]);
+    const { value: result, error, refresh } = useAnalyticsViewDetail(input);
+    const enrichment = useMemo(() => input && result ? analyticsViewContext(input, result.detail) : null,
         [input, result]);
     usePublishCurrentUiContext(hostApi, enrichment);
     const [opening, setOpening] = useState(false);
     const [sideChatFailed, setSideChatFailed] = useState(false);
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
 
-    if (!input.success) return <ErrorState title="Choose a Data View from a Board" />;
-    if (resource.error) return <ErrorState title="Couldn’t open this Data View" resourceError={resource.error} onRetry={refresh} />;
+    if (!input) return <ErrorState title="Choose a Data View from a Board" />;
+    if (error) return <ErrorState title="Couldn’t open this Data View" resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title="Opening Data View" />;
     return <Screen><ScrollArea><Stack gap="medium">
         {renderInertDeclarativeView(result.root, theme, labels)}
@@ -57,7 +42,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 onPress={async () => {
                     setChartOpenFailure({ status: 'idle' });
                     try {
-                        const chart = { editChartArtifactId: input.data.artifactId };
+                        const chart = { editChartArtifactId: input.artifactId };
                         try {
                             await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1, chart, { presentation: 'temporary' });
                         } catch (error) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ANALYTICS_VIEW_DETAIL_SURFACE_V1,
+  analyticsViewDetailLocationV1,
   AnalyticsViewChartPreviewV1Schema,
   isDatabaseQueryAnalyticsViewV1,
   openAnalyticsViewArtifact,
@@ -111,7 +112,7 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
       } catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'unsupported_method')) throw error;
         // Opened without a way back (an opener outside a tab, or an older one): the View opens again.
-        await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId });
+        await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId }, analyticsViewDetailLocationV1({ artifactId }));
       }
     } catch (error) {
       // The editor stays open with its edits, so leaving it asks again.
@@ -285,7 +286,8 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
     void host.notify(message).catch(() => undefined);
     const created = settled.result;
     if (!edit && !pending && created && typeof created === 'object' && 'artifactId' in created && typeof created.artifactId === 'string') {
-      void host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId: created.artifactId }).catch(() => undefined);
+      const view = { artifactId: created.artifactId };
+      void host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, view, analyticsViewDetailLocationV1(view)).catch(() => undefined);
     }
   }
 
