@@ -1,4 +1,4 @@
-import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
+import { asRecord, isOpenCodeNativeAbortError, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { isOpenCodeChatGptAccountRoute, type OpenCodeProviderInventory } from '../../models/eligibility.js';
 import type { OpenCodePromptPart } from './promptParts.js';
 
@@ -510,24 +510,41 @@ export function normalizeOpenCodeV2Message(params: Readonly<{
   };
 }
 
+/**
+ * An answer the model finished although another OpenCode process called it interrupted. OpenCode's
+ * background service does that at its start to every running answer in the data folder. A stopped
+ * answer reads `finish: 'error'`; only the server that still ran the model to its end writes 'stop'.
+ */
+function finishedDespiteRestartNotice(record: Record<string, unknown> | null): boolean {
+  return record?.type === 'assistant' && record.finish === 'stop' && isOpenCodeNativeAbortError(record.error);
+}
+
 /** The ordered timeline, normalized with each assistant anchored to its user. */
 export function normalizeOpenCodeV2Messages(
   raw: readonly unknown[],
   sessionId: string,
 ): readonly unknown[] {
   let precedingUserMessageId: string | null = null;
+  // The background service also has the model go on with that answer: `repeated` until the next prompt.
+  let continuation: 'none' | 'expected' | 'repeated' = 'none';
   const normalized: unknown[] = [];
   for (const entry of raw) {
+    const record = asRecord(entry);
+    const finished = finishedDespiteRestartNotice(record);
     const message = normalizeOpenCodeV2Message({
-      raw: entry,
+      raw: finished ? { ...record, error: undefined } : entry,
       sessionId,
       precedingUserMessageId,
     });
     if (!message) continue;
+    const repeated = continuation === 'repeated' && message.info.role === 'assistant';
+    if (continuation === 'expected' && asRecord(record?.metadata)?.notice === 'restart') continuation = 'repeated';
+    else if (finished && !repeated) continuation = 'expected';
     if (message.info.role === 'user' && message.info.synthetic !== true) {
       precedingUserMessageId = readNonBlankOpaqueIdentifier(message.info.id);
+      continuation = 'none';
     }
-    normalized.push(message);
+    normalized.push(repeated ? { ...message, info: { ...message.info, synthetic: true } } : message);
   }
   return normalized;
 }

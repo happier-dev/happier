@@ -7125,6 +7125,37 @@ describe('createOpenCodeServerRuntime', () => {
       .toEqual([expect.objectContaining({ kind: 'turn-complete' })]);
   });
 
+  // Recorded from two real OpenCode 2.6.7 processes: `opencode` in a terminal starts OpenCode's background
+  // service, which marks the running answer interrupted and has the model go on beside the one still answering.
+  it.each([
+    { name: 'finished', finish: 'stop', settled: 'turn-complete', published: ['the whole answer'] },
+    { name: 'cut off', finish: 'error', settled: 'turn-failed', published: ['the whole answer'] },
+  ])('keeps the answer that $name although another OpenCode marked it interrupted', async ({ finish, settled, published }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('hello');
+    const error = { type: 'aborted', message: 'Step interrupted' };
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { id: providerUserMessageId, type: 'user', text: 'hello', time: { created: 10 } },
+      { id: 'answer', type: 'assistant', finish, error,
+        content: [{ type: 'text', text: 'the whole answer' }], time: { created: 11, completed: 20 } },
+      { id: 'restart', type: 'synthetic', description: 'Continuing after restart', metadata: { notice: 'restart' }, time: { created: 12 } },
+      ...(finish === 'stop' ? [{ id: 'second-answer', type: 'assistant', finish: 'stop', error,
+        content: [{ type: 'text', text: 'the answer again' }], time: { created: 13, completed: 19 } }] : []),
+      { id: 'idle', type: 'idle', outcome: 'succeeded', time: { created: 21 } },
+    ], 'ses-1'));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses-1' }));
+    // Idle again: neither the settled turn nor the transcript may change.
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses-1' }));
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-start')
+      .map(event => event.kind)).toEqual(expect.arrayContaining([settled]));
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toHaveLength(1);
+    expect(runtimeEvents.flatMap(event => event.kind === 'transcript-agent-message-committed' && event.body.type === 'message'
+      ? [event.body.message] : [])).toEqual(published);
+  });
+
   it.each(['status', 'history'])('waits for a fresh idle when OpenCode starts again during settlement %s', async (phase) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
