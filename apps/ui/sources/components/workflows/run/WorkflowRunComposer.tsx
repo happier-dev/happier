@@ -107,6 +107,7 @@ import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
+import { WorkflowStartingLine } from './WorkflowStartingLine';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import {
   createWorkflowStartPlacementChips,
@@ -237,6 +238,8 @@ export type WorkflowRunComposerProps = Readonly<{
   onChangeVisibleTeamId?: (teamId: string) => void;
   onCancel: () => void;
   pending?: boolean;
+  /** The Run id a pending start was sent under (`WorkflowRunNowController.pendingRunId`). */
+  pendingRunId?: string | null;
   /** Admission is unresolved after a lost reply, rather than refused. */
   reconciling?: boolean;
   /**
@@ -1244,13 +1247,13 @@ export function WorkflowRunComposer(
               </Text>
             ) : null}
             {props.pending && !props.reconciling ? (
-              <Text
+              <WorkflowStartingLine
                 testID={`${prefix}-starting`}
-                accessibilityLiveRegion="polite"
                 style={styles.secondary}
-              >
-                {t('workflows.start.starting')}
-              </Text>
+                serverId={props.serverId ?? null}
+                runId={props.pendingRunId ?? null}
+                machineId={retained?.project?.machineId ?? null}
+              />
             ) : null}
             {props.includesUnsavedEdits ? (
               <Text testID={`${prefix}-unsaved`} style={styles.secondary}>

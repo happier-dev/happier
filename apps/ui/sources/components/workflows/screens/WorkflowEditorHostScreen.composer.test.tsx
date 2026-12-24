@@ -1891,11 +1891,21 @@ describe('editor workflow composer', () => {
             desired: 'stop', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
             observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 } });
         home.answer(appliedHome.serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
-        home.answer(appliedHome.serverId, '/v1/machines/managed/controller/admit',
-            { body: { machine, presetContent: { content: preset.content, recipients: [] }, replayed: true } });
-        home.answer(appliedHome.serverId, '/v1/machines/managed/actions/get', { select: (input) => 'creationRequestId' in (input as object)
-            ? { status: 404, body: { code: 'managed_not_found' } }
-            : { body: { machine, presetContent: { content: preset.content, recipientEnvelope: null } } } });
+        // The Home first makes the computer for this press, then it is there.
+        let current = machine;
+        const read = () => ({ machine: current, presetContent: { content: preset.content, recipientEnvelope: null } });
+        home.answer(appliedHome.serverId, '/v1/machines/managed/controller/admit', { select: (input) => {
+            const { enrolledMachineId: _enrolled, observation: _observation, ...unmade } = machine;
+            current = ManagedMachineV1Schema.parse({ ...unmade,
+                creationRequestId: (input as { requestId: string }).requestId, allocation: 'may-exist', desired: 'start',
+                homeCreation: { pending: true } });
+            return { body: { machine: current, presetContent: { content: preset.content, recipients: [] }, replayed: false } };
+        } });
+        home.answer(appliedHome.serverId, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [read()] } }) });
+        home.answer(appliedHome.serverId, '/v1/machines/managed/actions/get', { select: (input) => 'managedIds' in (input as object)
+            ? { body: { items: [{ managedId: current.id, read: read() }] } }
+            : 'creationRequestId' in (input as object) && current === machine ? { status: 404, body: { code: 'managed_not_found' } }
+            : { body: read() } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
         await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
             document: { text: 'Saved contents', references: [], attachments: [] } }] }), 'Cloud draft');
@@ -1913,6 +1923,18 @@ describe('editor workflow composer', () => {
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        // While the start waits, the panel says what happens to the computer it waits for, as the Home pushes it.
+        const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const push = () => act(async () => publishHomeAccountChange(appliedHome.serverId, [machine.id], { changeKinds: ['account'],
+            managedMachineChangedIds: [machine.id], managedMachineInventoryAffect: true }));
+        await vi.waitFor(() => expect(current).not.toBe(machine));
+        await push();
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-starting')?.props.children)
+            .toBe(joinHappierFacts('managedMachines.creation.starting', 'managedMachines.creation.create')));
+        expect(runStart).not.toHaveBeenCalled();
+        current = machine;
+        await push();
         // The Run starts on the computer the Home gave, never on one the person would need.
         await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([{ machineId: 'machine-1', directory: '~' }]));
     });

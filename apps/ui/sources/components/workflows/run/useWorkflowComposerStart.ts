@@ -224,6 +224,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         onCancel: cancel,
         retainedRequest,
         pending: runNow.isPending(pendingRunId ?? ''),
+        pendingRunId: runNow.pendingRunId,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
         ...(pending.entry.source.kind !== 'repo'
