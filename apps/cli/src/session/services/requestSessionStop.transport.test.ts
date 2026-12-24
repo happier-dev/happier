@@ -61,6 +61,8 @@ import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifec
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 
 const boundary = vi.hoisted(() => ({
   socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
@@ -455,7 +457,7 @@ describe('requestSessionStop machine transport', () => {
         if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
           id: machineId, active: options.online !== false, kind: 'persistent', storageMode: mode, revokedAt: null, replacedByMachineId: null,
           managedMachineRef: null, installationId, installationPublicKey: encodeBase64(new Uint8Array(32).fill(9)), accessClass: 'full',
-          dataEncryptionKey: options.custodian === 'owner' ? sharedKey?.dataEncryptionKey ?? null : null,
+          dataEncryptionKey: sharedKey?.dataEncryptionKey ?? null,
           access: { custodian: { accountId: options.custodian, displayName: 'Custodian' }, resourceMode: mode, accessState: 'ready',
             // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
             ...(options.custodian === 'owner' ? { role: 'use', sessionStart: 'scoped' } : { role: 'manage' }) },
@@ -557,12 +559,22 @@ describe('requestSessionStop machine transport', () => {
       expect(shared.stoppedSessions).toEqual([]);
     });
 
-    it.each([true, false])('still sends a Stop for their own Machine as their signed Action (online=%s)', async online => {
-      const own = await openHome({ custodian: 'guest', online });
+    // 4f265f343b5: this computer's Account sign-in stops like a paired terminal, straight at the person's own Machine.
+    it.each(['account', 'terminal'] as const)('stops the Session on their own Machine, and the Machine confirms it (%s)', async signIn => {
+      const own = await openHome({ custodian: 'guest', signIn });
       const result = await own.stop();
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'project_transport_unavailable' });
-      expect(own.signedActions).toEqual(['/v1/actions/session.stop']);
-      expect(own.received).toEqual([]);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
+      expect(own.stoppedSessions).toEqual([sessionId]);
+      expect(own.received).toEqual([{ sessionId }]);
+    });
+
+    it('says the Stop is unconfirmed when their own Machine is offline', async () => {
+      const own = await openHome({ custodian: 'guest', online: false });
+      receiveOnMachine = async () => ({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+      const result = await own.stop();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { stopped: false,
+        stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' } } });
+      expect(own.stoppedSessions).toEqual([]);
     });
   });
 
@@ -593,8 +605,11 @@ describe('requestSessionStop machine transport', () => {
     const rows = new Map<string, Record<string, unknown>>();
     // Replace Artifact HTTP storage, preserving the real store, encryption,
     // versioned writes, review transitions and fresh origin admission.
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'delete-owner', session: 'delete-signin' })).toString('base64url')}.signature`;
+    const currentness = await createAccountSealCurrentnessFixture({ ...credentials, token }, 'srv_delete_home');
     const get = vi.mocked(axios.get).getMockImplementation();
     vi.mocked(axios.get).mockImplementation(async (...args) => {
+      if (new URL(String(args[0])).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
       if (String(args[0]).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (String(args[0]).includes('/v1/artifacts/')) {
         const row = rows.get(String(args[0]).split('/').at(-1)!);
@@ -606,6 +621,9 @@ describe('requestSessionStop machine transport', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid Artifact HTTP body');
       const value = body as Record<string, unknown>;
+      if (String(url).endsWith('/v1/artifacts/read')) {
+        return artifactReadResponse(body, id => { const row = rows.get(id); return row ? { id, ...row } : null; });
+      }
       if (String(url).endsWith('/v1/artifacts')) {
         reviews++;
         const id = String(value.id);
@@ -629,7 +647,6 @@ describe('requestSessionStop machine transport', () => {
     const requiringStop = normalizeActionsSettingsV1({ v: 1, actions: { 'session.stop': { approvalRequiredSurfaces: ['ui'] } },
       approvalWaivedSurfaces: { 'session.delete': ['ui'] } });
     const settings = variant === 'stop-require' ? requiringStop : normalizeActionsSettingsV1({ v: 1 });
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'delete-owner', session: 'delete-signin' })).toString('base64url')}.signature`;
     const operations = createHostActionOperationRuntime({ machineId: 'owning-machine',
       resolveAccountId: async () => 'delete-owner' });
     const nativeDelete = createNativeSessionDeleteAction({ ingress: { signal: new AbortController().signal },
@@ -717,12 +734,13 @@ describe('requestSessionStop machine transport', () => {
   });
 
   it.each([
-    { status: 404, error: 'Session not found or not owned by user', code: 'session_absent' },
-    { status: 409, error: 'Session delete condition was lost', code: 'session_delete_conflict' },
-  ])('keeps the real Home refusal $code without invoking Stop', async ({ status, error, code }) => {
+    // 89042c7fb8f: deleting a Session that is already gone succeeds.
+    { status: 404, error: 'Session not found or not owned by user', expected: { ok: true, result: { success: true } } },
+    { status: 409, error: 'Session delete condition was lost',
+      expected: { ok: false, errorCode: 'session_delete_conflict', details: { error: 'Session delete condition was lost' } } },
+  ])('settles the Home answer "$error" without invoking Stop', async ({ status, error, expected }) => {
     const http = mockDeleteHttp().mockResolvedValue({ status, data: { error } });
-    expect(await createDeleteExecutor().execute('session.delete', { sessionId }, deleteContext()))
-      .toMatchObject({ ok: false, errorCode: code, details: { error } });
+    expect(await createDeleteExecutor().execute('session.delete', { sessionId }, deleteContext())).toMatchObject(expected);
     expect(http).toHaveBeenCalledTimes(1);
     expect(issuedMethods).toEqual([]);
   });
@@ -882,7 +900,7 @@ describe('requestSessionStop machine transport', () => {
     boundary.mode = 'stopped';
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
     // Observe the real file logger; only HTTP and Socket.IO are replaced above.
-    const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+    const diagnostic = vi.spyOn(logger, 'debugLocalFile');
     const actionRequestId = 'f2e910c0-0bdd-4f80-ad96-31dc574c701c';
     const result = requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId,
       actionContext: { surface: 'cli', authority: 'present_user', actionRequestId } });
@@ -1075,6 +1093,7 @@ describe('requestSessionStop machine transport', () => {
         const path = new URL(url, 'http://stop.test').pathname;
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [{ ...profileRow, body: undefined }]) };
+        if (path === `/v1/artifacts/${profileId}`) return { status: 200, data: profileRow };
         if (callerId !== sessionId && path.endsWith(`/sessions/${callerId}`)) return { status: 200, data: { session: {
           id: callerId, seq: 0, createdAt: 0, updatedAt: 0, active: true, activeAt: 0,
           metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
@@ -1374,7 +1393,6 @@ describe('requestSessionStop machine transport', () => {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     const exited = once(runner, 'exit');
-    runner.once('exit', () => { active = false; });
     try {
       await once(runner, 'message');
       const pid = runner.pid;
@@ -1388,10 +1406,16 @@ describe('requestSessionStop machine transport', () => {
       await updateMachineRegistration(() => ({ machineId: local ? 'owning-machine' : 'different-machine' }));
       boundary.stopAcknowledgement = acknowledgement;
       active = true;
+      // Home sees the runner's connection end with its process, not when this parent handles the exit event.
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (...args) => {
+        active = !isPidProvablyAbsent(pid);
+        return await get(...args);
+      });
       const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
       const result = await createActionExecutor(deps).execute('session.stop', { sessionId, stopIntent: 'explicit_stop' },
         { surface: 'cli', authority: 'present_user' });
-      expect(result).toMatchObject(forbidden
+      expect(result, JSON.stringify(result)).toMatchObject(forbidden
         ? { ok: false, errorCode: 'RPC_FORBIDDEN' }
         : { ok: true, result: { sessionId, stopped } });
       expect(issuedMethods).toEqual(['owning-machine:stop-session']);
