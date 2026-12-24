@@ -12,7 +12,8 @@ export type NativeTcpListener = Readonly<{
 
 export function parseNativeListenerAddress(value: string, family: 4 | 6, allowScope = false) {
     const colon = value.lastIndexOf(':');
-    const raw = value.slice(0, colon).replace(/^\[|\]$/g, '');
+    // `ss` writes the network after the bracket ([fd7a::1]%tailscale0) or inside it.
+    const raw = value.slice(0, colon).replace(/[[\]]/g, '');
     const [address, interfaceName, ...extra] = raw.split('%');
     const hostAddress = address === '*' ? family === 4 ? '0.0.0.0' : '::' : address!;
     const port = Number(value.slice(colon + 1));
