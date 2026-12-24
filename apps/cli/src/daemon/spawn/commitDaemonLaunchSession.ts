@@ -121,7 +121,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
     const connectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
     const connectedSelection = connectedServices.success
-      ? readRestrictedSpawnConnectedServiceSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data })
+      ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
       : null;
     const teamSelection = connectedServices.success
       ? readRestrictedSpawnTeamDirectSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data,

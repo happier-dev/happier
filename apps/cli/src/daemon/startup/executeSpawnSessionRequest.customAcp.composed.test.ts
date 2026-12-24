@@ -5235,8 +5235,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
   const unusableCredential = { errorMessage: expect.stringContaining('can’t be used on someone else’s computer yet'),
     errorDetail: { code: 'connected_account_session_binding_unavailable' } };
   it.each([
-    { label: 'a connected account selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
-      'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } } },
+    { label: 'an account group selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'group' as const, groupId: 'work' } } } },
       refusal: unusableCredential },
     { label: 'a Team credential selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'team_resource' as const, resourceId: 'team-key', deliveryMode: 'brokered' as const } } } },
@@ -5435,7 +5435,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
   });
 
-  // A member starts on this Full Machine and picks their own Anthropic account.
+  // A member starts on this Machine and picks their own Anthropic account.
   // The Machine owner has a sign-in for the same service. Every value is synthetic.
   const memberKey = 'sk-ant-member-picked-account';
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
@@ -5464,7 +5464,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient, accountMlDsa65Pk,
       scope: { purpose: 'session', sessionId }, randomBytes });
     if (!envelope) throw new Error('Expected the Session key sealed to this installation');
-    // The Home signs this only when both the member and this Machine are Full.
+    // The Home adds `sessionCredentialGrants` only when both the member and this Machine are Full.
     const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
       accountId: 'another-person', custodianAccountId, serverIdentityId: homeId, machineId, installationId: identity.installationId,
       requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
@@ -5666,10 +5666,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
   });
 
-  it("refuses a picked account before birth when the Home did not sign the start for the person's credentials", async () => {
+  it("launches with the picked account when the person's access here is Restricted", async () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: false, grant: 'served' });
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...unusableCredential });
-    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
+    expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
+    expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
+    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
   it("launches a member's Session with their direct Team pick, never the Machine owner's account", async () => {

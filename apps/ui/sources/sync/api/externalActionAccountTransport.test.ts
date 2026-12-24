@@ -888,8 +888,8 @@ describe('captured Account Action response decoding', () => {
     const ownCodex = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, revision: 'csr_0123456789ABCDEFGHJKMNPQRS',
         expiry: String(Date.now() + 3_600_000), selection: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
             source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } } };
-    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>) {
-        if (!captured) throw new Error('Expected captured encrypted Account');
+    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee') {
+        if (!captured) throw new Error('Expected captured Account');
         const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
         const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
@@ -911,15 +911,15 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
             ref: { service, accountId: 'own-account' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
             credentialRevision: ownCredentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
-            content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: {
+            content: await createUiConnectedAccountContent(captured).seal('credential', mode, { v: 1, values: {
                 accessToken: 'own-access', refreshToken: 'own-refresh', expiresAtMs: ownExpiry } }),
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
-        const ownAccount = caller === 'own connected account';
+        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access';
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -975,7 +975,7 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
-                ...(teamPick || ownAccount ? { sessionCredentialGrants: true as const } : {}),
+                ...(teamPick || caller === 'own connected account' ? { sessionCredentialGrants: true as const } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
@@ -1091,7 +1091,7 @@ describe('captured Account Action response decoding', () => {
         if (ownAccount) {
             await installOwnCodexAccount(captured);
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
-            expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
+            if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
         }
         const cancellation = new AbortController();
@@ -1143,6 +1143,76 @@ describe('captured Account Action response decoding', () => {
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
+
+    it('lends a plain Account\'s picked sign-in, and no other, to its Session on a Restricted Machine', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const guest = account;
+        await installOwnCodexAccount(guest, 'plain');
+        const target = { machineId: 'machine-1', installationId: 'installation-1' };
+        const sessionId = 'plain-restricted-session';
+        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        const sessionSpawnInstallation = { installationId: target.installationId, accessClass: 'restricted' as const,
+            installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }), accessClass: 'restricted',
+                installationId: target.installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+            } : null).json(),
+        }) });
+        const actionPath = '/v1/actions/session.spawn_new';
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-spawn-proof', sessionSpawnInstallation, binding: { ...binding, ...target, actionId: 'session.spawn_new',
+                requestId: envelope.requestId, target: envelope.target, custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain',
+                machineRuntimeDemand: 'required', restrictedTarget: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        } });
+        homes.answer(serverId, actionPath, { select: body => {
+            // The computer reads which account was picked, never the sign-in itself.
+            expect(JSON.stringify(body)).not.toMatch(/own-access|own-refresh/u);
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution: { ok: true,
+                result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } } };
+        } });
+        homes.answer(serverId, `POST /v1/access-keys/${sessionId}/${target.machineId}`, { body: { success: true } });
+        const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        homes.answer(serverId, `POST ${grantPath}`, { body: { ok: true, grants: [] } });
+        const run = (requestId: string, connectedServices?: typeof ownCodex.selection) => executeOriginalAccountMachineAction({
+            account: guest, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId: target.machineId,
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: requestId, executionTarget: { serverId, machineId: target.machineId },
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                ...(connectedServices ? { connectedServices } : {}),
+            })),
+        });
+        const subject = { v: 1 as const, kind: 'session' as const, sessionId, ...target,
+            credential: { kind: 'connectedService' as const, service: ownCodex.service, accountId: 'own-account' } };
+        const lastGrants = async () => {
+            const sent = SessionSecretGrantRequestV1Schema.parse(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST').at(-1)?.input);
+            if (sent.operation !== 'set') throw new Error('Expected sealed grants');
+            return Promise.all(sent.grants.map(async grant => [grant.credential, await openMachineSessionSecretGrantV1({ sessionCipher: null,
+                issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId }, grant, ...target, sessionId,
+                installationXWingSeed: new Uint8Array(32).fill(74) })]));
+        };
+        await expect(run('nothing-picked')).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        expect(await lastGrants()).toEqual([]);
+
+        const lent = [[subject.credential, { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
+            payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } }]];
+        await expect(run('own-account-picked', ownCodex.selection)).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        expect(await lastGrants()).toEqual(lent);
+
+        // Before the stopped Session continues, the sign-in the Home says it has is read and lent again.
+        const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
+        homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId: binding.serverIdentityId, custodianAccountId: custodian.accountId,
+            subjects: [subject], installation: sessionSpawnInstallation } } });
+        await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: null });
+        expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(3);
+        expect(await lastGrants()).toEqual(lent);
+    });
 
     it.each([
         { accountScopedWriteV2At: null, saved: 'allowed' },
@@ -1231,7 +1301,7 @@ describe('captured Account Action response decoding', () => {
 
     it.each(['full', 'full after a new recovery key', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
         'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
-        'a Session key from elsewhere'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
+        'a Session key from elsewhere', 'a Home that calls the Session plain'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
         const requesterSecret = new Uint8Array(32).fill(71);
         const renews = kind === 'full' || kind === 'full after a new recovery key';
@@ -1276,7 +1346,8 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false }),
             encryptionMode: 'e2ee', metadata: 'sealed', agentState: null,
             ownerMetadata: sealedStart, dataEncryptionKey } } });
-        await renewLentConnectedAccountsInContext(captured, { sessionId, encryptionMode: 'e2ee', start: kind === 'no readable start' ? null
+        const calledPlain = kind === 'a Home that calls the Session plain';
+        await renewLentConnectedAccountsInContext(captured, { sessionId, encryptionMode: calledPlain ? 'plain' : 'e2ee', start: calledPlain || kind === 'no readable start' ? null
             : { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: kind === 'an unsealed start' ? { t: 'plain', v: ownerMetadata } : sealedStart } });
         const renewals = homes.requestsFor(path).filter(({ method }) => method === 'POST');
         if (!renews) {

@@ -50,12 +50,12 @@ export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connect
 /**
  * The lent accounts of a running Session: what its start opened, kept in memory while it runs. They open only with the
  * Session's key, which this Machine doesn't keep. After a restart of this daemon the person stops the Session and
- * continues it, unless its signed start says that nothing was lent.
+ * continues it, unless the work asks for no account.
  */
 export function createSessionLentConnectedAccountsReader(tracked: TrackedSession): ReadLentConnectedAccounts {
   return connectedServices => {
-    const start = tracked.scopedSessionRequester?.start;
-    const lent = tracked.lentConnectedAccounts ?? (start && !start.binding.sessionCredentialGrants ? new Map() : undefined);
+    const lent = tracked.lentConnectedAccounts
+      ?? (parseConnectedServiceBindingSelections(connectedServices).length === 0 ? new Map() : undefined);
     return lent ? selectLentConnectedAccounts(lent, connectedServices)
       : refuse('lent_accounts_session_restart_required', 'Happier restarted on this computer. Stop this Session and send a message to continue it; then its Runs work again.');
   };

@@ -17,40 +17,55 @@ type StoppedSession = Readonly<{ sessionId: string; encryptionMode?: 'plain' | '
     /** What this person's own device sealed about the Session when it started. */
     start?: SessionOwnerMetadataProjection | null }>;
 
-async function renew(account: LazyActionAccountContext, { sessionId, start }: StoppedSession, signal?: AbortSignal): Promise<void> {
-    if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return;
-    const named = readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true },
-        connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
-    if (!named?.length) return;
+/** What this person's own device sealed about an encrypted Session: the computer it runs on and the accounts it was lent. */
+function readSealedStart({ sessionId, start }: StoppedSession) {
+    if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
+    const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
+    return named?.length ? { named, machineId: start.ownerMetadata.workspace?.machineId } : null;
+}
+
+async function renew(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
+    const { sessionId } = session;
+    // Only a plain Account's Home holds what was lent anyway, so there its own answer names it. An encrypted
+    // Account goes by what this person's device sealed, whatever the Home calls the Session.
+    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+    if (session.encryptionMode !== accountMode) return;
+    const sealed = accountMode === 'e2ee' ? readSealedStart(session) : undefined;
+    if (sealed === null) return;
     const { serverIdentityId: homeId, accountId, serverId, credentials } = account;
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
     const answer = await account.request(`${path}/lent`, { method: 'GET', signal });
     if (!answer.ok || !homeId) return;
     const { lent } = SessionLentAccountsResponseV1Schema.parse(await answer.json());
     const target = lent?.subjects[0];
-    if (!lent || !target || target.machineId !== start.ownerMetadata.workspace?.machineId) return;
+    if (!lent || !target || sealed && target.machineId !== sealed.machineId) return;
     const accounts = lent.subjects.flatMap(({ credential }) => credential.kind === 'connectedService'
-        && named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential))
+        && (!sealed || sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential)))
         ? [{ service: credential.service, accountId: credential.accountId }] : []);
     if (accounts.length === 0) return;
     const { machineId, installationId } = target;
-    const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
-        accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
-    if (!recipient) return;
-    const { encryption } = await account.resolveAccountEncryption(signal);
-    if (!encryption) return;
-    const { sessionDataKey } = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
-        credentials, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
-            readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
-                ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
-    if (!sessionDataKey) return;
+    const readEncryptedSessionRecipient = async () => {
+        const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
+            accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
+        if (!recipient) return null;
+        if (!encryption) return null;
+        const { sessionDataKey } = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
+            credentials, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
+                readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
+                    ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
+        if (!sessionDataKey) return null;
+        return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(sessionDataKey) };
+    };
+    const encrypted = sealed && await readEncryptedSessionRecipient();
+    if (encrypted === null) return;
+    const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? lent.installation.installationXWingPublicKey, 'base64url');
     const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
     const grants = [];
     for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal)) {
         if (!result.ok) continue;
-        grants.push(await sealMachineSessionSecretGrantV1({ sessionCipher: createSessionDataKeyCipher(sessionDataKey), issuer: { homeId, accountId }, content: result.content,
+        grants.push(await sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content: result.content,
             subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'connectedService', ...lentAccount } },
-            installationXWingPublicKey: decodeBase64(recipient.expected.installationXWingPk, 'base64url'), randomBytes: getRandomBytes }));
+            installationXWingPublicKey, randomBytes: getRandomBytes }));
     }
     if (grants.length === 0) return;
     account.assertCurrent();
@@ -64,7 +79,7 @@ async function renew(account: LazyActionAccountContext, { sessionId, start }: St
  * The start itself says what is missing, so a renewal that fails doesn't hold it up.
  */
 export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
-    if (session.encryptionMode !== 'e2ee' || account.credentialAuthorityKind !== 'account') return;
+    if (account.credentialAuthorityKind !== 'account') return;
     try {
         await withActionAccountRequestSignal(account, signal, ended => renew(account, session, ended));
     } catch {

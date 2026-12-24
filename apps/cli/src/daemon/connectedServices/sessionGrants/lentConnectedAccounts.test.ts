@@ -17,7 +17,7 @@ function guestSession(input: Readonly<{ mode: 'plain' | 'e2ee'; lent?: LentConne
       start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: input.mode, accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
         requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
-        ...(input.mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [], sessionCredentialGrants: true } : {}) } } } });
+        ...(input.mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}) } } } });
 }
 
 it('answers with exactly the lent account that was asked for', () => {
@@ -41,7 +41,7 @@ it('does not call a Team credential unlent, which the Session itself may be work
   expect(answer).toMatchObject({ message: expect.not.stringContaining("wasn't lent") });
 });
 
-it('after a restart asks to continue a Session that was lent accounts, and says so for no other', () => {
-  expect(guestSession({ mode: 'e2ee' })(profile('work'))).toMatchObject({ ok: false, code: 'lent_accounts_session_restart_required' });
-  expect(guestSession({ mode: 'plain' })(profile('work'))).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+it.each(['plain', 'e2ee'] as const)('after a restart asks to continue the Session of a %s guest only when an account is needed', mode => {
+  expect(guestSession({ mode })(profile('work'))).toMatchObject({ ok: false, code: 'lent_accounts_session_restart_required' });
+  expect(guestSession({ mode })({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });
 });

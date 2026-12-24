@@ -176,16 +176,13 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
 }
 
 /**
- * The one connected account picked per service for a start the Home signed as Full on both
- * sides (`sessionCredentialGrants`). Without that field nothing but Saved Secrets is handed
- * over. A Pool names several accounts rather than the one for this start, so it refuses.
+ * The one connected account picked per service for a start on another person's Machine.
+ * A Pool names several accounts rather than the one for this start, so it refuses.
  */
 export function readRestrictedSpawnConnectedServiceSelectionV1(input: Readonly<{
-  binding: Readonly<{ sessionCredentialGrants?: true }>;
   connectedServices: ConnectedServiceBindingsV2 | null | undefined;
 }>) {
   const selected: { serviceId: string; credential: Extract<SessionGrantCredentialV1, { kind: 'connectedService' }> }[] = [];
-  if (!input.binding.sessionCredentialGrants) return selected;
   for (const [serviceId, binding] of Object.entries(input.connectedServices?.bindingsByServiceId ?? {})) {
     if (binding.source !== 'connected') continue;
     const service = parseQualifiedPluginContributionKey(serviceId);

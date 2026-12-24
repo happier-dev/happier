@@ -61,17 +61,16 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref } }))).toBeNull();
   });
 
-  it('hands over the picked connected account only when the Home signed Full on both sides', () => {
+  it('hands over exactly the connected account picked for the start', () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
       'happier.agent.codex/codex': { source: 'native' as const },
     } };
-    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true }, connectedServices }))
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices }))
       .toEqual([{ serviceId: 'happier.agent.claude/claude', ...connected }]);
-    // Restricted on either side: the Home leaves the field out, so no sign-in is handed over.
-    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: {}, connectedServices })).toEqual([]);
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: undefined })).toEqual([]);
     // A Pool names several accounts, not the one picked for this start.
-    expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true }, connectedServices: { v: 2,
+    expect(readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: { v: 2,
       bindingsByServiceId: { 'happier.agent.claude/claude': { source: 'connected', selection: 'group', groupId: 'pool' } } } })).toBeNull();
   });
 

@@ -197,7 +197,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect((await send(issue, automation)).statusCode).toBe(403);
             expect((await send({ ...issue, grants: [await sealSavedSecret(2)] })).statusCode).toBe(400);
             if (placement === "shared") {
-                // Restricted: none of the person's sign-ins go to another person's Machine, only what a Saved Secret holds.
+                // A sign-in goes to another person's Machine only with the signed start that names it.
                 await f.connectAccount();
                 const connected = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
                     subject: { v: 1, kind: "session", ...target, credential: f.connectedGrant(target.sessionId).credential },
@@ -223,7 +223,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         }, { authentication: "real" });
     });
 
-    it("stops giving a teammate's Machine the person's sign-ins once either side is Restricted", async () => {
+    it("gives another person's Machine the sign-ins picked for its Session, with Restricted access too", async () => {
         const f = await fixture(true);
         await shareMachine(f, "full");
         const target = f.target(f.sessionA.id);
@@ -231,18 +231,15 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const connected = f.connectedGrant(f.sessionA.id);
         await seedGrant(saved);
         await seedGrant(connected);
-        const read = () => f.access(f.signed({ operation: "read", ...target }));
-        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
-
-        // The sharer lowers the person's grant mid-Session.
+        const read = (sessionId = target.sessionId) => f.access(f.signed({ operation: "read", ...f.target(sessionId) }));
+        const picked = { ok: true, grants: expect.arrayContaining([saved, connected]) };
+        expect(await read()).toEqual(picked);
         await shareMachine(f, "restricted");
-        expect(await read()).toEqual({ ok: true, grants: [saved] });
-
-        // The Machine's owner makes the Machine itself Restricted.
-        await shareMachine(f, "full");
-        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
+        expect(await read()).toEqual(picked);
         await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
-        expect(await read()).toEqual({ ok: true, grants: [saved] });
+        expect(await read()).toEqual(picked);
+        // The person's other Session there picked nothing.
+        expect(await read(f.sessionB.id)).toEqual({ ok: true, grants: [] });
     });
 
     it("refuses issuance without an authenticated Session-start issuer", async () => {
@@ -336,13 +333,13 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
             expect(await stored()).toBe(renewed.sealedContent);
 
-            // Either side Restricted, then access gone.
+            // Restricted access renews what the Session has, and still adds nothing. Without access nothing is renewed.
             await shareMachine(f, "restricted");
-            expect(await renew([held])).toEqual(refused);
-            await shareMachine(f, "full");
+            expect(await renew([held])).toEqual({ ok: true, grants: [held] });
+            expect(await renew([another])).toEqual(refused);
             await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
-            expect(await renew([held])).toEqual(refused);
-            expect(await stored()).toBe(renewed.sealedContent);
+            expect(await renew([renewed])).toEqual(refused);
+            expect(await stored()).toBe(held.sealedContent);
         }, { authentication: "real" });
     });
 
@@ -374,8 +371,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         }, { authentication: "real" });
 
         await shareMachine(f, "restricted");
-        expect(await lent()).toBeNull();
-        await shareMachine(f, "full");
+        expect(await lent()).toEqual(answer);
         await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
         expect(await lent()).toBeNull();
     });

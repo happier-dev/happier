@@ -2237,9 +2237,12 @@ async function prepareOriginalAccountAction(
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }
-      // Each account picked for a start the Home signed as Full on both sides, read once as this
-      // person and cut to what its mode may lend, before anything starts on the other Machine.
-      const picked = readRestrictedSpawnConnectedServiceSelectionV1({ binding: root, connectedServices: sessionInput.data.connectedServices });
+    }
+    if (restrictedSpawn) {
+      if (!sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      // Each account picked for this start, read once as this person and cut to what its mode may lend,
+      // before anything starts on the other Machine.
+      const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: sessionInput.data.connectedServices });
       if (!picked) return fail('invalid_parameters');
       for (const { credential } of picked) {
         const { readQualifiedConnectedAccountCredentialMaterial } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');

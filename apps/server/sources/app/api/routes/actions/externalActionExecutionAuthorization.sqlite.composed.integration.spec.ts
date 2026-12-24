@@ -4283,7 +4283,8 @@ describe("external Action execution authorization", () => {
                 material: { type: 'dataKey', machineKey: custodian.retiredContent.secretKey },
                 dataKeyPublicKey: custodian.retiredContent.publicKey, randomBytes,
             });
-            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            const installationXWingSeed = randomBytes(32);
+            const installation = await createXWingDraft11Recipient(installationXWingSeed);
             await db.machine.update({ where: { id: machineId }, data: {
                 accessClass: physicallyRestricted ? 'restricted' : 'full', active: true,
                 metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
@@ -4406,9 +4407,24 @@ describe("external Action execution authorization", () => {
             const issuer = await auth.createToken(requester.id, undefined,
                 { signIn: 'new', kind: 'account', authority: 'present_user' });
             const requesterHeaders = { authorization: `Bearer ${issuer}` };
-            const publish = (id: string, proof?: string) => app.inject({
+            const { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+            const { signMachineInstallationProof } = await import('@happier-dev/protocol');
+            const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
+            // The one connected account this person picked, sealed by their own device for this Session.
+            const mail = { service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'work' };
+            expect((await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref: mail, expectedCredentialRevision: null,
+                authenticationModeId: 'token', content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentPolicyAt.getTime() }),
+                    material: { type: 'contentRoot', contentRoot: requesterRoot }, randomBytes, payload: { v: 1, values: { token: 'guest-token' } } }) },
+                metadata: { scopes: [] } })).status).toBe('written');
+            const lentContent = { kind: 'connectedService' as const, authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
+                payload: { v: 1 as const, values: { token: 'guest-token' } } };
+            const lent = await sealMachineSessionSecretGrantV1({ sessionCipher: createSessionDataKeyCipher(dataKey), issuer: { homeId, accountId: requester.id },
+                installationXWingPublicKey: Buffer.from(installationFacts.installationXWingPk, 'base64url'), randomBytes, content: lentContent,
+                subject: { v: 1, kind: 'session', sessionId, machineId, installationId: installationId!, credential: { kind: 'connectedService', ...mail } } });
+            const publish = (id: string, proof?: string, grants: readonly (typeof lent)[] = []) => app.inject({
                 method: 'POST', url: `/v1/sessions/${id}/machine-secret-grants`,
-                payload: { operation: 'set', sessionId: id, machineId, installationId, grants: [] },
+                payload: { operation: 'set', sessionId: id, machineId, installationId, grants },
                 headers: { ...requesterHeaders, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) },
             });
             const sealedKey = await sealMachineInstallationDataKeyEnvelopeV1({
@@ -4430,9 +4446,23 @@ describe("external Action execution authorization", () => {
             expect(mismatched.statusCode, mismatched.body).toBe(physicallyRestricted ? 200 : 403);
             expect(notices).toEqual([]);
 
-            const published = await publish(sessionId, authorization.token);
+            const unsignedAccount = await publish(sessionId, undefined, [lent]);
+            expect(unsignedAccount.json()).toEqual({ ok: false, error: physicallyRestricted ? 'grant_invalid' : 'machine_unavailable' });
+            const published = await publish(sessionId, authorization.token, [lent]);
             expect(published.statusCode, published.body).toBe(200);
-            expect(published.json()).toEqual({ ok: true, grants: [] });
+            expect(published.json()).toEqual({ ok: true, grants: [lent] });
+            // The computer reads it back with its own proof and opens it with the Session's key.
+            const readBody = { operation: 'read' as const, sessionId, machineId, installationId: installationId! };
+            const readGrants = { ...readBody, proof: signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey, payload: { version: 1,
+                accountId: custodian.accountId, machineId, installationId: installationId!,
+                sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(readBody) } } }) };
+            const grantsPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+            const delivered = await app.inject({ method: 'POST', url: grantsPath, payload: readGrants, headers: { authorization: `Bearer ${installedBearer}`,
+                ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'POST', path: grantsPath,
+                    body: readGrants, privateKey: fixture.keyPair.secretKey }) } });
+            expect(delivered.json(), delivered.body).toEqual({ ok: true, grants: [lent] });
+            await expect(openMachineSessionSecretGrantV1({ sessionCipher: createSessionDataKeyCipher(dataKey), issuer: { homeId, accountId: requester.id },
+                machineId, installationId: installationId!, sessionId, grant: delivered.json().grants[0], installationXWingSeed })).resolves.toEqual(lentContent);
             expect(notices).toEqual([{
                 room: getMachineInstallationSocketRoom(custodian.accountId, machineId, installationId!),
                 payload: { type: 'machine-session-birth-published', sessionId },
@@ -5092,7 +5122,7 @@ describe("external Action execution authorization", () => {
                     const refusal = await resolveScopedSessionCredentialRefusal({ agentId: 'codex',
                         registry: { contributes: { agentDefinitionsById: new Map() }, acquireAgentCatalogEntry: async () => undefined } as never,
                         connectedServices: spawn.connectedServices as never, environmentVariables: {}, grantedSecrets: undefined,
-                        sessionCredentialGrants: authorization.binding.sessionCredentialGrants === true,
+                        startsSession: true, sessionCredentialGrants: authorization.binding.sessionCredentialGrants === true,
                         teamCredentialBindings: spawn.teamCredentialBindings as never });
                     if (refusal) return spawnFailure(refusal);
                     return await operations.observeExecution({ actionId: spawnAction, input: { ...Object(actionInput), observeSessionCommit: true },
@@ -5629,7 +5659,7 @@ describe("external Action execution authorization", () => {
                 actionId, serverIdentityId: homeId, accountId: requester.id, custodianAccountId: fixture.account.id,
                 machineId, installationId, requestId: envelope.requestId,
             });
-            // A Restricted Machine takes the person's Saved Secrets only, never their sign-ins.
+            // A Restricted Machine takes no Team credential.
             expect(executionAuthorization.binding).not.toHaveProperty('sessionCredentialGrants');
             const payload = { v: 1, machineId, envelope, executionAuthorization };
             const send = (body: typeof payload = payload, url = path, bearer = installedBearer) => app.inject({
@@ -5851,9 +5881,20 @@ describe("external Action execution authorization", () => {
                     credential: { kind: 'savedSecret', resourceId, resourceRevision: 1 } },
                 content: { kind: 'savedSecret', value: selectedValue },
             });
+            // The one account this person picked for the Session goes the same way.
+            const mail = { service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'work' };
+            expect((await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref: mail, expectedCredentialRevision: null,
+                authenticationModeId: 'token', content: { t: 'plain', v: { token: 'guest-token' } }, metadata: { scopes: [] } })).status).toBe('written');
+            const lentContent = { kind: 'connectedService' as const, authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
+                payload: { v: 1 as const, values: { token: 'guest-token' } } };
+            const lent = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
+                subject: { v: 1, kind: 'session', ...target, credential: { kind: 'connectedService', ...mail } }, content: lentContent });
+            const startContent = { kind: 'startEnvironment' as const, values: { PRESET_KEY: 'typed-into-the-preset' } };
+            const startSecrets = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
+                subject: { v: 1, kind: 'session', ...target, credential: { kind: 'startEnvironment' } }, content: startContent });
             const issuerBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-            const setGrant = { operation: 'set' as const, ...target, grants: [grant] };
+            const setGrant = { operation: 'set' as const, ...target, grants: [grant, lent, startSecrets] };
             const publicationProof = { authorization: `Bearer ${issuerBearer}`,
                 'x-happier-restricted-spawn-publication-proof': executionAuthorization.token };
             const notices: { room: string; payload: unknown; committed: Promise<number> }[] = [];
@@ -5865,6 +5906,9 @@ describe("external Action execution authorization", () => {
             const ordinary = await app.inject({ method: 'POST', url: grantPath, payload: { ...setGrant, grants: [] },
                 headers: { authorization: `Bearer ${issuerBearer}` } });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
+            const unsignedAccount = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
+                headers: { authorization: `Bearer ${issuerBearer}` } });
+            expect(unsignedAccount.json()).toEqual({ ok: false, error: 'grant_invalid' });
             const siblingPublication = await app.inject({ method: 'POST', url: `/v1/sessions/${sibling.id}/machine-secret-grants`,
                 payload: { ...setGrant, sessionId: sibling.id, grants: [] }, headers: publicationProof });
             expect(siblingPublication.statusCode, siblingPublication.body).toBe(200);
@@ -5898,10 +5942,12 @@ describe("external Action execution authorization", () => {
             const grants = await installed('POST', grantPath, grantRead(sessionId));
             expect(grants.statusCode, grants.body).toBe(200);
             const decoded = SessionSecretGrantResultV1Schema.parse(grants.json());
-            expect(decoded).toEqual({ ok: true, grants: [grant] });
-            if (!decoded.ok || !decoded.grants[0]) throw new Error('Expected one selected grant');
-            expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
-                .toEqual({ kind: 'savedSecret', value: selectedValue });
+            if (!decoded.ok) throw new Error('Expected the selected grants');
+            const opened = await Promise.all(decoded.grants.map(async read => [read.credential.kind,
+                await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: read, installationXWingSeed })]));
+            expect(Object.fromEntries(opened)).toEqual({ savedSecret: { kind: 'savedSecret', value: selectedValue }, connectedService: lentContent,
+                startEnvironment: startContent });
+            expect(decoded.grants).toHaveLength(3);
             const wrongGrantSigner = await installed('POST', grantPath, grantRead(sessionId, requester.id));
             expect(wrongGrantSigner.statusCode, wrongGrantSigner.body).toBe(403);
             expect(wrongGrantSigner.json()).toEqual({ ok: false, error: 'machine_unavailable' });

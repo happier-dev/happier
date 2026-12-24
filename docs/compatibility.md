@@ -298,7 +298,9 @@ that answer and don't derive it from the access class. An Account with
 predecessor encryption on a Full share keeps the earlier sign-in path.
 
 On a Full Machine the Home also signs `sessionCredentialGrants: true` into that start,
-which admits connected-account grants for the new Session. The signed binding is closed,
+which admits a Team's connected accounts for the new Session. An account of the
+requester's own needs no such field: it travels as a grant of the Session it was
+picked for, on Full and Restricted Machines alike. The signed binding is closed,
 so a 0.3 Machine from before this field refuses the start. Both sides must load
 together. No stored format changes.
 

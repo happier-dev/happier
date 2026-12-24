@@ -104,7 +104,9 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   suppliedProvider: boolean;
   /** Grants are opened only by a Session birth; a reopening has none to read. */
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
-  /** The Home signed this birth as Full on both sides, so the person's one picked account per service arrives as its own grant. */
+  /** A new Session gets the person's one picked account per service as its own grant; a reopening has none to read. */
+  startsSession: boolean;
+  /** The Home signed this birth as Full on both sides, so a direct Team pick arrives as its own grant too. */
   sessionCredentialGrants: boolean;
   /** The member's Team picks; a direct pick for a purpose arrives as its own grant, sealed by the member's device. */
   teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'];
@@ -117,8 +119,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
     connectedServices: bindings.data, teamCredentialBindings: input.teamCredentialBindings }) : [];
   const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
   // Brokered and Provider-model Team picks need the Home to act for the member here, which this Machine cannot.
-  if (!granted || granted.length !== teamPicks.length || picked.some(binding => !input.sessionCredentialGrants || !(
-    (binding.source === 'connected' && binding.selection === 'profile')
+  if (!granted || granted.length !== teamPicks.length || picked.some(binding => !(
+    (input.startsSession && binding.source === 'connected' && binding.selection === 'profile')
     || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();
   }

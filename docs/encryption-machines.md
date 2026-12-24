@@ -988,11 +988,16 @@ installation's custodian receives only the resources selected by the Session
 owner. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
-A connected-account grant on another person's Machine needs a signed start that
-carries `sessionCredentialGrants: true`. Home adds that field itself, only when the
-Machine and the person's access are both Full, and refuses a caller who supplies it.
-Without the field Home accepts Saved Secret grants only. The read checks the class
-again: once either side is Restricted, it returns only Saved Secrets.
+A connected-account grant on another person's Machine needs the person's signed start,
+with Full and Restricted access alike. The start names the picked accounts, and the
+person's own device seals exactly those. Their device can later seal the same accounts
+again for that Session; another account needs a new start. A plain Account's start works
+the same way, with grants sealed to the installation only.
+
+A Team credential grant also needs `sessionCredentialGrants: true` in that start. Home
+adds that field itself, only when the Machine and the person's access are both Full, and
+refuses a caller who supplies it. The read checks the class again: once either side is
+Restricted, it leaves Team credentials out.
 
 The person's device opens the picked account and seals only what
 `projectConnectedAccountLendableMaterialV1` returns, the same owner that limits Team

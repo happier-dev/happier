@@ -135,15 +135,15 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         }
         const stored = new Set((await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, select: { subjectKey: true } }))
             .map(row => row.subjectKey));
-        // The person's own device renews a sign-in this Session already has: nothing is added, and both sides are still Full.
+        // The person's own device renews a sign-in this Session already has: nothing is added.
         const renews = !signedPublication && actor.presentUserIssuer && issued.length > 0
-            && issued.every(grant => grant.credential.kind === 'connectedService' && stored.has(machineSecretGrantStorageKey(grant)))
-            && !readRestrictedTargetForAccountCustody(await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId }), machine?.accessClass);
-        credentialGrants ||= renews;
+            && issued.every(grant => grant.credential.kind === 'connectedService' && stored.has(machineSecretGrantStorageKey(grant)));
         // On a Full Machine only the signed Session birth may receive new grants, and a CLI sign-in never publishes without it.
         if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews) return failure('machine_unavailable');
-        // On another person's Machine only a start the Home signed as Full on both sides, or its renewal, takes more than Saved Secrets.
-        if (!credentialGrants && issued.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
+        // On another person's Machine an account goes only with the signed start that picked it, or its renewal.
+        // A Team credential also needs a start the Home signed as Full on both sides.
+        if (!credentialGrants && issued.some(({ credential }) => credential.kind === 'teamCredential'
+            || credential.kind === 'connectedService' && !signedPublication && !renews)) return failure('grant_invalid');
         if (request.operation === 'pick') {
             // Another person's Machine sends the birth, so the member's own request records their direct Team picks.
             // It publishes nothing: the member's device opens each one for this Session, then `set` carries the grants.
@@ -266,12 +266,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     }
     if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: actorAccountId,
         sessionId: target.sessionId, machineId: target.machineId })) return failure('machine_unavailable');
-    // On another person's Machine, credentials go only while both sides are still Full; Saved Secrets stay.
-    const credentialGrants = machine.accountId === actorAccountId || !readRestrictedTargetForAccountCustody(
+    // On another person's Machine, Team credentials go only while both sides are still Full.
+    const teamGrants = machine.accountId === actorAccountId || !readRestrictedTargetForAccountCustody(
         await resolveEffectiveMachineAccessClassInTx(tx, { machineId: request.machineId, actorAccountId }), machine.accessClass);
 
     const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target,
-        ...(credentialGrants ? {} : { resourceId: { not: null } }) }, orderBy: { subjectKey: 'asc' } });
+        ...(teamGrants ? {} : { teamCredentialResourceId: null }) }, orderBy: { subjectKey: 'asc' } });
     const grants: MachineSessionSecretGrantV1[] = [];
     const withheld: SessionSecretGrantWithheldV1[] = [];
     for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
@@ -309,8 +309,7 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
     const recipient = machine && projectMachineInstallationRecipient(machine);
     if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
-        || readRestrictedTargetForAccountCustody(await resolveEffectiveMachineAccessClassInTx(tx,
-            { machineId, actorAccountId: input.accountId }), machine.accessClass)) return null;
+        || !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId })) return null;
     const custodianRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return null;

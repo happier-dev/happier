@@ -73,8 +73,7 @@ export function listWorkflowRunLentAccountsV1(choices: Iterable<ConnectedService
 /** Each chosen account; null where the choice isn't one account of the person. The computer's own login is no choice. */
 function readChosenAccounts(connectedServices: ConnectedServiceBindingsV2) {
   return Object.entries(connectedServices.bindingsByServiceId).flatMap(([serviceId, binding]) => binding.source === 'native' ? []
-    : [readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true },
-      connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: binding } } })?.[0]?.credential ?? null]);
+    : [readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: binding } } })?.[0]?.credential ?? null]);
 }
 
 /** The grants of one step's Session, or the reason its account could not be lent. */

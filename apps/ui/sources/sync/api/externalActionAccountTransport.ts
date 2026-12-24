@@ -1157,7 +1157,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (!contentRoot) return failure('requester_account_material_unavailable');
                     const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, spawnInput),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
-                        ...(root.sessionCredentialGrants && spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}) } });
+                        ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}) } });
                     if (!projection.ok) return failure('invalid_parameters');
                     const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: async dataKey =>
                         sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });
@@ -1173,21 +1173,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
                 }
-                // Each account picked for a start the Home signed as Full on both sides, read once as this
-                // person and cut to what its mode may lend, before anything starts on the other Machine.
-                const picked = readRestrictedSpawnConnectedServiceSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices });
-                if (!picked) return failure('invalid_parameters');
-                for (const { account: { service, accountId }, result: lent } of await lendConnectedAccountsInContext(account,
-                    picked.map(({ credential }) => credential), params.signal)) {
-                    if (!lent.ok) return failure(lent.code);
-                    const { content } = lent;
-                    lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
-                }
-                const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices,
-                    teamCredentialBindings: spawnInput.teamCredentialBindings });
-                if (!teamPicks) return failure('invalid_parameters');
-                teamDirectPicks.push(...teamPicks);
             }
+            if (!spawnInput) return failure('admission_unavailable');
+            // Each account picked for this start, read once as this person and cut to what its mode may lend,
+            // before anything starts on the other Machine.
+            const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: spawnInput.connectedServices });
+            if (!picked) return failure('invalid_parameters');
+            const { lendConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+            for (const { account: { service, accountId }, result: lent } of await lendConnectedAccountsInContext(account,
+                picked.map(({ credential }) => credential), params.signal)) {
+                if (!lent.ok) return failure(lent.code);
+                const { content } = lent;
+                lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
+            }
+            const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices,
+                teamCredentialBindings: spawnInput.teamCredentialBindings });
+            if (!teamPicks) return failure('invalid_parameters');
+            teamDirectPicks.push(...teamPicks);
         }
         let executionAuthorization = signedAuthorization;
         if (root.deploymentCandidatePublication && !root.deploymentCandidatePublication.reviewed) {
