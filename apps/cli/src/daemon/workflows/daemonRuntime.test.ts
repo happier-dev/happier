@@ -2453,7 +2453,8 @@ describe('production daemon detached Workflow admission', () => {
       expect(steps.map(row => row.index.lifecycle)).toEqual(bobWorkflow ? ['completed'] : ['completed', 'completed']);
       if (presetCase) {
         expect(scopedCapabilityReads).toBeGreaterThan(0);
-        expect(profileReads).toBe(profileReadsAfterAdmission);
+        // The Run's start reads the Preset once more, for its environment values.
+        expect(profileReads).toBe(profileReadsAfterAdmission + 1);
         expect(reopenProgress(steps[1]!)).toMatchObject({ kind: 'available', content: { execution: {
           kind: 'detached_run', runId: expect.any(String),
           runtimeSelection: { ...authoredPresetSelection, codingPromptBehaviorOverrides: overrides ?? {} },
@@ -2629,9 +2630,12 @@ describe('production daemon scheduled service command operation', () => {
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
-    const accountSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
+    const accountSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
+      // A trigger's own Run asks only where the person chose Ask first.
+      actions: policy === 'ask' ? { 'machines.services.exec': { approvalRequiredSurfaces: ['agent'] } } : {},
       ...(policy === 'automatic' || policy.startsWith('foreign-')
-        ? { approvalWaivedSurfaces: { 'machines.services.exec': ['agent'] } } : {}) } });
+        ? { approvalWaivedSurfaces: { 'machines.services.exec': ['agent'] } } : {}),
+    } });
     // A legacy grant re-read would observe this projection and strand a
     // previously admitted requester when the grant has been withdrawn.
     const publishedMachine = MachinePublishedRowV1Schema.parse({ id: machineId, managedMachineRef: null,
