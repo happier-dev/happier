@@ -31,18 +31,25 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 
 const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
+const selectHomeHasNoPlans = (entry: AccountPlanEntry) => entry.status === 'unavailable';
 
 /**
  * A Home's Always-On offer, read once from that Home's own plan (the one owner every Always-On surface reads). While
  * the plan is loading or unreadable the offer is unavailable, so no Home name, price or token block is shown for it.
+ * A Home that answers it has no plans at all, as a freshly installed one does, runs Always-On itself.
  */
 export function useAlwaysOnOffer(serverId: string, options?: Readonly<{ enabled?: boolean; homeName?: string }>): AlwaysOnOffer {
     const enabled = options?.enabled !== false;
     const plan = useAccountPlan(selectAccountPlan, { enabled, serverId });
+    const homeHasNoPlans = useAccountPlan(selectHomeHasNoPlans, { enabled, serverId });
     const homeName = options?.homeName ?? readHomeName(serverId);
     return React.useMemo(
-        () => (enabled ? resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }) : ALWAYS_ON_OFFER_UNAVAILABLE),
-        [enabled, plan, homeName],
+        () => {
+            if (!enabled) return ALWAYS_ON_OFFER_UNAVAILABLE;
+            return homeHasNoPlans ? { kind: 'selfHosted', homeName }
+                : resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() });
+        },
+        [enabled, plan, homeHasNoPlans, homeName],
     );
 }
 

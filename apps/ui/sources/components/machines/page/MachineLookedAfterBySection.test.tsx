@@ -73,7 +73,8 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'proWithRoom' | 'proAtLimit' | 'proEnrolled' | 'selfHosted';
+/** `noPlans`: a Home without plans answers 404 for the plan, as a freshly installed server does. */
+type HomeState = 'free' | 'proWithRoom' | 'proAtLimit' | 'proEnrolled' | 'selfHosted' | 'noPlans';
 
 /** The Home's plan for one Always-On state; `enrolled` are the Machines it already looks after. */
 function plan(state: HomeState): AccountPlanResponseV1 {
@@ -123,7 +124,7 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     serverIdentityId: `srv_${mountIndex.toString(16).padStart(32, 'a')}`, currentAccount: true,
     ...(signedInMode ? { accountEncryptionMode: signedInMode } : {}),
   });
-  homes.answer(serverId, '/v1/account/plan', { body: plan(state) });
+  homes.answer(serverId, '/v1/account/plan', state === 'noPlans' ? { status: 404, body: { error: 'not_found' } } : { body: plan(state) });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
   // The Home keeps the Account's settings: a Machine it looks after already has its offline alert.
   let settings = { version: 1, v: { machineOfflineAlertsV1: { machineIds: state === 'proEnrolled' ? ['vps'] : [] as string[] } } };
@@ -415,8 +416,8 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.offlineAlertMachineIds()).toEqual([]));
   });
 
-  it('self-hosted (plans: []): the Home is offered with no price and its press enrolls the Machine', async () => {
-    const view = await mount('selfHosted');
+  it.each(['selfHosted', 'noPlans'] as const)('self-hosted (%s): the Home is offered with no price and its press enrolls the Machine', async state => {
+    const view = await mount(state);
     homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: true, canControlPower: false } });
     await view.choose({ kind: 'home' });
     expect(view.has('machine-detail.alwaysOn.billing')).toBe(false);

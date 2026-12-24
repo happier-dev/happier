@@ -18,8 +18,8 @@ type ManagedServerEnrollments = Pick<AlwaysOnOfferV1['managedServers'], 'enrolle
  * view). It is derived from the active Home's `GET /v1/account/plan` and nothing else, so no surface names a Home,
  * a price or a plan of its own.
  *
- * - `selfHosted`: the Home configures no plans (`offers.plans` empty or absent). Always-On runs on the person's own
- *   server with no price and no perks list.
+ * - `selfHosted`: the Home configures no plans (`offers.plans` empty or absent, or no plan route at all). Always-On
+ *   runs on the person's own server with no price and no perks list.
  * - `hosted`: the Home sells a plan that includes Always-On allowances (managed servers or server-polled checks).
  *   `active` when the Account's current limits already carry them.
  * - `unavailable`: the plan is not read yet, or the Home sells no plan with Always-On. Surfaces offer only
