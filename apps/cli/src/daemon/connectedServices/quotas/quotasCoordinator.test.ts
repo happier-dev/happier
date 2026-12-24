@@ -1593,6 +1593,8 @@ it.each<AccountLimitScenario>([
     { id: 'weekly_model', used: 100, remaining: 0, modelId: 'some-model' }], answer: 'ready' },
   { name: 'used up', limits: [{ id: 'five_hour', used: 100, remaining: 0 }, { id: 'weekly', used: 10, remaining: 90 }], answer: 'waiting' },
   { name: 'another limit used up', limits: [{ id: 'weekly', used: 100, remaining: 0 }], answer: 'waiting' },
+  { name: 'missing while another limit is free', limits: [{ id: 'weekly', used: 10, remaining: 90 }], answer: 'cannot_check' },
+  { name: 'unreadable while another limit is free', limits: [{ id: 'five_hour' }, { id: 'weekly', used: 10, remaining: 90 }], answer: 'cannot_check' },
   { name: 'no limits reported', limits: [], answer: 'cannot_check' },
   { name: 'no usage reader', withoutQuotaReader: true, answer: 'cannot_check' },
   { name: 'a temporary failure', failure: { status: 503 }, answer: 'unavailable' },

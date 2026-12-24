@@ -11,12 +11,12 @@ function allowanceMeters(meters: readonly ConnectedServiceQuotaMeterV1[]) {
     meter.applicable && (meter.limitCategory === 'usage_limit' || meter.limitCategory === 'rate_limit'));
 }
 
-/** Whether a fresh reading lets the work go on: the limit that stopped it and every limit of the whole account are free. Null: it doesn't tell. */
+/** Whether a fresh reading lets the work go on: the limit that stopped it and every limit of the whole account are free. Null: it doesn't tell, also when it leaves out the limit that stopped the work. */
 export function readQuotaLimitState(
   meters: readonly ConnectedServiceQuotaMeterV1[],
   providerLimitId: string | null,
 ): 'ready' | 'waiting' | null {
-  const isNamed = (meter: ConnectedServiceQuotaMeterV1) => providerLimitId !== null
+  const isNamed = (meter: Readonly<{ meterId: string; providerLimitId?: string | null }>) => providerLimitId !== null
     && (meter.providerLimitId === providerLimitId || meter.meterId === providerLimitId);
   const hasNamed = meters.some(isNamed);
   // The model isn't known here: a limit of some models counts when it stopped the work, or when nothing named one.
@@ -24,8 +24,8 @@ export function readQuotaLimitState(
     || (isConnectedServiceQuotaMeterApplicableToModel(meter, { modelId: null, modelFamily: null })
       && !(hasNamed && meter.modelFamilies?.length)))))
     .filter(meter => meter.reliable && meter.remainingPct !== null);
-  if (relevant.length === 0) return null;
-  return relevant.some(meter => meter.remainingPct! <= 0) ? 'waiting' : 'ready';
+  if (relevant.some(meter => meter.remainingPct! <= 0)) return 'waiting';
+  return (providerLimitId === null ? relevant.length > 0 : relevant.some(isNamed)) ? 'ready' : null;
 }
 
 export function readQuotaRecoveryProviderBindings(providerId: string) {
