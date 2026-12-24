@@ -18,6 +18,8 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { sync } from '@/sync/sync';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requireSpawnedSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
 
@@ -69,6 +71,11 @@ function projectNewSessionFirstTurn(params: NewSessionFirstTurnProjection, pendi
             ? { pendingLaunch, sendState: pendingLaunch.state === 'starting' ? undefined : 'failed' }
             : { deliveryStatus: 'accepted' }),
     });
+    // The Agent may have taken it before its start was confirmed; a Direct Session's queue says so.
+    if (!pendingLaunch && getSessionStorageKind(session) === 'direct') {
+        fireAndForget(sync.fetchPendingMessages(params.sessionId, params.authorScope, undefined, { invalidateSnapshot: true }),
+            { tag: 'presentCreatedNewSession.directFirstMessage' });
+    }
 }
 
 export function projectAcceptedNewSessionFirstTurn(params: NewSessionFirstTurnProjection): void {

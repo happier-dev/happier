@@ -51,7 +51,7 @@ import { settleReceivedSessionMessages } from '@/sync/engine/sessions/sessionMes
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema, normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1, readParticipantRecipientRoutingIdentityV1, type ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { isPendingDeliveryRetainedResolutionV1, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -124,6 +124,8 @@ import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/i
 import { encodeBase64 } from '@/encryption/base64';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
+import { getLocallyOwnedOutboundLocalId } from '@/sync/store/domains/pending';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { applyTranscriptAccountActorMetadata, readTranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
 
 export { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
@@ -1182,7 +1184,23 @@ export type PendingSnapshotReadBinding = Readonly<Pick<CapturedServerReadTranspo
     currentness: 'session-route' | 'active-account' | `explicit-server:${string}`;
 }>;
 
+/**
+ * A Direct Session stores no transcript row, so no committed twin ever retires an accepted message
+ * there. Its Home lists every message until the Agent took it, then leaves it out. So a message that
+ * was accepted before a read began, and that this read does not name, was taken. An older read says
+ * nothing about it.
+ */
+function readAcceptedDirectSessionLocalIds(sessionId: string): ReadonlySet<string> {
+    const state = storage.getState();
+    if (getSessionStorageKind(state.sessions[sessionId]) !== 'direct') return new Set();
+    return new Set((state.sessionPending[sessionId]?.messages ?? [])
+        .filter((message) => message.deliveryStatus === 'accepted' && isPendingMessageForRecipient(message, undefined))
+        .map(getLocallyOwnedOutboundLocalId)
+        .filter((localId) => localId !== null));
+}
+
 type PendingSnapshotRefreshToken = {
+    readonly acceptedDirectLocalIdsAtCapture: ReadonlySet<string>;
     readonly readBinding: PendingSnapshotReadBinding | undefined;
     readonly acceptedLocalIdsAfterCapture: Set<string>;
     readonly committedTranscriptSeqAtCapture: number | null;
@@ -2233,6 +2251,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     const refreshToken: PendingSnapshotRefreshToken = {
         readBinding: params.readBinding,
         acceptedLocalIdsAfterCapture: new Set<string>(),
+        acceptedDirectLocalIdsAtCapture: params.recipient ? new Set() : readAcceptedDirectSessionLocalIds(sessionId),
         committedTranscriptSeqAtCapture: captureCommittedTranscriptSeqForSession(sessionId),
         pendingVersionAtCapture,
         skipHttpRead,
@@ -2463,8 +2482,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
     if (!await isRefreshScopeCurrent()) return;
     if (!pendingSnapshotRepresentsAcceptedLocalIdsAfterCapture(refreshToken, rows)) return;
     const visible = withholdPendingRowsCommittedAfterSnapshotCapture(sessionId, refreshToken, reconciled);
-    const latest = storage.getState().sessionPending[sessionId];
     const rowsByLocalId = new Map(rows.map((row) => [row.localId, row]));
+    const takenLocalIds = refreshToken.skipHttpRead || snapshotVersion === null ? []
+        : [...refreshToken.acceptedDirectLocalIdsAtCapture].filter((localId) => !rowsByLocalId.has(localId));
+    for (const localId of takenLocalIds) storage.getState().removePendingMessage(sessionId, localId);
+    const latest = storage.getState().sessionPending[sessionId];
     const previousActorsByLocalId = new Map(
         [...(latest?.messages ?? []), ...(latest?.discarded ?? [])]
             .filter((message) => isPendingOutboxProjectionInScope(message, params.outboxScope)
@@ -2482,14 +2504,13 @@ async function fetchAndApplyPendingMessagesV2Owned(
     storage.getState().applyPendingSnapshot(sessionId, {
         messages: [
             ...(latest?.messages ?? []).filter(isOutsideRefreshScope),
-            ...visible.messages,
+            ...visible.messages.filter((message) => !takenLocalIds.includes(message.localId ?? message.id)),
         ],
         discarded: [
             ...(latest?.discarded ?? []).filter(isOutsideRefreshScope),
             ...visible.discarded,
         ],
         ...(!params.recipient ? {
-            settledLocalIds: rows.filter(isPendingDeliveryRetainedResolutionV1).map((row) => row.localId),
             mainSnapshot: snapshotVersion !== null
                 && !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
                 && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)

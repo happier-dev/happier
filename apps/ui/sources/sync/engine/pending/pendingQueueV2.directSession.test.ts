@@ -1,11 +1,14 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 beforeAll(loadSyncSingletonForTests);
 
 import type { Encryption } from '@/sync/encryption/encryption';
-import { projectLocalOutboundUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
+import { projectAcceptedNewSessionFirstTurn, projectLaunchingNewSessionFirstTurn } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { hasUncommittedLocalOutboundProjection } from '@/sync/store/domains/pending';
 
 import { enqueuePendingMessageV2, fetchAndApplyPendingMessagesV2 } from './pendingQueueV2';
@@ -18,43 +21,45 @@ import {
 } from './pendingQueueV2.testHelpers';
 
 /**
- * A Direct Session's Home stores no message row. The only thing that tells the App a message was
- * taken is the queue entry the Home keeps: handled, and without its text.
+ * A Direct Session's Home stores no message row, and its list leaves out what the Agent has taken
+ * (`buildVisiblePendingDiscardedWhere`). So an accepted message that a later read no longer names was taken.
  */
 
 const sessionId = 'direct-session';
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
-const FIRST = 'first-message';
+/** The id the App and the computer both derive for a Session's first message. */
+const FIRST = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: `create:v1:${'a'.repeat(43)}` });
 
 type HomeRow = Readonly<{ localId: string }> & Record<string, unknown>;
 
 const rawRecord = (text: string) => ({ role: 'user' as const, content: { type: 'text' as const, text }, meta: {} });
 
-/** The entry the Home keeps once the Agent has taken the message. */
-const takenRow = (localId: string, discardedReason = 'provider_accepted'): HomeRow => ({
-    localId, messageRole: 'user', content: null, status: 'discarded', deliveryState: null, deliveryBlockedReason: null,
-    deliveryStatus: { status: 'discarded', reason: discardedReason }, position: 0,
-    createdAt: 1_000, updatedAt: 2_000, discardedAt: 2_000, discardedReason,
-});
-
-function projectFirstMessage(): void {
-    projectLocalOutboundUserMessage({ sessionId, localId: FIRST, text: FIRST, rawRecord: rawRecord(FIRST),
-        deliveryStatus: 'accepted', authorScope: scope });
-}
+const projectFirstMessage = () => projectAcceptedNewSessionFirstTurn({ sessionId, localId: FIRST, text: FIRST, authorScope: scope });
 
 const shownLocalIds = () => (storage.getState().sessionPending[sessionId]?.messages ?? []).map(message => message.localId);
 
 describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', encryptionMode => {
     let encryption: Encryption;
     let revision = 0;
+    /** The Home's answer to a queue read. Each test starts offline. */
+    let home: () => Promise<Response>;
+
+    const read = (options: Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'reason' | 'invalidateSnapshot'>) =>
+        fetchAndApplyPendingMessagesV2({ sessionId, encryption, outboxScope: scope, isOutboxScopeCurrent: () => true, ...options,
+            request: () => home() });
 
     beforeEach(async () => {
         await resetPendingQueueState(scope);
         revision = 0;
+        home = async () => { throw new TypeError('Network request failed'); };
+        // The signed-in connection behind the App's own read; the read itself is the real one.
+        vi.spyOn(sync, 'fetchPendingMessages').mockImplementation((_id, _scope, _recipient, options) => read({ ...options }));
         encryption = await createPendingQueueEncryption({ sessionId });
         storage.getState().applySessions([buildSession({ sessionId,
             overrides: { encryptionMode, currentStorageState: 'machine_only', pendingCount: 0, pendingVersion: 0 } })]);
     });
+
+    afterEach(() => { vi.restoreAllMocks(); });
 
     const waitingRow = async (localId: string, overrides: Record<string, unknown> = {}): Promise<HomeRow> => ({
         localId, messageRole: 'user', status: 'queued', deliveryState: null, deliveryBlockedReason: null, position: 0,
@@ -70,8 +75,8 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         const pendingCount = rows.filter(row => row.status === 'queued').length;
         storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, pendingCount, pendingVersion: revision }]);
         if (pendingCount === 0) storage.getState().pruneServerPendingMessages(sessionId);
-        await fetchAndApplyPendingMessagesV2({ sessionId, encryption, outboxScope: scope, isOutboxScopeCurrent: () => true,
-            reason: 'session_open', request: async () => Response.json({ pending: rows, pendingCount, pendingVersion: revision }) });
+        home = async () => Response.json({ pending: rows, pendingCount, pendingVersion: revision });
+        await read({ reason: 'session_open' });
     }
 
     const send = (localId: string) => enqueuePendingMessageV2({ sessionId, localId, text: localId, encryption, outboxScope: scope,
@@ -81,43 +86,73 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         projectFirstMessage();
         await homeReports([await waitingRow(FIRST)]);
         expect(shownLocalIds()).toEqual([FIRST]);
-        await homeReports([takenRow(FIRST)]);
+        await homeReports([]);
         expect(shownLocalIds()).toEqual([]);
     });
 
     it('takes the first message away when the App never saw it waiting', async () => {
         projectFirstMessage();
-        await homeReports([takenRow(FIRST)]);
+        await homeReports([]);
         expect(shownLocalIds()).toEqual([]);
         // Nothing is left that would keep asking for a stored transcript row.
         expect(hasUncommittedLocalOutboundProjection(storage.getState(), sessionId)).toBe(false);
     });
 
-    it('does not bring the first message back when its start is confirmed after the Agent took it', async () => {
-        await homeReports([takenRow(FIRST)]);
+    it('takes the first message away when its start is confirmed after the Agent took it', async () => {
+        projectLaunchingNewSessionFirstTurn({ sessionId, localId: FIRST, text: FIRST });
+        await homeReports([]);
+        // Until the start is confirmed the App can't tell a taken message from one that never arrived.
+        expect(shownLocalIds()).toEqual([FIRST]);
         projectFirstMessage();
+        await vi.waitFor(() => expect(shownLocalIds()).toEqual([]));
+    });
+
+    it('keeps an accepted message while only a list read before it is known', async () => {
+        // Something else went through the queue first, so the App already knows a list without this message.
+        await homeReports([]);
+        const waiting = await waitingRow(FIRST);
+        const olderList = createDeferred<Response>();
+        home = () => olderList.promise;
+        const olderRead = read({ invalidateSnapshot: true });
+        await Promise.resolve();
+        // Accepted, and the App is offline before it could read again.
+        home = async () => { throw new TypeError('Network request failed'); };
+        projectFirstMessage();
+        olderList.resolve(Response.json({ pending: [], pendingCount: 0, pendingVersion: revision }));
+        await olderRead.catch(() => undefined);
+        await vi.waitFor(() => expect(sync.fetchPendingMessages).toHaveBeenCalled());
+        expect(shownLocalIds()).toEqual([FIRST]);
+        // Online again: the Home names it, then no longer.
+        await homeReports([waiting]);
+        expect(shownLocalIds()).toEqual([FIRST]);
+        await homeReports([]);
+        expect(shownLocalIds()).toEqual([]);
+    });
+
+    it('keeps a message another device sent until the Home stops naming it', async () => {
+        await homeReports([await waitingRow('from-the-phone')]);
+        expect(shownLocalIds()).toEqual(['from-the-phone']);
+        await read({ invalidateSnapshot: true });
+        expect(shownLocalIds()).toEqual(['from-the-phone']);
+        await homeReports([]);
         expect(shownLocalIds()).toEqual([]);
     });
 
     it('takes a second and a third message away, one of them sent while the Agent works', async () => {
         projectFirstMessage();
-        await homeReports([takenRow(FIRST)]);
+        await homeReports([]);
         await send('second');
-        await homeReports([takenRow(FIRST), await waitingRow('second', { deliveryState: 'delivering' })]);
+        await homeReports([await waitingRow('second', { deliveryState: 'delivering' })]);
         await send('third');
-        await homeReports([takenRow(FIRST), takenRow('second'), await waitingRow('third')]);
+        await homeReports([await waitingRow('third')]);
         expect(shownLocalIds()).toEqual(['third']);
-        await homeReports([takenRow(FIRST), takenRow('second'), takenRow('third')]);
+        await homeReports([]);
         expect(shownLocalIds()).toEqual([]);
     });
 
     it('keeps a message the Agent has not taken', async () => {
         projectFirstMessage();
-        // The Home does not know it yet.
-        await homeReports([]);
-        expect(shownLocalIds()).toEqual([FIRST]);
-        // Another message was taken, this one is held back.
-        await homeReports([takenRow('other'), await waitingRow(FIRST, { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' })]);
+        await homeReports([await waitingRow(FIRST, { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' })]);
         expect(shownLocalIds()).toEqual([FIRST]);
     });
 
@@ -126,5 +161,12 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         await homeReports([await waitingRow(FIRST, { status: 'discarded', discardedAt: 2_000, discardedReason: 'manual' })]);
         expect(shownLocalIds()).toEqual([]);
         expect(storage.getState().sessionPending[sessionId]?.discarded.map(message => message.localId)).toEqual([FIRST]);
+    });
+
+    it('keeps an accepted message in an ordinary Session until its transcript row arrives', async () => {
+        storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, currentStorageState: 'hosted' }]);
+        projectFirstMessage();
+        await homeReports([]);
+        expect(shownLocalIds()).toEqual([FIRST]);
     });
 });
