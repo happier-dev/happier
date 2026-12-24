@@ -374,10 +374,23 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         }
         const branch = definition.ref.startsWith('refs/heads/') ? definition.ref : `refs/heads/${definition.ref}`;
         const publishedSha = await host.resolveRepositoryRef(sourceRepository, branch, request.context).catch(error => {
-            if (error instanceof Error && 'code' in error && error.code === 'github_not_found') {
-                return refuse('deployment_source_unpushed');
-            }
-            throw error;
+            const code = error instanceof Error && 'code' in error ? error.code : undefined;
+            if (code === 'github_not_found') return refuse('deployment_source_unpushed');
+            // The person's own Git reads the pushed branch when no hosting account is connected.
+            if (code !== 'plugin_connected_account_native_unavailable' || withRepositoryCredentials) throw error;
+            const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
+            if (!cloneUrl) throw error;
+            const sourcePath = workspace!.rootPath;
+            return runWithAdmittedDaemonScmRunner(signal, () => runRepositoryGit(async () => {
+                const head = await resolveWorkspaceCommitRef({ sourcePath, ref: branch, cloneUrl, signal });
+                // A branch with local commits resolves to them: only the remote's own head counts as pushed.
+                await fetchWorkspaceCommitRef({ sourcePath, cloneUrl, ref: branch, expectedCommitSha: head, signal });
+                return head;
+            })).catch(failure => {
+                const reason = failure instanceof Error && 'code' in failure ? failure.code : undefined;
+                if (reason === 'approval_stale' || reason === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) return refuse('deployment_source_unpushed');
+                return rethrowDeploymentSourceAcquisitionFailure(failure);
+            });
         });
         signal?.throwIfAborted();
         if (publishedSha !== reviewedSha) {

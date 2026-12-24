@@ -177,6 +177,49 @@ it.each(['remote preview', 'newly pushed branch', 'unpushed branch', 'pull reque
     });
 });
 
+it.each(['published', 'older published commit', 'unpushed'] as const)('checks a %s Git-only deployment with Git when no hosting account is connected', async state => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    onTestFinished(() => runtime.dispose());
+    await withTempDir('deployment-published-without-account-', async directory => {
+        const remote = join(directory, 'remote');
+        const checkout = join(directory, 'checkout');
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const commit = async (cwd: string, text: string) => {
+            await writeFile(join(cwd, 'index.html'), text);
+            git(cwd, ['add', '.']);
+            git(cwd, ['-c', 'user.name=Source Fixture', '-c', 'user.email=source@example.test', 'commit', '--quiet', '-m', text]);
+            return git(cwd, ['rev-parse', 'HEAD']);
+        };
+        await mkdir(remote);
+        git(remote, ['init', '--quiet', '--initial-branch=main']);
+        const older = await commit(remote, 'first');
+        const pushed = await commit(remote, 'second');
+        git(directory, ['clone', '--quiet', remote, checkout]);
+        const sha = state === 'unpushed' ? await commit(checkout, 'not pushed yet') : state === 'published' ? pushed : older;
+        const cloneUrl = 'https://github.com/example/app.git';
+        git(checkout, ['remote', 'set-url', 'origin', cloneUrl]);
+        // The Git transport is a real local fixture; no network or hosting credentials are used.
+        git(checkout, ['config', `url.${pathToFileURL(remote).href}.insteadOf`, cloneUrl]);
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.content.definition = { kind: 'repository', ref: 'main' };
+        const sourceId = environment.environment.projectSourceId;
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
+            machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: repositorySourceRead(sourceId, 1) });
+        const source = readDeploymentSourceIntentForHost({ request: { environment, sha, context: {}, publishedGitProviders: ['github'] },
+            host: { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+                machineId: 'controller', async assertAuthority() {}, async resolveRepositoryRef() {
+                    throw Object.assign(new Error('No account'), { code: 'plugin_connected_account_native_unavailable' });
+                }, async resolveRequesterIdentity() {
+                    return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
+                        machineId: 'controller', installationId: 'installation' } };
+                } } });
+        if (state === 'unpushed') await expect(source).rejects.toMatchObject({ code: 'deployment_source_unpushed' });
+        else await expect(source).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha } });
+    });
+});
+
 it('retains the Home Source purpose refusal and recovery through the deployment and public CLI result', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
     const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
