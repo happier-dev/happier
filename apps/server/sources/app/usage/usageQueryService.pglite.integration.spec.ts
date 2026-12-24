@@ -148,7 +148,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 cost: { reportedUsd: null, estimatedUsd: 0.01, currency: 'USD' },
                 accounting: { ...source, inferenceKey: `resent-${index}` },
             } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
-        const send = (rows: ReturnType<typeof events>, sequence: number) => recordNativeUsageEventBatch(account.id, rows, () => false,
+        const send = (rows: Parameters<typeof recordNativeUsageEventBatch>[1], sequence: number) => recordNativeUsageEventBatch(account.id, rows, () => false,
             rows.length, { machineId, agent, sourceRootKey: 'root', sequence, status: 'partial' });
         const stored = () => db.usageEvent.findMany({ where: { accountId: account.id, externalKey: { startsWith: 'resent-' }, isCumulative: false },
             orderBy: { observedAt: 'asc' }, select: { updatedAt: true, inputTokens: true } });
