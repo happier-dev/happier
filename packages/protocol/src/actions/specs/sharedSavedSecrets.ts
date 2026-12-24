@@ -65,8 +65,8 @@ const recipientReference: NonNullable<NonNullable<PreNormalizedActionSpec['appro
 
 /** An Action on one existing shared secret reads by that secret's name. A new one has no name to look up yet. */
 const existingSecretPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
-  referenceForField: (path, value) => (path === 'resourceId' || path === 'ref') && typeof value === 'string' && value
-    ? { kind: 'savedSecret', id: path === 'ref' ? value : formatSharedSavedSecretRefV1(value) } : recipientReference(path, value),
+  referenceForField: (path, value, ...rest) => (path === 'resourceId' || path === 'ref') && typeof value === 'string' && value
+    ? { kind: 'savedSecret', id: path === 'ref' ? value : formatSharedSavedSecretRefV1(value) } : recipientReference(path, value, ...rest),
 };
 
 const personDescriptions = {
