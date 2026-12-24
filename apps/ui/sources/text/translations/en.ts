@@ -7701,7 +7701,6 @@ const enSettingsProviders = {
     incompatibleTitle: 'Not compatible with this agent',
     incompatibleDescription:
       'Choose another provider or model that this agent supports.',
-    unverifiedTitle: 'Compatibility needs confirmation',
     credentialUnsupportedTitle: 'API key format is not supported',
     credentialUnsupportedDescription:
       'Review this connection and choose a credential format supported by the selected agent.',
@@ -7749,7 +7748,6 @@ const enSettingsProviders = {
       reviewAccountGrant: 'Review account access',
       enableOnMachine: 'Enable on machine',
       reviewMachineGrant: 'Review machine access',
-      reviewCompatibility: 'Review compatibility',
       addSecret: 'Add API key',
       reviewCredentialTransport: 'Review credential support',
       reviewConnection: 'Review connection',

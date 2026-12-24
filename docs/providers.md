@@ -3918,7 +3918,9 @@ falling back to native authentication. A fresh brokered Start can use a newer
 revision of the same Team resource when the current entitled catalog still offers
 the selected model and route. Session creation and broker open use the current
 revision for Home admission. A Team model source with no selected model refuses with `team_credential_model_selection_required` and asks the
-person to choose a Team model; the daemon does not infer one. Pool member
+person to choose a Team model; the daemon does not infer one. A named model whose
+shared account offers no route by itself gets the same refusal; picking the model
+from that account names the route. Pool member
 rotation preserves the selection while its resource and exact model remain
 available. Catalog, broker and reconnect refusals retain their existing typed
 codes through the launch result and the shared UI failure presenter. Broker

@@ -124,9 +124,10 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'settingsProviders.models.contextWindow',
         descriptionKey: 'settingsProviders.compatibility.reasons.modelContextWindowRequired',
     },
+    // Only an older Machine service still refuses a model for this; the current one starts it.
     provider_compatibility_unverified: {
-        titleKey: 'settingsProviders.errors.unverifiedTitle',
-        descriptionKey: 'settingsProvidersCollection.confirmModelAgain',
+        titleKey: 'settingsProvidersCollection.machineOutdatedTitle',
+        descriptionKey: 'settingsProvidersCollection.machineOutdatedDescription',
     },
     provider_credential_transport_unavailable: {
         titleKey: 'settingsProviders.errors.credentialUnsupportedTitle',
@@ -283,7 +284,7 @@ const RECOVERY_ACTION_TITLE_KEYS = {
     review_account_grant: 'settingsProviders.errors.actions.reviewAccountGrant',
     enable_on_machine: 'settingsProviders.errors.actions.enableOnMachine',
     review_machine_grant: 'settingsProviders.errors.actions.reviewMachineGrant',
-    review_compatibility: 'settingsProviders.errors.actions.reviewCompatibility',
+    review_compatibility: 'settingsProviders.errors.actions.chooseModel',
     add_secret: 'settingsProviders.errors.actions.addSecret',
     review_credential_transport: 'settingsProviders.errors.actions.reviewCredentialTransport',
     review_connection: 'settingsProviders.errors.actions.reviewConnection',

@@ -406,7 +406,7 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
           } }
           : kind === 'provider' ? { code: 'spawn_failed', retryable: true, providerError }
           : kind === 'unknown_model' ? { code: 'spawn_failed', details: { providerError: unknownModelError },
-            message: expect.stringMatching(/compatibility has not been confirmed.*“no-such-model”/i) }
+            message: expect.stringMatching(/out of date.*“no-such-model”/i) }
           : kind === 'unoffered_model' ? { code: 'spawn_failed',
             message: 'The Agent does not offer the model “no-such-model”. Choose another model, then try again.' }
           : kind === 'team_authentication' ? { code: 'session_access_authentication_required' }

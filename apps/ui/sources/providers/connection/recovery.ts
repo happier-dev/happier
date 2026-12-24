@@ -64,10 +64,10 @@ export function canDispatchProviderRecoveryAction(
         case 'enable_connection':
         case 'review_account_grant':
         case 'review_machine_grant':
-        case 'review_compatibility':
         case 'review_credential_transport':
             return Boolean(error.connectionId);
         case 'choose_model':
+        case 'review_compatibility':
             return Boolean(error.connectedAccountTarget) || Boolean(error.connectionId);
         case 'enable_on_machine':
             return availability.enableOnMachine === true || Boolean(error.connectionId);
@@ -134,7 +134,8 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
             if (!input.loadModel) return false;
             await input.loadModel();
             return true;
-        case 'choose_model': {
+        case 'choose_model':
+        case 'review_compatibility': {
             const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId) : null;
             if (!path) return false;
             input.router.push(path as never);
@@ -164,7 +165,6 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         case 'enable_connection':
         case 'review_account_grant':
         case 'review_machine_grant':
-        case 'review_compatibility':
         case 'review_credential_transport':
             if (!connectionPath) return false;
             input.router.push(connectionPath as never);

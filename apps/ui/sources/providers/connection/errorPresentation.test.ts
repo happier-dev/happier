@@ -39,18 +39,13 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.genericTitle');
     });
 
-    it('says the model is missing when the Provider list lacks it, and asks for a confirmation otherwise', () => {
+    it('says the model is missing when the Provider list lacks it, and that the machine is out of date otherwise', () => {
         const failureCause = { phase: 'providers.model_list', errorCode: 'provider_model_not_found', errorClass: 'Error', httpStatus: null } as const;
         const missing = presentProviderError(createProviderErrorV1('provider_model_not_found'));
         expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified', { failureCause })))
             .toMatchObject({ titleKey: missing.titleKey, descriptionKey: missing.descriptionKey, context: { failureCause } });
         expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified')).titleKey)
-            .toBe('settingsProviders.errors.unverifiedTitle');
-    });
-
-    it('says how to confirm an experimental model, also where the Provider page has nothing to review', () => {
-        expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified')).descriptionKey)
-            .toBe('settingsProvidersCollection.confirmModelAgain');
+            .toBe('settingsProvidersCollection.machineOutdatedTitle');
     });
 
     it('names an unresolvable host from the typed probe cause, and keeps the generic sentence otherwise', () => {
@@ -268,7 +263,7 @@ describe('provider error presentation', () => {
         ['provider_account_grant_stale', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.reviewAccountGrant'],
         ['provider_not_enabled_on_machine', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.enableOnMachine'],
         ['provider_machine_grant_stale', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.reviewMachineGrant'],
-        ['provider_compatibility_unverified', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.reviewCompatibility'],
+        ['provider_compatibility_unverified', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.chooseModel'],
         ['provider_secret_missing', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.addSecret'],
         ['provider_credential_transport_unavailable', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.reviewCredentialTransport'],
         ['provider_probe_response_invalid', { connectionId: 'pc_a' }, {}, 'settingsProviders.errors.actions.reviewConnection'],

@@ -275,6 +275,17 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'provider_model_not_found' });
   });
 
+  it('asks for a model of the shared account when its sharing rules offer none by themselves, and starts the one picked', async () => {
+    const directOnly = { ...resource, deliveryPolicy: { preferredAllowedModes: ['direct' as const] }, allowedRoutes: ['direct' as const] };
+    const launch = (picked: boolean) => normalizeSessionTeamCredentialLaunch({ options: { ...options, ...(picked ? {
+      teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: resource.id, teamId: resource.teamId,
+        expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' as const }] } : {}) },
+      agentId: 'codex', agentTargetKey: target, executionMachineId: 'worker', contributions: readCurrentContributionRegistry(),
+      applications, readCatalog: async () => [directOnly] });
+    await expect(launch(false)).rejects.toMatchObject({ code: 'team_credential_model_selection_required', phase: 'model_selection' });
+    await expect(launch(true)).resolves.toMatchObject({ teamModelRow: resource.providerModels[0] });
+  });
+
   it('preserves the exact Machine native unavailability when Home cannot admit any model row', async () => {
     const unavailable = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
       deliveryPolicy: { preferredAllowedModes: ['vendor-native'] }, allowedRoutes: ['vendor-native'],

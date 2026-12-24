@@ -246,7 +246,8 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     throw new SessionTeamCredentialLaunchUnavailableError(refusal
       ?? (matchingRows.length > 0 ? 'team_credential_provider_selection_not_current' : 'provider_model_not_found'), 'model_catalog');
   }
-  if (!explicitModelBinding && !automatic) throw new SessionTeamCredentialLaunchUnavailableError('provider_compatibility_unverified', 'model_catalog');
+  // Its sharing rules offer no route by themselves; a model picked from this shared account names one.
+  if (!explicitModelBinding && !automatic) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
   if (explicitModelBinding) {
     teamCredentialBindings = teamCredentialBindings?.map(binding => binding.slot.kind === 'provider_model'
       ? { ...binding, teamId: row.selection.teamId, expectedResourceRevision: row.selection.expectedResourceRevision } : binding);

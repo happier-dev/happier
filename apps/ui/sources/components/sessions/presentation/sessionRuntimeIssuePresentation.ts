@@ -596,7 +596,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
     const modelReconciliationReason = issue?.code === 'agent_startup_model_reconciliation_failed'
         ? issue.failureCause?.failureReason : null;
-    const recoveryAction = providerRecovery === 'choose_model'
+    const recoveryAction = providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+        || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
         || issue?.teamCredential?.reasonCode === 'access_removed'
         || modelReconciliationReason === 'model_selection_required'

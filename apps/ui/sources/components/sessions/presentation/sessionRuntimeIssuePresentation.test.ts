@@ -185,7 +185,7 @@ describe('model recovery', () => {
             expect(presentSessionStartupFailureCause(code, undefined, failureCause))
                 .toBe(`${t('settingsProviders.errors.modelNotFoundTitle')}\n${t('settingsProviders.errors.modelNotFoundDescription')}`);
             expect(t('settingsProviders.errors.modelNotFoundTitle')).not.toBe(t('settingsProviders.errors.notFoundTitle'));
-            expect(presentSessionStartupFailureCause(code)).toContain(t('settingsProviders.errors.unverifiedTitle'));
+            expect(presentSessionStartupFailureCause(code)).toContain(t('settingsProvidersCollection.machineOutdatedTitle'));
         }
         await useLanguage('en');
     });
@@ -479,6 +479,10 @@ describe('closed startup-failure recovery copy', () => {
         const code = 'team_credential_model_selection_required';
         const body = presentSessionRuntimeIssue(issue({ code, sanitizedPreview: undefined })).message;
         expect(body).toBeTruthy();
+        // An older Machine still refuses with the second code; both are settled by another model.
+        for (const refusal of [code, 'provider_compatibility_unverified']) {
+            expect(presentSessionRuntimeIssue(issue({ code: refusal })).recoveryAction).toBe('choose_model');
+        }
         const composer = resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false,
             launchError: { kind: 'launch_error', code, message: 'private upstream detail' },

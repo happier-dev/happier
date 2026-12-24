@@ -144,7 +144,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
               probes: [{ endpointTemplateId: 'responses', path: '/models', parser: input.modelLoad ? 'fixture-load-state' : 'openai-models',
                 ...(input.modelLoad ? { reportsModelLoadState: true } : {}) }] }
-          : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: input.catalogModels
+          : { source: 'static', manualModelPolicy: input.manualModelPolicy ?? 'catalog-only', staticModels: input.catalogModels
               ? input.catalogModels.map(model => ({ ...model, name: model.name ?? model.id }))
               : [{ id: 'model-a', name: 'Model A' }] },
         ...(input.externalProvider ? {} : { managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['responses'] } }),
