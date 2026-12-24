@@ -86,14 +86,17 @@ describe('Artifact HTML bundle V1', () => {
       expect(() => buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce })).toThrow();
     }
   });
-  it('emits the hosted module once for resource resolution and once for the entry script', () => {
+  it('carries a page module once: the entry script imports the copy local reads use', () => {
     const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
     const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
     input.files['assets/app.js'] = { mime: 'text/javascript', contentBase64 };
 
     const html = buildArtifactHtmlDocumentV1(input, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
 
-    expect(html.split(`data:text/javascript;base64,${contentBase64}`)).toHaveLength(3);
+    expect(html.split(`data:text/javascript;base64,${contentBase64}`)).toHaveLength(2);
+    const imports = JSON.parse(/<script type="importmap"[^>]*>(.*?)<\/script>/su.exec(html)![1]!).imports;
+    const entry = /<script type="module" nonce="mount-nonce">import "([^"]+)";<\/script>/u.exec(html);
+    expect(imports[entry![1]!]).toContain(contentBase64);
   });
   it('authorizes only verified archive scripts and host bootstrap in the generated nonce profile', () => {
     const input = artifactHtmlBundleFromBodyV1('<script src="main.js" nonce="authored"></script>'

@@ -316,6 +316,13 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   for (const path of Object.keys(bundle.files)) assetUrl(virtualUrl(path), bundle.entrypoint);
   for (const element of elements) {
     let scriptNonce: string | undefined;
+    // The import map already carries every file. A page module imports that copy: its own data: address would
+    // put a large script in the document twice, and run it twice when another module imports it.
+    const moduleSource = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+      && attr(element, 'type')?.trim().toLowerCase() === 'module' ? attr(element, 'src') : undefined;
+    const modulePath = moduleSource === undefined ? null : resolvePath(moduleSource, bundle.entrypoint);
+    const importedModule = modulePath !== null && JAVASCRIPT_MIMES.has(bundle.files[modulePath].mime.toLowerCase())
+      ? virtualUrl(modulePath) : undefined;
     if (generatedNonce !== undefined) {
       // Authored markup cannot supply execution authority, even if it happens
       // to contain this mount's nonce. Determine provenance before rewriting.
@@ -327,6 +334,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       const path = source === undefined ? null : resolvePath(source, bundle.entrypoint);
       if (path !== null && JAVASCRIPT_MIMES.has(bundle.files[path].mime.toLowerCase())) scriptNonce = generatedNonce;
     }
+    if (importedModule !== undefined) element.attrs = element.attrs.filter(attribute => attribute.name !== 'src');
     for (const attribute of element.attrs) {
       if (['src', 'poster', 'background'].includes(attribute.name)
         || (attribute.name === 'href' && ['link', 'use', 'image'].includes(element.tagName))) attribute.value = assetUrl(attribute.value, bundle.entrypoint);
@@ -337,6 +345,10 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       if (attribute.name === 'style') attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
     }
     if (scriptNonce !== undefined) element.attrs.push({ name: 'nonce', value: scriptNonce });
+    if (importedModule !== undefined) {
+      setContent(element, `import ${scriptJson(importedModule)};`);
+      continue;
+    }
     if (element.tagName === 'style') setContent(element, rewriteCss(content(element), bundle.entrypoint));
     if (element.tagName === 'script' && !attr(element, 'src') && (!attr(element, 'type') || attr(element, 'type')?.toLowerCase() === 'module')) {
       setContent(element, rewriteJavaScript(content(element), bundle.entrypoint).replace(/<\/script/giu, '<\\/script'));
