@@ -6,9 +6,9 @@ import { t } from '@/text';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonNpmRegistryProfileMutationRequestV1Schema, DaemonNpmRegistryProfileMutationResponseV1Schema } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 
@@ -435,7 +435,7 @@ describe('NpmRegistryProfilesSection', () => {
         mocks.mutate.mockResolvedValueOnce({ status: 'success', snapshot: snapshot('registry_acme', 'Acme', true) });
         const screen = await renderScreen(React.createElement(modal.component, { ...modal.props,
             onClose: () => modal.onRequestClose?.() }));
-        await flush();
+        await waitForHomeGovernance(() => expect(profileAction(screen.tree, 'registry_acme', 'login')).toBeDefined());
         await submitInlineCredential(screen.tree);
         expect(mocks.mutate).toHaveBeenCalledTimes(1);
         await expect(result).resolves.toEqual({ kind: 'connected', profile: snapshot('registry_acme', 'Acme', true).profiles[0] });
@@ -460,7 +460,7 @@ describe('NpmRegistryProfilesSection', () => {
         const modal = mocks.show.mock.calls.at(-1)![0];
         const screen = await renderScreen(React.createElement(modal.component, { ...modal.props,
             onClose: () => modal.onRequestClose?.() }));
-        await flush();
+        await waitForHomeGovernance(() => expect(profileAction(screen.tree, 'registry_acme', 'login')).toBeDefined());
         mocks.mutate.mockResolvedValueOnce({ status: 'error', code: 'authentication_required', retryable: false });
         await act(async () => { profileAction(screen.tree, 'registry_acme', 'login')?.onPress(); });
         await screen.pressByTestIdAsync('npm-registry:login-machine');
@@ -718,24 +718,14 @@ describe('NpmRegistryProfilesSection', () => {
         let tree!: ReturnType<typeof create>;
         await act(async () => { tree = create(<TestSection daemonOperationsAvailable />); });
         await flush();
+        const question = holdNativeConfirmation();
         await submitInlineCredential(tree);
-        let pending: Readonly<{ id: string; request: ReturnType<typeof ApprovalRequestSchema.parse> }> | undefined;
-        await waitForHomeGovernance(() => {
-            pending = homes.artifacts(homeA).list().map(row => ({ id: row.id,
-                request: ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(homeA).readPlainBody(row.id) ?? 'null')) }))
-                .find(({ request }) => request.actionId === 'plugins.npm_registry_profiles.login');
-            expect(pending).toBeDefined();
-        });
+        // The person's own control asks in place: the token waits in its own invocation, never in a saved request.
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         expect(mocks.mutate).not.toHaveBeenCalled();
-        expect(pending?.request.approval?.flow).toBe('blocking');
-        expect(JSON.stringify(pending?.request)).not.toContain('boundary-secret');
-        if (!pending) throw new Error('Missing registry login approval');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        await act(async () => {
-            expect(await createDefaultActionExecutor().execute('approval.request.decide', {
-                artifactId: pending!.id, decision: 'approve',
-            }, { surface: 'ui', serverId: homeA, expectedAccountId: 'registry-account' })).toMatchObject({ ok: true });
-        });
+        expect(homes.artifacts(homeA).list()).toEqual([]);
+        expect(JSON.stringify([mocks.confirm.mock.calls, mocks.show.mock.calls])).not.toContain('boundary-secret');
+        await act(async () => question.settle(true));
         await waitForHomeGovernance(() => expect(mocks.mutate).toHaveBeenCalledWith('machine-a', expect.objectContaining({
             action: 'login', expectedRevision: 2, credential: { kind: 'bearer_token', secret: 'boundary-secret' },
         }), expect.objectContaining({ serverId: homeA })));

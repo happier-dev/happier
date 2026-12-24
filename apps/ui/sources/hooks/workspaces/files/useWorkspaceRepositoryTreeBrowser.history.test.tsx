@@ -2,8 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, renderScreen } from '@/dev/testkit';
-import { DaemonFilesystemListDirectoryRequestSchema, type DaemonFilesystemListDirectoryRequest, type DaemonFilesystemListDirectoryResponse } from '@happier-dev/protocol/machines/fileBrowser';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { addFolderListingHomeForTests, type FolderListingForTests, type FolderListingRequestForTests } from '@/dev/testkit/harness/folderListingHome';
 import type { ScmEntryHistoryV1 } from '@happier-dev/protocol/scm';
 import { useWorkspaceRepositoryTreeBrowser } from './useWorkspaceRepositoryTreeBrowser';
 import { useWorkspaceEntryHistory } from './useWorkspaceEntryHistory';
@@ -11,26 +12,38 @@ import { useWorkspaceEntryHistory } from './useWorkspaceEntryHistory';
 type RpcRequest = Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope>[0];
 const { historyRpc, directoryRpc } = vi.hoisted(() => ({
     historyRpc: vi.fn<(request: RpcRequest) => Promise<unknown>>(),
-    directoryRpc: vi.fn<(machineId: string, request: DaemonFilesystemListDirectoryRequest) => Promise<DaemonFilesystemListDirectoryResponse>>(),
+    directoryRpc: vi.fn<(machineId: string, request: FolderListingRequestForTests) => Promise<FolderListingForTests>>(),
 }));
-// Only the network boundary is replaced. Both typed RPC facades, directory caches and retirement stay real.
+// Only the network boundary is replaced. The folder Action, the typed history RPC, directory caches and retirement stay real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(async request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
-        ? directoryRpc(request.machineId, DaemonFilesystemListDirectoryRequestSchema.parse(request.payload)) : historyRpc(request));
+    return createServerScopedMachineRpcBoundaryMock(historyRpc);
 });
 
-const scope = { serverId: 'history-home', machineId: 'history-machine', rootPath: '/history-repo' };
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+// Collect the real Action graph once, outside the timed cases.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
+const scope = { serverId: 'srv_history_home', machineId: 'history-machine', rootPath: '/history-repo' };
 const oldHead = 'a'.repeat(40);
 const newHead = 'b'.repeat(40);
 
 describe('workspace browser demanded history', () => {
-    beforeEach(() => { historyRpc.mockReset(); directoryRpc.mockReset(); });
+    const addHome = (serverIdentityId: string, machineId: string) => addFolderListingHomeForTests(homes, { serverIdentityId,
+        machineIds: [machineId], list: request => directoryRpc(request.machineId, request.payload) });
+    beforeEach(async () => {
+        await homes.reset();
+        historyRpc.mockReset();
+        directoryRpc.mockReset();
+        await addHome(scope.serverId, scope.machineId);
+    });
     it('PF4 keeps the Code directory projection stable on equal refreshes with one-row metadata changes live', async () => {
         const directoryScope = { ...scope, rootPath: '/pf4-code-directory' };
         let changed = false;
-        directoryRpc.mockImplementation(async () => ({ ok: true, path: directoryScope.rootPath, truncated: false,
-            entries: Array.from({ length: 150 }, (_, index) => ({ name: `file-${index}`, path: `${directoryScope.rootPath}/file-${index}`,
+        directoryRpc.mockImplementation(async () => ({ success: true, truncated: false,
+            entries: Array.from({ length: 150 }, (_, index) => ({ name: `file-${index}`,
                 type: 'file', size: changed && index === 42 ? 20 : 10, modified: 1000 })) }));
         let current!: ReturnType<typeof useWorkspaceRepositoryTreeBrowser>;
         let listRenders = 0;
@@ -46,18 +59,18 @@ describe('workspace browser demanded history', () => {
             return <List nodes={current.nodes} />;
         }
         const screen = await renderScreen(<Probe reloadToken={0} />);
-        await vi.waitFor(() => expect({ loaded: current.rootLoaded, loading: current.rootLoading, count: current.nodes.length })
+        await waitForHomeGovernance(() => expect({ loaded: current.rootLoaded, loading: current.rootLoading, count: current.nodes.length })
             .toEqual({ loaded: true, loading: false, count: 150 }));
         const before = current.nodes;
         listRenders = 0;
         rowRenders.length = 0;
         await act(async () => { screen.update(<Probe reloadToken={1} />); });
-        await vi.waitFor(() => expect(directoryRpc).toHaveBeenCalledTimes(2));
-        await vi.waitFor(() => expect(current.rootLoading).toBe(false));
+        await waitForHomeGovernance(() => expect(directoryRpc).toHaveBeenCalledTimes(2));
+        await waitForHomeGovernance(() => expect(current.rootLoading).toBe(false));
         expect({ sameNodes: current.nodes === before, listRenders, rowRenders }).toEqual({ sameNodes: true, listRenders: 0, rowRenders: [] });
         changed = true;
         await act(async () => { screen.update(<Probe reloadToken={2} />); });
-        await vi.waitFor(() => expect(current.nodes.find(node => node.path === 'file-42')?.sizeBytes).toBe(20));
+        await waitForHomeGovernance(() => expect(current.nodes.find(node => node.path === 'file-42')?.sizeBytes).toBe(20));
         expect(current.nodes).not.toBe(before);
         expect({ listRenders, rowRenders }).toEqual({ listRenders: 1, rowRenders: ['file-42'] });
     });
@@ -79,16 +92,16 @@ describe('workspace browser demanded history', () => {
             return <>{[...current.entries].map(([path, entry]) => <Entry key={path} entry={entry} />)}</>;
         }
         const screen = await renderScreen(<Probe reloadToken={0} />);
-        await vi.waitFor(() => expect(current.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(current.status).toBe('ready'));
         const before = current!.entries;
         renders.length = 0;
         await act(async () => { screen.update(<Probe reloadToken={1} />); });
-        await vi.waitFor(() => expect(historyRpc).toHaveBeenCalledTimes(2));
-        await vi.waitFor(() => expect(current.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(historyRpc).toHaveBeenCalledTimes(2));
+        await waitForHomeGovernance(() => expect(current.status).toBe('ready'));
         expect({ sameEntries: current!.entries === before, renders: renders.length }).toEqual({ sameEntries: true, renders: 0 });
         changed = true;
         await act(async () => { screen.update(<Probe reloadToken={2} />); });
-        await vi.waitFor(() => expect(current.entries.get('file-42')).toMatchObject({ commit: { subject: 'Changed' } }));
+        await waitForHomeGovernance(() => expect(current.entries.get('file-42')).toMatchObject({ commit: { subject: 'Changed' } }));
         expect(current!.entries).not.toBe(before);
         expect(renders).toEqual(['file-42']);
         expect(current!.entries.get('file-149')).toBe(before.get('file-149'));
@@ -105,7 +118,7 @@ describe('workspace browser demanded history', () => {
         });
         const hook = await renderHook(() => useWorkspaceEntryHistory({ scope: nestedScope, repoRootPath: '/repository',
             folder: '', paths: ['', 'one'], headOid: newHead, enabled: true }));
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect([...hook.getCurrent().entries.keys()]).toEqual(['', 'one']);
         expect(hook.getCurrent().entries.get('one')).toMatchObject({ path: 'one', kind: 'commit', commit: { subject: 'nested file' } });
         expect(hook.getCurrent().entries.get('')).toEqual({ path: '', kind: 'none' });
@@ -113,7 +126,7 @@ describe('workspace browser demanded history', () => {
     it.each([null, '/repository-other'])('does not query a missing or incompatible repository root %s', async repoRootPath => {
         const hook = await renderHook(() => useWorkspaceEntryHistory({ scope: { ...scope, rootPath: '/repository/sub' },
             repoRootPath, folder: '', paths: ['one'], headOid: newHead, enabled: true }));
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('unavailable'));
         expect(hook.getCurrent().entries.size).toBe(0);
         expect(historyRpc).not.toHaveBeenCalled();
     });
@@ -126,11 +139,11 @@ describe('workspace browser demanded history', () => {
         const hook = await renderHook<ReturnType<typeof useWorkspaceEntryHistory>, string | null>((repoRootPath) => useWorkspaceEntryHistory({ scope: windowsScope,
             repoRootPath, folder: 'Nested', paths: ['Nested/Name '], headOid: newHead, enabled: true }),
         { initialProps: 'C:/repo' });
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(hook.getCurrent().entries.get('Nested/Name ')).toEqual({ path: 'Nested/Name ', kind: 'none' });
         historyRpc.mockClear();
         await hook.rerender(null);
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('unavailable'));
         expect(hook.getCurrent().stale).toBe(true);
         expect(hook.getCurrent().entries.get('Nested/Name ')?.kind).toBe('none');
         expect(historyRpc).not.toHaveBeenCalled();
@@ -142,11 +155,11 @@ describe('workspace browser demanded history', () => {
             scope: { ...scope, rootPath: '/unborn-history-witness' }, folder: '', paths: ['LICENSE'],
             repoRootPath: '/unborn-history-witness', headOid: null, enabled: true, reloadToken,
         }), { initialProps: 0 });
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         historyRpc.mockResolvedValue({ success: true, headOid: newHead,
             entries: [{ path: 'LICENSE', kind: 'commit', commit: { oid: newHead, subject: 'new checkout', authorName: 'A', committedAt: 1000 } }] });
         await hook.rerender(1);
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('unavailable'));
         expect(hook.getCurrent()).toMatchObject({ headOid: null, stale: true, reason: 'SCM_SOURCE_CHANGED' });
         expect(hook.getCurrent().entries.get('LICENSE')).toEqual({ path: 'LICENSE', kind: 'none' });
     });
@@ -154,13 +167,13 @@ describe('workspace browser demanded history', () => {
         const literalScope = { ...scope, rootPath: '/literal-history-browser' };
         const folder = ' leading\nfolder ';
         directoryRpc.mockImplementation(async (_machine, request) => ({
-            ok: true, path: request.path, truncated: false,
+            success: true, truncated: false,
             entries: request.path === literalScope.rootPath ? [
-                { name: folder, path: `${request.path}/${folder}`, type: 'directory' },
-                { name: 'name ', path: `${request.path}/name `, type: 'file' },
-                { name: ' ', path: `${request.path}/ `, type: 'file' },
+                { name: folder, type: 'directory' },
+                { name: 'name ', type: 'file' },
+                { name: ' ', type: 'file' },
             ] : request.path === `${literalScope.rootPath}/${folder}` ? [
-                { name: ' child ', path: `${request.path}/ child `, type: 'file' },
+                { name: ' child ', type: 'file' },
             ] : [],
         }));
         historyRpc.mockImplementation(async request => ({
@@ -170,12 +183,12 @@ describe('workspace browser demanded history', () => {
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({
             scope: literalScope, repoRootPath: literalScope.rootPath, enabled: true, historyEnabled: true, headOid: newHead,
         }));
-        await vi.waitFor(() => expect(hook.getCurrent().history.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history.status).toBe('ready'));
         expect(hook.getCurrent().nodes.map(node => [node.name, node.path])).toEqual([
             [folder, folder], [' ', ' '], ['name ', 'name '],
         ]);
         await act(async () => hook.getCurrent().toggleDirectory(folder));
-        await vi.waitFor(() => expect(hook.getCurrent().history.entries.has(`${folder}/ child `)).toBe(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history.entries.has(`${folder}/ child `)).toBe(true));
         expect(directoryRpc.mock.calls.some(([, request]) => request.path === `${literalScope.rootPath}/${folder}`)).toBe(true);
         expect(hook.getCurrent().nodes.find(node => node.path === folder)).toMatchObject({ isExpanded: true });
     });
@@ -190,7 +203,7 @@ describe('workspace browser demanded history', () => {
             renders.push({ demandedHead: headOid, stale: history.stale, known: history.entries.has('LICENSE') });
             return history;
         }, { initialProps: oldHead });
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         await hook.rerender(nextHead);
         expect(renders.find(render => render.demandedHead === nextHead)).toEqual({ demandedHead: nextHead, stale: true, known: true });
     });
@@ -199,7 +212,7 @@ describe('workspace browser demanded history', () => {
             ? new Promise(() => {}) : { success: true, headOid: oldHead, entries: [{ path: 'README.md', kind: 'none' }] });
         const hook = await renderHook((paths: string[]) => useWorkspaceEntryHistory({ scope, repoRootPath: scope.rootPath, folder: '',
             paths, headOid: oldHead, enabled: true }), { initialProps: ['README.md'] });
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         await hook.rerender(['README.md', 'src']);
         // More rows becoming visible is not the checkout changing: nothing on screen may say it did.
         expect(hook.getCurrent()).toMatchObject({ status: 'pending', stale: false });
@@ -207,10 +220,10 @@ describe('workspace browser demanded history', () => {
     });
     it('batches real visible entry facts and discards a retired HEAD response', async () => {
         directoryRpc.mockImplementation(async (_machine, request) => ({
-            ok: true, path: request.path, truncated: false, gitIgnoreAvailable: true,
+            success: true, truncated: false, gitIgnoreAvailable: true,
             entries: request.path === scope.rootPath ? [
-                { name: 'no-extension', path: '/history-repo/no-extension', type: 'file' },
-                { name: 'folder.ts', path: '/history-repo/folder.ts', type: 'directory' },
+                { name: 'no-extension', type: 'file' },
+                { name: 'folder.ts', type: 'directory' },
             ] : [],
         }));
         let resolveOld: ((value: unknown) => void) | undefined;
@@ -228,11 +241,11 @@ describe('workspace browser demanded history', () => {
             const input = { scope, repoRootPath: scope.rootPath, enabled: true, historyEnabled: true, headOid };
             return useWorkspaceRepositoryTreeBrowser(input);
         }, { initialProps: oldHead });
-        expect(hook.getCurrent().nodes.map(node => [node.path, node.type])).toEqual([['folder.ts', 'directory'], ['no-extension', 'file']]);
-        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => [node.path, node.type])).toEqual([['folder.ts', 'directory'], ['no-extension', 'file']]));
+        await waitForHomeGovernance(() => expect(requests).toHaveLength(1));
         expect(requests[0]).toMatchObject({ serverId: scope.serverId, payload: { cwd: scope.rootPath, folder: '', paths: ['folder.ts', 'no-extension'], headOid: oldHead } });
         await hook.rerender(newHead);
-        await vi.waitFor(() => expect(hook.getCurrent().history?.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history?.status).toBe('ready'));
         expect(hook.getCurrent().history.entries.get('no-extension')).toMatchObject({ kind: 'commit', commit: { oid: 'c'.repeat(40) } });
         expect(hook.getCurrent().history.entries.get('folder.ts')).toMatchObject({ kind: 'commit', commit: { oid: 'd'.repeat(40) } });
         await act(async () => resolveOld?.({ success: true, headOid: oldHead, entries: [{ path: 'no-extension', kind: 'none' }] }));
@@ -241,41 +254,43 @@ describe('workspace browser demanded history', () => {
     });
 
     it('keeps directory rows and labels known history stale when a refresh is unavailable', async () => {
-        const scope = { serverId: 'history-home', machineId: 'history-machine', rootPath: '/history-refresh' };
-        directoryRpc.mockResolvedValue({ ok: true, path: scope.rootPath, truncated: false, entries: [{ name: 'no-extension', path: '/history-repo/no-extension', type: 'file' }] });
+        const scope = { serverId: 'srv_history_home', machineId: 'history-machine', rootPath: '/history-refresh' };
+        directoryRpc.mockResolvedValue({ success: true, truncated: false, entries: [{ name: 'no-extension', type: 'file' }] });
         historyRpc.mockResolvedValueOnce({ success: true, headOid: newHead, entries: [{ path: 'no-extension', kind: 'none' }] });
         const hook = await renderHook((reloadToken: number) => {
             const input = { scope, repoRootPath: scope.rootPath, enabled: true, historyEnabled: true, headOid: newHead, reloadToken };
             return useWorkspaceRepositoryTreeBrowser(input);
         }, { initialProps: 0 });
-        await vi.waitFor(() => expect(hook.getCurrent().history?.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history?.status).toBe('ready'));
         historyRpc.mockResolvedValue({ success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'history unavailable' });
         await hook.rerender(1);
-        await vi.waitFor(() => expect(hook.getCurrent().history?.status).toBe('unavailable'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history?.status).toBe('unavailable'));
         expect(hook.getCurrent().history?.stale).toBe(true);
         expect(hook.getCurrent().history?.entries.get('no-extension')?.kind).toBe('none');
         expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['no-extension']);
     });
 
     it('never installs facts whose HEAD differs from the demanded witness', async () => {
-        const scope = { serverId: 'history-home', machineId: 'history-machine', rootPath: '/history-mismatch' };
-        directoryRpc.mockResolvedValue({ ok: true, path: scope.rootPath, truncated: false, entries: [{ name: 'LICENSE', path: `${scope.rootPath}/LICENSE`, type: 'file' }] });
+        const scope = { serverId: 'srv_history_home', machineId: 'history-machine', rootPath: '/history-mismatch' };
+        directoryRpc.mockResolvedValue({ success: true, truncated: false, entries: [{ name: 'LICENSE', type: 'file' }] });
         historyRpc.mockResolvedValue({ success: true, headOid: oldHead, entries: [{ path: 'LICENSE', kind: 'none' }] });
         const input = { scope, repoRootPath: scope.rootPath, enabled: true, historyEnabled: true, headOid: newHead };
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser(input));
-        await vi.waitFor(() => expect(hook.getCurrent().history?.status).toBe('unavailable'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history?.status).toBe('unavailable'));
         expect(hook.getCurrent().history?.entries.size).toBe(0);
         expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['LICENSE']);
     });
 
     it('retires the addressed Home and folder demand without exposing old entries', async () => {
+        await addHome('srv_retired_home', 'retirement-machine');
+        await addHome('srv_current_home', 'retirement-machine');
         directoryRpc.mockImplementation(async (_machine, request) => ({
-            ok: true, path: request.path, truncated: false,
-            entries: [{ name: 'LICENSE', path: `${request.path}/LICENSE`, type: 'file' }],
+            success: true, truncated: false,
+            entries: [{ name: 'LICENSE', type: 'file' }],
         }));
         let release: ((value: unknown) => void) | undefined;
         historyRpc.mockImplementation(async (request) => {
-            if (request.serverId === 'retired-home') return new Promise(resolve => { release = resolve; });
+            if (request.serverId === 'srv_retired_home') return new Promise(resolve => { release = resolve; });
             return { success: true, headOid: newHead, entries: [{ path: 'nested/LICENSE', kind: 'commit', commit: {
                 oid: 'e'.repeat(40), subject: 'current folder', authorName: 'C', committedAt: 3000,
             } }] };
@@ -288,11 +303,11 @@ describe('workspace browser demanded history', () => {
             });
             renders.push({ serverId, paths: result.nodes.map(node => node.path) });
             return result;
-        }, { initialProps: { serverId: 'retired-home', folder: '' } });
-        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-        await hook.rerender({ serverId: 'current-home', folder: 'nested' });
-        expect(renders.find(render => render.serverId === 'current-home')?.paths).toEqual([]);
-        await vi.waitFor(() => expect(hook.getCurrent().history.status).toBe('ready'));
+        }, { initialProps: { serverId: 'srv_retired_home', folder: '' } });
+        await waitForHomeGovernance(() => expect(release).toBeTypeOf('function'));
+        await hook.rerender({ serverId: 'srv_current_home', folder: 'nested' });
+        expect(renders.find(render => render.serverId === 'srv_current_home')?.paths).toEqual([]);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().history.status).toBe('ready'));
         await act(async () => release?.({ success: true, headOid: newHead, entries: [{ path: 'LICENSE', kind: 'none' }] }));
         expect(hook.getCurrent().history.entries.has('LICENSE')).toBe(false);
         expect(hook.getCurrent().history.entries.get('nested/LICENSE')).toMatchObject({ kind: 'commit', commit: { subject: 'current folder' } });

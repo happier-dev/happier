@@ -509,6 +509,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
         const { projectAvailableProviderContributionsV1 } = await import('@happier-dev/protocol/providers/connections/sourceFactsV1');
         const { INVITATION_MARK_COUNT } = await import('./collection/ProviderCollectionInvitation');
+        const { selectFeaturedProviders } = await import('./collection/providerCollectionModel');
         const { CollectionStatusLine } = await import('@/components/ui/lists/collection/CollectionStatusGlyph');
         const query = state.describeReply as { data: ReturnType<typeof createProviderConnectionsDescribeFixture> };
         const available = projectAvailableProviderContributionsV1({ connections: [], definitions: readAccountProviderDeclarations({ kind: 'account' }) });
@@ -528,7 +529,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         // A few providers to start with, then Browse all with how many more.
         const offered = home.findAllByType(Item).filter(item => item.props.testID?.startsWith('settings-providers-home.row.'));
         expect(offered.map(item => item.props.title)).toEqual(
-            available.slice(0, INVITATION_MARK_COUNT).map(provider => provider.name),
+            selectFeaturedProviders(available, INVITATION_MARK_COUNT).map(provider => provider.name),
         );
         if (available.length > INVITATION_MARK_COUNT) {
             const browse = home.findAllByType(Item).find(item => item.props.testID === 'settings-providers-home.browse-all');
@@ -1232,7 +1233,13 @@ describe('ProviderConnectionsSettingsScreen', () => {
             NavigationContext: React.Context<Readonly<Record<string, unknown>> | undefined>;
         };
         const screen = await renderScreen(
-            <NavigationContext.Provider value={{ isFocused: () => navigationState.focused }}>
+            <NavigationContext.Provider value={{
+                isFocused: () => navigationState.focused,
+                addListener: (_event: 'focus' | 'blur', listener: () => void) => {
+                    navigationState.focusListeners.add(listener);
+                    return () => navigationState.focusListeners.delete(listener);
+                },
+            }}>
                 <ProviderSettingsLayout />
             </NavigationContext.Provider>,
         );

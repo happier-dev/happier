@@ -1,23 +1,31 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
-import { DaemonFilesystemListDirectoryRequestSchema, type DaemonFilesystemListDirectoryRequest, type DaemonFilesystemListDirectoryResponse } from '@happier-dev/protocol/machines/fileBrowser';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { addFolderListingHomeForTests, type FolderListingForTests, type FolderListingRequestForTests } from '@/dev/testkit/harness/folderListingHome';
 import { useWorkspaceRepositoryTreeBrowser } from './useWorkspaceRepositoryTreeBrowser';
 import { useRepositoryTreeBrowserState } from './repositoryTreeBrowserState';
 
-const directoryRpc = vi.hoisted(() => vi.fn<(machineId: string, request: DaemonFilesystemListDirectoryRequest,
-    options: Readonly<{ serverId?: string | null }>) => Promise<DaemonFilesystemListDirectoryResponse>>());
-// Only the network boundary is replaced; the typed directory facade, parser, cache and lazy tree stay real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
-    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(async request => directoryRpc(request.machineId,
-        DaemonFilesystemListDirectoryRequestSchema.parse(request.payload), { serverId: request.serverId }));
-});
+const directoryRpc = vi.hoisted(() => vi.fn<(machineId: string, request: FolderListingRequestForTests,
+    options: Readonly<{ serverId?: string | null }>) => Promise<FolderListingForTests>>());
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+// Collect the real Action graph once, outside the timed cases.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
-const scope = { serverId: 'server-1', machineId: 'm1', rootPath: '/visibility-live' };
+const scope = { serverId: 'srv_visibility_home', machineId: 'm1', rootPath: '/visibility-live' };
 
 describe('Project workspace tree', () => {
+    beforeEach(async () => {
+        await homes.reset();
+        directoryRpc.mockReset();
+        // Only the Home's HTTP and the daemon's listing are the test's; the Action, facade, parser, cache and lazy tree stay real.
+        await addFolderListingHomeForTests(homes, { serverIdentityId: scope.serverId, machineIds: [scope.machineId],
+            list: ({ machineId, payload, serverId }) => directoryRpc(machineId, payload, { serverId }) });
+    });
     it('shares visibility and reveal state between hosts of one qualified workspace', async () => {
         let first: ReturnType<typeof useRepositoryTreeBrowserState> | undefined;
         let second: ReturnType<typeof useRepositoryTreeBrowserState> | undefined;
@@ -35,11 +43,11 @@ describe('Project workspace tree', () => {
     it('browses the exact requested folder without guessing entry kinds from extensions', async () => {
         directoryRpc.mockImplementation(async (_machine, request, options) => {
             expect(options?.serverId).toBe(scope.serverId);
-            return { ok: true, path: request.path, truncated: false, gitIgnoreAvailable: true,
+            return { success: true, truncated: false, gitIgnoreAvailable: true,
                 entries: request.path === `${scope.rootPath}/nested` ? [
-                    { name: 'folder.ts', path: `${request.path}/folder.ts`, type: 'directory' },
-                    { name: 'LICENSE', path: `${request.path}/LICENSE`, type: 'file' },
-                    { name: 'ignored.log', path: `${request.path}/ignored.log`, type: 'file', gitIgnored: true },
+                    { name: 'folder.ts', type: 'directory' },
+                    { name: 'LICENSE', type: 'file' },
+                    { name: 'ignored.log', type: 'file', gitIgnored: true },
                 ] : [] };
         });
         let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
@@ -49,20 +57,19 @@ describe('Project workspace tree', () => {
             return null;
         }
         await renderScreen(<Test />);
-        await vi.waitFor(() => expect(api?.nodes.map(node => [node.path, node.type])).toEqual([
+        await waitForHomeGovernance(() => expect(api?.nodes.map(node => [node.path, node.type])).toEqual([
             ['nested/folder.ts', 'directory'], ['nested/LICENSE', 'file'],
         ]));
         expect(api?.nodes.find(node => node.type === 'file')?.parentDirectoryPath).toBe('nested');
     });
     it('switches Project/All files locally and preserves revealed ignored targets', async () => {
         directoryRpc.mockImplementation(async (_machine, request) => ({
-            ok: true,
-            path: request.path,
+            success: true,
             truncated: false,
             gitIgnoreAvailable: true,
             entries: request.path !== '/visibility-live' ? [] : [
-                { name: 'ignored.log', path: '/visibility-live/ignored.log', type: 'file', gitIgnored: true },
-                { name: '.env.example', path: '/visibility-live/.env.example', type: 'file', gitIgnored: false },
+                { name: 'ignored.log', type: 'file', gitIgnored: true },
+                { name: '.env.example', type: 'file', gitIgnored: false },
             ],
         }));
         let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
@@ -71,8 +78,7 @@ describe('Project workspace tree', () => {
             return null;
         }
         const screen = await renderScreen(<Test mode="project" />);
-        await act(async () => {});
-        expect(api?.nodes.map(n => n.path)).toEqual(['.env.example']);
+        await waitForHomeGovernance(() => expect(api?.nodes.map(n => n.path)).toEqual(['.env.example']));
         expect(api?.gitIgnoreAvailable).toBe(true);
         directoryRpc.mockClear();
         await act(async () => { screen.update(<Test mode="all" />); });
@@ -83,11 +89,11 @@ describe('Project workspace tree', () => {
     });
     it('keeps one row list when an opened file is revealed but the visible rows do not change', async () => {
         const revealScope = { ...scope, rootPath: '/reveal-identity' };
-        directoryRpc.mockImplementation(async (_machine, request) => ({ ok: true, path: request.path, truncated: false, gitIgnoreAvailable: true,
+        directoryRpc.mockImplementation(async (_machine, request) => ({ success: true, truncated: false, gitIgnoreAvailable: true,
             entries: request.path !== revealScope.rootPath ? [] : [
-                { name: 'ignored.log', path: `${revealScope.rootPath}/ignored.log`, type: 'file', gitIgnored: true },
-                { name: 'a.ts', path: `${revealScope.rootPath}/a.ts`, type: 'file', gitIgnored: false },
-                { name: 'b.ts', path: `${revealScope.rootPath}/b.ts`, type: 'file', gitIgnored: false },
+                { name: 'ignored.log', type: 'file', gitIgnored: true },
+                { name: 'a.ts', type: 'file', gitIgnored: false },
+                { name: 'b.ts', type: 'file', gitIgnored: false },
             ] }));
         let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
         function Test({ preservedPaths }: { preservedPaths: string[] }) {
@@ -95,7 +101,7 @@ describe('Project workspace tree', () => {
             return null;
         }
         const screen = await renderScreen(<Test preservedPaths={[]} />);
-        await vi.waitFor(() => expect(api?.nodes.map(node => node.path)).toEqual(['a.ts', 'b.ts']));
+        await waitForHomeGovernance(() => expect(api?.nodes.map(node => node.path)).toEqual(['a.ts', 'b.ts']));
         const before = api?.nodes;
         // Opening a visible file reveals it (a new preserved-path list); the virtualized list keys its rows on this array.
         await act(async () => { screen.update(<Test preservedPaths={['a.ts']} />); });
@@ -104,12 +110,12 @@ describe('Project workspace tree', () => {
     });
     it('keeps authorized last-known rows when machine reads are disabled', async () => {
         const offlineScope = { ...scope, rootPath: '/last-known-browser' };
-        directoryRpc.mockResolvedValue({ ok: true, path: offlineScope.rootPath,
-            truncated: false, entries: [{ name: 'LICENSE', path: `${offlineScope.rootPath}/LICENSE`, type: 'file' }] });
+        directoryRpc.mockResolvedValue({ success: true,
+            truncated: false, entries: [{ name: 'LICENSE', type: 'file' }] });
         let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
         function Test({ enabled }: { enabled: boolean }) { api = useWorkspaceRepositoryTreeBrowser({ scope: offlineScope, enabled }); return null; }
         const screen = await renderScreen(<Test enabled />);
-        await vi.waitFor(() => expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']));
+        await waitForHomeGovernance(() => expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']));
         directoryRpc.mockClear();
         await act(async () => screen.update(<Test enabled={false} />));
         expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']);

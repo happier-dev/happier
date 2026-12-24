@@ -1,40 +1,41 @@
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { DaemonFilesystemListDirectoryRequestSchema } from '@happier-dev/protocol/machines/fileBrowser';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { addFolderListingHomeForTests } from '@/dev/testkit/harness/folderListingHome';
 import { useWorkspaceRepositoryTreeBrowser } from './useWorkspaceRepositoryTreeBrowser';
 import { clearCachedWorkspaceRepositoryDirectoryEntries } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { storage } from '@/sync/domains/state/storageStore';
 
-type RpcRequest = Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope>[0];
-const directoryRpc = vi.hoisted(() => vi.fn<(request: RpcRequest) => Promise<unknown>>());
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
-    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(directoryRpc);
-});
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    subscribeActiveServer: () => () => {},
-    getActiveServerSnapshot: () => ({ serverId: 'reload-home', serverUrl: 'https://example.com', generation: 1 }),
-}));
+type FolderList = Parameters<typeof addFolderListingHomeForTests>[1]['list'];
+const directoryRpc = vi.fn<FolderList>();
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+// Collect the real Action graph once, outside the timed cases.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const originalStorage = storage.getState();
 afterEach(async () => { await standardCleanup(); storage.setState(originalStorage); });
 
 describe('useWorkspaceRepositoryTreeBrowser', () => {
+    beforeEach(async () => {
+        await homes.reset();
+        directoryRpc.mockReset();
+        await addFolderListingHomeForTests(homes, { serverIdentityId: 'srv_reload_home', list: request => directoryRpc(request),
+            machineIds: ['listing-machine', 'write-machine', 'm1'] });
+    });
     it.each([500, 501])('preserves the listing boundary and incompleteness for %i files through fresh, warm and offline trees', async (count) => {
-        const scope = { serverId: 'reload-home', machineId: 'listing-machine', rootPath: `/listing-${count}` };
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: `/listing-${count}` };
         const workspaceCacheKey = buildWorkspaceCacheKey(scope);
         clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey });
         const files = Array.from({ length: count }, (_, index) => ({
-            name: `f${String(index + 1).padStart(4, '0')}.txt`, type: 'file', size: 1,
-            path: `${scope.rootPath}/f${String(index + 1).padStart(4, '0')}.txt`,
+            name: `f${String(index + 1).padStart(4, '0')}.txt`, type: 'file' as const, size: 1,
         }));
-        directoryRpc.mockImplementation(async request => {
-            const { path } = DaemonFilesystemListDirectoryRequestSchema.parse(request.payload);
-            return { ok: true, path, entries: files.slice(0, 500), truncated: count > 500 };
-        });
+        directoryRpc.mockImplementation(async () => ({ success: true, entries: files.slice(0, 500), truncated: count > 500 }));
         const expectListing = (nodes: ReturnType<typeof useWorkspaceRepositoryTreeBrowser>['nodes']) => {
             expect(nodes.filter(node => node.type === 'file')).toHaveLength(500);
             expect(nodes.filter(node => node.type === 'file').at(-1)?.name).toBe('f0500.txt');
@@ -43,7 +44,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
             })] : []);
         };
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
-        await vi.waitFor(() => expectListing(hook.getCurrent().nodes));
+        await waitForHomeGovernance(() => expectListing(hook.getCurrent().nodes));
         await hook.unmount();
         const { warmWorkspaceRepositoryDirectoryCache } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
         expect(await warmWorkspaceRepositoryDirectoryCache({ scope, directoryPath: '' }))
@@ -55,7 +56,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
     });
 
     it('reconciles real Write settlements through the transcript reducer and queues edits without guessing shell paths', async () => {
-        const scope = { serverId: 'reload-home', machineId: 'write-machine', rootPath: '/write-repo' };
+        const scope = { serverId: 'srv_reload_home', machineId: 'write-machine', rootPath: '/write-repo' };
         const sessionId = 'tree-write-stream';
         storage.setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId: scope.serverId,
             active: true, activeAt: Date.now(), thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress',
@@ -70,18 +71,18 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         let children: string[] = [];
         const listed: string[] = [];
         directoryRpc.mockImplementation(async request => {
-            const { path } = DaemonFilesystemListDirectoryRequestSchema.parse(request.payload);
+            const path = String(request.payload.path);
             listed.push(path);
-            return { ok: true, path, truncated: false, entries: path === scope.rootPath
-                ? [{ name: 'src', path: `${path}/src`, type: 'directory' }]
-                : children.map(name => ({ name, path: `${path}/${name}`, type: 'file' })) };
+            return { success: true, truncated: false, entries: path === scope.rootPath
+                ? [{ name: 'src', type: 'directory' }]
+                : children.map(name => ({ name, type: 'file' })) };
         });
         const expandedPaths = ['src'];
         const onExpandedPathsChange = () => {};
         const hook = await renderHook(({ paused }: { paused: boolean }) => useWorkspaceRepositoryTreeBrowser({
             scope, enabled: true, expandedPaths, onExpandedPathsChange, reconciliationPaused: paused,
         }), { initialProps: { paused: false } });
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src']);
             expect(hook.getCurrent().nodes[0]?.isLoadingChildren).toBe(false);
         });
@@ -100,7 +101,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         listed.length = 0;
         children = ['created.ts'];
         await act(async () => { applyResult('write'); });
-        await vi.waitFor(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src', 'src/created.ts']));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src', 'src/created.ts']));
         expect(listed).toEqual([`${scope.rootPath}/src`]);
         expect(hook.getCurrent().liveFileWrites.size).toBe(0);
         await hook.rerender({ paused: true });
@@ -108,7 +109,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         await act(async () => { applyCall('batched', 'Write', { file_path: 'src/batched.ts', content: 'partial' }); applyResult('batched', true); });
         expect(hook.getCurrent().nodes.map(node => node.path)).not.toContain('src/batched.ts');
         await hook.rerender({ paused: false });
-        await vi.waitFor(() => expect(hook.getCurrent().nodes.map(node => node.path)).toContain('src/batched.ts'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => node.path)).toContain('src/batched.ts'));
         listed.length = 0;
         children = ['created.ts', 'batched.ts', 'shell.ts'];
         await act(async () => { applyCall('shell', 'Bash', { command: 'touch src/shell.ts' }); applyResult('shell'); });
@@ -117,21 +118,21 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
     });
 
     it('reloads the mounted real tree after its qualified workspace directory cache is cleared', async () => {
-        const scope = { serverId: 'reload-home', machineId: 'm1', rootPath: '/reload-repo' };
+        const scope = { serverId: 'srv_reload_home', machineId: 'm1', rootPath: '/reload-repo' };
         let name = 'before.ts';
         directoryRpc.mockImplementation(async request => {
-            const input = DaemonFilesystemListDirectoryRequestSchema.parse(request.payload);
-            return { ok: true, path: input.path, truncated: false, entries: [
-                { name, path: `${input.path}/${name}`, type: 'file' },
+            const path = String(request.payload.path);
+            return { success: true, truncated: false, entries: [
+                { name, type: 'file' },
             ] };
         });
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
-        await vi.waitFor(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['before.ts']));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['before.ts']));
         expect(directoryRpc).toHaveBeenCalledWith(expect.objectContaining({ serverId: scope.serverId,
             machineId: scope.machineId, payload: expect.objectContaining({ path: scope.rootPath }) }));
         name = 'after.ts';
         await act(async () => clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: buildWorkspaceCacheKey(scope) }));
-        await vi.waitFor(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['after.ts']));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['after.ts']));
         await hook.unmount();
     });
 });
