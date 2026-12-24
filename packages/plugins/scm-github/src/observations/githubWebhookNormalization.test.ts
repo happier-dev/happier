@@ -319,7 +319,8 @@ describe('GitHub webhook normalization', () => {
       occurredAtMs: Date.parse('2026-08-10T12:04:05Z'),
       payload: {
         repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
-        pullRequest: { id: '455', number: 33, title: 'Add semantic GitHub Events' },
+        pullRequest: { id: '455', number: 33, title: 'Add semantic GitHub Events', action: 'opened',
+          headSha: pullRequestSourceFacts.head.sha, authorAssociation: 'unknown' },
       },
     });
     expect(pullRequestMerged.automationEvent).toMatchObject({

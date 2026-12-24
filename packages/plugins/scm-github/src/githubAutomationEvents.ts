@@ -120,10 +120,7 @@ export type GithubAutomationEventPayloadV1 =
       issue: GithubTitledEventItem;
       label?: string;
     }>
-  | Readonly<{
-      repository: GithubAutomationEventRepositoryV1;
-      pullRequest: GithubTitledEventItem;
-    }>
+  | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
       pullRequest: GithubMergedPullRequestEventItem;
@@ -154,7 +151,7 @@ export type GithubAutomationEventFactsV1 =
   | Readonly<{
       kind: 'pullRequestOpened';
       repository: GithubAutomationEventRepositoryV1;
-      pullRequest: GithubTitledEventItem;
+      pullRequest: GithubPullRequestLifecycleV1;
     }>
   | Readonly<{
       kind: 'pullRequestMerged';
@@ -271,7 +268,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
     title: { key: 'plugins.scmGithub.text.githubPullRequestOpened', fallback: 'GitHub pull request opened' },
     description: { key: 'plugins.scmGithub.text.aNewPullRequestWasOpenedIn', fallback: 'A new pull request was opened in a GitHub repository.' },
-    payloadSchema: payloadSchema({ pullRequest: TITLED_ITEM_SCHEMA }, ['pullRequest']),
+    payloadSchema: payloadSchema({ pullRequest: GithubPullRequestLifecycleV1Schema.jsonSchema }, ['pullRequest']),
   }),
   Object.freeze({
     kind: 'push' as const,
@@ -328,11 +325,10 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
     case 'issueLabeled':
       return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue,
         ...(input.label === undefined ? {} : { label: input.label }) }) });
-    case 'pullRequestOpened':
-      return Object.freeze({
-        eventRef,
-        payload: Object.freeze({ repository: input.repository, pullRequest: input.pullRequest }),
-      });
+    case 'pullRequestOpened': {
+      const { baseSha: _, ...pullRequest } = input.pullRequest;
+      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, pullRequest }) });
+    }
     case 'pullRequestLifecycle': {
       const entry = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: input.repository.repositoryId,
         nativeItemId: input.pullRequest.number });

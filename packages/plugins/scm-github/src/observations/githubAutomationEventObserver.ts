@@ -91,6 +91,7 @@ import { readGithubDeploymentReviewCandidateV1, projectGithubDeploymentReviewCan
 import {
   createGithubOpenPreviewPullRequestReader,
   readGithubPreviewHeadUpdates,
+  readGithubPullRequest,
   readGithubSingleOpenPreviewPullRequest,
   type GithubOpenPreviewPullRequestCacheBoxV1,
 } from './githubPreviewHeadUpdates.js';
@@ -99,6 +100,7 @@ import type { GithubDeploymentWebhookWakeV1 } from '../webhookAction.js';
 import {
   readGithubRepositoryEventTimeline,
   projectGithubRepositoryEventObservations,
+  readGithubCompactMerge,
   type GithubRepositoryEventFactsV1,
 } from './githubRepositoryEventNormalization.js';
 export { normalizeGithubRepositoryEventForAutomation } from './githubRepositoryEventNormalization.js';
@@ -1057,6 +1059,7 @@ type GithubGroupCheckpointReadV1 = Readonly<{
 type GithubGroupProviderCandidateV1 =
   | Readonly<{ kind: 'repository'; polled: GithubRepositoryEventsPollResultV1<GithubRepositoryEventFactsV1>;
     previewHeads: PromiseSettledResult<Awaited<ReturnType<typeof readGithubPreviewHeadUpdates>>> | null;
+    readPullRequest(number: number): Promise<unknown>;
     readOpenPreviewPullRequest?: ReturnType<typeof createGithubOpenPreviewPullRequestReader> }>
   | Readonly<{ kind: 'checks'; surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>>; observationReceivedAt: number }>
   | Readonly<{ kind: 'deployment'; candidate: GithubDeploymentReviewCandidateV1 }>;
@@ -1110,7 +1113,13 @@ async function readGroupProviderCandidate(input: Readonly<{
   const agreed = cursor?.etag !== null && cursor?.etag !== undefined && cursors.every(value => value?.etag === cursor.etag);
   const polled = await pollRepositoryEvents({ context: input.context, source, cursor: agreed ? cursor : null, client });
   const templates = eligible.flatMap(member => member.row && member.source.previewTemplate ? [member.source.previewTemplate] : []);
-  if (polled.kind === 'notModified' && templates.length === 0) return { kind: 'repository', polled, previewHeads: null };
+  const pullRequests = new Map<number, Promise<unknown>>();
+  const readPullRequest = (number: number) => {
+    const read = pullRequests.get(number) ?? readGithubPullRequest(client, source.repository, number);
+    pullRequests.set(number, read);
+    return read;
+  };
+  if (polled.kind === 'notModified' && templates.length === 0) return { kind: 'repository', polled, previewHeads: null, readPullRequest };
   const readOpenPreviewPullRequest = createGithubOpenPreviewPullRequestReader(
     client,
     source.repository,
@@ -1122,7 +1131,7 @@ async function readGroupProviderCandidate(input: Readonly<{
       context: input.context, readOpenPullRequest: readOpenPreviewPullRequest, repository: source.repository,
       templates,
     })] as const);
-  return { kind: 'repository', polled, previewHeads, readOpenPreviewPullRequest };
+  return { kind: 'repository', polled, previewHeads, readPullRequest, readOpenPreviewPullRequest };
 }
 
 function projectPreviewHeadObservations(input: Readonly<{
@@ -1419,15 +1428,17 @@ async function runObservedSource(input: Readonly<{
       return sourceCycleResult(input.sourceKey, nextEligibleAt);
     }
 
+    const eventLocalId = input.source.definition.eventRef.localId;
+    const project = (facts: GithubRepositoryEventFactsV1) => projectGithubRepositoryEventObservations(
+      facts, input.source.repository, [input.source.definition.eventRef.localId],
+    );
     const classified = classifyGithubRepositoryEvents({
       cursor: existing.cursor,
       observedAtMs,
       etag: polled.etag,
       maxEntries: PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1,
       events: polled.events,
-      projectObservation: facts => projectGithubRepositoryEventObservations(
-        facts, input.source.repository, [input.source.definition.eventRef.localId],
-      ),
+      projectObservation: facts => readGithubCompactMerge(facts, eventLocalId) ?? project(facts),
     });
     if (classified.kind === 'historyGap') {
       await persistHistoryGap(existing);
@@ -1449,9 +1460,12 @@ async function runObservedSource(input: Readonly<{
       priorSeenPreviewSyncIds: new Set(existing.cursor.seenPreviewSyncIds ?? []),
     });
     const observations: PluginEventObservationV1[] = [];
-    const matchingObservations = classified.observations.flat().filter(
-      (observation) => observation.eventRef.localId === input.source.definition.eventRef.localId,
-    );
+    const projected: NonNullable<ReturnType<typeof project>>[number][] = [];
+    for (const entry of classified.observations) {
+      input.context.signal.throwIfAborted();
+      projected.push(...('complete' in entry ? project(entry.complete(await candidate.readPullRequest(entry.number))) ?? [] : entry));
+    }
+    const matchingObservations = projected.filter((observation) => observation.eventRef.localId === eventLocalId);
     const openPreviewCache = new Map<string, boolean>();
     if (template && candidate.readOpenPreviewPullRequest) {
       const previewChecks = new Map<string, readonly [number, string]>();
@@ -1499,7 +1513,7 @@ async function runObservedSource(input: Readonly<{
       save: async () => { await collection.put(createCheckpointRow({
         source: input.source,
         cursor: withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds),
-        lastContiguousOccurrenceId: classified.observations.at(-1)?.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
+        lastContiguousOccurrenceId: projected.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
         baseline: retained.row.value.payload.baseline,
       }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
     });

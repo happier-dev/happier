@@ -31,7 +31,7 @@ import {
   type GithubAutomationEventCheckpointedPullObserver,
 } from './githubAutomationEventObserver.js';
 import { parseGithubRepositoryEventsCursor } from './githubRepositoryEventsCursor.js';
-import { capturedRepositoryPullRequestEvent } from './testkit/githubRepositoryPullRequestEvent.fixture.js';
+import { capturedRepositoryPullRequestEvent, capturedRepositoryPullRequestMergedEvent } from './testkit/githubRepositoryPullRequestEvent.fixture.js';
 import { observeGithubDeploymentReviewsV1 } from './githubDeploymentMonitor.js';
 import { activate, activateAccount } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -2040,6 +2040,54 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the merge commit GitHub leaves out of its repository Events, and keeps the merge until that read succeeds', async () => {
+    const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged;
+    const sources = ['automation-a', 'automation-b'].map((automationId, index) => definition({ automationId,
+      sourceSelectorId: index === 0 ? sourceSelectorA : sourceSelectorB, eventLocalId }));
+    const checkpoints = createCheckpointCollection(sources.map(source => checkpointRow({ automationId: source.automationId,
+      sourceSelectorId: source.sourceSelectorId, eventLocalId })));
+    const event = capturedRepositoryPullRequestMergedEvent;
+    const closed = { ...structuredClone(event), id: '110', payload: { ...event.payload, action: 'closed',
+      number: 34, pull_request: { ...event.payload.pull_request, id: 456, number: 34 } } };
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', sources);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'automation.event.admit') { admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'merge-run', checkpointSafe: true }] }; }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    let now = 2_000;
+    let unavailable = true;
+    const pullReads: string[] = [];
+    const http = { request: vi.fn(async ({ url }: { url: string }) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/events')) return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([closed, event,
+        { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: event.repo, payload: {} }])) };
+      pullReads.push(path);
+      if (unavailable) return { status: 503, headers: {}, body: new Uint8Array() };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ ...event.payload.pull_request,
+        state: 'closed', merged: true, merge_commit_sha: 'c'.repeat(40), title: 'Later title', labels: [{ name: 'later' }] })) };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toEqual([]);
+    unavailable = false;
+    pullReads.length = 0;
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions.map(({ payload }) => payload)).toEqual(sources.map(() => ({
+      repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
+      pullRequest: { id: '455', number: 33, mergeCommitSha: 'c'.repeat(40) },
+    })));
+    expect(pullReads).toEqual(['/repos/acme/widgets/pulls/33']);
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(2);
+    expect(pullReads).toHaveLength(1);
+  });
+
   it.each(['opened', 'reopened', 'closed', 'merged'] as const)('projects the available %s lifecycle fact from the checkpointed timeline', action => {
     const result = normalizeGithubRepositoryEventForAutomation({
       id: '108', type: 'PullRequestEvent', created_at: '2026-08-10T12:00:00Z', repo: { id: 77, name: 'acme/widgets' },
@@ -2088,10 +2136,12 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         repo: { id: 77, name: 'acme/widgets' },
         payload: {
           action: 'opened',
-          pull_request: { id: 301, number: 11, title: 'A new pull request', labels: [], assignees: [{ login: 'octocat' }] },
+          pull_request: { ...capturedRepositoryPullRequestEvent.payload.pull_request, id: 301, number: 11 },
         },
+        actor: capturedRepositoryPullRequestEvent.actor,
       },
-      payload: { pullRequest: { id: '301', number: 11, title: 'A new pull request', labels: [], assignees: ['octocat'] } },
+      payload: { pullRequest: { id: '301', number: 11, action: 'opened', headSha: 'a'.repeat(40),
+        headRepository: { repository: 'acme/widgets' }, authorAssociation: 'unknown' } },
     }, {
       localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged,
       raw: {
@@ -2903,9 +2953,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       repo: { id: 77, name: 'acme/widgets' },
       payload: eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
         ? { action: 'opened', number: 1, pull_request: { id: 455, number: 1,
-          // Existing compact Events lack a title. A current-head baseline must
+          // An incomplete historical Event can lack its head. A current-head baseline must
           // retain their IDs without interpreting or emitting their payloads.
-          ...(id === 'new-after-baseline' ? { title: 'New pull request' } : {}),
+          ...(id === 'new-after-baseline' ? { head: capturedRepositoryPullRequestEvent.payload.pull_request.head,
+            base: capturedRepositoryPullRequestEvent.payload.pull_request.base, user: { id: 99, login: 'octocat', type: 'User' } } : {}),
         } }
         : { ref: 'refs/heads/main', before: 'a'.repeat(40), head: 'b'.repeat(40) },
     });

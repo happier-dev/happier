@@ -89,12 +89,15 @@ function parseRepositoryEventPayload(input: Readonly<{
     repositoryId: input.repository.repositoryId,
     nameWithOwner: input.repository.nameWithOwner,
   });
-  if (input.raw.type === 'PullRequestEvent' && input.eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle) {
+  const lifecycle = input.eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle;
+  if (input.raw.type === 'PullRequestEvent' && (lifecycle
+    || (rawPayload.action === 'opened' && accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened)))) {
     try {
       const pullRequest = normalizeGithubPullRequestLifecycle(rawPayload.pull_request, rawPayload.action, {
         repository, actor: input.raw.actor,
       });
-      return pullRequest === null ? null : normalizeGithubAutomationEvent({ kind: 'pullRequestLifecycle', repository, pullRequest });
+      return pullRequest === null ? null
+        : normalizeGithubAutomationEvent({ kind: lifecycle ? 'pullRequestLifecycle' : 'pullRequestOpened', repository, pullRequest });
     } catch {
       throw new GithubRepositoryEventsHistoryGapError('GitHub pull request lifecycle Event has invalid provider facts');
     }
@@ -128,26 +131,8 @@ function parseRepositoryEventPayload(input: Readonly<{
       ? { kind, repository, issue }
       : { kind, repository, issue, label: readGithubEventLabelName(rawPayload.label) });
   }
-  if (input.raw.type === 'PullRequestEvent' && rawPayload.action === 'opened' && accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened)) {
-    const pullRequest = isRecord(rawPayload.pull_request) ? rawPayload.pull_request : null;
-    if (pullRequest === null) {
-      throw new GithubRepositoryEventsHistoryGapError('GitHub opened pull request Event lacks pull request facts');
-    }
-    if (typeof pullRequest.title !== 'string' || pullRequest.title.length > 1_024) {
-      throw new GithubRepositoryEventsHistoryGapError('GitHub opened pull request Event has an invalid title');
-    }
-    return normalizeGithubAutomationEvent(Object.freeze({
-      kind: 'pullRequestOpened' as const,
-      repository,
-      pullRequest: Object.freeze({
-        id: readGithubPositiveDecimal(pullRequest.id, 'pull request ID'),
-        number: readPositiveSafeInteger(pullRequest.number, 'pull request number'),
-        title: pullRequest.title,
-        ...readGithubWorkItemEventMetadata(pullRequest),
-      }),
-    }));
-  }
-  if (input.raw.type === 'PullRequestEvent' && rawPayload.action === 'closed' && accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged)) {
+  if (input.raw.type === 'PullRequestEvent' && (rawPayload.action === 'closed' || rawPayload.action === 'merged')
+    && accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged)) {
     const pullRequest = isRecord(rawPayload.pull_request) ? rawPayload.pull_request : null;
     if (pullRequest === null || pullRequest.merged !== true) return null;
     return normalizeGithubAutomationEvent(Object.freeze({
@@ -195,6 +180,31 @@ export function readGithubRepositoryEventTimeline(
     eventId,
     createdAtMs: occurredAtMs,
     observation: Object.freeze({ eventId, occurredAtMs, raw: value }),
+  });
+}
+
+/**
+ * GitHub's repository Events name a merge without its commit. The pull request itself has it, so the poll reads that once.
+ * Only the merge facts are taken over: they no longer change, and a repeated read must describe the same occurrence.
+ */
+export function readGithubCompactMerge(
+  facts: GithubRepositoryEventFactsV1,
+  eventLocalId: string,
+): Readonly<{ number: number; complete(pullRequest: unknown): GithubRepositoryEventFactsV1 }> | null {
+  const payload = facts.raw.payload;
+  if (eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged || facts.raw.type !== 'PullRequestEvent'
+    || !isRecord(payload) || payload.action !== 'merged' || !isRecord(payload.pull_request)
+    || payload.pull_request.merge_commit_sha !== undefined) return null;
+  const { id, number } = payload.pull_request;
+  return Object.freeze({
+    number: readPositiveSafeInteger(number, 'pull request number'),
+    complete: (pullRequest: unknown) => {
+      if (!isRecord(pullRequest) || pullRequest.id !== id || pullRequest.number !== number) {
+        throw new GithubRepositoryEventsHistoryGapError('GitHub returned another pull request for a merge');
+      }
+      const { merged, merge_commit_sha } = pullRequest;
+      return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { id, number, merged, merge_commit_sha } } } });
+    },
   });
 }
 

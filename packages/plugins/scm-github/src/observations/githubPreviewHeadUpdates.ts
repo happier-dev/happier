@@ -38,6 +38,12 @@ function openPullRequestsInitialUrl(repository: GithubRepositorySourceConfigV1):
   return url.toString();
 }
 
+export async function readGithubPullRequest(client: GithubApiClientV1, repository: GithubRepositorySourceConfigV1, number: number): Promise<unknown> {
+  const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
+  if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
+  return decodeGithubJsonResponse(response);
+}
+
 /** Single-PR read for explicit enrollment checks (e.g. prepareGithubPreviewSourceRead). */
 export async function readGithubSingleOpenPreviewPullRequest(
   client: GithubApiClientV1,
@@ -49,9 +55,7 @@ export async function readGithubSingleOpenPreviewPullRequest(
     kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner,
   });
   if (!identity) return null;
-  const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
-  if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
-  const value = decodeGithubJsonResponse(response);
+  const value = await readGithubPullRequest(client, repository, number);
   if (typeof value !== 'object' || value === null || !('state' in value)) {
     throw new Error('GitHub pull request response is missing its state');
   }

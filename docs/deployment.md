@@ -4550,7 +4550,9 @@ request code from outside contributors for a person. GitHub's
 `automation/pull-request-merged-v1` event is recorded there as admitted on its
 merge commit instead, which pins the Run's checkout. The event carries no head
 commit; the lifecycle, opened and checks events and GitLab's merge event keep
-their existing rules. The Git checkout owner fetches a full commit hash the
+their existing rules. GitHub's repository Events report a merge as its own
+`merged` action without the commit, so polling reads that pull request once; a
+failed read is retried before the source moves on. The Git checkout owner fetches a full commit hash the
 local repository lacks from its configured remotes before refusing it.
 
 The current normalized event supplies no forge deployment URL, so this join

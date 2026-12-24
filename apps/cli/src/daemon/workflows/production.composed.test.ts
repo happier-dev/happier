@@ -5932,7 +5932,10 @@ describe('production workflow coordinator', () => {
     { author: 'CONTRIBUTOR', association: 'merged-other-forge', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'opened-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'closed-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: 'CONTRIBUTOR', association: 'legacy', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'MEMBER', association: 'opened-event', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'MEMBER', association: 'opened-event-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'opened-event-external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'opened-event-polled', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
   ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
     author, association, mode, state, workspacePrepares, stepStarts,
@@ -5946,21 +5949,24 @@ describe('production workflow coordinator', () => {
       || association === 'unavailable-approved-head';
     const mergeCommitSha = 'c'.repeat(40);
     const merged = association === 'merged-fork' || association === 'merged-other-forge';
-    const delivered = merged || association === 'opened-fork' || association === 'closed-fork';
+    // The older "pull request opened" event has its own id; the same rule decides over the same facts.
+    const openedEvent = association === 'opened-event' || association === 'opened-event-fork' || association === 'opened-event-external';
+    const delivered = merged || openedEvent || association === 'opened-fork' || association === 'closed-fork';
     const pinned = advanced || merged;
     let remoteHead = headSha;
     // Until it is merged, a pull request's merge commit is only GitHub's test merge of the contributor's head.
     const delivery = delivered ? normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
       rawBody: new TextEncoder().encode(JSON.stringify({
-        action: association === 'opened-fork' ? 'opened' : 'closed', repository: { id: 77, full_name: 'acme/widgets' }, pull_request: {
+        action: openedEvent || association === 'opened-fork' ? 'opened' : 'closed', repository: { id: 77, full_name: 'acme/widgets' }, pull_request: {
           id: 456, number: 34, title: 'Update the project', merged, merge_commit_sha: mergeCommitSha, author_association: author,
           created_at: '2026-08-10T12:05:06Z', closed_at: '2026-08-10T12:05:06Z', merged_at: merged ? '2026-08-10T12:05:06Z' : null,
           user: { id: 101, login: 'contributor', type: 'User' },
-          head: { sha: headSha, ref: 'feature', repo: { id: 88, full_name: 'fork-owner/widgets' } },
+          head: { sha: headSha, ref: 'feature', repo: association === 'opened-event' || association === 'opened-event-external'
+            ? { id: 77, full_name: 'acme/widgets' } : { id: 88, full_name: 'fork-owner/widgets' } },
           base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
         } })) }) : null;
     if (association === 'closed-fork') expect(delivery?.automationEvent).toBeNull();
-    const deliveredEvent = merged ? delivery?.automationEvent
+    const deliveredEvent = merged || openedEvent ? delivery?.automationEvent
       : delivery?.automationEvents.find(row => row.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
     const event = deliveredEvent ? { payload: deliveredEvent.payload, eventRef: association === 'merged-other-forge'
       ? { ...deliveredEvent.eventRef, pluginId: 'happier.scm.forge.gitlab' } : deliveredEvent.eventRef,
@@ -5975,11 +5981,12 @@ describe('production workflow coordinator', () => {
           repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } } } : {}),
       } },
     }, repository,
-    association === 'legacy' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
+    association === 'opened-event-polled' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
       : GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
     if (!event) throw new Error('Expected the forge occurrence');
     const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
-    if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks' && !delivered) expect(pullRequest).toMatchObject({
+    if (openedEvent || association === 'opened-event-polled') expect(event.eventRef.localId).toBe(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened);
+    if (association !== 'opened-event-polled' && association !== 'missing-head' && association !== 'checks' && !delivered) expect(pullRequest).toMatchObject({
       authorAssociation: fork ? 'internal' : advanced ? 'external' : association, headSha,
       ...(fork ? { action: 'synchronize', headRepository: { repository: 'fork-owner/widgets' } } : {}),
     });

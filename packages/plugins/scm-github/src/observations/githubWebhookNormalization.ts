@@ -317,25 +317,16 @@ function normalizeAutomationEvent(
   const occurredAtMs = payload.action === 'opened'
     ? readTimestamp(pullRequest, 'created_at')
     : readTimestamp(pullRequest, 'merged_at');
-  const commonPullRequest = {
-    id: String(readPositiveInteger(pullRequest, 'id')),
-    number: readPositiveInteger(pullRequest, 'number'),
-    ...readGithubWorkItemEventMetadata(pullRequest),
-  } as const;
-  const facts: GithubAutomationEventFactsV1 = payload.action === 'opened'
-    ? Object.freeze({
-        kind: 'pullRequestOpened',
-        repository: repositoryPayload,
-        pullRequest: Object.freeze({
-          ...commonPullRequest,
-          title: readString(pullRequest, 'title', true),
-        }),
-      })
+  const opened = payload.action === 'opened' ? normalizeGithubPullRequestLifecycle(pullRequest, payload.action) : null;
+  const facts: GithubAutomationEventFactsV1 = opened
+    ? Object.freeze({ kind: 'pullRequestOpened', repository: repositoryPayload, pullRequest: opened })
     : Object.freeze({
         kind: 'pullRequestMerged',
         repository: repositoryPayload,
         pullRequest: Object.freeze({
-          ...commonPullRequest,
+          id: String(readPositiveInteger(pullRequest, 'id')),
+          number: readPositiveInteger(pullRequest, 'number'),
+          ...readGithubWorkItemEventMetadata(pullRequest),
           mergeCommitSha: readString(pullRequest, 'merge_commit_sha'),
         }),
       });
