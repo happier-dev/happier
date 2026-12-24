@@ -569,7 +569,7 @@ export function formatReadyEvent(
         : null;
     const sessionReference = formatSessionReference(sessionId, resolved);
     if (summary) {
-        return `Coding assistant finished working in ${sessionReference}. Latest response: ${summary} Report this to the human immediately.`;
+        return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(summary)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. It says nothing about any other request.`;
     }
-    return `Coding assistant finished working in ${sessionReference}. The previous message(s) summarize the work done. Report this to the human immediately.`;
+    return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. It says nothing about any other request.`;
 }
