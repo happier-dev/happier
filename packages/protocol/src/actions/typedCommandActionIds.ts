@@ -14,7 +14,7 @@ import { MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_GRANT_SET_ACTI
 const LETS_OTHERS_IN: readonly ActionId[] = [
   MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, 'localServices.publicPreview.create',
   'session.access.grant.set', 'session.access.context.set', 'session.public_link.create',
-  'discussion.invite', 'discussion.access.grants.set',
+  'discussion.invite', 'discussion.second_opinion.start', 'discussion.access.grants.set',
   'artifact.access.grants.set', 'artifact.folders.shared.grants.set', 'artifact.folders.shared.placement.set', 'artifact.folders.shared.reparent',
   'artifact.public_link.create', 'artifact.public_link.update',
   'plugins.collections.shared.grants.set', 'projects.sources.moveToTeam',

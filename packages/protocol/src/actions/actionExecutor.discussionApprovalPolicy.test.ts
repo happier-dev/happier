@@ -308,7 +308,7 @@ describe('Discussion direct-user creation policy', () => {
   });
 
   it.each(['agent-session', 'person-cli-global', 'person-cli-contextual'] as const)(
-    'retains independently-one initial participants through approval (%s)', async path => {
+    'keeps every initial participant, asked for by an Agent or typed by the person (%s)', async path => {
       const writes: unknown[] = [];
       const h = harness('when_addressed', {
         discussionAction: async ({ input }) => { writes.push(input); return created; } });
@@ -320,8 +320,15 @@ describe('Discussion direct-user creation policy', () => {
       const authored = { ...createInput, participants: [
         { kind: 'session', sessionId: 'first' }, { kind: 'session', sessionId: 'second' },
       ] };
-      expect(await h.executor.execute('discussion.create', authored, invocation))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const outcome = await h.executor.execute('discussion.create', authored, invocation);
+      if (path !== 'agent-session') {
+        // The person named the participants in the command they typed: that is their yes.
+        expect(outcome).toMatchObject({ ok: true, result: created });
+        expect(h.stored()).toBeNull();
+        expect(writes).toEqual([authored]);
+        return;
+      }
+      expect(outcome).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(h.stored()).toMatchObject({ actionArgs: authored, executionOriginV1: { sessionTargetsV1: {
         field: 'participants.*.sessionId', targets: [
           { serverId: 'home', sessionId: 'first' }, { serverId: 'home', sessionId: 'second' },
@@ -339,8 +346,8 @@ describe('Discussion direct-user creation policy', () => {
 
   it('still refuses a Discussion proposal with no captured Home origin before storage or effect', async () => {
     const h = harness('when_addressed', {  });
-    expect(await h.executor.execute('discussion.create', createInput, {
-      surface: 'cli', authority: 'present_user', actionRequestId: 'originless-create',
+    expect(await h.executor.execute('discussion.invite', { discussionId: 'discussion', participant: { kind: 'account', accountId: 'bob' } }, {
+      surface: 'cli', authority: 'present_user', actionRequestId: 'originless-invite',
     })).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
     expect(h.stored()).toBeNull();
     expect(h.publications).toEqual([]);
