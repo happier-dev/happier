@@ -126,8 +126,8 @@ const YOURS_SHOWN = 6;
 function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpen }: Readonly<{
     groups: readonly CrewOwnerGroup[];
     markId: NonNullable<ReturnType<typeof useCrewSettingsCollection>>['markId'];
-    /** Who is in each crew, under its name: on the phone list, which has no cards. */
-    roster?: (item: CrewSummary) => string | null;
+    /** Who is in each crew, under its name. */
+    roster: (item: CrewSummary) => string | null;
     selectedId?: string | null;
     testID: string;
     /** The whole phone page: its first group keeps a section's gap from the header above. */
@@ -137,7 +137,7 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpe
     return groups.map((group, index) => <React.Fragment key={group.key}>
         <CollectionListGroupLabel title={group.title} first={!page && index === 0} />
         <CollectionRows>{group.items.map(item => <CollectionNavigationRow key={item.crewId} surface="page"
-            testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster?.(item) ?? undefined} selected={selectedId === item.crewId}
+            testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster(item) ?? undefined} selected={selectedId === item.crewId}
             icon={<HappierCollectionListMark>
                 <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={20} />
             </HappierCollectionListMark>}
@@ -147,8 +147,8 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpe
 
 /**
  * The rail beside a crew (lab crewsHome): "Crews 12" with +, a search field once the list outgrows a glance, and
- * the same owner groups as the home. Rows carry the name and mark only; a crew's description lives on its page
- * and its home card (U9).
+ * the same owner groups as the home. Rows carry the mark, the name and who is in the crew (lab crewPage); a
+ * crew's description lives on its page and its home card (U9).
  */
 export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; onOpen: (crewId: string) => void; onNew: () => void }>) {
     const catalog = useCrewSettingsCollection();
@@ -176,7 +176,7 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
             mark={<HappierCollectionListMark><CrewMark agentIds={[]} size={20} /></HappierCollectionListMark>} /> : null}
         {groups.length === 0 && searchable && query.trim() ? <EmptyState testID="settings.crews.rail.noMatches"
             layout="line" title={t('common.noMatches')} /> : null}
-        <CrewGroupRows groups={groups} markId={catalog.markId} selectedId={props.selectedId} testID="settings.crews.rail"
+        <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => crewRosterNames(item.marks.map(catalog.rowTitle), item.startable) || null} selectedId={props.selectedId} testID="settings.crews.rail"
             onOpen={item => props.onOpen(item.crewId)} />
     </CollectionList>;
 }

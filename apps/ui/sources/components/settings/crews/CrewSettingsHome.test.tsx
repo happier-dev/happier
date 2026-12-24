@@ -164,6 +164,9 @@ it('says who is in each crew under its name, and in a starter before it is yours
     await measureMountedCollections(screen);
     expect(screen.getTextContent()).toContain('Builder, Writer, Scout +1');
     expect(screen.getTextContent()).toContain('Builder, Reviewer');
+    // The rail beside a crew names them too.
+    expect(screen.tree.root.findAll(node => node.props.testID === 'settings.crews.rail.release')
+        .some(node => node.props.subtitle === 'Builder, Writer, Scout +1')).toBe(true);
 });
 
 it('names the page when there are no crews, and Describe goes to Machine setup when nothing can run it', async () => {
