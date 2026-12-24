@@ -1,7 +1,7 @@
 import { isWave2CommunityArtifactKindV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { t } from '@/text';
-import { STORE_KIND_ORDER, type StoreKind } from './storeKinds';
+import { isStoreLibraryKind, STORE_KIND_ORDER, type StoreKind } from './storeKinds';
 
 /** Plural section copy used by directories, Discover and filters. */
 export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; description: string; search: string }> {
@@ -15,6 +15,8 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
         case 'workflow': return { title: t('capabilities.store.kinds.workflow.title'), description: t('capabilities.store.kinds.workflow.description'), search: t('capabilities.store.kinds.workflow.search') };
         case 'asset': return { title: t('capabilities.store.kinds.asset.title'), description: t('capabilities.store.kinds.asset.description'), search: t('capabilities.store.kinds.asset.search') };
         case 'crew': return { title: t('crews.title'), description: t('crews.homeDescription'), search: t('crews.searchPlaceholder') };
+        case 'prompt': case 'promptBundle': case 'role': case 'launchProfile': case 'approvalProfile': case 'board': case 'widget': case 'projectSetup':
+            return { title: t(`capabilities.store.kinds.${kind}.title`), description: t(`capabilities.store.kinds.${kind}.description`), search: t(`capabilities.store.kinds.${kind}.search`) };
         case 'starter': return { title: t('capabilities.store.kinds.starter.title'), description: t('capabilities.store.kinds.starter.description'), search: t('capabilities.store.kinds.starter.search') };
         case 'browserExtension': return { title: t('capabilities.store.kinds.browserExtension.title'), description: t('capabilities.store.kinds.browserExtension.description'), search: t('capabilities.store.kinds.browserExtension.search') };
         case 'software': return { title: t('capabilities.store.kinds.software.title'), description: t('capabilities.store.softwarePage.description'), search: t('capabilities.store.softwarePage.search') };
@@ -29,7 +31,8 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
 /** The kind of an individual listing, such as “MCP server”. */
 export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): string {
     if (kind === 'crew') return t('crews.crew');
-    if (isWave2CommunityArtifactKindV1(kind)) return REGISTRY_KIND_WORDS_EN[kind];
+    if (kind === 'botTemplate') return REGISTRY_KIND_WORDS_EN.botTemplate;
+    if (isStoreLibraryKind(kind)) return t(`capabilities.store.kinds.${kind}.word`);
     if (kind === 'designTemplate' || kind === 'workflow') return t(`capabilities.store.community.mine.kinds.${kind}`);
     if (kind === 'theme') return t('settingsAppearance.theme');
     if (kind === 'pet') return t('settingsPets.store.kicker');

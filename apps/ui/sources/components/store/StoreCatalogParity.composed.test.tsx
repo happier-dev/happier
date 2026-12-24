@@ -636,6 +636,29 @@ it('lists a kind a Community Index gained after it was added', async () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
 });
 
+it('browses each kind people publish as its own category, on its page and in Search', async () => {
+    // The built-in Community Index answers too; it holds nothing here.
+    const { answer, sourceId } = await setup('library-kinds', 'crew',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: [] }), undefined, ['prompt']);
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [
+        { summary: { sourceId, kind: 'prompt', itemId: 'release-review', title: 'Release review', version: '1' } },
+        { summary: { sourceId, kind: 'crew', itemId: 'release-crew', title: 'Release crew', version: '1' } }] } });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const prompts = await renderStoreRoute({ view: 'kind', kind: 'prompt' }, <StoreKindPage kind="prompt" presented />);
+    await waitForHomeGovernance(() => expect(prompts.screen.getTextContent()).toContain('Release review'));
+    expect(prompts.screen.getTextContent()).not.toContain('Release crew');
+    await prompts.screen.unmount();
+    const crews = await renderStoreRoute({ view: 'kind', kind: 'crew' }, <StoreKindPage kind="crew" presented />);
+    await waitForHomeGovernance(() => expect(crews.screen.getTextContent()).toContain('Release crew'));
+    await crews.screen.unmount();
+    const { StoreSearchPage } = await import('./StoreSearchPage');
+    const { Directory } = await import('./StoreKindPage');
+    const search = await renderStoreRoute({ view: 'search', q: 'Release' }, <StoreSearchPage presented />);
+    await waitForHomeGovernance(() => expect(search.screen.root.findByType(Directory).props.rows
+        .map((row: { group: string; title: string }) => [row.group, row.title])).toEqual(
+        expect.arrayContaining([['prompt', 'Release review'], ['crew', 'Release crew']])));
+});
+
 it('ranks every loaded pack by its uses under Most used, past the section previews, and returns to the catalogs', async () => {
     const pack = (sourceId: string, itemId: string, uses: number) => ({ summary: { sourceId, kind: 'asset', itemId, title: itemId, version: '1',
         assetPackMetadata: { itemType: 'icon', itemCount: 4 }, adoption: { uses, likes: 0, followers: 0 } } });

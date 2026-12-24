@@ -7,6 +7,7 @@ import { storeBrowserExtensionTranslations, storeBrowserExtensionInstallTranslat
     type StoreBrowserExtensionInstallTranslation, type StoreBrowserExtensionProfileTranslation } from './storeBrowserExtensionTranslations';
 import { storeAppPageTranslations, type StoreAppPageTranslation } from './storeAppPageTranslations';
 import { storeCommunityTranslations, type StoreCommunityTranslation } from './storeCommunityTranslations';
+import { storeKindGroupTranslations, storeLibraryKindTranslations, type StoreKindGroupTranslation, type StoreLibraryKindTranslation } from './storeLibraryKindTranslations';
 
 type Source = Readonly<{ source: string }>;
 type Query = Readonly<{ query: string }>;
@@ -43,7 +44,9 @@ export type StoreTranslation = Readonly<{
     designTemplate: KindCopy;
     workflow: KindCopy;
     asset: KindCopy;
-  }>;
+  }> & StoreLibraryKindTranslation;
+  /** The Store menu's headings. */
+  kindGroups: StoreKindGroupTranslation;
   kindWord: Readonly<{
     designSystem: string;
     asset: string;
@@ -119,7 +122,6 @@ export type StoreTranslation = Readonly<{
     jobsTitle: string;
     allJobs: string;
     all: string;
-    browseGroup: string;
     sourcesAndDevelopers: string;
     jobsPurpose: string;
     jobMissingTitle: string;
@@ -162,7 +164,9 @@ const en: StoreTranslation = {
   order: { label: "Order", catalog: "Catalog order", mostUsed: "Most used" },
   suggestionsTitle: "Suggested for this project",
   becauseRepository: ({ repository }) => `Uses ${repository}`,
+  kindGroups: storeKindGroupTranslations.en,
   kinds: {
+    ...storeLibraryKindTranslations.en,
     designSystem: { title: "Design systems", description: "Browse design systems from your registries.", search: "Search design systems" },
     designTemplate: { title: "Designs & templates", description: "Browse design templates from your registries.", search: "Search designs and templates" },
     workflow: { title: "Workflows", description: "Browse workflows from your registries.", search: "Search workflows" },
@@ -270,7 +274,6 @@ const en: StoreTranslation = {
     jobsTitle: 'Browse by job',
     allJobs: 'All jobs',
     all: 'All',
-    browseGroup: 'Browse',
     sourcesAndDevelopers: 'Sources and developers',
     jobsPurpose: 'Start from what you want done. Each choice opens on its own, so you add only what you need.',
     jobMissingTitle: 'This job is no longer offered',
@@ -315,7 +318,9 @@ const ca: StoreTranslation = {
   order: { label: "Ordre", catalog: "Ordre del catàleg", mostUsed: "Més utilitzats" },
   suggestionsTitle: "Suggeriments per a aquest projecte",
   becauseRepository: ({ repository }) => `Fa servir ${repository}`,
+  kindGroups: storeKindGroupTranslations.ca,
   kinds: {
+    ...storeLibraryKindTranslations.ca,
     designSystem: { title: "Sistemes de disseny", description: "Explora els sistemes de disseny dels teus registres.", search: "Cerca sistemes de disseny" },
     designTemplate: { title: "Dissenys i plantilles", description: "Explora les plantilles de disseny dels teus registres.", search: "Cerca dissenys i plantilles" },
     workflow: { title: "Fluxos de treball", description: "Explora els fluxos de treball dels teus registres.", search: "Cerca fluxos de treball" },
@@ -421,7 +426,6 @@ const ca: StoreTranslation = {
     jobsTitle: 'Explora per tasca',
     allJobs: 'Totes les tasques',
     all: 'Tot',
-    browseGroup: 'Explora',
     sourcesAndDevelopers: 'Fonts i desenvolupament',
     jobsPurpose: 'Comença pel que vols fer. Cada opció s’obre per separat: només afegeixes el que necessites.',
     jobMissingTitle: 'Aquesta tasca ja no s’ofereix',
@@ -466,7 +470,9 @@ const de: StoreTranslation = {
   order: { label: "Reihenfolge", catalog: "Katalogreihenfolge", mostUsed: "Am häufigsten verwendet" },
   suggestionsTitle: "Für dieses Projekt empfohlen",
   becauseRepository: ({ repository }) => `Verwendet ${repository}`,
+  kindGroups: storeKindGroupTranslations.de,
   kinds: {
+    ...storeLibraryKindTranslations.de,
     designSystem: { title: "Designsysteme", description: "Durchsuche Designsysteme aus deinen Registrys.", search: "Designsysteme suchen" },
     designTemplate: { title: "Designs & Vorlagen", description: "Durchsuche Designvorlagen aus deinen Registrys.", search: "Designs und Vorlagen suchen" },
     workflow: { title: "Workflows", description: "Durchsuche Workflows aus deinen Registrys.", search: "Workflows suchen" },
@@ -571,7 +577,6 @@ const de: StoreTranslation = {
     jobsTitle: 'Nach Aufgabe stöbern',
     allJobs: 'Alle Aufgaben',
     all: 'Alle',
-    browseGroup: 'Stöbern',
     sourcesAndDevelopers: 'Quellen und Entwicklung',
     jobsPurpose: 'Beginne mit dem, was du erledigen willst. Jede Wahl öffnet sich einzeln, du fügst nur hinzu, was du brauchst.',
     jobMissingTitle: 'Diese Aufgabe wird nicht mehr angeboten',
@@ -616,7 +621,9 @@ const es: StoreTranslation = {
   order: { label: "Orden", catalog: "Orden del catálogo", mostUsed: "Más usados" },
   suggestionsTitle: "Sugerencias para este proyecto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
+  kindGroups: storeKindGroupTranslations.es,
   kinds: {
+    ...storeLibraryKindTranslations.es,
     designSystem: { title: "Sistemas de diseño", description: "Explora sistemas de diseño de tus registros.", search: "Buscar sistemas de diseño" },
     designTemplate: { title: "Diseños y plantillas", description: "Explora plantillas de diseño de tus registros.", search: "Buscar diseños y plantillas" },
     workflow: { title: "Flujos de trabajo", description: "Explora flujos de trabajo de tus registros.", search: "Buscar flujos de trabajo" },
@@ -721,7 +728,6 @@ const es: StoreTranslation = {
     jobsTitle: 'Explorar por tarea',
     allJobs: 'Todas las tareas',
     all: 'Todo',
-    browseGroup: 'Explorar',
     sourcesAndDevelopers: 'Fuentes y desarrollo',
     jobsPurpose: 'Empieza por lo que quieres hacer. Cada opción se abre por separado: añades solo lo que necesitas.',
     jobMissingTitle: 'Esta tarea ya no se ofrece',
@@ -766,7 +772,9 @@ const fr: StoreTranslation = {
   order: { label: "Ordre", catalog: "Ordre du catalogue", mostUsed: "Les plus utilisés" },
   suggestionsTitle: "Suggestions pour ce projet",
   becauseRepository: ({ repository }) => `Utilise ${repository}`,
+  kindGroups: storeKindGroupTranslations.fr,
   kinds: {
+    ...storeLibraryKindTranslations.fr,
     designSystem: { title: "Systèmes de design", description: "Parcourez les systèmes de design de vos registres.", search: "Rechercher des systèmes de design" },
     designTemplate: { title: "Designs et modèles", description: "Parcourez les modèles de design de vos registres.", search: "Rechercher des designs et modèles" },
     workflow: { title: "Workflows", description: "Parcourez les workflows de vos registres.", search: "Rechercher des workflows" },
@@ -872,7 +880,6 @@ const fr: StoreTranslation = {
     jobsTitle: 'Parcourir par tâche',
     allJobs: 'Toutes les tâches',
     all: 'Tout',
-    browseGroup: 'Parcourir',
     sourcesAndDevelopers: 'Sources et développement',
     jobsPurpose: 'Partez de ce que vous voulez faire. Chaque choix s’ouvre séparément : vous n’ajoutez que ce dont vous avez besoin.',
     jobMissingTitle: 'Cette tâche n’est plus proposée',
@@ -917,7 +924,9 @@ const it: StoreTranslation = {
   order: { label: "Ordine", catalog: "Ordine del catalogo", mostUsed: "Più usati" },
   suggestionsTitle: "Suggerimenti per questo progetto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
+  kindGroups: storeKindGroupTranslations.it,
   kinds: {
+    ...storeLibraryKindTranslations.it,
     designSystem: { title: "Sistemi di design", description: "Sfoglia i sistemi di design dei tuoi registri.", search: "Cerca sistemi di design" },
     designTemplate: { title: "Design e modelli", description: "Sfoglia i modelli di design dei tuoi registri.", search: "Cerca design e modelli" },
     workflow: { title: "Workflow", description: "Sfoglia i workflow dei tuoi registri.", search: "Cerca workflow" },
@@ -1022,7 +1031,6 @@ const it: StoreTranslation = {
     jobsTitle: 'Sfoglia per attività',
     allJobs: 'Tutte le attività',
     all: 'Tutti',
-    browseGroup: 'Sfoglia',
     sourcesAndDevelopers: 'Fonti e sviluppo',
     jobsPurpose: 'Parti da ciò che vuoi fare. Ogni scelta si apre da sola: aggiungi solo ciò che ti serve.',
     jobMissingTitle: 'Questa attività non è più offerta',
@@ -1067,7 +1075,9 @@ const ja: StoreTranslation = {
   order: { label: "並び順", catalog: "カタログ順", mostUsed: "使用回数順" },
   suggestionsTitle: "このプロジェクトへのおすすめ",
   becauseRepository: ({ repository }) => `使用中 ${repository}`,
+  kindGroups: storeKindGroupTranslations.ja,
   kinds: {
+    ...storeLibraryKindTranslations.ja,
     designSystem: { title: "デザインシステム", description: "レジストリのデザインシステムを閲覧できます。", search: "デザインシステムを検索" },
     designTemplate: { title: "デザインとテンプレート", description: "レジストリのデザインテンプレートを閲覧できます。", search: "デザインとテンプレートを検索" },
     workflow: { title: "ワークフロー", description: "レジストリのワークフローを閲覧できます。", search: "ワークフローを検索" },
@@ -1171,7 +1181,6 @@ const ja: StoreTranslation = {
     jobsTitle: 'やりたいことから探す',
     allJobs: 'すべてのやりたいこと',
     all: 'すべて',
-    browseGroup: '探す',
     sourcesAndDevelopers: 'ソースと開発',
     jobsPurpose: 'やりたいことから始めましょう。選択肢は個別に開くので、必要なものだけを追加できます。',
     jobMissingTitle: 'このやりたいことは提供されていません',
@@ -1216,7 +1225,9 @@ const pl: StoreTranslation = {
   order: { label: "Kolejność", catalog: "Kolejność katalogu", mostUsed: "Najczęściej używane" },
   suggestionsTitle: "Propozycje dla tego projektu",
   becauseRepository: ({ repository }) => `Korzysta z ${repository}`,
+  kindGroups: storeKindGroupTranslations.pl,
   kinds: {
+    ...storeLibraryKindTranslations.pl,
     designSystem: { title: "Systemy projektowe", description: "Przeglądaj systemy projektowe ze swoich rejestrów.", search: "Szukaj systemów projektowych" },
     designTemplate: { title: "Projekty i szablony", description: "Przeglądaj szablony projektów ze swoich rejestrów.", search: "Szukaj projektów i szablonów" },
     workflow: { title: "Przepływy pracy", description: "Przeglądaj przepływy pracy ze swoich rejestrów.", search: "Szukaj przepływów pracy" },
@@ -1321,7 +1332,6 @@ const pl: StoreTranslation = {
     jobsTitle: 'Przeglądaj według zadania',
     allJobs: 'Wszystkie zadania',
     all: 'Wszystkie',
-    browseGroup: 'Przeglądaj',
     sourcesAndDevelopers: 'Źródła i programowanie',
     jobsPurpose: 'Zacznij od tego, co chcesz zrobić. Każdy wybór otwiera się osobno, więc dodajesz tylko to, czego potrzebujesz.',
     jobMissingTitle: 'To zadanie nie jest już oferowane',
@@ -1366,7 +1376,9 @@ const pt: StoreTranslation = {
   order: { label: "Ordem", catalog: "Ordem do catálogo", mostUsed: "Mais usados" },
   suggestionsTitle: "Sugestões para este projeto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
+  kindGroups: storeKindGroupTranslations.pt,
   kinds: {
+    ...storeLibraryKindTranslations.pt,
     designSystem: { title: "Sistemas de design", description: "Explore sistemas de design dos seus registros.", search: "Buscar sistemas de design" },
     designTemplate: { title: "Designs e modelos", description: "Explore modelos de design dos seus registros.", search: "Buscar designs e modelos" },
     workflow: { title: "Fluxos de trabalho", description: "Explore fluxos de trabalho dos seus registros.", search: "Buscar fluxos de trabalho" },
@@ -1472,7 +1484,6 @@ const pt: StoreTranslation = {
     jobsTitle: 'Explorar por tarefa',
     allJobs: 'Todas as tarefas',
     all: 'Todos',
-    browseGroup: 'Explorar',
     sourcesAndDevelopers: 'Fontes e desenvolvimento',
     jobsPurpose: 'Comece pelo que quer fazer. Cada opção abre separadamente: adiciona apenas o que precisa.',
     jobMissingTitle: 'Esta tarefa já não é oferecida',
@@ -1517,7 +1528,9 @@ const ru: StoreTranslation = {
   order: { label: "Порядок", catalog: "Порядок каталога", mostUsed: "Чаще используемые" },
   suggestionsTitle: "Рекомендации для этого проекта",
   becauseRepository: ({ repository }) => `Использует ${repository}`,
+  kindGroups: storeKindGroupTranslations.ru,
   kinds: {
+    ...storeLibraryKindTranslations.ru,
     designSystem: { title: "Дизайн-системы", description: "Просматривайте дизайн-системы из реестров.", search: "Поиск дизайн-систем" },
     designTemplate: { title: "Дизайны и шаблоны", description: "Просматривайте шаблоны дизайна из реестров.", search: "Поиск дизайнов и шаблонов" },
     workflow: { title: "Рабочие процессы", description: "Просматривайте рабочие процессы из реестров.", search: "Поиск рабочих процессов" },
@@ -1622,7 +1635,6 @@ const ru: StoreTranslation = {
     jobsTitle: 'Обзор по задачам',
     allJobs: 'Все задачи',
     all: 'Все',
-    browseGroup: 'Обзор',
     sourcesAndDevelopers: 'Источники и разработка',
     jobsPurpose: 'Начните с того, что нужно сделать. Каждый вариант открывается отдельно — добавляйте только нужное.',
     jobMissingTitle: 'Эта задача больше не предлагается',
@@ -1667,7 +1679,9 @@ const zhHans: StoreTranslation = {
   order: { label: "排序", catalog: "目录顺序", mostUsed: "使用最多" },
   suggestionsTitle: "为此项目推荐",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
+  kindGroups: storeKindGroupTranslations.zhHans,
   kinds: {
+    ...storeLibraryKindTranslations.zhHans,
     designSystem: { title: "设计系统", description: "浏览注册表中的设计系统。", search: "搜索设计系统" },
     designTemplate: { title: "设计与模板", description: "浏览注册表中的设计模板。", search: "搜索设计与模板" },
     workflow: { title: "工作流", description: "浏览注册表中的工作流。", search: "搜索工作流" },
@@ -1770,7 +1784,6 @@ const zhHans: StoreTranslation = {
     jobsTitle: '按任务浏览',
     allJobs: '全部任务',
     all: '全部',
-    browseGroup: '浏览',
     sourcesAndDevelopers: '来源与开发',
     jobsPurpose: '从你想完成的事开始。每个选项单独打开，只添加你需要的。',
     jobMissingTitle: '此任务已不再提供',
@@ -1815,7 +1828,9 @@ const zhHant: StoreTranslation = {
   order: { label: "排序", catalog: "目錄順序", mostUsed: "使用最多" },
   suggestionsTitle: "為此專案推薦",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
+  kindGroups: storeKindGroupTranslations.zhHant,
   kinds: {
+    ...storeLibraryKindTranslations.zhHant,
     designSystem: { title: "設計系統", description: "瀏覽登錄中的設計系統。", search: "搜尋設計系統" },
     designTemplate: { title: "設計與範本", description: "瀏覽登錄中的設計範本。", search: "搜尋設計與範本" },
     workflow: { title: "工作流程", description: "瀏覽登錄中的工作流程。", search: "搜尋工作流程" },
@@ -1918,7 +1933,6 @@ const zhHant: StoreTranslation = {
     jobsTitle: '依任務瀏覽',
     allJobs: '全部任務',
     all: '全部',
-    browseGroup: '瀏覽',
     sourcesAndDevelopers: '來源與開發',
     jobsPurpose: '從你想完成的事開始。每個選項各自開啟，只加入你需要的。',
     jobMissingTitle: '此任務已不再提供',

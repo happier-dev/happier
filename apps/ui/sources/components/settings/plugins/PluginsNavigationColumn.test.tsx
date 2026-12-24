@@ -109,6 +109,21 @@ describe('PluginsNavigationColumn', () => {
         screen.pressByTestId('plugins-column:installed');
         expect(route.replace).toHaveBeenCalledWith(`/plugins?view=installed${machineParam}`);
     });
+    it('lists every kind once under its group heading, the kinds people publish and Bot templates included', async () => {
+        const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');
+        const { STORE_BROWSE_KIND_ORDER } = await import('@/components/store/catalog/storeKinds');
+        const screen = await renderSettingsView(<PluginsNavigationColumn />);
+        const rows = rowIds(screen, 'plugins-column:').map(id => id.slice('plugins-column:'.length));
+        const kinds = ['prompt', 'promptBundle', 'role', 'crew', 'launchProfile', 'approvalProfile', 'board', 'widget', 'projectSetup'];
+        expect(rows).toEqual(expect.arrayContaining(kinds));
+        for (const kind of STORE_BROWSE_KIND_ORDER) expect(rows.filter(row => row === kind), kind).toHaveLength(1);
+        const under = (group: string) => rows.slice(rows.indexOf(`group:${group}`) + 1);
+        expect(under('projects')[0]).toBe('app');
+        expect(under('work')).toEqual(expect.arrayContaining(['workflow', 'crew', 'prompt']));
+        expect(under('work')).not.toContain('app');
+        screen.pressByTestId('plugins-column:prompt');
+        expect(String(route.replace.mock.lastCall?.[0])).toContain('/plugins?view=kind&kind=prompt');
+    });
     it('marks the page a Store link opened: a job belongs to Discover, Browse to Plugins', async () => {
         const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');
         route.params = { view: 'job', job: 'browser' };

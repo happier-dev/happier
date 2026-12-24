@@ -47,9 +47,11 @@ import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResu
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
+  isStoreLibraryKind,
   storeKinds,
   type StoreAgentItem,
   type StoreKind,
+  type StoreLibraryKind,
 } from './catalog/storeKinds';
 import {
   type StoreKindList,
@@ -194,6 +196,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   const skill = useVisibleKindList(state.lists.skill, visible, editorial);
   const agent = useVisibleKindList(state.lists.agent, visible, editorial);
   const provider = useVisibleKindList(state.lists.provider, visible, null);
+  const library = useVisibleKindList(isStoreLibraryKind(props.kind) ? state.lists[props.kind] : undefined, visible, null);
   const { sourceTitle } = state.catalog;
   const browsing = !state.query.trim() && Object.keys(filter.filters).length === 0;
   // Which modes a theme covers narrows the Themes page from its filter row, beside the catalog (lab C1).
@@ -275,6 +278,8 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     case 'provider':
       if (provider) return frame(<ProviderDirectory list={provider} query={state.query} presented={props.presented} />);
       break;
+    default:
+      if (library) return frame(<RegistryDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
   }
   return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle} />);
 }
@@ -798,7 +803,7 @@ export function useSourceTitle(): (sourceId: string) => string {
 
 function RegistryDirectory(
   props: Readonly<{
-    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill' | 'designTemplate' | 'designSystem' | 'workflow' | 'asset';
+    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill' | 'designTemplate' | 'designSystem' | 'workflow' | 'asset' | StoreLibraryKind;
     /** The row + verb when it is not Add (Starters: Start a project). */
     addLabel?: string;
     list: RegistryList;
@@ -822,7 +827,8 @@ function RegistryDirectory(
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
     // What people make opens its listing to be used there; only installable kinds take a + here.
-    props.kind === 'designTemplate' || props.kind === 'designSystem' || props.kind === 'workflow' || props.kind === 'asset' ? undefined : add);
+    props.kind === 'designTemplate' || props.kind === 'designSystem' || props.kind === 'workflow' || props.kind === 'asset'
+      || isStoreLibraryKind(props.kind) ? undefined : add);
   const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing && !props.mostUsed ? props.onSeeSource : undefined);
   const groupAction = React.useCallback((groupKey: string): CollectionGroupAction | null => {
     const category = !props.query.trim() ? groups.find(group => group.key === groupKey)?.category : undefined;

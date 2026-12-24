@@ -684,6 +684,16 @@ version labels remain informational: the Account import validator derives the
 atlas version from decoded sheet dimensions. Pet adapters do not define an
 update lifecycle.
 
+## Store categories in 0.3 development source
+
+`storeKinds` in the App is the one table of what the Store lists: its entry gives a
+kind its list, listing and menu heading, and the menu, Discover, Search and filters
+read that table. Prompts, prompt bundles, Roles, Crews, presets, approval profiles,
+boards, widgets and project setups are categories of their own. They share one list
+hook and one listing because they differ only in the Registry kind they ask for.
+Bot templates keep their own page. A category whose catalogs hold nothing stays in
+the menu and says so on its page.
+
 ## Actions and lifecycle
 
 In 0.3 development, asset packs saved from Store appear under the Account's

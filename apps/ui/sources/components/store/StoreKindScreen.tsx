@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { storeKinds, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
+import { storeKinds, type StoreDemand, type StoreKind, type StoreLibraryKind, type StoreListInput } from './catalog/storeKinds';
 
 export type StoreKindList<Kind extends StoreKind> = ReturnType<NonNullable<(typeof storeKinds)[Kind]['useList']>>;
 type KindProps<Kind extends StoreKind> = Readonly<{
@@ -55,6 +55,10 @@ export function StorePluginKind(props: KindProps<'plugin'>): React.ReactNode {
 export function StoreSoftwareKind(props: KindProps<'software'>): React.ReactNode {
     return props.children(storeKinds.software.useList(props.input, props.demand));
 }
+/** Every library kind reads the same Registry list, so one leaf serves them; each kind mounts its own by key. */
+export function StoreLibraryKindList({ kind, ...props }: KindProps<StoreLibraryKind> & Readonly<{ kind: StoreLibraryKind }>): React.ReactNode {
+    return props.children(storeKinds[kind].useList(props.input, props.demand));
+}
 
 type StoreKindScreenProps = { [Kind in StoreKind]: KindProps<Kind> & Readonly<{ kind: Kind }> }[StoreKind];
 export function StoreKindScreen(props: StoreKindScreenProps): React.ReactNode {
@@ -74,5 +78,6 @@ export function StoreKindScreen(props: StoreKindScreenProps): React.ReactNode {
         case 'provider': return <StoreProviderKind {...props} />;
         case 'plugin': return <StorePluginKind {...props} />;
         case 'software': return <StoreSoftwareKind {...props} />;
+        default: return <StoreLibraryKindList key={props.kind} {...props} />;
     }
 }

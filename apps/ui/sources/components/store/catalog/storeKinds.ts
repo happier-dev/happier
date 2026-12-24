@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
+import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1, type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -204,7 +204,26 @@ function registryListing(Listing: React.ComponentType<RegistryListingProps>): St
     };
 }
 
+/** What people make in Happier and publish as it is. Bot templates are the one such kind with a page of its own. */
+export type StoreLibraryKind = Exclude<Wave2CommunityArtifactKindV1, 'botTemplate'>;
+export const STORE_LIBRARY_KINDS: readonly StoreLibraryKind[] =
+    WAVE2_COMMUNITY_ARTIFACT_KINDS_V1.filter((kind): kind is StoreLibraryKind => kind !== 'botTemplate');
+export function isStoreLibraryKind(kind: string): kind is StoreLibraryKind {
+    return STORE_LIBRARY_KINDS.some(candidate => candidate === kind);
+}
+/** These kinds differ only in the Registry kind they list, so they share one list hook and one listing. */
+function libraryKind(kind: StoreLibraryKind, group: StoreKindGroup) {
+    return { group, summary: registrySummary, useInstalled: undefined,
+        useList: (input: StoreListInput, demand: StoreDemand): RegistryList => useStoreRegistryItems(kind, input, demand),
+        openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction };
+}
+
+/** The Store menu's headings, in order. Bot templates follow the last one. */
+export const STORE_KIND_GROUPS = ['projects', 'design', 'personal', 'agents', 'work'] as const;
+type StoreKindGroup = (typeof STORE_KIND_GROUPS)[number];
+
 type StoreKindBinding = Readonly<{
+    group: StoreKindGroup;
     summary: (item: never) => StoreItemSummary<unknown>;
     useList: ((input: StoreListInput, demand: StoreDemand) => unknown) | undefined;
     openListing: StoreOpenListing;
@@ -214,41 +233,48 @@ type StoreKindBinding = Readonly<{
 
 /** Closed host UI adapters. Each kind is mounted by a static leaf; never iterate this map to call hooks. */
 export const storeKinds = {
-    app: { ...APP_STORE_KIND, summary: registrySummary, useList: useAppList, useInstalled: useInstalledApps,
+    app: { group: 'projects', ...APP_STORE_KIND, summary: registrySummary, useList: useAppList, useInstalled: useInstalledApps,
         openListing: StoreContributedKindListing, primaryAction: openStoreListingPrimaryAction },
-    theme: { summary: storeThemeSummary, useList: useThemeList, useInstalled: useInstalledThemes,
+    theme: { group: 'personal', summary: storeThemeSummary, useList: useThemeList, useInstalled: useInstalledThemes,
         openListing: StoreThemeKindListing, primaryAction: openStoreListingPrimaryAction },
-    pet: { summary: storePetSummary, useList: usePetList, useInstalled: undefined,
+    pet: { group: 'personal', summary: storePetSummary, useList: usePetList, useInstalled: undefined,
         openListing: StorePetKindListing, primaryAction: openStoreListingPrimaryAction },
     // Software second: what a Machine runs sits beside the Apps it hosts (S40-R02).
-    software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware,
+    software: { group: 'projects', summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware,
         openListing: StoreSoftwareKindListing, primaryAction: openStoreListingPrimaryAction },
     // Designs, systems and Workflows open through the artifact listing owner.
-    designTemplate: { summary: registrySummary, useList: useDesignTemplateList, useInstalled: undefined,
+    designTemplate: { group: 'design', summary: registrySummary, useList: useDesignTemplateList, useInstalled: undefined,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
-    designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined,
+    designSystem: { group: 'design', summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
-    workflow: { summary: registrySummary, useList: useWorkflowList, useInstalled: undefined,
+    workflow: { group: 'work', summary: registrySummary, useList: useWorkflowList, useInstalled: undefined,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
-    asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
+    asset: { group: 'design', summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
-    // Crew browse lives in the Crews collection. Store reference links still use this listing binding.
-    crew: { summary: registrySummary, useList: undefined, useInstalled: undefined,
-        openListing: registryListing(StoreCrewKindListing), primaryAction: openStoreListingPrimaryAction },
-    starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined,
+    starter: { group: 'projects', summary: registrySummary, useList: useStarterList, useInstalled: undefined,
         openListing: registryListing(StoreStarterKindListing), primaryAction: openStoreStarterPrimaryAction },
-    browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions,
+    browserExtension: { group: 'agents', summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions,
         openListing: registryListing(StoreBrowserExtensionKindListing), primaryAction: openStoreListingPrimaryAction },
-    mcpServer: { summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers,
+    mcpServer: { group: 'agents', summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers,
         openListing: registryListing(StoreMcpKindListing), primaryAction: openStoreMcpPrimaryAction },
-    skill: { summary: registrySummary, useList: useSkillList, useInstalled: useInstalledSkills,
+    skill: { group: 'agents', summary: registrySummary, useList: useSkillList, useInstalled: useInstalledSkills,
         openListing: registryListing(StoreSkillKindListing), primaryAction: openStoreSkillPrimaryAction },
-    agent: { summary: agentSummary, useList: useAgentList, useInstalled: useInstalledAgents,
+    agent: { group: 'agents', summary: agentSummary, useList: useAgentList, useInstalled: useInstalledAgents,
         openListing: StoreAgentKindListing, primaryAction: openStoreAgentPrimaryAction },
-    provider: { summary: providerSummary, useList: useProviderList, useInstalled: useInstalledProviders,
+    provider: { group: 'agents', summary: providerSummary, useList: useProviderList, useInstalled: useInstalledProviders,
         openListing: StoreContributionListing, primaryAction: openStoreContributionPrimaryAction },
-    plugin: { summary: pluginSummary, useList: usePluginList, useInstalled: useInstalledPlugins,
+    plugin: { group: 'agents', summary: pluginSummary, useList: usePluginList, useInstalled: useInstalledPlugins,
         openListing: registryListing(StorePluginKindListing), primaryAction: openStoreListingPrimaryAction },
+    prompt: libraryKind('prompt', 'work'),
+    promptBundle: libraryKind('promptBundle', 'work'),
+    role: libraryKind('role', 'work'),
+    // A Crew's listing also shows who is in it.
+    crew: { ...libraryKind('crew', 'work'), openListing: registryListing(StoreCrewKindListing) },
+    launchProfile: libraryKind('launchProfile', 'work'),
+    approvalProfile: libraryKind('approvalProfile', 'work'),
+    board: libraryKind('board', 'personal'),
+    widget: libraryKind('widget', 'personal'),
+    projectSetup: libraryKind('projectSetup', 'projects'),
 } as const satisfies Readonly<Record<string, StoreKindBinding>>;
 
 export function getStoreKindBinding(reference: StoreListingReference): StoreKindBinding | undefined {
@@ -267,7 +293,7 @@ export function getStoreKindBinding(reference: StoreListingReference): StoreKind
 export type StoreKind = keyof typeof storeKinds;
 /** Adapter declaration order is the shared browse/search order. */
 export const STORE_KIND_ORDER: readonly StoreKind[] = Object.keys(storeKinds) as StoreKind[];
-/** The kinds the Store itself lists. Crews are browsed from their own collection, so they have no Store list. */
+/** The kinds the Store itself lists. */
 export type StoreBrowseKind = { [Kind in StoreKind]: (typeof storeKinds)[Kind]['useList'] extends undefined ? never : Kind }[StoreKind];
 export const STORE_BROWSE_KIND_ORDER: readonly StoreBrowseKind[] =
     STORE_KIND_ORDER.filter((kind): kind is StoreBrowseKind => storeKinds[kind].useList !== undefined);

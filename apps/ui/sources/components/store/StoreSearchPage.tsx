@@ -35,7 +35,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import type { StoreColumnField } from './catalog/storeColumnAdapter';
-import { STORE_BROWSE_KIND_ORDER, storeKinds } from './catalog/storeKinds';
+import { isStoreLibraryKind, STORE_BROWSE_KIND_ORDER, STORE_LIBRARY_KINDS, storeKinds, type StoreLibraryKind } from './catalog/storeKinds';
 import { useStoreFilterFields } from './catalog/useStoreFilterFields';
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
 import { ContributedStoreKindSections, useContributedStoreKinds, selectContributedStoreKinds } from './StoreKindSurface';
@@ -199,6 +199,8 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const designSystemItems = React.useMemo(() => pick(lists.designSystem?.items), [lists.designSystem?.items, visible]);
   const workflowItems = React.useMemo(() => pick(lists.workflow?.items), [lists.workflow?.items, visible]);
   const assetItems = React.useMemo(() => pick(lists.asset?.items), [lists.asset?.items, visible]);
+  const libraryItems = React.useMemo(() => state.rows.filter((row): row is RegistryCatalogItemSummary =>
+    'kind' in row && 'itemId' in row && isStoreLibraryKind(row.kind)), [state.rows]);
   const starterItems = React.useMemo(() => pick(lists.starter?.items), [lists.starter?.items, visible]);
   const petItems = React.useMemo(() => pick(lists.pet?.items), [lists.pet?.items, visible]);
   const registryPetItems = React.useMemo(() => petItems.filter((item): item is RegistryCatalogItemSummary => item.kind !== 'builtInPet'), [petItems]);
@@ -251,6 +253,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const designSystems = useRegistryRows({ items: designSystemItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const workflows = useRegistryRows({ items: workflowItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const assets = useRegistryRows({ items: assetItems, curation: NO_CURATION }, openRegistry, sourceTitle, assetAdded);
+  const library = useRegistryRows({ items: libraryItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const starterRows = useRegistryRows({ items: starterItems, curation: NO_CURATION, sources }, openRegistry, sourceTitle, undefined, addRegistry);
   // A starter's + starts a project from it, as on its kind page.
   const starter = React.useMemo(() => starterRows.rows.map((row): DirectoryRow => ({ ...row, addLabel: t('capabilities.store.startProject') })), [starterRows.rows]);
@@ -324,8 +327,10 @@ function useStoreSearchSections(props: SearchSectionsInput) {
         provider: rankByTitleMatch(providers, state.query),
         plugin: rankByTitleMatch(plugins, state.query),
         software: rankByTitleMatch(software, state.query),
+        ...Object.fromEntries(STORE_LIBRARY_KINDS.map(kind => [kind,
+          rankByTitleMatch(library.rows.filter(row => row.item?.kind === kind), state.query)])) as Record<StoreLibraryKind, readonly DirectoryRow[]>,
       }),
-      [app.rows, themes.rows, pets, designTemplates.rows, designSystems.rows, workflows.rows, assets.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, state.query],
+      [app.rows, themes.rows, pets, designTemplates.rows, designSystems.rows, workflows.rows, assets.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, library.rows, state.query],
     );
   const sections = KIND_ORDER.filter((kind) => byKind[kind].length > 0);
   const selectedKind =

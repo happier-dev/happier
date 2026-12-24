@@ -15,7 +15,7 @@ import {
     CollectionNavigationRow,
 } from '@/components/ui/lists/collection/CollectionList';
 import { kindCopy } from '@/components/store/catalog/storeKindCopy';
-import { STORE_BROWSE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER, STORE_KIND_GROUPS, storeKinds } from '@/components/store/catalog/storeKinds';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { useStoreUpdatesCount } from '@/components/store/updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
@@ -69,7 +69,7 @@ const selectStoreColumnParams = (params: Readonly<Record<string, string | string
 });
 
 /**
- * The Store column (S10 "The Store page"): Discover and Installed, then the kinds it browses, then the pages
+ * The Store column (S10 "The Store page"): Discover and Installed, then the kinds it browses under their headings, then the pages
  * plugins placed here, with Sources and developers at its foot. Each row is a destination; the column holds no
  * inventory, search, selection or contribution-projection read of its own.
  */
@@ -134,8 +134,10 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
                 {row('installed', t('settingsPlugins.surfaces.installed'), 'check')}
                 {row('updates', t('capabilities.store.updates.title'), 'arrow-up', waiting)}
                 {destinations.length > 0 ? row('mine', t('capabilities.store.community.mine.title'), 'upload') : null}
-                <CollectionListGroupLabel testID="plugins-column:group:browse" title={t('capabilities.store.discover.browseGroup')} />
-                {STORE_KINDS.map(kind => row(kind, kindCopy(kind).title, STORE_KIND_GLYPHS[kind]))}
+                {STORE_KIND_GROUPS.map(group => <React.Fragment key={group}>
+                    <CollectionListGroupLabel testID={`plugins-column:group:${group}`} title={t(`capabilities.store.kindGroups.${group}`)} />
+                    {STORE_KINDS.filter(kind => storeKinds[kind].group === group).map(kind => row(kind, kindCopy(kind).title, STORE_KIND_GLYPHS[kind]))}
+                </React.Fragment>)}
                 {placed.destinations.map((destination) => (
                     <CollectionNavigationRow
                         rowRole="item"

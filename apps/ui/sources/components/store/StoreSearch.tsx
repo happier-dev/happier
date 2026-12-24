@@ -9,9 +9,9 @@ import { t } from '@/text';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignTemplateKind, StoreDesignSystemKind, StoreWorkflowKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind,
+import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignTemplateKind, StoreDesignSystemKind, StoreWorkflowKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind, StoreLibraryKindList,
     type StoreKindList } from './StoreKindScreen';
-import { storeKinds, STORE_BROWSE_KIND_ORDER, type StoreBrowseKind, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
+import { storeKinds, STORE_BROWSE_KIND_ORDER, STORE_LIBRARY_KINDS, type StoreBrowseKind, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
 import { compileStoreDemandMatcher, storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
 
 export type StoreSearchLists = Readonly<{ [Kind in StoreBrowseKind]?: StoreKindList<Kind> }>;
@@ -115,8 +115,11 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     // The kinds nest so one commit carries a kind's publication to the results. A sibling-leaf store that the
     // results read was measured live (P03-UI-B/STORE after4): every publication became a second commit, 10.5 → 16.7
     // commits and 5.5k → 6.7k renders per keystroke, so the nesting stays and the results below keep their identities.
+    const library = STORE_LIBRARY_KINDS.reduceRight<(lists: StoreSearchLists) => React.ReactNode>((next, kind) => lists => kinds.includes(kind)
+        ? <StoreLibraryKindList key={kind} kind={kind} input={input} demand={props.demand}>{list => next({ ...lists, [kind]: list })}</StoreLibraryKindList>
+        : next(lists), render);
     const software = (lists: StoreSearchLists) => kinds.includes('software')
-        ? <StoreSoftwareKind input={input} demand={props.demand}>{list => render({ ...lists, software: list })}</StoreSoftwareKind> : render(lists);
+        ? <StoreSoftwareKind input={input} demand={props.demand}>{list => library({ ...lists, software: list })}</StoreSoftwareKind> : library(lists);
     const plugin = (lists: StoreSearchLists) => kinds.includes('plugin')
         ? <StorePluginKind input={input} demand={props.demand}>{list => software({ ...lists, plugin: list })}</StorePluginKind> : software(lists);
     const provider = (lists: StoreSearchLists) => kinds.includes('provider')
@@ -173,8 +176,9 @@ function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
         ...(lists.provider?.items.map(item => ({ kind: 'provider' as const, summary: storeKinds.provider.summary(item) })) ?? []),
         ...(lists.plugin?.items.map(item => ({ kind: 'plugin' as const, summary: storeKinds.plugin.summary(item) })) ?? []),
         ...(lists.software?.items.map(item => ({ kind: 'software' as const, summary: storeKinds.software.summary(item) })) ?? []),
+        ...STORE_LIBRARY_KINDS.flatMap(kind => lists[kind]?.items.map(item => ({ kind, summary: storeKinds[kind].summary(item) })) ?? []),
     ].map(row => ({ ...row, key: JSON.stringify([row.kind, row.summary.key]) })),
-    [lists.asset?.items, lists.designTemplate?.items, lists.designSystem?.items, lists.workflow?.items, lists.starter?.items, lists.app?.items, lists.theme?.items, lists.pet?.items, lists.browserExtension?.items, lists.mcpServer?.items, lists.skill?.items, lists.agent?.items, lists.provider?.items, lists.plugin?.items, lists.software?.items]);
+    [lists.asset?.items, lists.designTemplate?.items, lists.designSystem?.items, lists.workflow?.items, lists.starter?.items, lists.app?.items, lists.theme?.items, lists.pet?.items, lists.browserExtension?.items, lists.mcpServer?.items, lists.skill?.items, lists.agent?.items, lists.provider?.items, lists.plugin?.items, lists.software?.items, ...STORE_LIBRARY_KINDS.map(kind => lists[kind]?.items)]);
     const curation = props.curation ?? EMPTY_CURATION;
     const facts = React.useMemo(() => storeRowFacts(rows, curation, props.curationComplete === true),
         [rows, curation, props.curationComplete]);
