@@ -414,6 +414,7 @@ describe('describeApprovalActionFields', () => {
                 actionArgs: {
                     homeServerId: 'srv-home-acme',
                     continuation: { teamId: 'team-acme' },
+                    homeName: 'Acme Home',
                     teamName: 'Acme Platform',
                     role: 'member',
                     historyAccess: 'from_membership',
@@ -425,15 +426,16 @@ describe('describeApprovalActionFields', () => {
         });
         expect(bearerPresentation).toEqual({
             rows: [
-                { kind: 'value', path: 'homeServerId', title: 'Home ID', value: 'srv-home-acme' },
+                { kind: 'value', path: 'homeName', title: 'Home name', value: 'Acme Home' },
                 { kind: 'unrepresentable', path: 'continuation.teamId', title: 'Team ID', reason: 'missing_required_context' },
-                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
+                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' }, technical: true },
                 { kind: 'value', path: 'teamName', title: 'Team name', value: 'Acme Platform' },
                 { kind: 'value', path: 'role', title: 'Team role', value: 'member' },
                 { kind: 'value', path: 'historyAccess', title: 'History access', value: 'from_membership' },
                 { kind: 'value', path: 'state', title: 'Invitation state', value: 'active' },
                 { kind: 'value', path: 'expiresAt', title: 'Expires at', value: '1234' },
                 { kind: 'value', path: 'recipientEmailMask', title: 'Recipient', value: 'a•••@example.com' },
+                { kind: 'value', path: 'homeServerId', title: 'Home ID', value: 'srv-home-acme', technical: true },
             ],
             unrepresentable: { path: 'continuation.teamId', reason: 'missing_required_context' },
         });
@@ -457,7 +459,7 @@ describe('describeApprovalActionFields', () => {
         });
         expect(continuationPresentation).toEqual({
             rows: [
-                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
+                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' }, technical: true },
             ],
             unrepresentable: null,
         });

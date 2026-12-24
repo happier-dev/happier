@@ -891,6 +891,7 @@ export async function prepareApprovalRequest(params: Readonly<{
       actionArgs: {
         v: 1,
         homeServerId: invitation.home.serverId,
+        ...(invitation.home.displayName ? { homeName: invitation.home.displayName } : {}),
         continuation: { teamId: invitation.team.teamId },
         teamName: invitation.team.name,
         role: invitation.role,

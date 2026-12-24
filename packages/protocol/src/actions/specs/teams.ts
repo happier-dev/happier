@@ -1529,7 +1529,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Accept the invitation and join the Team with your current Account.', fields: [
       { ...INVITATION_TOKEN_FIELD, requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'continuation' } } },
       approvalField('continuation.reference', 'Invitation continuation', { widget: 'secret' }),
-      approvalField('homeServerId', 'Home ID'),
+      approvalField('homeName', 'Home name'),
       approvalField('continuation.teamId', 'Team ID', { required: true }),
       approvalField('teamName', 'Team name'),
       approvalField('role', 'Team role'),
@@ -1537,7 +1537,10 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('state', 'Invitation state'),
       approvalField('expiresAt', 'Expires at'),
       approvalField('recipientEmailMask', 'Recipient'),
+      approvalField('homeServerId', 'Home ID'),
     ] },
+    // The invited person isn't in the Team yet, so its ID can't be read by name: the invitation's own names stand in the review.
+    approvalPresentation: { technicalInputPaths: ['homeServerId', 'continuation.teamId'] },
     projectObservationInput: redactObservationInputPaths('token', 'continuation.reference'),
   }),
   teamProvisioningActionRow({

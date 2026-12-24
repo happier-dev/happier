@@ -596,6 +596,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         actionArgs: {
           homeServerId: 'srv-home-1',
           continuation: { teamId: 'team-1' },
+          homeName: 'Acme Home',
           teamName: 'Platform',
           role: 'member',
           historyAccess: 'from_membership',
@@ -693,6 +694,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         actionArgs: {
           homeServerId: 'srv-home-1',
           continuation: { teamId: 'team-1' },
+          homeName: 'Acme Home',
           teamName: 'Platform',
           role: 'member',
           historyAccess: 'from_membership',
