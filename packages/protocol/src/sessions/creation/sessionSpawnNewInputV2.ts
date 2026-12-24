@@ -237,7 +237,7 @@ export const SessionSpawnNewTargetedAuthoringInputV2Schema = lazyZodSchema(() =>
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 export type SessionSpawnNewTargetedAuthoringInputV2 = z.infer<typeof SessionSpawnNewTargetedAuthoringInputV2Schema>;
 
-export const SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION = 'The coding Agent the person wants for this Session, such as OpenCode, Codex or Claude Code. Pass the name exactly as you heard it, also one you do not know, and never another Agent. The host finds the Agent. Omit it only when the person named none.';
+export const SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION = 'Only when the person said the name of a coding Agent for this Session (such as Claude Code, Codex or OpenCode): that name exactly as you heard it, also one you do not know, and never another Agent. The host finds the Agent. When the person named none, leave this out.';
 
 /** Action admission translates product vocabulary once into the existing creation graph. */
 export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
