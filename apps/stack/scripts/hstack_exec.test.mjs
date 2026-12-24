@@ -288,9 +288,12 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
 test('a run that names its test files does not wait for a large one', { skip }, async t => {
   const { start, run, write } = checkout(t);
   write('a.test.js', 'console.log(process.cwd())');
-  // This configuration builds every package first, which needs more memory.
-  const builds = run('--target=w', '--', 'node', 'a.test.js', '--config', 'vitest.integration.config.ts');
-  assert.match(builds.stdout, /\/runs\/large-1\n/, builds.stderr);
+  // The configuration of this name in the CLI builds every package first, which needs more memory.
+  write('apps/cli/file.txt', '');
+  const builds = run('--target=w', '--cwd=apps/cli', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
+  assert.match(builds.stdout, /\/runs\/large-1\/apps\/cli\n/, builds.stderr);
+  const plain = run('--target=w', '--cwd=packages/b', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
+  assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));
