@@ -9,6 +9,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import type { ProviderBoundModelRef } from '@happier-dev/protocol';
 import type { SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { applyActiveModelFacts, projectBoundModelDescriptor } from '@/providers/sessions/applyActiveModelFacts';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 
@@ -292,6 +293,8 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   let lastPublished: SessionModelsState | null = null;
   let pending: Promise<void> = Promise.resolve();
   let terminalError: unknown = null;
+  // The last save the Home didn't answer. It stops nothing: the next one writes what is current by then.
+  let unansweredError: unknown = null;
   let authoritativeSelection =
     params.initialActiveSelection
     && params.runnerProcessIdentity
@@ -314,6 +317,10 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   };
 
   const retainTerminalError = (error: unknown): void => {
+    if (classifyServerEndpointError(error).retryable) {
+      unansweredError = error;
+      return;
+    }
     terminalError ??= error;
     if (
       typeof (error as { code?: unknown } | null)?.code === 'string'
@@ -328,8 +335,13 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     if (terminalError !== null) throw terminalError;
   };
 
+  const throwSaveError = (): void => {
+    throwTerminalError();
+    if (unansweredError !== null) throw unansweredError;
+  };
+
   const ownOperation = (operation: Promise<void>): void => {
-    pending = operation.catch((error: unknown) => {
+    pending = operation.then(() => { unansweredError = null; }, (error: unknown) => {
       retainTerminalError(error);
     });
   };
@@ -449,7 +461,8 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         try {
           await input.publishActive();
         } catch (error) {
-          authoritativeSelection = previousAuthority;
+          // An unanswered save changes nothing about what runs; the next publication carries it.
+          if (!classifyServerEndpointError(error).retryable) authoritativeSelection = previousAuthority;
           throw error;
         } finally {
           publicationSuppressed = false;
@@ -461,7 +474,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       publicationRequestedWhileSuppressed = false;
       if (shouldPublish) publish();
       await pending;
-      throwTerminalError();
+      throwSaveError();
     },
     releaseActiveSelectionAuthority: async (input) => {
       await pending;
@@ -487,16 +500,16 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       authoritativeSelection = null;
       publish();
       await pending;
-      throwTerminalError();
+      throwSaveError();
     },
     flush: async () => {
       await pending;
-      throwTerminalError();
+      throwSaveError();
     },
     stopAndDrain: async () => {
       stopAcceptingPublications();
       await pending;
-      throwTerminalError();
+      throwSaveError();
     },
     dispose() {
       stopAcceptingPublications();

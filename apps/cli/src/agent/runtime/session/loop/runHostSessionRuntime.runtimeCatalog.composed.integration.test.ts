@@ -7045,7 +7045,10 @@ describe('runHostSessionRuntime', () => {
     { during: 'while the next message is sent', sending: true, moved: false },
     { during: 'while the next message is sent, at a new launch address', sending: true, moved: true },
     { during: 'between messages', sending: false, moved: false },
-  ])('reopens an Agent that has answered with a Provider model for changed instructions $during', async ({ sending, moved }) => {
+    { during: 'between messages, after the running model could not be saved while the Home was away', sending: false, moved: false, away: 'save' },
+    { during: 'between messages, after the Home left the runner check unanswered once', sending: false, moved: false, away: 'check' },
+  ] as ReadonlyArray<{ during: string; sending: boolean; moved: boolean; away?: 'save' | 'check' }>)(
+    'reopens an Agent that has answered with a Provider model for changed instructions $during', async ({ sending, moved, away }) => {
     const harness = createHarness();
     const agentTargetKey = 'agent:happier.agent.qwen/qwen';
     const launched = lateExternalProviderBindingHandoff({ connectionId: 'pc_gateway', modelId: 'vendor/bound-model', agentTargetKey });
@@ -7097,10 +7100,24 @@ describe('runHostSessionRuntime', () => {
         kind: 'resume', providerSessionId: 'native-1', importHistory: false,
         startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 2, instructions: 'You coordinate this work.' },
       });
-      await answer('first');
+      const save = harness.session.updateMetadataAsCurrentPublisher.getMockImplementation()!;
+      const homeAway = vi.fn(async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); });
+      await answer('first', away === 'save'
+        ? async () => { harness.session.updateMetadataAsCurrentPublisher.mockImplementation(homeAway); } : undefined);
+      if (away === 'save') {
+        await vi.waitFor(() => expect(homeAway).toHaveBeenCalled());
+        await new Promise(resolve => setTimeout(resolve, 0));
+        harness.session.updateMetadataAsCurrentPublisher.mockImplementation(save);
+      }
+      if (away === 'check') harness.session.checkCurrentPublisherAuthority.mockImplementationOnce(homeAway);
       if (!sending) await reopen();
+      if (away) expect(homeAway).toHaveBeenCalled();
+      // Nothing holds the next message back, so it needs no press to go on.
+      if (away) expect(params.inputConsumer!.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
       await answer('after the change', sending ? reopen : undefined);
       await answer('later');
+      if (away) await vi.waitFor(() => expect(harness.session.getMetadataSnapshot()?.sessionModelsV1)
+        .toMatchObject({ currentModelId: selection.modelId, activeSelectionV1: { selection } }));
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect({ answered, opens }).toEqual({ answered: ['first', 'after the change', 'later'], opens: 2 });
@@ -12472,14 +12489,13 @@ describe('runHostSessionRuntime', () => {
         ...(authority === 'unavailable' ? { failureCause } : {}),
       });
       expect(metadata.sessionModelsV1.currentModelId).toBe('old-model');
-      expect(harness.session.checkCurrentPublisherAuthority)
-        .toHaveBeenCalledTimes(1);
+      // A clear no is final; an unanswered check is asked again.
+      if (authority === 'withdrawn') expect(harness.session.checkCurrentPublisherAuthority).toHaveBeenCalledTimes(1);
       expect(harness.runtime.updateSessionRuntimeConfig).not.toHaveBeenCalled();
       expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
-      expect(params.inputConsumer.readProviderInputAdmission()).toMatchObject({
-        kind: 'action_required',
-        reason: 'generation_pending',
-      });
+      // Only a clear no keeps this runner's input held.
+      expect(params.inputConsumer.readProviderInputAdmission()).toMatchObject(authority === 'withdrawn'
+        ? { kind: 'action_required', reason: 'generation_pending' } : { kind: 'admitted' });
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);

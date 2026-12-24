@@ -98,6 +98,7 @@ import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createPromptCompositionScope, type PromptPlanComposition } from '@/agent/prompting/promptComposition';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
+import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -364,7 +365,9 @@ function createModelTransitionPreTurnFailure(
     ...(transition.failureCause?.actionCause
       ? { phase: transition.failureCause.actionCause.phase, errorCode: transition.failureCause.actionCause.errorCode } : {}),
   });
-  return diagnostic ? Object.assign(error, { diagnostic }) : error;
+  // The refusal of an unknown running model has one sentence, not its internal reason.
+  const shown = transition.status === 'reconciliation_required' && !diagnostic ? SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC : diagnostic;
+  return shown ? Object.assign(error, { diagnostic: shown }) : error;
 }
 
 function readPreTurnFailure(error: unknown): PreTurnFailure {

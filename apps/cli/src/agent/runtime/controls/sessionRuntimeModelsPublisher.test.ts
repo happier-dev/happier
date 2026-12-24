@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPiSessionModelsSource } from '../../../../../../packages/plugins/pi/src/agent/runtime/modelsSource';
 
 import type { Metadata } from '@/api/types';
@@ -1118,6 +1118,28 @@ describe('createSessionRuntimeModelsPublisher', () => {
     expect(session.getMetadataSnapshot().sessionModelsV1?.availableModels.map((model) => model.id)).toEqual([
       'runtime',
     ]);
+  });
+
+  it('saves the running model with the next report after a save failed while the Home was away', async () => {
+    const source = createSource();
+    const session = createSession({} as Metadata);
+    const save = session.updateMetadataAsCurrentPublisher;
+    session.updateMetadataAsCurrentPublisher = async () => {
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    };
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'cursor', session, source });
+    source.publish({ currentModelId: 'first', models: [{ id: 'first', name: 'First' }] });
+    await expect(publisher.flush()).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+
+    session.updateMetadataAsCurrentPublisher = save;
+    source.publish({ currentModelId: 'second', models: [{ id: 'second', name: 'Second' }] });
+    await publisher.flush();
+    expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ currentModelId: 'second' });
+    const publishActive = vi.fn(async () => {});
+    await publisher.publishActiveSelection({ activeSelectionV1: null, publishActive,
+      selection: { agentTargetKey: 'agent:happier.agent.cursor/cursor', providerConnectionId: null, modelId: 'second' } });
+    expect(publishActive).toHaveBeenCalledOnce();
+    await publisher.stopAndDrain();
   });
 
   it('stops runtime readback publication after exact publisher authority is lost', async () => {

@@ -2554,6 +2554,51 @@ describe('runPermissionModePromptLoop', () => {
     });
   });
 
+  it.each(['unanswered runner check', 'unknown model'] as const)('sends a message again by itself or says why it was refused (%s)', async cause => {
+    const session = createPromptLoopSession();
+    const observeProviderInputSettlement = vi.spyOn(session, 'observeProviderInputSettlement');
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'current/model' } as const;
+    queue.push({ text: 'keep me', localId: 'kept' }, { permissionMode: 'default', modelSelection: selection });
+    const issues: ReturnType<typeof classifyPrimarySessionRuntimeIssue>[] = [];
+    let attempts = 0;
+    let shouldExit = false;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined, session, messageQueue: queue,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => { shouldExit = true; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      transitionModelSelectionBeforePrompt: async (_selection, runWithActiveSelection) => {
+        attempts += 1;
+        if (cause === 'unknown model') {
+          return { ok: false, status: 'reconciliation_required', activeSelection: null, requestedSelection: selection,
+            reason: 'runtime_model_drift_observed' };
+        }
+        if (attempts === 1) throw Object.assign(new Error('no answer'), { status: 'preparation_pending', retryable: true });
+        await runWithActiveSelection!(async ({ dispatch }) => { await dispatch(); return { status: 'dispatched', value: undefined }; });
+        return { ok: true, status: 'already_active', activeSelection: selection };
+      },
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+      onPromptFailure: async (error, context) => { issues.push(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context })); },
+    });
+    if (cause === 'unknown model') {
+      expect(issues).toMatchObject([{ code: 'session_model_transition_reconciliation_required' }]);
+      expect(issues[0]!.sanitizedPreview).not.toMatch(/_/u);
+      expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+      return;
+    }
+    expect(issues).toEqual([]);
+    expect(attempts).toBe(2);
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith('keep me', localIdentityMeta('kept'));
+    expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'rejected_before_effect' }));
+  }, 30_000);
+
   it('refuses a prompt whose admitted Provider binding changed with the typed Provider recovery, not a generic Agent failure', async () => {
     const session = createPromptLoopSession();
     const observeProviderInputSettlement = vi.spyOn(session, 'observeProviderInputSettlement');

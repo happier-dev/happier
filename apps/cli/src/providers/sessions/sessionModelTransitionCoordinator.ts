@@ -6,7 +6,8 @@ import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type C
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { formatSessionModelTransitionFailureCode, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -350,6 +351,20 @@ function reconciliationFailure(
   };
 }
 
+/** What a person reads when nothing proves which model runs. Clients that translate read the code. */
+export const SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC: AgentRuntimeDiagnosticDataV1 = Object.freeze({
+  code: formatSessionModelTransitionFailureCode('reconciliation_required'),
+  severity: 'error',
+  message: 'Happier couldn’t confirm which model this session is using. Restart the session to settle it.',
+});
+
+/** The Home didn't answer and nothing was sent. The prompt loop keeps a message with this status and sends it again by itself. */
+function unansweredByHome(failureCause: SessionRuntimeIssueV1['failureCause']): Error {
+  return Object.assign(new Error('session_model_home_unanswered'), {
+    status: 'preparation_pending' as const, retryable: true as const, ...(failureCause ? { failureCause } : {}),
+  });
+}
+
 /**
  * The exact running session owns this bounded scheduler. It deliberately keeps
  * only one operation that may have an effect and the latest not-yet-effectful
@@ -521,6 +536,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let stableActiveTargetEffect = false;
   let stableActiveTargetEffectSettled: Promise<void> | null = null;
   let publisherAuthorityUnavailable = false;
+  // The Home didn't answer the last save of what runs. The restart or the next report writes what is current by then.
+  let activeSaveOwed = false;
   let armedSelection: SessionModelRef | null = null;
   // An accepted configuration owns dispatch, but only runtime evidence owns
   // Running. Retain its prior materialization basis for model-only readback.
@@ -540,18 +557,30 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     target: AuthorizedSessionModelTransitionTarget;
     evidence: 'runtime_apply' | 'runtime_readback';
   }> | null = null;
+  /** An unanswered save says nothing about the running Agent, so it stops nothing. The Home's refusal still throws. */
+  const saveOrOwe = async (save: () => Promise<void>): Promise<boolean> => {
+    try {
+      await save();
+      activeSaveOwed = false;
+      return true;
+    } catch (error) {
+      if (!classifyServerEndpointError(error).retryable) throw error;
+      activeSaveOwed = true;
+      return false;
+    }
+  };
   const publishActive = async (
     target: AuthorizedSessionModelTransitionTarget,
     evidence?: Parameters<typeof params.publishActive>[1],
   ): Promise<void> => {
     const proofEvidence = evidence === 'retained' ? publishedActiveProof?.evidence : evidence ?? 'runtime_apply';
     publishedActiveProof = null;
-    await (evidence === undefined ? params.publishActive(target) : params.publishActive(target, evidence));
-    if (evidence !== null && proofEvidence) publishedActiveProof = { target, evidence: proofEvidence };
+    if (await saveOrOwe(() => evidence === undefined ? params.publishActive(target) : params.publishActive(target, evidence))
+      && evidence !== null && proofEvidence) publishedActiveProof = { target, evidence: proofEvidence };
   };
   const revokeActiveSelectionProof = async (selection: ProviderBoundModelRef): Promise<void> => {
     publishedActiveProof = null;
-    await params.revokeActiveSelectionProof(selection);
+    await saveOrOwe(() => params.revokeActiveSelectionProof(selection));
   };
 
   const isCurrent = (): boolean =>
@@ -687,15 +716,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     localEffect: () => Promise<T>,
   ): Promise<
     | Readonly<{ status: 'completed'; value: T }>
-    | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
+    | Readonly<{ status: 'blocked'; unanswered?: true; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   > => {
     if (!isCurrent()) return { status: 'blocked' };
     let current: boolean;
     try {
       current = await params.checkCurrentPublisherAuthority();
     } catch (error) {
-      publisherAuthorityUnavailable = true;
-      return { status: 'blocked', failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
+      // No answer is no refusal: this attempt fails and the next one asks again.
+      return { status: 'blocked', unanswered: true, failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
     }
     if (!current || !isCurrent()) {
       publisherAuthorityUnavailable = true;
@@ -714,6 +743,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ): Promise<T> => {
     const result = await runWithCurrentPublisherPermit(localEffect);
     if (result.status === 'blocked') {
+      // Releasing an own hold and saving what runs need no answer first: sending asks again, and the Home checks each save.
+      if (result.unanswered) return await localEffect();
       throw Object.assign(new Error('session_publisher_authority_lost'), {
         ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       });
@@ -824,6 +855,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const settleBeforeRuntimeEffect = async (
     proposal: Proposal,
     result: SessionModelTransitionResultV1,
+    unanswered = false,
   ): Promise<void> => {
     const retainFenceForPendingSuccessor =
       proposal.superseded
@@ -857,7 +889,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         return;
       }
     }
-    proposal.resolve(result);
+    if (unanswered && proposal.source === 'prompt') proposal.reject(unansweredByHome('failureCause' in result ? result.failureCause : undefined));
+    else proposal.resolve(result);
   };
 
   const settleIfInterruptedBeforeRuntimeEffect = async (
@@ -972,6 +1005,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             );
           });
           if (transfer.status === 'blocked') {
+            if (transfer.unanswered) throw unansweredByHome(transfer.failureCause);
             throw Object.assign(new Error('session_publisher_authority_lost'), {
               ...(transfer.failureCause ? { failureCause: transfer.failureCause } : {}),
             });
@@ -1421,7 +1455,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             'intent_publication_failed',
           ),
           projectSessionRuntimeFailureCause(error, 'turn_start'),
-        ));
+        ), classifyServerEndpointError(error).retryable);
         return;
       }
     }
@@ -1636,6 +1670,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return applied;
     });
     if (permittedApply.status === 'blocked') {
+      if (permittedApply.unanswered) {
+        return await settleBeforeRuntimeEffect(proposal,
+          failure('owner_unavailable', activeTarget.selection, proposal.selection, undefined, permittedApply.failureCause), true);
+      }
       proposal.resolve(failure(
         'owner_unavailable',
         activeTarget.selection,
@@ -1914,7 +1952,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   };
 
   const reconcileFromRuntimeReadback = async (): Promise<void> => {
-    if ((awaitingRuntimeConfirmation || observedAppliedTarget === null)
+    if ((awaitingRuntimeConfirmation || observedAppliedTarget === null || activeSaveOwed)
       && !reconciliationRequired && params.readRuntimeModelId && isCurrent()) {
       const confirmation = awaitingRuntimeConfirmation;
       const configuredTarget = activeTarget;
@@ -1943,6 +1981,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       };
       if (!observationStillCurrent()) return;
       if (!observedModelId) {
+        // A closed Agent reports no model. That takes back no confirmed one; the owed save waits for the next report.
+        if (!confirmation && observedAppliedTarget) return;
         await withdrawReadbackProof();
         return;
       }
@@ -2181,7 +2221,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     });
     const target = activeTarget;
     try {
-      return await runWithCurrentPublisherPermit(async () => await effect(target, runWithCurrentPublisherPermit));
+      const result = await runWithCurrentPublisherPermit(async () => await effect(target, runWithCurrentPublisherPermit));
+      if (result.status === 'completed') return result;
+      return { status: 'blocked', ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
     } finally {
       stableActiveTargetEffect = false;
       settleStableEffect();
@@ -2218,21 +2260,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ))
       || stableActiveTargetEffect
     ) {
-      throw new Error('replacement_target_admission_unavailable');
+      throw !accepting || !isCurrent()
+        ? new Error('replacement_target_admission_unavailable')
+        : Object.assign(new Error('replacement_target_admission_unavailable'), { diagnostic: SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC });
     }
     if (!sameSelection(activeTarget.selection, target.selection)) {
       throw new Error('replacement_target_selection_mismatch');
     }
     if (samePublishedActiveFacts(activeTarget, target)) return;
 
-    const publication = await runWithCurrentPublisherPermit(async () => {
-      await publishConfiguredTarget(target);
-    });
-    if (publication.status === 'blocked') {
-      throw Object.assign(new Error('session_publisher_authority_lost'), {
-        ...(publication.failureCause ? { failureCause: publication.failureCause } : {}),
-      });
-    }
+    await requireCurrentPublisherPermit(async () => await publishConfiguredTarget(target));
     if (!isCurrent()) {
       throw new Error('session_publisher_authority_lost');
     }

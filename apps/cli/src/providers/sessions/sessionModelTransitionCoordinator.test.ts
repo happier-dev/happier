@@ -26,7 +26,8 @@ import {
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SessionModelTransitionResultV1Schema, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createModelIntentMetadataCasCandidate, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { ConnectedAccountSessionModelRefV2Schema, SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
@@ -1597,7 +1598,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: next }), 'runtime_readback');
     await harness.coordinator.dispose();
   });
-  it.each([{ status: 403, retryable: false }, { status: 503, retryable: true }])('returns the observed model and Home $status refusal after asynchronous active-model publication fails', async ({ status, retryable }) => {
+  it.each([{ status: 403, retryable: false }])('returns the observed model and Home $status refusal after asynchronous active-model publication fails', async ({ status, retryable }) => {
     let runtimeModelId = 'old';
     let observe!: (modelId: string) => void;
     const old = provider('pc_work', 'old');
@@ -1610,9 +1611,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     harness.applyRuntime.mockResolvedValue({ status: 'deferred' });
     harness.publishActive.mockImplementation(async (target, evidence) => {
       if (target.selection.modelId === next.modelId && evidence === 'runtime_readback') {
-        throw status === 403
-          ? createAuthenticationHttpStatusError(status, 'Unauthorized (403)', { error: 'Forbidden' })
-          : createHttpStatusError(status, 'Model publication unavailable');
+        throw createAuthenticationHttpStatusError(status, 'Unauthorized (403)', { error: 'Forbidden' });
       }
     });
     try {
@@ -2363,6 +2362,117 @@ describe('createSessionModelTransitionCoordinator', () => {
         expect(applied).toMatchObject({ status: 'unavailable', reason: 'runtime_model_unconfirmed' });
         expect(readbackPublications).toEqual([]);
       }
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  describe('while the Home is away', () => {
+    const away = [
+      ['is unreachable', () => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })],
+      ['answers 503', () => createHttpStatusError(503, 'Model publication unavailable')],
+    ] as const;
+    const send = async (harness: ReturnType<typeof createHarness>, modelId = 'old') => {
+      const dispatch = vi.fn(async () => {});
+      const result = await harness.coordinator.submit(provider('pc_work', modelId), { source: 'prompt',
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); } });
+      return { result, dispatch };
+    };
+
+    it.each(away)('restarts the Agent and answers when the running model could not be saved because the Home %s', async (_case, failure) => {
+      let observe!: (modelId?: string | null) => void;
+      let running: string | null = 'old';
+      const initialTarget = authorized(provider('pc_work', 'old'));
+      const harness = createHarness({ initialTarget, initialActiveTargetConfirmed: false, readRuntimeModelId: () => running,
+        subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+      harness.publishActive.mockImplementation(async () => { throw failure(); });
+      try {
+        observe('old');
+        await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied' }));
+        expect(harness.fence).not.toHaveBeenCalled();
+        running = null;
+        observe(null);
+        await harness.coordinator.admitReplacementTarget(initialTarget);
+        const during = await send(harness);
+        expect(during.result).toMatchObject({ ok: true });
+        expect(during.dispatch).toHaveBeenCalledOnce();
+
+        harness.publishActive.mockReset();
+        running = 'old';
+        observe('old');
+        await vi.waitFor(() => expect(harness.publishActive).toHaveBeenCalledWith(
+          expect.objectContaining({ selection: provider('pc_work', 'old') }), 'runtime_readback'));
+        observe('old');
+        await harness.coordinator.reconcileRuntimeModel();
+        expect(harness.publishActive).toHaveBeenCalledOnce();
+      } finally { await harness.coordinator.dispose(); }
+    });
+
+    it('saves the model that runs by then, not the one whose save failed', async () => {
+      let observe!: (modelId?: string | null) => void;
+      const harness = createHarness({ authoritativeRuntimeReadback: true,
+        subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+      harness.publishActive.mockImplementation(async () => { throw away[0][1](); });
+      try {
+        expect(await harness.coordinator.submit(provider('pc_work', 'next'), { source: 'command' })).toMatchObject({ ok: true });
+        expect(await harness.coordinator.submit(provider('pc_work', 'later'), { source: 'command' })).toMatchObject({ ok: true });
+        harness.publishActive.mockReset();
+        observe('later');
+        await vi.waitFor(() => expect(harness.publishActive).toHaveBeenCalled());
+        expect(harness.publishActive.mock.calls.map(([target]) => target.selection.modelId)).toEqual(['later']);
+        expect(harness.coordinator.readActiveTarget().selection).toEqual(provider('pc_work', 'later'));
+      } finally { await harness.coordinator.dispose(); }
+    });
+
+    it('sends a message by itself when the choice it carries could not be saved at first', async () => {
+      const harness = createHarness();
+      harness.publishIntent.mockRejectedValueOnce(away[0][1]());
+      try {
+        await expect(send(harness, 'next')).rejects.toMatchObject({ status: 'preparation_pending', retryable: true });
+        expect(harness.applyRuntime).not.toHaveBeenCalled();
+        const again = await send(harness, 'next');
+        expect(again.result).toMatchObject({ ok: true, activeSelection: provider('pc_work', 'next') });
+        expect(again.dispatch).toHaveBeenCalledOnce();
+      } finally { await harness.coordinator.dispose(); }
+    });
+
+    it('asks again whether this runner is current after a check without an answer', async () => {
+      const check = vi.fn(async () => true);
+      const harness = createHarness({ checkCurrentPublisherAuthority: check });
+      try {
+        check.mockRejectedValueOnce(away[0][1]());
+        expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'unavailable' });
+        expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied' });
+
+        // The loop keeps a message with this status and sends it again by itself.
+        check.mockRejectedValueOnce(away[0][1]());
+        await expect(send(harness)).rejects.toMatchObject({ status: 'preparation_pending', retryable: true });
+        expect(harness.unfence).toHaveBeenCalledOnce();
+        const again = await send(harness);
+        expect(again.result).toMatchObject({ ok: true });
+        expect(again.dispatch).toHaveBeenCalledOnce();
+
+        check.mockRejectedValueOnce(away[0][1]());
+        // The restarted Agent opened with other binding facts, so they are saved again.
+        await harness.coordinator.admitReplacementTarget({ ...authorized(provider('pc_work', 'old')), sessionBindingMetadata: null });
+        expect(harness.publishActive).toHaveBeenCalledOnce();
+        expect((await send(harness)).result).toMatchObject({ ok: true });
+
+        check.mockResolvedValueOnce(false);
+        expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ reason: 'publisher_authority_unavailable' });
+        expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ reason: 'publisher_authority_unavailable' });
+      } finally { await harness.coordinator.dispose(); }
+    });
+  });
+
+  it('says in plain words that the running model is unknown when a restart is refused', async () => {
+    let observe!: (modelId?: string | null) => void;
+    const harness = createHarness({ readRuntimeModelId: () => 'changed-on-its-own',
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    try {
+      observe('changed-on-its-own');
+      const refusal = await harness.coordinator.admitReplacementTarget(authorized(provider('pc_work', 'old'))).then(() => null, (error: unknown) => error);
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal, startupPhase: 'turn_start' });
+      expect(issue.code).toBe(formatSessionModelTransitionFailureCode('reconciliation_required'));
+      expect(issue.sanitizedPreview).not.toMatch(/_/u);
     } finally { await harness.coordinator.dispose(); }
   });
 

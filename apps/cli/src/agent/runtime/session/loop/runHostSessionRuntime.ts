@@ -284,6 +284,7 @@ import {
   providerBindingLaunchFailure,
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { bindHostedSessionActiveRuns, bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
@@ -2421,13 +2422,8 @@ async function runHostedSessionRuntime(
   > = currentLifecycleSession;
   const checkCurrentModelPublisherAuthority = async (): Promise<boolean> => {
     if (!modelTransitionOwnerCurrent) return false;
-    let current: boolean;
-    try {
-      current = await modelTransitionMetadataSession.checkCurrentPublisherAuthority();
-    } catch (error) {
-      modelTransitionOwnerCurrent = false;
-      throw error;
-    }
+    // Only a clear no is final. A check without an answer fails this attempt; the next one asks again.
+    const current = await modelTransitionMetadataSession.checkCurrentPublisherAuthority();
     if (!current) modelTransitionOwnerCurrent = false;
     return current;
   };
@@ -3970,6 +3966,7 @@ async function runHostedSessionRuntime(
         ? latestExactActiveSelectionFact
         : evidence === null ? null : createActiveSelectionFact(target, evidence);
       const publishActive = () => writeActiveModelFacts(target, activeSelectionV1);
+      let unansweredSave: Readonly<{ error: unknown }> | null = null;
       try {
         if (runtimeModelsPublisher) {
           await runtimeModelsPublisher.publishActiveSelection({
@@ -3980,7 +3977,6 @@ async function runHostedSessionRuntime(
         } else {
           await publishActive();
         }
-        latestExactActiveSelectionFact = activeSelectionV1;
       } catch (error) {
         if (
           typeof (error as { code?: unknown } | null)?.code === 'string'
@@ -3989,8 +3985,11 @@ async function runHostedSessionRuntime(
         ) {
           modelTransitionOwnerCurrent = false;
         }
-        throw error;
+        if (!classifyServerEndpointError(error).retryable) throw error;
+        // The Agent runs this model whether or not the Home could save it.
+        unansweredSave = { error };
       }
+      latestExactActiveSelectionFact = activeSelectionV1;
       if (evidence !== 'runtime_readback' && evidence !== 'retained') {
         const retainedTypedIntent = readSessionModelSelectionV2FromMetadata(modelTransitionMetadataSession.getMetadataSnapshot());
         const ref = retainedTypedIntent?.ref;
@@ -4009,6 +4008,7 @@ async function runHostedSessionRuntime(
             : SessionModelSelectionV1Schema.parse({ v: 1, updatedAt, ref: target.selection });
         publishRuntimeOverrides();
       }
+      if (unansweredSave) throw unansweredSave.error;
     },
     revokeActiveSelectionProof: async (selection) => {
       const revokesPublishedSelection = Boolean(

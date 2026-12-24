@@ -681,7 +681,7 @@ completed an isolated streaming Read/tool-result continuation using
 `openai/gpt-4.1`; its native title request preserved the same policy too. This
 proves that native configuration, not vendor entitlement or Workers AI model
 tool capability. Other Agent/model combinations remain unmeasured, and the
-unknown capability facts keep consent experimental. The catalog reads all pages
+unknown capability facts keep the pairing experimental. The catalog reads all pages
 of `/client/v4/accounts/<account>/ai/catalog/models` using the connection's bound
 Workers AI bearer. It exposes text-generation models and keeps manual IDs
 available for aliases and routes. The model descriptor retains the catalog’s
@@ -1854,13 +1854,7 @@ Agent-native child definitions retain their Agent's own model rules.
 In 0.3 development, a Voice Start refusal retains the typed Provider error through
 the runtime, host presentation and Voice Action read. Copy and recovery come from
 the Provider error presenter and dispatcher. Review compatibility opens the
-Provider detail: select the experimental Agent, then the intended model in the
-shared Session model picker and explicitly confirm its existing Action. Return to
-Voice and start again. New Session and Voice use the same private Account catalog
-confirmation, scoped to the Provider source, Agent, optional model and compatibility
-fingerprint; neither a Session flag nor a Voice setting grants consent. Agents use
-`providers.models.experimental.confirm` with that same projected confirmation,
-then retry their Voice Start. Materialization, incompatibility and credential
+Provider detail. Materialization, incompatibility and credential
 transport refusals retain their own Provider remedies.
 
 The execution-run host projects `resolvedSelection` from its admitted launch
@@ -2203,14 +2197,13 @@ Protocol intersection is necessary but not sufficient. Compatibility also accoun
 The compatibility result is `verified`, `experimental`, or `incompatible`:
 
 - **verified** bindings may be used normally;
-- **experimental** personal bindings require an explicit per-Agent confirmation; Team bindings use an informational badge without confirmation;
+- **experimental** bindings may be used normally and carry an informational Experimental badge;
 - **incompatible** bindings are not selectable.
 
-`providers.models.experimental.confirm` records personal consent for the exact
-Provider source, Agent and compatibility fingerprint. A connection-wide offer
-can be confirmed for just one model by passing its ID. Pass `modelId: null` to
-confirm a connection-wide offer for models with the same fingerprint.
-Model-specific offers require consent for their exact model.
+Choosing an Experimental model is the whole decision: no confirmation is asked,
+stored or checked, for a person, a typed command or an Agent. If the vendor refuses
+the model, the Session shows that refusal. Confirmations that older 0.3 builds saved
+in `experimentalBindingConfirmations` are accepted and dropped when settings are read.
 
 Provider plugins may declare narrow compatibility overrides for known endpoint quirks. Generic host code must not branch on provider ids.
 
@@ -3860,14 +3853,12 @@ launch. Source-reported compatibility is not worker authority.
 A present refused model retains the worker's typed reason through launch and the
 public spawn result; `provider_model_not_found` denotes a missing exact model row,
 not a compatibility refusal.
-Experimental Team Agent/model pairings require no confirmation from either the
-custodian or recipient, across brokered, Direct and vendor-native delivery.
+Experimental Agent/model pairings require no confirmation, for a personal Provider
+or a Team credential, across brokered, Direct and vendor-native delivery.
 Their informational Experimental badge is separate from Not checked catalog
 evidence. The worker still computes actual compatibility and refuses hard
-incompatibility. Personal Provider confirmation retains its existing
-Account-scoped owner and `providers.models.experimental.confirm` Action.
-Retained Team confirmation records are ignored at the storage read boundary;
-old personal records remain readable. No database migration is required.
+incompatibility. Retained confirmation records are ignored at the storage read
+boundary. No database migration is required.
 
 Team runtime admission retains the captured requesting Account for resource
 entitlement and transport authority.
@@ -4629,10 +4620,8 @@ In 0.3 development, an Agent may declare an ordered native endpoint and credenti
 
 A model-picker read waits for the demand it schedules only when a connection is **cold**: it has no catalog observation yet and would therefore contribute no row at all. Answering that read immediately would be a silently empty picker with nothing to follow it, because the projection response is the only completion signal the client has. A connection that already holds an observation—even an empty, stale, or failed one—renders from that observation and keeps its refresh advisory, so an unreachable endpoint never blocks a later read. Waiting and advisory reads use the same single-flight scheduler. Explicit model Load requests one fresh catalog observation after its effect; an older in-flight GET cannot confirm the load.
 
-Experimental-model confirmation and launch admission validate against current
-catalog evidence. Test, Refresh, and semantic catalog reads produce that
-evidence. If the evidence for an offered model has disappeared before
-confirmation, reopen the picker or refresh its catalog before confirming again.
+Launch admission validates against current catalog evidence. Test, Refresh, and semantic catalog reads produce that
+evidence.
 
 For OpenAI-compatible catalogs, OpenRouter and Kilo report a model's supported
 request parameters. A nonempty, valid list is evidence about tool calling for
@@ -4767,10 +4756,15 @@ control can safely resubmit the retained input.
 
 In 0.3 development, a failed model switch reports the Agent's actual running
 model and a visible failure; it never silently switches back. If runtime
-application succeeds but publishing its active facts fails, the existing
+application succeeds but Home refuses its active facts, the existing
 reconciliation result retains the known applied selection and prompt admission
-stays fenced until the facts recover; an unavailable publisher may require the
-existing explicit runner restart. A next-prompt configuration is not proof
+stays fenced until the facts recover; a withdrawn publisher may require the
+existing explicit runner restart. A Home that does not answer stops nothing:
+the Agent keeps running and restarting, and its next restart or model report
+saves the model that runs by then. When the publisher check itself gets no
+answer, a message waits and is sent again by itself. A running model that is
+unknown, or that changed on its own, still refuses a restart, with a sentence
+that says so. A next-prompt configuration is not proof
 that the running model changed. Runtime-origin drift likewise reports the
 observed model without automatically restoring a previous selection.
 
