@@ -58,6 +58,20 @@ function projectIssueMessage(issue: core.$ZodIssue): string {
   return typeof formatted === 'string' ? formatted : formatted?.message ?? 'Invalid input';
 }
 
+/** The caller wrote another shape of the union: another `kind`, a field this one doesn't have, or another type altogether. */
+function isOtherShape(branch: readonly core.$ZodIssue[]): boolean {
+  return branch.some(issue => issue.code === 'unrecognized_keys'
+    || issue.code === 'invalid_value' && issue.values.length === 1
+    || issue.code === 'invalid_union' && issue.errors.length === 0
+    || issue.code === 'invalid_type' && issue.path.length === 0);
+}
+
+/** Only the shapes the caller may have meant can say what to repair. When none stands out, every one is told. */
+function projectUnionBranches(branches: readonly (readonly core.$ZodIssue[])[], path: readonly (string | number)[]): ActionInputIssue[] {
+  const meant = branches.filter(branch => !isOtherShape(branch));
+  return (meant.length ? meant : branches).flatMap(branch => branch.flatMap(child => projectIssue(child, path)));
+}
+
 function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | number)[] = []): ActionInputIssue[] {
   const path = [...parentPath, ...issue.path.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number')];
   if (issue.code === 'invalid_union' && issue.discriminator === 'kind'
@@ -84,7 +98,7 @@ function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | numb
       ? { expected: `starts_with ${JSON.stringify(issue.prefix)}` } : {}),
     ...(acceptedValues?.length ? { acceptedValues } : {}),
     ...(constraint?.success ? { constraint: constraint.data } : {}),
-  }, ...(issue.code === 'invalid_union' ? issue.errors.flatMap(branch => branch.flatMap(child => projectIssue(child, path))) : [])];
+  }, ...(issue.code === 'invalid_union' ? projectUnionBranches(issue.errors, path) : [])];
 }
 
 /** Never echo rejected values, unknown-key lists, or unverified custom issue prose. */

@@ -328,8 +328,6 @@ describe('createActionExecutor (Session Board family)', () => {
           { code: 'invalid_union', path: ['item', 'source', 'kind'], acceptedValues: ['walkthrough', 'declarative', 'hostedHtml', 'widget'] },
           { code: 'invalid_value', path: ['item', 'source', 'kind'], acceptedValues: ['hostedHtml'] },
           { code: 'invalid_type', path: ['item', 'source', 'publicationSource'], expected: 'object' },
-          { code: 'invalid_type', path: ['copySource'], expected: 'object' },
-          { code: 'unrecognized_keys', path: [] },
         ],
       },
       {

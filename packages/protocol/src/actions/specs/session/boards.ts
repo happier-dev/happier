@@ -108,7 +108,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
     }, approval: {result: 'optional',flow: 'deferred'},
     title: 'Show or update a Session visual',
     approvalPresentation: { summary: describeSessionVisualApprovalSummary },
-    description: 'Show or update one Session visual at a stable id: declarative charts/tables, hostedHtml bundles, or live widgets. For Daily usage, use item.source.kind="widget" with instance.definition={kind:"builtin",id:"usage_daily"}; bind session to this Session id (null for Account usage), period to {relative:"today"}, and metric to "tokens" or "cost". Live usage reads through the viewer\'s ordinary usage.query Resource admission; no separate Resource tool is needed. Supply item content, or copySource with the exact same-Home source Session, item and revision to create an independent copy in another Session. Same-Session Pin uses layout.update. New visuals default to transcript; board and both use the Board\'s first view unless placement names another. expectedItemRevision is the exact optimistic-concurrency operand.',
+    description: 'Show or update one Session visual at a stable id: declarative charts/tables, hostedHtml bundles, or live widgets. A chart takes y for one number per x, or series and value for several. For Daily usage, use item.source.kind="widget" with instance.definition={kind:"builtin",id:"usage_daily"}; bind session to this Session id (null for Account usage), period to {relative:"today"}, and metric to "tokens" or "cost". Live usage reads through the viewer\'s ordinary usage.query Resource admission; no separate Resource tool is needed. Supply item content, or copySource with the exact same-Home source Session, item and revision to create an independent copy in another Session. Same-Session Pin uses layout.update. New visuals default to transcript; board and both use the Board\'s first view unless placement names another. expectedItemRevision is the exact optimistic-concurrency operand.',
     safety: 'safe',
     sideEffectClass: 'write', changesAccount: false,
     placements: [],
@@ -116,7 +116,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
     serverTransport: SESSION_BOARD_MUTATION_SERVER_TRANSPORT_V1,
     examples: {
       mcp: {
-        argsExample: '{"sessionId":"{{sessionId}}","itemId":"orders","expectedItemRevision":null,"destination":"transcript","item":{"v":1,"title":"Orders by channel","frame":"frameless","height":{"mode":"auto","fallback":"regular"},"source":{"kind":"declarative","document":{"version":1,"root":{"kind":"chart","label":"Orders by channel","style":"bar","data":{"kind":"value","value":[{"day":"Mon","channel":"Online","orders":12},{"day":"Mon","channel":"Shop","orders":7},{"day":"Tue","channel":"Online","orders":15},{"day":"Tue","channel":"Shop","orders":9}]},"rows":[],"x":{"path":["day"],"type":"string"},"series":{"path":["channel"],"type":"string"},"value":{"path":["orders"],"type":"number"}}}}}}',
+        argsExample: '{"sessionId":"{{sessionId}}","itemId":"orders","expectedItemRevision":null,"destination":"transcript","item":{"v":1,"title":"Orders by day","frame":"frameless","height":{"mode":"auto","fallback":"regular"},"source":{"kind":"declarative","document":{"version":1,"root":{"kind":"chart","label":"Orders by day","style":"bar","data":{"kind":"value","value":[{"day":"Mon","orders":12},{"day":"Tue","orders":15}]},"rows":[],"x":{"path":["day"],"type":"string"},"y":{"path":["orders"],"type":"number"}}}}}}',
       },
     },
     surfaces: {

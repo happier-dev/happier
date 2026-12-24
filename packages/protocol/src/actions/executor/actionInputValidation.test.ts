@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 
-import { actionInputValidationFailure } from './actionInputValidation.js';
+import { actionInputValidationFailure, projectActionInputIssues } from './actionInputValidation.js';
+import { SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1 } from '../../sessions/board/actions.js';
+import { getActionSpec } from '../actionSpecs.js';
 import { BotFaceSetInputSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 import { createActionExecutor } from '../actionExecutor.js';
 
@@ -122,6 +124,21 @@ describe('Action input validation diagnostics', () => {
         ],
       },
     });
+  });
+
+  it('names what is missing in the shape the caller meant, not the ways every other shape differs', () => {
+    const chart = { kind: 'chart', label: 'Sales', style: 'bar', rows: [], x: { path: ['day'], type: 'string' }, value: { path: ['sales'], type: 'number' },
+      data: { kind: 'value', value: [{ day: 'Mon', sales: 120 }] } };
+    const parsed = SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.item.upsert'].safeParse({ itemId: 'sales', expectedItemRevision: null,
+      destination: 'transcript', item: { v: 1, title: 'Sales', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
+        source: { kind: 'declarative', document: { version: 1, root: chart } } } });
+    if (parsed.success) throw new Error('Expected the chart without its series to be refused');
+    expect(projectActionInputIssues(parsed.error).filter(issue => issue.code !== 'invalid_union'))
+      .toEqual([{ code: 'invalid_type', path: ['item', 'source', 'document', 'root', 'series'], message: 'Expected object', expected: 'object' }]);
+    // The example an Agent copies shows the usual chart, one number for each day, and is accepted.
+    const example = JSON.parse(getActionSpec('session.board.item.upsert').examples?.mcp?.argsExample ?? '{}');
+    expect(example.item.source.document.root).toMatchObject({ kind: 'chart', y: { type: 'number' } });
+    expect(SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.item.upsert'].safeParse(example).success).toBe(true);
   });
 
   it('keeps repair facts without rejected values, unknown-key lists or input-bearing custom prose', () => {
