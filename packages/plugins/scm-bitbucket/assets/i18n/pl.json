@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Usuń {title} z sekcji PR-ów i zgłoszeń",
   "plugins.triage.sourceSettings.section.title": "Konta",
   "plugins.triage.sourceSettings.section.description": "Każdy dodany element pojawi się w sekcji PR-ów i zgłoszeń.",
+  "plugins.bitbucket.settings.involvement": "Sekcja PR-ów i zgłoszeń pokazuje pull requesty, które Cię dotyczą: czekające na Twoją recenzję lub napisane przez Ciebie.",
   "plugins.triage.sourceSettings.control.moreActions": "Więcej działań dla {title}",
   "plugins.triage.sourceSettings.configuration.added": "Dodano do {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Już w {product}.",

@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Usuń {title} z sekcji PR-ów i zgłoszeń",
   "plugins.triage.sourceSettings.section.title": "Konta",
   "plugins.triage.sourceSettings.section.description": "Każdy dodany element pojawi się w sekcji PR-ów i zgłoszeń.",
+  "plugins.gitlab.settings.involvement": "Sekcja PR-ów i zgłoszeń pokazuje to, co Cię dotyczy: elementy przypisane do Ciebie, czekające na Twoją recenzję lub napisane przez Ciebie.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Dostęp do repozytoriów",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Konto {source} dla Twoich kopii roboczych",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier loguje się nim, aby rozpoznawać, klonować i wypychać Twoje repozytoria. Może się różnić od kont powyżej.",

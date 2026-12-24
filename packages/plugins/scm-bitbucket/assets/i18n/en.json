@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Remove {title} from PRs & Issues",
   "plugins.triage.sourceSettings.section.title": "Accounts",
   "plugins.triage.sourceSettings.section.description": "Each one you add appears in PRs & Issues.",
+  "plugins.bitbucket.settings.involvement": "PRs & Issues lists the pull requests you’re involved in: waiting for your review or written by you.",
   "plugins.triage.sourceSettings.control.moreActions": "More actions for {title}",
   "plugins.triage.sourceSettings.configuration.added": "Added to {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Already in {product}.",

@@ -286,6 +286,22 @@ afterEach(async () => {
 });
 
 describe('the mounted PRs & Issues source settings page', () => {
+  it('says which entries a source lists while the person chooses its repositories', async () => {
+    const fallback = 'Lists what you wrote.';
+    const surface = createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID, sourceLocalId: SOURCE_LOCAL_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID, connectedAccountPurpose: PURPOSE,
+      sourceDisplayName: SOURCE_DISPLAY_NAME, accountsDescription: { key: 'plugins.example.involvement', fallback },
+      scopeSelection: { unitLabel: 'Repositories', listScopeUnitsLocalActionId: 'author/list-units',
+        readSelection: () => ({ kind: 'all' }), writeSelection: (draft) => draft },
+    });
+    const page = await mountSettings(createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('Workspace')], failures: [] } }), {}, surface);
+    await pressControl(page, 'Add Workspace to PRs & Issues');
+    await expect(page.getByRole('radio', { name: 'Selected…' })).resolves.toBeDefined();
+    await expect(page.getByText(fallback)).resolves.toBeDefined();
+  });
+
   it('enumerates Account source candidates without a Machine and refreshes through the same Action', async () => {
     let discoveryReads = 0;
     const harness = createHarness({ discovery: async () => {

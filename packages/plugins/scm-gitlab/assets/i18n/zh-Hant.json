@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "從 PR 和議題中移除 {title}",
   "plugins.triage.sourceSettings.section.title": "帳戶",
   "plugins.triage.sourceSettings.section.description": "新增的每一項都會顯示在 PR 和議題中。",
+  "plugins.gitlab.settings.involvement": "PR 和議題會列出與你有關的內容：指派給你的、等待你審閱的或由你建立的。",
   "plugins.triage.sourceSettings.repositoryAccess.title": "儲存庫存取",
   "plugins.triage.sourceSettings.repositoryAccess.account": "用於簽出的 {source} 帳號",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier 使用它登入，以識別、複製和推送你的儲存庫。它可以與上方的帳號不同。",

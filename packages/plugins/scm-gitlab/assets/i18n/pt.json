@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Remover {title} de PRs e issues",
   "plugins.triage.sourceSettings.section.title": "Contas",
   "plugins.triage.sourceSettings.section.description": "Cada um que adicionar aparece em PRs e issues.",
+  "plugins.gitlab.settings.involvement": "PRs e issues mostra aquilo em que participa: o que lhe foi atribuído, aguarda a sua revisão ou foi escrito por si.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Acesso aos repositórios",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Conta {source} para as suas cópias de trabalho",
   "plugins.triage.sourceSettings.repositoryAccess.description": "O Happier inicia sessão com ela para reconhecer, clonar e enviar os seus repositórios. Pode ser diferente das contas acima.",

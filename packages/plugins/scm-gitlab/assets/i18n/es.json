@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Quitar {title} de PR e incidencias",
   "plugins.triage.sourceSettings.section.title": "Cuentas",
   "plugins.triage.sourceSettings.section.description": "Cada uno que añadas aparece en PR e incidencias.",
+  "plugins.gitlab.settings.involvement": "PR e incidencias muestra aquello en lo que participas: lo que tienes asignado, espera tu revisión o has escrito tú.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Acceso a repositorios",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Cuenta de {source} para tus copias de trabajo",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier inicia sesión con ella para reconocer, clonar y enviar tus repositorios. Puede ser distinta de las cuentas de arriba.",

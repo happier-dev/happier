@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Удалить {title} из раздела PR и задач",
   "plugins.triage.sourceSettings.section.title": "Аккаунты",
   "plugins.triage.sourceSettings.section.description": "Каждый добавленный элемент появится в разделе PR и задач.",
+  "plugins.azureDevops.settings.involvement": "В разделе PR и задач показаны пул-реквесты, в которых вы участвуете: они ждут вашей рецензии или созданы вами.",
   "plugins.triage.sourceSettings.control.moreActions": "Другие действия для {title}",
   "plugins.triage.sourceSettings.configuration.added": "Добавлено в «{product}».",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Уже в «{product}».",

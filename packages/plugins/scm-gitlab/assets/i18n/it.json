@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Rimuovi {title} da PR e issue",
   "plugins.triage.sourceSettings.section.title": "Account",
   "plugins.triage.sourceSettings.section.description": "Ogni elemento aggiunto compare in PR e issue.",
+  "plugins.gitlab.settings.involvement": "PR e issue mostra ciò che ti riguarda: ciò che ti è assegnato, attende la tua revisione o hai scritto tu.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Accesso ai repository",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Account {source} per i tuoi checkout",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier lo usa per riconoscere, clonare ed eseguire il push dei tuoi repository. Può essere diverso dagli account qui sopra.",

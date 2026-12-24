@@ -45,6 +45,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "從 PR 和議題中移除 {title}",
   "plugins.triage.sourceSettings.section.title": "帳戶",
   "plugins.triage.sourceSettings.section.description": "新增的每一項都會顯示在 PR 和議題中。",
+  "plugins.github.settings.involvement": "PR 和議題會列出與你有關的內容：指派給你的、等待你審閱的、提及你的或由你建立的。",
   "plugins.triage.sourceSettings.control.moreActions": "{title} 的更多操作",
   "plugins.triage.sourceSettings.configuration.added": "已新增至 {product}。",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "已在 {product} 中。",

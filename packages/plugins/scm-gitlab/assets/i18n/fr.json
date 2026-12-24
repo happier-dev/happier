@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Retirer {title} de PR et tickets",
   "plugins.triage.sourceSettings.section.title": "Comptes",
   "plugins.triage.sourceSettings.section.description": "Chaque élément ajouté apparaît dans PR et tickets.",
+  "plugins.gitlab.settings.involvement": "PR et tickets affiche ce qui vous concerne : ce qui vous est attribué, attend votre relecture ou a été écrit par vous.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Accès aux dépôts",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Compte {source} pour vos copies de travail",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier s’y connecte pour reconnaître, cloner et pousser vos dépôts. Il peut différer des comptes ci-dessus.",

@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Treu {title} de PR i incidències",
   "plugins.triage.sourceSettings.section.title": "Comptes",
   "plugins.triage.sourceSettings.section.description": "Cada element que afegeixis apareix a PR i incidències.",
+  "plugins.azureDevops.settings.involvement": "PR i incidències mostra les pull requests en què participes: les que esperen la teva revisió o has escrit tu.",
   "plugins.triage.sourceSettings.control.moreActions": "Més accions per a {title}",
   "plugins.triage.sourceSettings.configuration.added": "S’ha afegit a {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Ja és a {product}.",

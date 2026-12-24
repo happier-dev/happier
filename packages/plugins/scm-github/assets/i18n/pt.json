@@ -45,6 +45,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Remover {title} de PRs e issues",
   "plugins.triage.sourceSettings.section.title": "Contas",
   "plugins.triage.sourceSettings.section.description": "Cada um que adicionar aparece em PRs e issues.",
+  "plugins.github.settings.involvement": "PRs e issues mostra aquilo em que participa: o que lhe foi atribuído, aguarda a sua revisão, o menciona ou foi escrito por si.",
   "plugins.triage.sourceSettings.control.moreActions": "Mais ações para {title}",
   "plugins.triage.sourceSettings.configuration.added": "Adicionado a {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Já em {product}.",

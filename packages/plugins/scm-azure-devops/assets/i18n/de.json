@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "{title} aus PRs & Issues entfernen",
   "plugins.triage.sourceSettings.section.title": "Konten",
   "plugins.triage.sourceSettings.section.description": "Alles, was du hinzufügst, erscheint unter PRs & Issues.",
+  "plugins.azureDevops.settings.involvement": "PRs & Issues zeigt die Pull Requests, an denen du beteiligt bist: was auf dein Review wartet oder von dir stammt.",
   "plugins.triage.sourceSettings.control.moreActions": "Weitere Aktionen für {title}",
   "plugins.triage.sourceSettings.configuration.added": "Zu {product} hinzugefügt.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Bereits in {product}.",

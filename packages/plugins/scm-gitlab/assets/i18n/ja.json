@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "{title} を PR と Issue から削除",
   "plugins.triage.sourceSettings.section.title": "アカウント",
   "plugins.triage.sourceSettings.section.description": "追加した項目は PR と Issue に表示されます。",
+  "plugins.gitlab.settings.involvement": "PR と Issue には、あなたが関わっているものが表示されます。あなたに割り当てられたもの、レビュー待ちのもの、あなたが作成したものです。",
   "plugins.triage.sourceSettings.repositoryAccess.title": "リポジトリへのアクセス",
   "plugins.triage.sourceSettings.repositoryAccess.account": "チェックアウト用の {source} アカウント",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier はこのアカウントでサインインし、リポジトリの認識、クローン、プッシュを行います。上のアカウントと異なっていてもかまいません。",

@@ -45,6 +45,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Treu {title} de PR i incidències",
   "plugins.triage.sourceSettings.section.title": "Comptes",
   "plugins.triage.sourceSettings.section.description": "Cada element que afegeixis apareix a PR i incidències.",
+  "plugins.github.settings.involvement": "PR i incidències mostra allò en què participes: el que tens assignat, espera la teva revisió, et menciona o has escrit tu.",
   "plugins.triage.sourceSettings.control.moreActions": "Més accions per a {title}",
   "plugins.triage.sourceSettings.configuration.added": "S’ha afegit a {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Ja és a {product}.",

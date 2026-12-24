@@ -136,6 +136,8 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   repositoryHostingDescription?: Readonly<{ key: string; fallback: string }>;
   /** The source's display name, exactly as its own descriptor spells it. */
   sourceDisplayName: string;
+  /** Which entries this source lists, when that is less than everything in the repositories the person includes. */
+  accountsDescription?: Readonly<{ key: string; fallback: string }>;
   /** Sources with a fixed initial scope can build a draft from the host's saved account profile. */
   createSavedAccountDraft?: (account: ConnectedAccountList['accounts'][number]['account']) => TriageSourceInstanceDraftV1 | null;
   /** Source-owned localized presentation of an offered machine-native login. */
@@ -187,7 +189,7 @@ function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfiguratio
 export function createTriageSourceSettingsSurface(
   identity: TriageSourceSettingsSurfaceIdentityV1,
 ): RenderSurface {
-  const { sourceDisplayName, createSavedAccountDraft, repositoryHostingSignIn, repositoryHostingDescription } = identity;
+  const { sourceDisplayName, createSavedAccountDraft, repositoryHostingSignIn, repositoryHostingDescription, accountsDescription } = identity;
   const scopeSelection = identity.scopeSelection;
   const DraftEditor = scopeSelection === undefined ? identity.DraftEditor
     : (props: TriageSourceSettingsDraftEditorPropsV1) => <TriageSourceScopeSelectionEditor {...props}
@@ -492,7 +494,8 @@ export function createTriageSourceSettingsSurface(
           */}
           <ItemGroup
             title={text('plugins.triage.sourceSettings.section.title', 'Accounts')}
-            description={text('plugins.triage.sourceSettings.section.description', 'Each one you add appears in PRs & Issues.')}
+            description={accountsDescription ? text(accountsDescription.key, accountsDescription.fallback)
+              : text('plugins.triage.sourceSettings.section.description', 'Each one you add appears in PRs & Issues.')}
             accessibilityLabel={text('plugins.triage.sourceSettings.scopesLabel', '{source} accounts', { source: sourceDisplayName })}
             action={refreshControl}
           >

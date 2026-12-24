@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Remove {title} from PRs & Issues",
   "plugins.triage.sourceSettings.section.title": "Accounts",
   "plugins.triage.sourceSettings.section.description": "Each one you add appears in PRs & Issues.",
+  "plugins.gitlab.settings.involvement": "PRs & Issues lists what you’re involved in: assigned to you, waiting for your review or written by you.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Repository access",
   "plugins.triage.sourceSettings.repositoryAccess.account": "{source} account for your checkouts",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier signs in with it to recognize, clone and push your repositories. It can differ from the accounts above.",

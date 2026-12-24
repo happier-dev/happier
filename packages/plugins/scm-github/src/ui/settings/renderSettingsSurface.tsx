@@ -60,6 +60,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
     GITHUB_CONNECTED_ACCOUNT_SERVICE,
   ).purpose,
   sourceDisplayName: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.displayName,
+  accountsDescription: { key: 'plugins.github.settings.involvement', fallback: 'PRs & Issues lists what you’re involved in: assigned to you, waiting for your review, mentioning you or written by you.' },
   createSavedAccountDraft: (account) => {
     // Installation credentials belong to the Channel owner. PRs & Issues uses a person's GitHub identity.
     if (account.authenticationModeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) return null;

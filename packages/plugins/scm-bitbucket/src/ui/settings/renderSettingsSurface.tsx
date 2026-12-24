@@ -31,4 +31,5 @@ export const renderSurface = createTriageSourceSettingsSurface({
   connectedAccountServiceLocalId: BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID,
   connectedAccountPurpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE,
   sourceDisplayName: BITBUCKET_TRIAGE_DESCRIPTOR.displayName,
+  accountsDescription: { key: 'plugins.bitbucket.settings.involvement', fallback: 'PRs & Issues lists the pull requests you’re involved in: waiting for your review or written by you.' },
 });

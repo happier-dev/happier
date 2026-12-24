@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "{title} を PR と Issue から削除",
   "plugins.triage.sourceSettings.section.title": "アカウント",
   "plugins.triage.sourceSettings.section.description": "追加した項目は PR と Issue に表示されます。",
+  "plugins.bitbucket.settings.involvement": "PR と Issue には、あなたが関わっているプルリクエストが表示されます。あなたのレビュー待ちのものと、あなたが作成したものです。",
   "plugins.triage.sourceSettings.control.moreActions": "{title} のその他の操作",
   "plugins.triage.sourceSettings.configuration.added": "{product} に追加しました。",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "すでに {product} に追加されています。",

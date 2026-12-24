@@ -45,6 +45,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Удалить {title} из раздела PR и задач",
   "plugins.triage.sourceSettings.section.title": "Аккаунты",
   "plugins.triage.sourceSettings.section.description": "Каждый добавленный элемент появится в разделе PR и задач.",
+  "plugins.github.settings.involvement": "В разделе PR и задач показано то, в чём вы участвуете: что назначено вам, ждёт вашей рецензии, упоминает вас или создано вами.",
   "plugins.triage.sourceSettings.control.moreActions": "Другие действия для {title}",
   "plugins.triage.sourceSettings.configuration.added": "Добавлено в «{product}».",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Уже в «{product}».",

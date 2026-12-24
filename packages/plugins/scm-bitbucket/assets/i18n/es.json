@@ -37,6 +37,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Quitar {title} de PR e incidencias",
   "plugins.triage.sourceSettings.section.title": "Cuentas",
   "plugins.triage.sourceSettings.section.description": "Cada uno que añadas aparece en PR e incidencias.",
+  "plugins.bitbucket.settings.involvement": "PR e incidencias muestra las pull requests en las que participas: las que esperan tu revisión o has escrito tú.",
   "plugins.triage.sourceSettings.control.moreActions": "Más acciones para {title}",
   "plugins.triage.sourceSettings.configuration.added": "Añadido a {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Ya está en {product}.",

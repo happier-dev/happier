@@ -27,4 +27,5 @@ export const renderSurface = createTriageSourceSettingsSurface({
   connectedAccountServiceLocalId: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID,
   connectedAccountPurpose: AZURE_DEVOPS_TRIAGE_PURPOSE,
   sourceDisplayName: AZURE_DEVOPS_TRIAGE_DESCRIPTOR.displayName,
+  accountsDescription: { key: 'plugins.azureDevops.settings.involvement', fallback: 'PRs & Issues lists the pull requests you’re involved in: waiting for your review or written by you.' },
 });

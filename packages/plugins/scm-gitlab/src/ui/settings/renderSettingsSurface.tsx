@@ -42,6 +42,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   connectedAccountPurpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
   repositoryHostingSignIn: gitlabHostingSignIn.purpose,
   sourceDisplayName: GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1.displayName,
+  accountsDescription: { key: 'plugins.gitlab.settings.involvement', fallback: 'PRs & Issues lists what you’re involved in: assigned to you, waiting for your review or written by you.' },
   scopeSelection: {
     unitLabel: 'Projects', unitLabelKey: 'plugins.gitlab.kind.projects',
     listScopeUnitsLocalActionId: GITLAB_TRIAGE_ACTION_IDS.listScopeUnits,

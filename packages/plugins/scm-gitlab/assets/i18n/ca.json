@@ -38,6 +38,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Treu {title} de PR i incidències",
   "plugins.triage.sourceSettings.section.title": "Comptes",
   "plugins.triage.sourceSettings.section.description": "Cada element que afegeixis apareix a PR i incidències.",
+  "plugins.gitlab.settings.involvement": "PR i incidències mostra allò en què participes: el que tens assignat, espera la teva revisió o has escrit tu.",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Accés als repositoris",
   "plugins.triage.sourceSettings.repositoryAccess.account": "Compte de {source} per a les vostres còpies de treball",
   "plugins.triage.sourceSettings.repositoryAccess.description": "Happier hi inicia la sessió per reconèixer, clonar i enviar els vostres repositoris. Pot ser diferent dels comptes de dalt.",

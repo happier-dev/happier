@@ -45,6 +45,7 @@
   "plugins.triage.sourceSettings.control.removeLabel": "Retirer {title} de PR et tickets",
   "plugins.triage.sourceSettings.section.title": "Comptes",
   "plugins.triage.sourceSettings.section.description": "Chaque élément ajouté apparaît dans PR et tickets.",
+  "plugins.github.settings.involvement": "PR et tickets affiche ce qui vous concerne : ce qui vous est attribué, attend votre relecture, vous mentionne ou a été écrit par vous.",
   "plugins.triage.sourceSettings.control.moreActions": "Plus d’actions pour {title}",
   "plugins.triage.sourceSettings.configuration.added": "Ajouté à {product}.",
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Déjà dans {product}.",
