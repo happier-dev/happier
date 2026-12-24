@@ -10,6 +10,7 @@ import {
     AutomationDefinitionReconcileRequestSchema,
     AutomationDeleteResponseSchema,
     AutomationTriggerDetailSchema,
+    AutomationTriggerEventDeclarationsRequestSchema,
     type AutomationDefinitionDetail,
     type AutomationDefinitionListResponse,
     type AutomationDefinitionDetailsResponse,
@@ -137,6 +138,10 @@ export function createWorkflowAutomationHttpBoundary(): {
             const method = init?.method ?? 'GET';
             if (url.pathname === '/v3/automations/query' && method === 'POST') {
                 const input: unknown = JSON.parse(String(init?.body));
+                // No Plugin is installed here, so an Event's own declaration has no fields to name.
+                if (input && typeof input === 'object' && 'triggerEventDeclarations' in input) return Response.json({
+                    triggerEvents: AutomationTriggerEventDeclarationsRequestSchema.parse(input).triggerEventDeclarations
+                        .map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) });
                 return Response.json(input && typeof input === 'object' && 'details' in input && input.details === true
                     ? selectWorkflowAutomationDetailsFixture([...rows.values()], input)
                     : selectWorkflowAutomationListFixture([...rows.values()], input));
