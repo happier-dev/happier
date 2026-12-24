@@ -946,9 +946,11 @@ describe('Happier SDK client', () => {
         credentialId: context.tokenId, actionId: isRun ? 'workflow.trigger.run_now' : 'session.message.send',
         requestId: request.requestId, target: { kind: 'machine' as const, machineId: 'machine-1' } };
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })?.input)
-        .toMatchObject(isRun ? { automationId: 'private-automation-sentinel', idempotencyKey: 'qa-run-retry' }
+        .toMatchObject(isRun ? { automationId: 'automation-row-1', idempotencyKey: 'qa-run-retry' }
           : { message: 'private-input-sentinel' });
       if (isRun) expect(Reflect.get(request, 'idempotencyKey')).toBe('qa-run-retry');
+      // Home checks which Workflow is started, so its row id travels readable; nothing the Workflow holds does.
+      expect(Reflect.get(request, 'automationId')).toBe(isRun ? 'automation-row-1' : undefined);
       const prepared = prepareExternalActionResponseV2({ binding, request, material,
         randomBytes: (length) => new Uint8Array(length).fill(4), executedMachineId: 'machine-1',
         execution: { ok: false, errorCode: 'conflict', error: 'private-error-sentinel',
@@ -963,7 +965,7 @@ describe('Happier SDK client', () => {
         .rejects.toMatchObject({ code: 'conflict', message: 'private-error-sentinel',
           details: { document: 'private-document-sentinel' } });
       await expect(client.machine('machine-1').actions.execute('workflow.trigger.run_now', {
-        automationId: 'private-automation-sentinel', idempotencyKey: 'qa-run-retry',
+        automationId: 'automation-row-1', idempotencyKey: 'qa-run-retry',
       })).rejects.toMatchObject({ code: 'conflict', message: 'private-error-sentinel' });
       expect(captured.join('')).not.toContain('sentinel');
       expect(captured.join('')).not.toContain(token);
