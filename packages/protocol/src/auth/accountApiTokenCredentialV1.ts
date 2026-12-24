@@ -7,6 +7,9 @@ import { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, ACCOUNT_API_TOKEN_CREDENTIAL_V1_PRE
 
 export const API_TOKEN_ENCRYPTED_CONTENT_REFUSAL = 'This API token can’t read encrypted content, so open it in the signed-in Happier app.';
 export const API_TOKEN_PRESENT_USER_REFUSAL = 'This API token can’t complete this request, so use the signed-in Happier app.';
+export const API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL = 'This API token can’t work with an encrypted Account. Create a new token in Happier.';
+export const API_TOKEN_RULES_CHANGED_REFUSAL = 'What this API token may do has changed. Open the token in Happier and save it again.';
+export const API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL = 'This API token doesn’t include that computer. Open the token in Happier and save it again.';
 
 /** `true` needs the content and refuses without it. `own-account` uses it when present and still answers without it. */
 export type RequesterAccountContentDemand = boolean | 'own-account';
@@ -57,6 +60,8 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   accountId: z.string().check(z.minLength(1)),
   contentPublicKey: ApiTokenContentPublicKeySchema,
   accountXWingPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
+  /** Only a limited token has it: checks what the owner signed about this token. */
+  permissionPublicKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
 }));
 export type AccountApiTokenCredentialV1 = z.infer<typeof AccountApiTokenCredentialV1Schema>;
 

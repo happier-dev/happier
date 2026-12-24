@@ -4444,6 +4444,7 @@ const apiTokenSettingsTranslations = { fr: translated({
                 noWebsites: 'Scripts et serveurs uniquement',
                 content: 'Accès au contenu',
                 contentOn: 'Il peut lire le contenu chiffré de bout en bout via les appels SDK compatibles.',
+                contentOwnSessions: 'Il peut ouvrir uniquement les sessions qu’il démarre ou que vous avez choisies pour lui.',
                 contentOff: 'Il ne peut pas lire le contenu chiffré de bout en bout.',
                 children: 'Identifiants intégrés',
                 childrenDescription: 'Clés à courte durée de vie que ton app a générées à partir de ce jeton pour ses pages.',

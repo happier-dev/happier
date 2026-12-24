@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { encodeBase64 } from '@/encryption/base64';
+import { createOwnMachineReadResponseFixture, createOwnMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { prepareApiTokenEncryptionAccess } from './prepareApiTokenEncryptionAccess';
 
 const credentials = { token: 'interactive-token', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
@@ -64,6 +67,32 @@ describe('trusted API token encryption preparation', () => {
                 expect(full.encryptionAccess).toMatchObject({ v: 2, accountXWingPublicKey: signedXWingRecipient.binding.xWingDraft11Pk });
             } finally { full.wrappingSecret.fill(0); }
         } finally { prepared.wrappingSecret.fill(0); }
+    });
+
+    it("signs what a limited token may do and the person's own computers", async () => {
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(7));
+        const { serverIdentityId: homeId, accountId, tokenId } = context;
+        const own = (machineId: string, fill: number, root = contentRoot) => createOwnMachineRowFixture({ homeId, accountId, contentRoot: root, machineId, fill });
+        const laptop = await own('laptop', 21);
+        const rows = [laptop, { ...await own('lost', 22), revokedAt: 1 }, { ...await own('old', 23), replacedByMachineId: 'laptop' },
+            // The Home alone can't add a computer.
+            await own('unconfirmed', 24, new Uint8Array(32).fill(8)), { ...laptop, id: 'without-keys', installationXWingPublicKey: undefined, installationKeySelfBindingV1: undefined }];
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] },
+            targets: { sessions: ['chosen'], machines: [] }, permissionModes: ['default' as const] };
+        const prepared = await prepareApiTokenEncryptionAccess({ credentials, ...issuanceScope, currentness: {
+            mode: 'e2ee' as const, version: 1, updatedAt: 1, signingKeyFingerprint: 'signing', accountScopedWriteV2At: 1,
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey),
+            recipientEnvelopeReadiness: { status: 'available' as const },
+        }, limited: { grant, expiresAt: '2027-01-01T00:00:00.000Z', request: async (path, init) => createOwnMachineReadResponseFixture(rows, path, init)! } });
+        const access = prepared.encryptionAccess;
+        if (access.v !== 3 || !prepared.permissionPublicKey) throw new Error('Expected a limited token key');
+        expect(verifyEmbedSessionRecipientBindingV2({ binding: access.embedSessionRecipientBinding, permissionPublicKey: prepared.permissionPublicKey,
+            expected: { homeId, accountId, tokenId } })).toEqual({ v: 2, homeId, accountId, tokenId, grant, expiresAt: '2027-01-01T00:00:00.000Z',
+            recipientPublicKey: encodeBase64((await createApiTokenEmbedSessionRecipientV1(prepared.wrappingSecret)).publicKey, 'base64url'),
+            proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(prepared.wrappingSecret).publicKey, 'base64url'),
+            computers: [{ machineId: 'laptop', installationId: laptop.installationId, installationXWingPublicKey: laptop.installationXWingPublicKey }] });
+        expect(JSON.stringify(access)).not.toContain(encodeBase64(prepared.wrappingSecret, 'base64url'));
     });
 
     it('exports the same narrow content key from recovery-secret and data-key devices', async () => {

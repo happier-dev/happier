@@ -58,6 +58,8 @@ type GetSessionTranscriptParams = Readonly<{
   /** This Session's record, read fresh by the same caller operation; replaces the transcript's own record read. */
   session?: RawSessionRecord;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  /** The key of this Session that the caller proved, for a read without the Account's keys. */
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
 }>;
 
 function clampInt(value: unknown, params: Readonly<{ min: number; max: number; fallback: number }>): number {
@@ -125,6 +127,7 @@ export async function getSessionTranscript(
       : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
+    ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
   });
   if (!sessionTarget.ok) {
     return {
@@ -272,7 +275,7 @@ export async function getSessionTranscript(
 
 /** One logical paged read retains its admitted Session and crypto context. */
 export async function getSessionTranscriptWithContext(
-  params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot'>,
+  params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot' | 'exactSessionMaterial'>,
   sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string; ownerMetadata?: unknown }>,
   historyBudget?: { rowsRemaining: number; payloadBytesSeen: { value: number } },
 ): Promise<GetSessionTranscriptResult> {

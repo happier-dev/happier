@@ -462,8 +462,8 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
     const state = useApiTokenSettingsControllerState(props.controller);
     const edit = state.accessEdit;
     const token = edit ? state.tokens.find((candidate) => candidate.tokenId === edit.tokenId) ?? null : null;
-    const changed = Boolean(edit && token && !areApiTokenGrantsEqual(edit.grant, token.grant));
-    const canSave = Boolean(edit && changed && !edit.pending && isApiTokenGrantDraftSendable(edit.grant));
+    const changed = Boolean(edit && token && (edit.signed === 'differs' || !areApiTokenGrantsEqual(edit.grant, token.grant)));
+    const canSave = Boolean(edit && changed && !edit.pending && edit.signed !== 'unread' && isApiTokenGrantDraftSendable(edit.grant));
     const { onClose } = props;
     const grantPicker = useApiTokenGrantPicker();
     const pickerOpen = grantPicker.picker !== null;
@@ -520,7 +520,7 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
                 onChange={props.controller.setAccessEditGrant}
                 picker={grantPicker.picker}
                 onPickerChange={grantPicker.setPicker}
-                disabled={edit.pending}
+                disabled={edit.pending || edit.signed === 'unread'}
                 label={token.label}
                 expiresAt={token.expiresAt}
             />

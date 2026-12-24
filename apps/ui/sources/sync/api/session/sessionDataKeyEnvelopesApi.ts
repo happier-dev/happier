@@ -22,7 +22,10 @@ import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForS
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { addRecipientsToShareStatementV1, shareStatementAdmitsAudienceAccountV1, shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
@@ -91,6 +94,35 @@ function readOwnSessionMachineId(
     }
 }
 
+type StoredEmbed = SessionDataKeyEnvelopeDuePageV1['embeds'][number];
+type ProvenEmbed = Readonly<{ recipientPublicKey: string; targets: EmbedSessionTargetsV1 }>;
+
+/** What the owner's own proof says about an Embed or limited token. A limited token is given only the Sessions its owner named. */
+function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Array; homeId: string; accountId: string }>): ProvenEmbed | null {
+    const { contentRoot, homeId, accountId } = owner;
+    const stated = verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
+    if (stated) return { recipientPublicKey: stated.recipientPublicKey, targets: { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
+    return verifyEmbedSessionRecipientBindingV1({ binding: embed.binding, contentRoot, expected: { ...embed, homeId, accountId } }) ? embed : null;
+}
+
+/** A limited token's statement lists the owner's computers. It is signed again when they changed, with the rules it already has. */
+async function renewLimitedTokenComputers(bound: BoundEnvelopeAuthority, embeds: readonly StoredEmbed[],
+    owner: Readonly<{ contentRoot: Uint8Array; homeId: string }>): Promise<void> {
+    const { authority, guard } = bound;
+    const { accountId } = authority.scope;
+    const limited = embeds.filter(embed => embed.binding.startsWith('v2.'));
+    if (limited.length === 0) return;
+    const computers = await readOwnApiTokenComputers({ request: authority.request, accountId, ...owner, signal: guard.signal });
+    for (const { embedTokenId: tokenId, binding } of limited) {
+        const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, computers, contentRoot: owner.contentRoot,
+            expected: { homeId: owner.homeId, accountId, tokenId } });
+        if (!embedSessionRecipientBinding || embedSessionRecipientBinding === binding) continue;
+        // The Home refuses it when the token's rules changed meanwhile; the next pass reads the new statement.
+        await authority.request(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tokenId, embedSessionRecipientBinding } satisfies AccountApiTokensUpdateHttpInputV1), signal: guard.signal });
+    }
+}
+
 type OwnerProof = Readonly<{ shareStatement: ShareStatementV1 | undefined; readMachineId(): string | null }>;
 
 /**
@@ -100,7 +132,7 @@ type OwnerProof = Readonly<{ shareStatement: ShareStatementV1 | undefined; readM
  */
 function isChosenByOwner(
     item: SessionDataKeyEnvelopeDuePageV1['items'][number],
-    provenEmbeds: ReadonlyMap<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>,
+    provenEmbeds: ReadonlyMap<string, ProvenEmbed>,
     owner: OwnerProof,
 ): boolean {
     const { sessionId, recipient } = item;
@@ -136,13 +168,18 @@ export function deliverDueSessionDataKeyEnvelopes(
             const page = await readSessionDataKeyEnvelopeDuePage(bound, cursor);
             if (!page) return;
             check();
-            if (page.items.length > 0) {
+            if (page.items.length > 0 || page.embeds.length > 0) {
                 const contentRoot = page.embeds.length > 0 ? await encryption.copyCurrentAccountContentRoot() : undefined;
                 try {
                     check();
-                    const provenEmbeds = new Map(page.embeds.flatMap(embed => contentRoot && homeId && verifyEmbedSessionRecipientBindingV1({
-                        binding: embed.binding, contentRoot, expected: { ...embed, homeId, accountId: authority.scope.accountId },
-                    }) ? [[embed.embedTokenId, embed] as const] : []));
+                    const owner = contentRoot && homeId ? { contentRoot, homeId } : null;
+                    const provenEmbeds = new Map(page.embeds.flatMap(embed => {
+                        const proven = owner && proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
+                        return proven ? [[embed.embedTokenId, proven] as const] : [];
+                    }));
+                    if (owner) await renewLimitedTokenComputers(bound, page.embeds, owner);
+                    check();
+                    if (page.items.length === 0) { cursor = page.nextCursor; continue; }
                     const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
                     const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
                         includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,

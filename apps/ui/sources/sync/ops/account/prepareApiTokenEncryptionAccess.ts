@@ -1,8 +1,10 @@
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { sealEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountApiTokenEncryptionAccess } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -12,6 +14,7 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { readOwnApiTokenComputers } from './readOwnApiTokenComputers';
 
 /** Whether a full-access token issued now also receives the Account's current content root (v2), not only its original content key (v1). */
 export function issuesApiTokenContentRoot(params: Readonly<{
@@ -31,10 +34,12 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     serverIdentityId: string;
     accountId: string;
     tokenId: string;
-    /** A new Embed's targets; its key is made and proven for exactly these. Without it, the token has full access. */
+    /** A new Embed's targets; its key is made and proven for exactly these. */
     embed?: Readonly<{ targets: EmbedSessionTargetsV1 }>;
+    /** Everything a new limited token may do, and the Home read that lists the person's computers. Without either, the token has full access. */
+    limited?: Readonly<{ grant: ApiTokenGrantV1; expiresAt: string | null; request: Parameters<typeof readOwnApiTokenComputers>[0]['request'] }>;
     signal?: AbortSignal;
-}>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array }>> {
+}>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array; permissionPublicKey?: string }>> {
     if (params.currentness.mode !== 'e2ee'
         // A Home that predates the readiness projection omits the field entirely.
         // Absent readiness is "not ready", never an excuse to dereference it.
@@ -42,8 +47,9 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
         || !params.currentness.contentKeyFingerprint) {
         throw new Error('api_token_encryption_not_ready');
     }
-    const writeV2 = !params.embed && issuesApiTokenContentRoot(params);
-    const rotatedFingerprint = writeV2 || params.embed ? params.currentness.rotatedContentKeyFingerprint : undefined;
+    const ownRecipient = params.embed ?? params.limited;
+    const writeV2 = !ownRecipient && issuesApiTokenContentRoot(params);
+    const rotatedFingerprint = writeV2 || ownRecipient ? params.currentness.rotatedContentKeyFingerprint : undefined;
     const encryption = await (rotatedFingerprint
         ? resolveScopedAccountEncryption({
             serverId: params.serverId,
@@ -76,19 +82,31 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             contentPublicKey: encodeBase64(contentPublicKey),
         };
         let encryptionAccess: AccountApiTokenEncryptionAccess;
-        if (params.embed) {
-            // The website's backend holds this credential, so it carries no Account key.
+        let permissionPublicKey: string | undefined;
+        if (ownRecipient) {
+            // An Embed's website or a limited token's script holds this credential, so it carries no Account key.
             const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
             try {
-                // Without the content root nobody could prove this key later, so no Embed is made here.
+                // Without the content root nobody could prove this key later, so none is made here.
                 contentRoot = await encryption.copyCurrentAccountContentRoot();
                 if (!contentRoot) throw new Error('api_token_encryption_not_ready');
                 const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+                const { serverIdentityId: homeId, accountId, tokenId } = params;
+                let embedSessionRecipientBinding: string;
+                if (params.limited) {
+                    const { grant, expiresAt, request } = params.limited;
+                    const computers = await readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal: params.signal });
+                    const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
+                    proof.secretKey.fill(0);
+                    permissionPublicKey = deriveApiTokenPermissionPublicKeyV1(contentRoot);
+                    embedSessionRecipientBinding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, homeId, accountId, tokenId,
+                        recipientPublicKey, proofPublicKey: encodeBase64(proof.publicKey, 'base64url'), grant, expiresAt, computers } });
+                } else {
+                    embedSessionRecipientBinding = sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
+                        target: { homeId, accountId, embedTokenId: tokenId, recipientPublicKey, targets: params.embed?.targets ?? null } });
+                }
                 encryptionAccess = { v: 3, serverIdentityId: context.serverIdentityId, contentPublicKey: context.contentPublicKey,
-                    embedSessionRecipientPublicKey: recipientPublicKey,
-                    embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
-                        target: { homeId: params.serverIdentityId, accountId: params.accountId, embedTokenId: params.tokenId,
-                            recipientPublicKey, targets: params.embed.targets } }) };
+                    embedSessionRecipientPublicKey: recipientPublicKey, embedSessionRecipientBinding };
             } finally { recipient.secretKey.fill(0); }
         } else if (writeV2) {
             contentRoot = await encryption.copyCurrentAccountContentRoot();
@@ -117,7 +135,7 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
         }
         params.signal?.throwIfAborted();
         transferred = true;
-        return { encryptionAccess, wrappingSecret };
+        return { encryptionAccess, wrappingSecret, ...(permissionPublicKey ? { permissionPublicKey } : {}) };
     } finally {
         if (!transferred) wrappingSecret.fill(0);
         contentRoot?.fill(0);

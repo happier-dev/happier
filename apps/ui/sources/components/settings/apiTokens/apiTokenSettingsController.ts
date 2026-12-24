@@ -2,6 +2,7 @@ import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutpu
 import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
+import { isApiTokenStatementCurrentV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 
 import {
     captureActiveServerAccountScopeLifetime,
@@ -12,10 +13,12 @@ import { encodeBase64 } from '@/encryption/base64';
 import { holdsAccountE2eeMaterial } from '@/auth/storage/tokenStorage';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { captureServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readCurrentAccountApiTokenOwnGrant } from '@/sync/api/account/apiTokens';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/apiAccountEncryptionMode';
 import { issuesApiTokenContentRoot, prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import { HappyError } from '@/utils/errors/errors';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -133,6 +136,12 @@ export type ApiTokenSettingsState = Readonly<{
     accessEdit: Readonly<{
         tokenId: string;
         grant: ApiTokenGrantV1;
+        /**
+         * `differs`: the Home applies other rules than the person signed, so saving helps without another change.
+         * `unread`: the person's own rules couldn't be read here, so there is nothing to edit from.
+         */
+        signed?: 'differs' | 'unread';
+        /** Reading the person's own rules, or saving. */
         pending: boolean;
         error: ApiTokenSettingsErrorCode | null;
         /** Saving a changed grant revokes this token's children (plan 01 INV-A3). */
@@ -543,7 +552,10 @@ export function createApiTokenSettingsController(
         });
     };
 
-    const readEncryptionContext = async (lifetime: ActiveServerAccountScopeLifetime, signal: AbortSignal) => {
+    type EncryptionContext = Pick<Parameters<typeof prepareApiTokenEncryptionAccess>[0], 'credentials' | 'currentness' | 'serverId' | 'serverUrl' | 'serverIdentityId' | 'accountId'>;
+    /** The Home request stays usable until `use` settles. */
+    const withEncryptionContext = async <T>(lifetime: ActiveServerAccountScopeLifetime, signal: AbortSignal,
+        use: (context: EncryptionContext, request: ServerAccountRequestAuthority['request']) => T | Promise<T>): Promise<T> => {
         const authority = await captureServerRequestAuthorityForServerAccountScope({
             scope: lifetime.scope,
             activeRequest: async () => { throw new Error('account_unavailable'); },
@@ -556,8 +568,8 @@ export function createApiTokenSettingsController(
             if (!credentials || !profile?.serverIdentityId) throw new Error('api_token_encryption_not_ready');
             const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: authority.request, signal });
             if (!lifetime.isCurrent() || signal.aborted) throw new Error('account_unavailable');
-            return { credentials, currentness, serverId, serverUrl: profile.serverUrl,
-                serverIdentityId: profile.serverIdentityId, accountId: lifetime.scope.accountId };
+            return await use({ credentials, currentness, serverId, serverUrl: profile.serverUrl,
+                serverIdentityId: profile.serverIdentityId, accountId: lifetime.scope.accountId }, authority.request);
         } finally {
             await authority.release();
         }
@@ -689,7 +701,7 @@ export function createApiTokenSettingsController(
             availabilityRequest?.abort();
             availabilityRequest = pending;
             try {
-                const context = await readEncryptionContext(lifetime, pending.signal);
+                const context = await withEncryptionContext(lifetime, pending.signal, value => value);
                 if (lifetime.isCurrent() && !pending.signal.aborted) {
                     const { currentness, credentials } = context;
                     publishEncryptionAvailability(currentness.mode !== 'e2ee'
@@ -733,13 +745,14 @@ export function createApiTokenSettingsController(
             // The selector is captured before every attempt, ordinary or
             // encrypted, so a lost response can be reconciled against the same
             // Account's list without adopting a server-returned row.
+            const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
+            const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
             const attempt = {
                 cancelled: false,
                 dismissed: false,
                 tokenId: randomUUID(),
-                // Only full access carries the Account's key. An Embed gets a key of its own.
-                encrypted: draft.encryptionAccess === true
-                    && (grant === null || !isApiTokenGrantRestrictedV1(grant) || draft.embedConfig !== undefined),
+                // Full access carries the Account's key when chosen. An Embed or limited token gets a key of its own.
+                encrypted: limited ? state.encryptionAvailability === 'ready' : draft.encryptionAccess === true,
             };
             creation = attempt;
             // A mutation is admitted: the optional availability read no longer
@@ -747,8 +760,8 @@ export function createApiTokenSettingsController(
             availabilityRequest?.abort();
             availabilityRequest = null;
             publish({ ...state, createPending: true, createError: null });
-            let prepared: Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>> | null = null;
-            let binding: { serverIdentityId: string; accountId: string } | null = null;
+            let prepared: (Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>>
+                & Readonly<{ account: Pick<EncryptionContext, 'serverIdentityId' | 'accountId'> }>) | null = null;
             try {
                 const sealedLabel = await sealApiTokenLabel(lifetime, attempt.tokenId, label);
                 if (attempt.cancelled || attempt.dismissed || retired || !lifetime.isCurrent()) return;
@@ -759,17 +772,19 @@ export function createApiTokenSettingsController(
                 if (attempt.encrypted) {
                     const pending = new AbortController();
                     activeRequest = pending;
-                    const context = await readEncryptionContext(lifetime, pending.signal);
-                    prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
-                        ...(draft.embedConfig ? { embed: { targets: grant?.targets ?? null } } : {}), signal: pending.signal });
-                    binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId };
+                    prepared = await withEncryptionContext(lifetime, pending.signal, async (context, request) => ({
+                        account: { serverIdentityId: context.serverIdentityId, accountId: context.accountId },
+                        ...await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
+                            ...(draft.embedConfig ? { embed: { targets: grant?.targets ?? null } } : {}),
+                            ...(limited ? { limited: { grant: limited, expiresAt, request } } : {}), signal: pending.signal }),
+                    }));
                     if (activeRequest === pending) activeRequest = null;
                 }
                 if (attempt.cancelled || attempt.dismissed || retired || !lifetime.isCurrent()) return;
                 const result = await run({
                     actionId: 'account.apiTokens.create',
                     input: { tokenId: attempt.tokenId, label: sealedLabel,
-                        expiresAt: resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now()),
+                        expiresAt,
                         ...(draft.authorizeUnattendedTeamAccess === true
                             ? { authorizeUnattendedTeamAccess: true }
                             : {}),
@@ -808,10 +823,11 @@ export function createApiTokenSettingsController(
                     publish({ ...state, createPending: false, createError: 'outcome_unknown', recoveryTokenId: attempt.tokenId });
                     return;
                 }
-                const token = prepared && binding ? formatAccountApiTokenCredentialV1({
+                const token = prepared ? formatAccountApiTokenCredentialV1({
                     bearer: created.token, wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
-                    ...binding, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
+                    ...prepared.account, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
                     ...(prepared.encryptionAccess.v === 2 ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey } : {}),
+                    ...(prepared.permissionPublicKey ? { permissionPublicKey: prepared.permissionPublicKey } : {}),
                 }) : created.token;
                 revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! }, token);
             } catch (error) {
@@ -919,25 +935,31 @@ export function createApiTokenSettingsController(
             if (retired) return false;
             const token = state.tokens.find((row) => row.tokenId === tokenId);
             if (!token) return false;
-            publish({
-                ...state,
-                accessEdit: {
-                    tokenId,
-                    grant: token.grant,
-                    pending: false,
-                    error: null,
-                    signsOutEmbeddedCredentials: token.activeChildCount > 0,
-                },
-            });
+            const lifetime = captureLifetime();
+            const statement = token.embedConfig === null ? token.embedSessionRecipient?.binding : undefined;
+            const edit = { tokenId, grant: token.grant, pending: statement !== undefined, error: null,
+                signsOutEmbeddedCredentials: token.activeChildCount > 0 } as const;
+            publish({ ...state, accessEdit: edit });
+            // A limited token on an encrypted Account is edited from what the person signed, not from the Home's row.
+            if (statement !== undefined) {
+                fireAndForget(readCurrentAccountApiTokenOwnGrant(token, lifetime ? { lifetime } : undefined).then(own => {
+                    if (retired || state.accessEdit !== edit) return;
+                    publish({ ...state, accessEdit: { ...edit, pending: false, ...(own ? { grant: own } : {}),
+                        ...(own && !isApiTokenStatementCurrentV2(token) ? { signed: 'differs' as const } : {}) } });
+                }, () => {
+                    if (retired || state.accessEdit !== edit) return;
+                    publish({ ...state, accessEdit: { ...edit, pending: false, signed: 'unread', error: EMBED_SESSION_BINDING_REQUIRED_ERROR } });
+                }), { tag: 'read the signed rules of an API token' });
+            }
             return true;
         },
         setAccessEditGrant(grant) {
-            if (!state.accessEdit || state.accessEdit.pending) return;
+            if (!state.accessEdit || state.accessEdit.pending || state.accessEdit.signed === 'unread') return;
             publish({ ...state, accessEdit: { ...state.accessEdit, grant, error: null } });
         },
         async saveAccessEdit() {
             const edit = state.accessEdit;
-            if (retired || !edit || edit.pending || activeRequest) return false;
+            if (retired || !edit || edit.pending || edit.signed === 'unread' || activeRequest) return false;
             if (!ApiTokenGrantV1Schema.safeParse(edit.grant).success) {
                 publish({ ...state, accessEdit: { ...edit, error: 'grant_incomplete' } });
                 return false;

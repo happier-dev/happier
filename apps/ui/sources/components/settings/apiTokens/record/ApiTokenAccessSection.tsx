@@ -20,6 +20,7 @@ import { t } from '@/text';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
+import { opensOnlyOwnSessions } from '../apiTokenSettingsPresentation';
 import { useApiTokenSettingsScopeController } from '../collection/ApiTokenSettingsScope';
 import { readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from '../grant/apiTokenGrantCatalog';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from '../grant/apiTokenGrantDraft';
@@ -66,7 +67,8 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
             key: 'content',
             label: t('settingsApiTokens.detail.content'),
             value: t(token.hasEncryptionAccess ? 'settingsApiTokens.encryption.enabled' : 'settingsApiTokens.encryption.bearerOnly'),
-            detail: t(token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOn' : 'settingsApiTokens.detail.contentOff'),
+            detail: t(!token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOff'
+                : opensOnlyOwnSessions(token) ? 'settingsApiTokens.detail.contentOwnSessions' : 'settingsApiTokens.detail.contentOn'),
         }]),
         ...(token.hasUnattendedTeamAccess ? [{
             key: 'team', label: t('settingsApiTokens.unattended.choice'), value: t('settingsApiTokens.unattended.authorized'),

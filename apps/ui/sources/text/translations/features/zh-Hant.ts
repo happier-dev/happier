@@ -4334,6 +4334,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                 noWebsites: '僅限指令碼和伺服器',
                 content: '內容存取',
                 contentOn: '它可以透過支援的 SDK 呼叫讀取端對端加密內容。',
+                contentOwnSessions: '它只能開啟由它啟動的工作階段，或你為它選擇的工作階段。',
                 contentOff: '它無法讀取端對端加密內容。',
                 children: '內嵌憑證',
                 childrenDescription: '你的應用程式從此權杖為其頁面簽發的短期金鑰。',

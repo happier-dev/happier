@@ -62,6 +62,7 @@ import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplayS
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
+import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
@@ -617,6 +618,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (!params.credentials) {
         return { type: 'error', code: 'permission_denied', retryable: false };
       }
+      const limitedToken = readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      // Its owner allowed the start, not the documents of a lead Session or the Session of a Discussion.
+      if (limitedToken && (manager || discussionParticipant) && params.credentials.encryptionUnavailable) return params.credentials.encryptionUnavailable;
       const requesterHttpAuthorization = onboardingInput && context?.externalActionCredential
         && context.externalActionExecutionAuthorization?.binding.actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
         ? (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
@@ -1593,13 +1597,16 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       try {
         const [{ createSpawnedSession }, { buildSessionSpawnInitialInputAdmissionForLocalIdV1 }, { buildPluginSessionInputAttachmentDraftsV1 }] = await Promise.all([import("@/session/services/createSpawnedSession"), import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/composer/admitPluginSessionInputAttachmentsV1")]);
+        // The owner allowed this start. This computer makes the Session with its own sign-in. The call itself has no Account
+        // keys: what it names was read without them above, or refused.
+        const startCredentials = limitedToken && params.installedCredentials ? params.installedCredentials : requesterCredentials;
         const created = await createSpawnedSession({
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
             && context.operationAcceptance.previousSessionCreationFailure
             ? { previousSessionCreationFailure: context.operationAcceptance.previousSessionCreationFailure } : {}),
           ...(creationAuthorization ? { creationAuthorization } : {}),
           ...(callerInputConstraints ? { callerInputConstraints } : {}),
-          credentials: requesterCredentials,
+          credentials: startCredentials,
           ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
@@ -1772,6 +1779,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(resumeActionRequest === true || birthContext?.resumeOnly === true ? { resumeOnly: true } : {}),
           ...(signal ? { signal } : {}),
         });
+        if (limitedToken) {
+          const { deliverStartedSessionKeyToApiToken } = await import('@/api/session/limitedApiTokenSessionKey');
+          // The Session runs either way. Without its key the token can't send to it or read it.
+          await deliverStartedSessionKeyToApiToken({ credentials: startCredentials, sessionId: created.sessionId, recipient: limitedToken,
+            serverIdentityId: context!.externalActionExecutionAuthorization!.binding.serverIdentityId, ...(signal ? { signal } : {}) })
+            .catch(error => logger.warn('[SESSION SPAWN] The API token did not receive the key of its Session', projectActionFailureCauseV1(error, 'session.token_key')));
+        }
         const committed: Extract<SessionSpawnNewResultV1, { type: 'success' }> = {
           type: 'success',
           disposition: created.disposition,

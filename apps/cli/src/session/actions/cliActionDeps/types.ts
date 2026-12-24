@@ -231,6 +231,9 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
   token: string;
+  /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
+   * Session a proven limited API token may start. */
+  installedCredentials?: StoredCredentials;
   includeInheritedHistory?: true;
   /** The CLI presents this exact foreign Workflow Start; its signed owner retains the effect. */
   requesterWorkflowStart?: Readonly<{

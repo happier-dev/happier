@@ -143,7 +143,10 @@ details; this list is the overview.
 
   The App, the CLI and a full API token opened with the Account's key on this
   computer attach the proof, also to messages written offline. A 0.2 client,
-  a guest, an embed, a Follow, and a limited or keyless API token cannot. Where
+  a guest, an embed, a Follow, and a limited or keyless API token cannot. The
+  statement and proof of a limited token (see
+  [Limited API tokens on an encrypted Account](#limited-api-tokens-on-an-encrypted-account))
+  cover its call, not the start of a stopped Session. Where
   the proof is needed, their message is held: the owner sees it waiting and can
   press Retry. Workflows and Automations start the Session themselves, so their
   messages are normally not held.
@@ -159,6 +162,79 @@ details; this list is the overview.
   computer checks the same evidence first and otherwise seals nothing: the
   answer stays open and is offered again later. A Session the Home reports as
   running still gets its answer.
+
+### Limited API tokens on an encrypted Account
+
+This is 0.3 development behaviour. A limited token carries no Account key. The
+person's own computer accepts its call because two things travel sealed inside it,
+and the Home can make neither.
+
+**The person's statement.** It is version 2 of the record that already gives an
+Embed key its reading address (`packages/protocol/src/embed/embedSessionRecipientBindingV2.ts`),
+stored in the same place on the token. It names the Home, the Account, the token,
+the token's two public keys, what the token may do, its end date and the person's
+computers with their public keys. A key derived from the Account's own secret signs
+it, so only a device that holds this secret can write one. The App writes it when
+the person creates the token. The App, or a CLI signed in with that secret, writes
+it again when the token's rules change. The App also does so when the person's
+confirmed computers change.
+
+The Home's copy of the rules is never the source of a new statement. The App opens
+an edit with the rules the person signed last, and won't save when it can't read
+them. When the token uses an approval profile, the Actions come from the profile as
+its owner opens it (`resolveOwnApiTokenGrantV1` in
+`packages/protocol/src/auth/apiTokenGrant.ts`). The Home gives a token its
+profile's new rules without a new statement, so the token's calls are refused until
+the person opens the token and saves it again, or applies the profile again from the
+App or CLI.
+
+**The token's proof.** The Home sees the first part of a token on every call, so
+nothing may be derived from that part. The second part (`wrappingSecret`) is never
+sent. A signing key derived from it signs each call: Home, Account, token, Action,
+input, target, request id and time.
+
+The caller seals the call for the computers in the statement. For a Session it adds
+that Session's key. The computer
+(`openOwnLimitedTokenRequest` in `apps/cli/src/daemon/sessionEncryption/ownMachineAccountKeys.ts`)
+then checks, in one place:
+
+- its own Account's key signed the statement, for this Home, Account, token and
+  computer, and the end date has not passed;
+- the token signed exactly this call;
+- the statement allows the Action, target, model and permission mode, and equals
+  the rules the Home reports. If the two differ, the answer asks the person to open
+  the token in Happier and save it again;
+- for a call addressed to a Session, the key that came with it is the one the Account
+  itself made for that Session. A call addressed to the computer can name a Session in
+  its input without that key; it then reaches no content, only Actions such as Stop
+  that the statement allows.
+
+The call then runs without the Account's keys. Only creating a new Session uses the
+computer's own sign-in. A start that names a managing Session or a discussion is
+refused, because those bring in documents only the Account's keys open. A creation key
+belongs to the token that used it. Afterwards the computer seals the Session key for the token,
+so the token can use the Session it started. For a Session the person chose, the App
+delivers the key. Permission prompts and approvals are unchanged.
+
+Not covered:
+
+- The end date is the only limit a Home cannot lift. A Home that ignores a
+  revocation, or keeps an older set of rules, can let the token go on until then.
+- A Home can deliver a genuine call again, without a time limit. The computer doesn't
+  check the request's time.
+- The Home says which stored key belongs to which Session. A dishonest Home that
+  works together with the token's holder can hand out the key of another of your
+  Sessions.
+- An Agent in a Session the token started works with the owner's own access on that
+  computer.
+- The Ed25519 signatures are not post-quantum. The sealed keys follow the rules
+  for [key envelopes](#key-ownership).
+- After the person replaces the recovery key, every statement ends. Create new
+  limited tokens.
+- Reviews, Workflow Runs, deploys, Embeds that start Sessions and child tokens keep
+  their earlier refusal. A stopped Session is not started by the token's message.
+- Tokens created before this version have no second part. They keep their earlier
+  behaviour, and the refusal says to create a new token.
 
 ## Account-mode invariant
 

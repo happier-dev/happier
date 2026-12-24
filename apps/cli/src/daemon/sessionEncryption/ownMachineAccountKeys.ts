@@ -1,3 +1,9 @@
+import { timingSafeEqual } from 'node:crypto';
+
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
+import { openLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -12,10 +18,14 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
+import { resolveCliAccountScopedCryptoMaterial, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { readPendingSessionWakeProofV1, type PendingSessionWakeProofBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { ResolveExternalActionEncryption } from '@/daemon/externalActions/executeExternalAction';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { preserveStoredCredentialsHostContext, readAccountE2eeCustody,
   type AccountEncryptionCredentials,
   type StoredCredentials } from '@/persistence';
@@ -208,3 +218,38 @@ export async function admitRotatedAccountContent(
     throw error;
   }
 }
+
+/**
+ * A limited API token's call on its owner's computer. The owner's statement and the token's signature travel sealed with
+ * the call; the Home can add neither. For a call into a Session the token must also hold that Session's key, the same
+ * one the Account made. The call then runs without the Account's keys. Null means the call isn't proven.
+ */
+export async function openOwnLimitedTokenRequest(input: Readonly<{
+  envelope: ExternalActionRequestEnvelopeV2;
+  binding: ExternalActionExecutionAuthorizationBindingV1;
+  own: Pick<NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>>, 'serverIdentityId' | 'accountContentEncryption' | 'readOwnSessionDataKey'>;
+  signal?: AbortSignal;
+}>) {
+  const { envelope, binding, own } = input;
+  const installation = readInstallationIdentityIfExistsSync();
+  const contentRoot = own.accountContentEncryption ? resolveCliAccountScopedCryptoMaterial({ encryption: own.accountContentEncryption })?.contentRoot : undefined;
+  const sealedKey = envelope.invocationKeys?.find(entry => entry.installationId === installation?.installationId)?.encryptedKey;
+  if (!installation || !contentRoot || !sealedKey || !('credentialId' in binding) || envelope.pluginInvocation
+    || binding.accountEncryptionMode !== 'e2ee' || binding.accountId !== binding.custodianAccountId
+    || binding.serverIdentityId !== own.serverIdentityId || binding.installationId !== installation.installationId
+    || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return null;
+  const { accountId, serverIdentityId, credentialId, actionId, requestId, target, machineId } = binding;
+  const invocationKey = await openInstallationSealedDataKey({ envelope: sealedKey, scope: { purpose: 'external-action-request', requestId },
+    homeServerIdentityId: serverIdentityId, accountId, machineId, installation });
+  if (!invocationKey) return null;
+  const opened = openLimitedApiTokenRequestV1({ envelope, invocationKey, contentRoot, homeGrant: binding.grant, nowMs: Date.now(),
+    binding: { serverIdentityId, accountId, credentialId, actionId, requestId, target },
+    computer: { machineId, installationId: installation.installationId }, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+  if (opened === 'rules_changed') return { refusal: apiTokenEncryptionAccessRequired(API_TOKEN_RULES_CHANGED_REFUSAL), invocationKey };
+  if (!opened) return null;
+  if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey };
+  const ownSessionKey = opened.sessionDataKey ? await own.readOwnSessionDataKey?.(target.sessionId, input.signal) : null;
+  return ownSessionKey && opened.sessionDataKey && timingSafeEqual(ownSessionKey, opened.sessionDataKey) ? { ...opened, invocationKey } : null;
+}
+
+export type ProvenOwnLimitedToken = Extract<NonNullable<Awaited<ReturnType<typeof openOwnLimitedTokenRequest>>>, { request: unknown }>;

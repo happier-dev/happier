@@ -207,7 +207,9 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                         serverIdentityId: account.serverIdentityId,
                                         accountId: account.accountId,
                                         tokenId: newTokenId,
-                                        ...(token.embedConfig ? { embed: { targets: token.grant?.targets ?? null } } : {}),
+                                        ...(token.embedConfig ? { embed: { targets: token.grant?.targets ?? null } }
+                                            : token.embedSessionRecipient && token.grant ? { limited: { grant: token.grant, expiresAt: token.expiresAt,
+                                                request: account.request } } : {}),
                                         signal: context.signal,
                                     });
                                 } catch {
@@ -240,6 +242,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                     ...(prepared.encryptionAccess.v === 2
                                         ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey }
                                         : {}),
+                                    ...(prepared.permissionPublicKey ? { permissionPublicKey: prepared.permissionPublicKey } : {}),
                                 })
                                 : created.token;
                         } finally {

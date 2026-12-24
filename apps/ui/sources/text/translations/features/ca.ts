@@ -4409,6 +4409,7 @@ const apiTokenSettingsTranslations = { ca: translated({
                 noWebsites: 'Només scripts i servidors',
                 content: 'Accés al contingut',
                 contentOn: 'Pot llegir contingut xifrat d’extrem a extrem mitjançant crides de l’SDK compatibles.',
+                contentOwnSessions: 'Només pot obrir les sessions que inicia o que has triat per a ell.',
                 contentOff: 'No pot llegir contingut xifrat d’extrem a extrem.',
                 children: 'Credencials incrustades',
                 childrenDescription: 'Claus de curta durada que la teva aplicació ha generat a partir d’aquest token per a les seves pàgines.',

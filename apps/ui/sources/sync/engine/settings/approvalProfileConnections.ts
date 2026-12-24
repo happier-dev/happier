@@ -100,7 +100,7 @@ function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileAppl
     }
 }
 
-async function prepareConnectionProfile(account: Account, profileId: string,
+export async function prepareConnectionProfile(account: Pick<Account, 'readArtifactContents'>, profileId: string,
     kind: AccountApiTokenApprovalProfileUpdateV1['kind'], signal?: AbortSignal) {
     if (profileId === READ_ONLY_APPROVAL_PROFILE_ID) return prepareApiTokenApprovalProfileUpdateV1(kind, profileId);
     const [opened] = await account.readArtifactContents([profileId], { signal, fresh: true });

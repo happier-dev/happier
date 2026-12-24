@@ -48,6 +48,7 @@ const encryptedDataKeyPurposes = [
   'machine',
   'machine-installation-key-binding',
   'embed-session-recipient-binding',
+  'external-action-request',
   'artifact',
   'artifact-provenance',
   'discussion',
@@ -121,6 +122,11 @@ export function deriveWorkflowStepSessionSeedV1(runDataKey: Uint8Array, creation
 export function deriveChildSessionOwnerFactsRootV1(parentDataKey: Uint8Array, sessionId: string): Uint8Array {
   requireKeyBytes(parentDataKey);
   return hkdf(sha256, parentDataKey, undefined, encodeUtf8(`happier:child-session-owner-facts:v1\0${sessionId}`), 32);
+}
+
+/** Signs what the person lets a limited API token do; see `embedSessionRecipientBindingV2`. */
+export function deriveApiTokenPermissionSigningSeedV1(contentRoot: Uint8Array): Uint8Array {
+  return deriveContentRootChild(contentRoot, 'happier:api-token-permission:v1');
 }
 
 /** The key the person's app proves a remote assistant consent with; see `remoteAssistantConsentProof`. */

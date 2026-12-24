@@ -31,7 +31,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
-import { MachineInstallationPublicIdentityV1Schema } from '../machines/identity/installationKeySchemas.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationPublicIdentityV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -1134,6 +1135,11 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
   inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
+  /** A limited API token's one-request key, sealed to each computer that may receive the request. */
+  invocationKeys: z.optional(z.array(z.strictObject({
+    installationId: MachineInstallationIdentifierSchema,
+    encryptedKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_OTHER_TAG)),
+  })).check(z.minLength(1))),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
 export const ExternalActionRequestEnvelopeSchema: z.ZodMiniUnion<readonly [typeof ExternalActionRequestEnvelopeV1Schema, typeof ExternalActionRequestEnvelopeV2Schema]> = lazyZodSchema(() => z.union([

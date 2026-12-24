@@ -498,8 +498,13 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
 }
 
 async function isAccountActionTransportCiphertextAllowed(
-    accountId: string, authorization: ExternalActionExecutionAuthorizationV1, ciphertext: string,
+    accountId: string, authorization: ExternalActionExecutionAuthorizationV1, envelope: Extract<ExternalActionRequestEnvelope, { v: 2 }>,
 ): Promise<boolean> {
+    const ciphertext = envelope.payload.c;
+    // A limited token has no Account key. Its request has its own key, so the Account's write rule doesn't apply.
+    if (envelope.invocationKeys) {
+        return 'credentialId' in authorization.binding && isExternalActionInvocationTransportFrameV2(ciphertext, 'current');
+    }
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
         const write = { kind: 'external_action_transport', ciphertext } as const;
@@ -828,7 +833,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const isCurrentRequest = async (authorization: ExternalActionExecutionAuthorizationV1): Promise<boolean> => {
             if (request.envelope.v !== 2) return true;
             const ownerAccountId = readAccountActionTransportOwner(authorization, request.envelope, runnerAdmission);
-            return ownerAccountId === null || await isAccountActionTransportCiphertextAllowed(ownerAccountId, authorization, request.envelope.payload.c);
+            return ownerAccountId === null || await isAccountActionTransportCiphertextAllowed(ownerAccountId, authorization, request.envelope);
         };
         const invalidEncryptedRequest = (): ExternalActionDaemonDispatchResult => ({
             kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId,
@@ -1103,9 +1108,9 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const currentAuthorization = authorization.value;
         const accountTransportOwner = readAccountActionTransportOwner(currentAuthorization, request.envelope, runnerAdmission);
         if (accountTransportOwner !== null && request.envelope.v === 2) {
-            const ciphertext = request.envelope.payload.c;
+            const { envelope } = request;
             const admission = await runDispatchPhase('account_transport_admission', machineId,
-                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, currentAuthorization, ciphertext), request.envelope.requestId);
+                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, currentAuthorization, envelope), request.envelope.requestId);
             if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
                 requestId: request.envelope.requestId });
             if (admission.kind === 'failed' || !admission.value) return invalidEncryptedRequest();

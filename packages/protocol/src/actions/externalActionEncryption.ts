@@ -4,9 +4,16 @@ import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyn
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { z } from '../zodRuntimePolicy.js';
 
+import { accountApiTokenCanonicalBytesSchema } from '../auth/accountApiTokenCredentialV1.js';
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
+import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { EmbedSessionRecipientBindingV2StringSchema } from '../embed/embedSessionRecipientBindingV1.js';
+import { isSameApiTokenGrantV1, verifyEmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
+import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
 import {
-  assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealExternalActionTransportCiphertext,
+  admitAccountWritePolicy, assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealExternalActionTransportCiphertext,
   type AccountScopedContentCryptoMaterial, type AccountScopedWriteRule, type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
@@ -75,6 +82,16 @@ const ApiTokenContentAccessSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiTokenContentAccessSchema>>;
 
+/** A limited token's own proof: what the owner lets it do, the Session key it holds, and its signature on all of it. */
+const LimitedApiTokenProofSchema = lazyZodSchema(() => z.strictObject({
+  binding: EmbedSessionRecipientBindingV2StringSchema,
+  sessionDataKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
+  signedAt: z.iso.datetime(),
+  signature: accountApiTokenCanonicalBytesSchema(64, 'base64url'),
+}));
+const limitedApiTokenSignedBytes = (payload: Readonly<Record<string, unknown>>) => new TextEncoder().encode(
+  createCanonicalJsonSigningInput({ domain: 'happier:limited-api-token-request:v1', payload }));
+
 /** Content that belongs to a call but not to its input. An own encrypted call seals it with the input. */
 const InvocationContentSchema = lazyZodSchema(() => z.strictObject({
   selectedActionInput: z.optional(PrivateMountedSelectedActionInputV1Schema),
@@ -118,7 +135,7 @@ const requestShape = () => ({
   invocationContent: z.optional(InvocationContentSchema),
 });
 const RequestSchema = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, { ...requestShape(), apiTokenContentAccess: z.optional(ApiTokenContentAccessSchema) })), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, requestShape())),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, { ...requestShape(), apiTokenContentAccess: z.optional(ApiTokenContentAccessSchema), limitedApiToken: z.optional(LimitedApiTokenProofSchema) })), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, requestShape())),
 ]).check(z.superRefine((value, context) => {
   if (!value.workflowPreparation) return;
   const expected = projectExternalActionWorkflowPreparationTargetV1(value.workflowPreparation);
@@ -234,6 +251,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   invocationContent?: ExternalActionInvocationContentV1;
+  limitedApiToken?: Omit<z.infer<typeof LimitedApiTokenProofSchema>, 'signature'> & Readonly<{ proofSecretKey: Uint8Array }>;
+  invocationKeys?: ExternalActionRequestEnvelopeV2['invocationKeys'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
   terminalSession?: true;
 }>): ExternalActionRequestEnvelopeV2 {
@@ -242,10 +261,13 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
     ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
-  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
+  const content = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
     input: projectNativeJsonValueForTransport(params.input), ...operands,
     ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
+  const { proofSecretKey, ...limitedApiToken } = params.limitedApiToken ?? {};
+  const payload = RequestSchema.parse(proofSecretKey ? { ...content, limitedApiToken: { ...limitedApiToken,
+    signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } } : content);
   // Independently keyed invocations use their existing transport frame.
   const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
   if (writeRule === 'predecessor' && (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32)) {
@@ -305,6 +327,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
     ...(params.sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag: params.sessionSpawnFirstInputCreationTag } : {}),
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
+    ...(params.invocationKeys ? { invocationKeys: params.invocationKeys } : {}),
     ...(contributedAction ? { contributedAction } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
     ...(deploymentLinkEnvironmentId === undefined ? {} : { deploymentLinkEnvironmentId }),
@@ -333,6 +356,15 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   return ExternalActionRequestEnvelopeV2Schema.parse(envelope);
 }
 
+type OpenedExternalActionRequestV2 = Readonly<{ input: z.infer<typeof StrictJsonValueSchema>;
+  workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;
+  resourceContinuation?: z.infer<typeof MachineServiceLogsResourceContinuationV1Schema>;
+  machineServiceLogsGeneration?: z.infer<typeof MachineServiceLogsGenerationV1Schema>;
+  registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
+  selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
+  invocationContent?: ExternalActionInvocationContentV1;
+  apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2 }>;
+
 /** No error details from unauthenticated plaintext may cross this boundary. */
 export function openExternalActionRequestV2(params: Readonly<{
   envelope: unknown; binding: ExternalActionEncryptionBindingV2; material: Material;
@@ -340,19 +372,14 @@ export function openExternalActionRequestV2(params: Readonly<{
   /** Host-local phase witness; never part of the transport response or opened content. */
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
-      | 'plaintext_binding' | 'contributed_action_admission' | 'external_session_cloud_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
+      | 'plaintext_binding' | 'limited_api_token' | 'contributed_action_admission' | 'external_session_cloud_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
       | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission'
       | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
-}>): Readonly<{ input: z.infer<typeof StrictJsonValueSchema>;
-  workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;
-  resourceContinuation?: z.infer<typeof MachineServiceLogsResourceContinuationV1Schema>;
-  machineServiceLogsGeneration?: z.infer<typeof MachineServiceLogsGenerationV1Schema>;
-  registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
-  selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
-  invocationContent?: ExternalActionInvocationContentV1;
-  apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2 }> | null {
+  /** The one limited-token entry supplies this check; every other opener refuses such a request. */
+  admitLimitedApiToken?: (proof: z.infer<typeof LimitedApiTokenProofSchema>, signedBytes: () => Uint8Array) => boolean;
+}>): OpenedExternalActionRequestV2 | null {
   let phase: Parameters<NonNullable<typeof params.onFailure>>[0]['phase'] = 'envelope_parse';
   const refused = (error?: unknown): null => {
     // Observability must not change cryptographic admission, even if a host's
@@ -377,6 +404,13 @@ export function openExternalActionRequestV2(params: Readonly<{
     if (!decoded.success) return refused(decoded.error);
     phase = 'plaintext_binding';
     if (!matches(decoded.data, params.binding)) return refused();
+    phase = 'limited_api_token';
+    const proof = 'limitedApiToken' in decoded.data ? decoded.data.limitedApiToken : undefined;
+    if (!proof !== !params.admitLimitedApiToken) return refused();
+    if (proof && !params.admitLimitedApiToken?.(proof, () => {
+      const { signature: _signature, ...limitedApiToken } = proof;
+      return limitedApiTokenSignedBytes({ ...decoded.data, limitedApiToken });
+    })) return refused();
     phase = 'contributed_action_admission';
     if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
       envelope.contributedAction)) return refused();
@@ -468,6 +502,73 @@ export function openExternalActionRequestV2(params: Readonly<{
         ...('apiTokenContentAccess' in decoded.data && decoded.data.apiTokenContentAccess
           ? { apiTokenContentAccess: decoded.data.apiTokenContentAccess } : {}) } : refused();
   } catch (error) { return refused(error); }
+}
+
+/**
+ * Opens a limited API token's call and checks its own evidence: the owner's statement for exactly this token, end date,
+ * this computer, the rules Home applies, and the token's signature on everything it sealed. The Actions, targets and
+ * other rules are then enforced by the ordinary grant evaluation, on this input.
+ */
+export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof openExternalActionRequestV2>[0], 'material' | 'binding' | 'admitLimitedApiToken'> & Readonly<{
+  binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+  invocationKey: Uint8Array;
+  contentRoot: Uint8Array;
+  computer: Readonly<{ machineId: string; installationId: string }>;
+  homeGrant: ApiTokenGrantV1;
+  nowMs: number;
+}>): Readonly<{ request: OpenedExternalActionRequestV2; recipientPublicKey: string; sessionDataKey?: Uint8Array }> | 'rules_changed' | null {
+  let admitted: Readonly<{ recipientPublicKey: string; sessionDataKey?: Uint8Array }> | undefined;
+  let rulesChanged = false;
+  const { binding, computer } = params;
+  const request = openExternalActionRequestV2({ ...params, material: { type: 'contentRoot', contentRoot: params.invocationKey },
+    admitLimitedApiToken: (proof, signedBytes) => {
+      const allowed = verifyEmbedSessionRecipientBindingV2({ binding: proof.binding, contentRoot: params.contentRoot,
+        expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: binding.credentialId } });
+      if (!allowed || (allowed.expiresAt !== null && Date.parse(allowed.expiresAt) <= params.nowMs)
+        || !allowed.computers.some(entry => entry.machineId === computer.machineId && entry.installationId === computer.installationId)
+        || (binding.target.kind === 'machine' && binding.target.machineId !== computer.machineId)
+        || !verifyEd25519Signature(signedBytes(), decodeBase64(proof.signature, 'base64url'),
+          decodeBase64(allowed.proofPublicKey, 'base64url'))) return false;
+      rulesChanged = !isSameApiTokenGrantV1(allowed.grant, params.homeGrant);
+      if (rulesChanged) return false;
+      admitted = { recipientPublicKey: allowed.recipientPublicKey,
+        ...(proof.sessionDataKey ? { sessionDataKey: decodeBase64(proof.sessionDataKey, 'base64url') } : {}) };
+      return true;
+    } });
+  return rulesChanged ? 'rules_changed' : request && admitted ? { request, ...admitted } : null;
+}
+
+/** The caller's half: one fresh key, sealed to the computers from the owner's statement. */
+export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeof sealExternalActionRequestV2>[0],
+  'material' | 'writePolicy' | 'binding' | 'limitedApiToken' | 'invocationKeys'> & Readonly<{
+  binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+  recipientBinding: string;
+  permissionPublicKey: string;
+  proofSecretKey: Uint8Array;
+  sessionDataKey?: Uint8Array;
+  nowMs: number;
+}>): Promise<Readonly<{ envelope: ExternalActionRequestEnvelopeV2; material: ExternalActionEncryptionMaterialV2 }> | null> {
+  const { binding, randomBytes } = params;
+  const allowed = verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionPublicKey: params.permissionPublicKey,
+    expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: binding.credentialId } });
+  const { target } = binding;
+  // A Session doesn't say which computer runs it, so any of the owner's listed computers can open its request.
+  const computers = allowed?.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId) ?? [];
+  if (computers.length === 0) return null;
+  const invocationKey = randomBytes(32);
+  const invocationKeys = await Promise.all(computers.map(async computer => {
+    const sealed = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: invocationKey, randomBytes,
+      scope: { purpose: 'external-action-request', requestId: binding.requestId },
+      installation: { homeId: binding.serverIdentityId, accountId: binding.accountId, machineId: computer.machineId,
+        installationId: computer.installationId, installationXWingPk: computer.installationXWingPublicKey } });
+    if (!sealed) throw new TypeError('Invalid installation key');
+    return { installationId: computer.installationId, encryptedKey: encodeBase64(sealed) };
+  }));
+  const material = { type: 'contentRoot' as const, contentRoot: invocationKey };
+  return { material, envelope: sealExternalActionRequestV2({ ...params, material, invocationKeys,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+    limitedApiToken: { binding: params.recipientBinding, signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
+      ...(params.sessionDataKey ? { sessionDataKey: encodeBase64(params.sessionDataKey, 'base64url') } : {}) } }) };
 }
 
 /** Applies the result limit once and seals the outcome in the frame of its authenticated request. */

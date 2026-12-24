@@ -4417,6 +4417,7 @@ const apiTokenSettingsTranslations = { it: translated({
                 noWebsites: 'Solo script e server',
                 content: 'Accesso ai contenuti',
                 contentOn: 'Può leggere contenuti crittografati end-to-end tramite chiamate SDK supportate.',
+                contentOwnSessions: 'Può aprire solo le sessioni che avvia o che hai scelto per lui.',
                 contentOff: 'Non può leggere contenuti crittografati end-to-end.',
                 children: 'Credenziali incorporate',
                 childrenDescription: 'Chiavi di breve durata che la tua app ha generato da questo token per le sue pagine.',

@@ -37,7 +37,7 @@ import type { validateComposerAttachmentRejoinCorrespondenceV1 } from '@/session
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1, resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget } from '@/session/services/sessionInputAdmissionIdentity';
 import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -758,8 +758,9 @@ export function createCliMessageActionDeps(
             if (!await requester.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
             return result.ok ? result.data : { ok: false, errorCode: result.code };
           } : undefined;
-      // A caller's Session key can support Ask. Write-only encrypted Send keeps its existing content refusal.
-      const exactSessionMaterial = reply === 'wait'
+      // A caller's Session key can support Ask. Write-only encrypted Send keeps its existing content refusal,
+      // unless the owner's own computer proved the token and compared the key.
+      const exactSessionMaterial = reply === 'wait' || readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
         ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : undefined;
       const directTarget = params.machineActionDirectTargetTransport;
       const machineResumeTransport: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'] = directTarget

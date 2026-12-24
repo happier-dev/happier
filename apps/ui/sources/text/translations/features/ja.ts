@@ -4368,6 +4368,7 @@ const apiTokenSettingsTranslations = { ja: translated({
                 noWebsites: 'スクリプトとサーバーのみ',
                 content: 'コンテンツへのアクセス',
                 contentOn: '対応する SDK 呼び出しを通じて、エンドツーエンド暗号化されたコンテンツを読み取れます。',
+                contentOwnSessions: '開けるのは、このトークンが開始したセッションか、あなたが選んだセッションだけです。',
                 contentOff: 'エンドツーエンド暗号化されたコンテンツは読み取れません。',
                 children: '埋め込み資格情報',
                 childrenDescription: 'アプリがこのトークンからページ用に発行した、有効期間の短いキーです。',

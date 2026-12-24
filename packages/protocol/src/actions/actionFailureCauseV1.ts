@@ -44,6 +44,7 @@ const STRICT_OPEN_STEP = {
   plaintext_parse: 'open',
   plaintext_binding: 'open',
   plaintext_limit: 'open',
+  limited_api_token: 'authorization',
   contributed_action_admission: 'authorization',
   external_session_cloud_binding: 'authorization',
   browser_session_admission: 'authorization',

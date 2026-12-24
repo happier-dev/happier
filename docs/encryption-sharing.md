@@ -1474,6 +1474,11 @@ frame with the 105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily t
 the opaque envelope without reading the Session key. Plain Sessions carry no
 key material.
 
+A limited API token on an encrypted Account uses the same recipient address and the
+same delivery. Its record is version 2 of the Embed's binding and also carries the
+person's signed statement; see
+[Limited API tokens on an encrypted Account](encryption.md#limited-api-tokens-on-an-encrypted-account).
+
 The SDK verifies the opened Session key against its layout-1 shared metadata
 before resealing it to the frame. Account-secret-keyed Sessions and layout-0
 Sessions return `session_key_not_transferable`. An E2EE backend without content

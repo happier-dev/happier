@@ -941,7 +941,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...cryptoContext,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
       ...(requesterWorkflowStart ? { requesterWorkflowStart } : {}),
-      ...(credentials.encryptionUnavailable ? { approvalCustodyCredentials: params.credentials } : {}),
+      ...(credentials.encryptionUnavailable ? { installedCredentials: params.credentials } : {}),
       ...(!requesterManagedExec && params.onPublicLinkIssued ? { onPublicLinkIssued: params.onPublicLinkIssued } : {}),
       ...(requesterManagedExec ? { reviewManagedExecForRemoteDispatch: true } : {}),
       ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),

@@ -4421,6 +4421,7 @@ const apiTokenSettingsTranslations = { de: translated({
                 noWebsites: 'Nur Skripte und Server',
                 content: 'Inhaltszugriff',
                 contentOn: 'Er kann Ende-zu-Ende-verschlüsselte Inhalte über unterstützte SDK-Aufrufe lesen.',
+                contentOwnSessions: 'Er kann nur die Sessions öffnen, die er startet oder die du für ihn ausgewählt hast.',
                 contentOff: 'Er kann keine Ende-zu-Ende-verschlüsselten Inhalte lesen.',
                 children: 'Eingebettete Zugangsdaten',
                 childrenDescription: 'Kurzlebige Schlüssel, die deine App aus diesem Token für ihre Seiten erzeugt hat.',

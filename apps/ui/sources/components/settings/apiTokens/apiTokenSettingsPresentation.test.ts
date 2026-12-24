@@ -144,6 +144,9 @@ describe('API-token Settings presentation', () => {
         const parts = buildApiTokenAccessSummaryParts({ token, nowMs: NOW, names });
         expect(parts.map((part) => part.kind)).toEqual(['actions', 'targets', 'approve', 'models', 'websites', 'content', 'expiry']);
         expect(parts[0]).toEqual({ kind: 'actions', names: ['Messaging', 'Session transcripts'], more: 1 });
+        // Its own key opens only the Sessions the targets already name.
+        const limited = { ...token, embedConfig: null, embedSessionRecipient: { publicKey: 'recipient', binding: 'v2.statement' } };
+        expect(buildApiTokenAccessSummaryParts({ token: limited, nowMs: NOW, names }).map((part) => part.kind)).not.toContain('content');
         expect(parts[1]).toEqual({ kind: 'targets', sessions: 1, machines: 0, environments: 0 });
         expect(parts[3]).toEqual({ kind: 'models', name: 'Claude Sonnet 4.5', count: 1 });
         expect(parts[4]).toEqual({ kind: 'websites', host: null, count: 2 });

@@ -5,7 +5,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
-import { allowsApiTokenContentDelegation, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { allowsApiTokenContentDelegation, API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -708,6 +708,12 @@ function createClient(
     ...baseHeaders,
     'content-type': 'application/json',
   });
+  const readEncryptionAccess = async (allowAfterClose = false) => {
+    const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
+    return requestJson({
+      path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}', allowAfterClose,
+    });
+  };
   const requestJson = async (params: Readonly<{
     path: string;
     method: 'GET' | 'POST';
@@ -1035,9 +1041,14 @@ function createClient(
         || (actionSpec.id === 'usage.prices.get' && actionSpec.surfaces.api === true && actionSpec.sideEffectClass === 'read')
       );
     };
-    const effectiveTarget = defaultTarget === undefined && options.target !== undefined && await executedAtHomeFromClearInput()
+    const requestedTarget = defaultTarget === undefined && options.target !== undefined && await executedAtHomeFromClearInput()
       ? undefined
       : options.target ?? defaultTarget;
+    // A limited token holds single Session keys. It addresses the Session itself, also through a Machine-bound client.
+    const heldSession = credential.encryption?.getLimitedTokenCaller && requestedTarget?.kind === 'machine'
+      ? (await import('@happier-dev/protocol/actions/externalActionTargetSelectors')).readExternalActionSessionSelectionV1(actionId, { ...requestInput as object })
+      : undefined;
+    const effectiveTarget = heldSession?.kind === 'exact' ? heldSession.target : requestedTarget;
     const transcriptAddress = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
       ? (await loadExternalActionApi()).projectExternalSessionReadAfterAddressV1(actionId, requestInput, effectiveTarget)
       : undefined;
@@ -1080,13 +1091,7 @@ function createClient(
         }
       }
       if (encryption && target?.success) {
-        const getAccountMaterial = () => encryption.getMaterial(async () => {
-          const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
-          return requestJson({
-            path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}',
-            allowAfterClose,
-          });
-        });
+        const getAccountMaterial = () => encryption.getMaterial(() => readEncryptionAccess(allowAfterClose));
         // A shared Machine uses its current recipient content key; a Plain
         // Machine selects the existing V1 envelope independently of Account mode.
         // A restricted Runner holds no Account material: a request sealed with
@@ -1110,6 +1115,7 @@ function createClient(
         // Runner's verified content key, and that resolution throws instead.
         let material: ProtectedActionMaterial | undefined;
         let usingAccountMaterial = false;
+        let usingLimitedToken = false;
         try {
           // Concurrent bootstrap waiters share the network read, not cancellation.
           // Immutable Runner selections and explicit owned active persistent E2EE
@@ -1137,6 +1143,7 @@ function createClient(
             });
             let resolution = await resolveMaterial();
             if (resolution.kind === 'account' || resolution.kind === 'needs_account_material') {
+              if (encryption.getLimitedTokenCaller) return { kind: 'limited' };
               const accountMaterial = await getAccountMaterial();
               resolution = await resolveMaterial(accountMaterial);
               if (resolution.kind === 'account') {
@@ -1160,7 +1167,8 @@ function createClient(
             );
             cachedMachineTargetKey = runnerTargetKey;
             releaseMachineMaterial = () => encryption.releaseMachineMaterial(resolved);
-            material = resolved.kind === 'plain' ? undefined : resolved.material;
+            material = 'material' in resolved ? resolved.material : undefined;
+            usingLimitedToken = resolved.kind === 'limited';
             usingAccountMaterial = resolved.kind === 'account';
           } catch (error) {
             // A canceled waiter does not own the shared bootstrap's lifetime.
@@ -1170,11 +1178,56 @@ function createClient(
           }
         } catch (error) {
           if (error !== MACHINE_BOOTSTRAP_UNAVAILABLE) throw error;
-          usingAccountMaterial = true;
-          const materialPromise = getAccountMaterial();
-          material = allowAfterClose ? await materialPromise : await waitForClientMaterial(
-            materialPromise, combinedSignal(options.signal, lifecycle.controller.signal),
-          );
+          if (encryption.getLimitedTokenCaller) usingLimitedToken = true;
+          else {
+            usingAccountMaterial = true;
+            const materialPromise = getAccountMaterial();
+            material = allowAfterClose ? await materialPromise : await waitForClientMaterial(
+              materialPromise, combinedSignal(options.signal, lifecycle.controller.signal),
+            );
+          }
+        }
+        const projectSpawnAdmission = async () => {
+          if (actionId !== 'session.spawn_new' || target.data.kind !== 'machine') return undefined;
+          const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
+            loadApiTokenGrantModule(),
+            loadSessionSpawnNewInputV2Module(),
+          ]);
+          return projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
+            SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
+              serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
+            } }),
+          ));
+        };
+        if (usingLimitedToken && encryption.getLimitedTokenCaller) {
+          const { data: address } = target;
+          const [caller, actionSpec, { sealLimitedApiTokenRequestV1 }, sessionDataKey, sessionSpawnAdmission] = await Promise.all([
+            encryption.getLimitedTokenCaller(() => readEncryptionAccess(allowAfterClose)),
+            ensureActionSpec(),
+            loadExternalActionEncryption(),
+            address.kind === 'session' ? readLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose) : undefined,
+            projectSpawnAdmission(),
+          ]);
+          const { proofSecretKey, ...statement } = caller;
+          try {
+            const binding = { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
+              credentialId: encryption.pins.tokenId, actionId, requestId: requestId!, target: address };
+            const sealed = await sealLimitedApiTokenRequestV1({
+              binding, input: requestInput, ...statement, proofSecretKey,
+              projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
+                ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
+              ...(sessionDataKey ? { sessionDataKey } : {}),
+              ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
+              nowMs: Date.now(),
+              randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
+            });
+            if (!sealed) throw new HappierTransportError(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, { code: 'client_required', requestId });
+            if (sealed.material.type === 'contentRoot') invocationSecret = sealed.material.contentRoot;
+            protectedInvocation = { material: sealed.material, binding, request: { ...sealed.envelope, ...surfaceClaim } };
+          } finally {
+            proofSecretKey.fill(0);
+            sessionDataKey?.fill(0);
+          }
         }
         if (material) {
           const [actionSpec, { sealExternalActionRequestV2 }] = await Promise.all([
@@ -1305,19 +1358,8 @@ function createClient(
             }
           }
           if (!protectedInvocation) {
-            let sessionSpawnAdmission;
             try {
-              if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
-                const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
-                  loadApiTokenGrantModule(),
-                  loadSessionSpawnNewInputV2Module(),
-                ]);
-                sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
-                  SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
-                    serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
-                  } }),
-                ));
-              }
+              const sessionSpawnAdmission = await projectSpawnAdmission();
               const contentDemand = readActionSpecRequesterAccountContentDemand(actionSpec, requestInput, target.data);
               const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
                 ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
@@ -1594,6 +1636,20 @@ function createClient(
       return parseMachineListResponse(response);
     },
   });
+  /** The copy sealed to this limited token, for a Session it started or was given. */
+  const readLimitedTokenSessionKey = async (sessionId: string, signal?: AbortSignal, allowAfterClose = false): Promise<Uint8Array> => {
+    const [{ openEmbedSessionDataKey }, { V2SessionByIdResponseSchema }, recipient, value] = await Promise.all([
+      loadOpenSessionDataKeyModule(),
+      import('@happier-dev/protocol/sessions/control/contract'),
+      credential.encryption?.getEmbedSessionRecipient(() => readEncryptionAccess(allowAfterClose)),
+      requestJson({ path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient: true, allowAfterClose }),
+    ]);
+    const parsed = V2SessionByIdResponseSchema.safeParse(value);
+    if (!recipient || !parsed.success || parsed.data.session.id !== sessionId) {
+      throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
+    }
+    return openEmbedSessionDataKey(parsed.data.session.dataEncryptionKey, { ...recipient, sessionId }, signal);
+  };
   const createLiveSession = (liveExecute: ActionExecute, targetForSession: (sessionId: string) => ActionTarget) =>
     (sessionId: string, options?: HappierSessionLiveOptions) => {
       const id = requireSessionId(sessionId);
@@ -1617,14 +1673,15 @@ function createClient(
             return { context: { mode: 'plain' }, dispose: () => undefined };
           }
           if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
+          if (credential.encryption.getLimitedTokenCaller) {
+            const [{ createSessionContentEncryption }, key] = await Promise.all([
+              loadOpenSessionDataKeyModule(), readLimitedTokenSessionKey(id, signal),
+            ]);
+            return { context: { mode: 'e2ee', encryption: createSessionContentEncryption(key) }, dispose: () => key.fill(0) };
+          }
           const [{ createSessionContentEncryption, openSessionDataKey }, material] = await Promise.all([
             loadOpenSessionDataKeyModule(),
-            waitForClientMaterial(credential.encryption.getMaterial(async () => {
-              const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
-              return requestJson({
-                path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}',
-              });
-            }), signal),
+            waitForClientMaterial(credential.encryption.getMaterial(readEncryptionAccess), signal),
           ]);
           signal.throwIfAborted();
           const key = await openSessionDataKey(session.dataEncryptionKey, material, signal);
@@ -1733,12 +1790,7 @@ function createClient(
         path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient,
       }),
       getEmbedSessionRecipient: encryption === undefined ? undefined : (signal) => waitForClientMaterial(
-        encryption.getEmbedSessionRecipient(async () => {
-          const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
-          return requestJson({
-            path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}',
-          });
-        }), signal ?? lifecycle.controller.signal,
+        encryption.getEmbedSessionRecipient(readEncryptionAccess), signal ?? lifecycle.controller.signal,
       ),
     }));
     return embedInstancePromise;

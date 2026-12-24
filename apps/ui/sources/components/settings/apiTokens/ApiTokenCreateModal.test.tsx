@@ -417,6 +417,23 @@ describe('ApiTokenCreateModal', () => {
         expect((await renderEdit(false)).findByTestId('settings-api-tokens-edit-signs-out')).toBeNull();
     });
 
+    it.each([
+        ['nothing changed', undefined, true],
+        ['the signed rules differ from the Home', 'differs', false],
+        ['the signed rules could not be read', 'unread', true],
+    ] as const)('offers Save for unchanged access only when it signs again: %s', async (_name, signed, disabled) => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const token = { tokenId: '11111111-1111-4111-8111-111111111111', label: 'Script', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
+            grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null };
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        await renderScreen(<ApiTokenCreateModal mode="editAccess" onClose={vi.fn()} setChrome={setChrome} controller={createController({
+            ...createState(null), tokens: [token], accessEdit: { tokenId: token.tokenId, grant: token.grant, pending: false, error: null,
+                signsOutEmbeddedCredentials: false, ...(signed ? { signed } : {}) } })} />);
+        const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+        expect(footer.findByTestId('settings-api-tokens-edit-save')?.props.disabled).toBe(disabled);
+    });
+
     it('shows an Automatic deployment token its Environment and choice, and clears Automatic visibly when access widens', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const deployGrant: ApiTokenGrantV1 = {

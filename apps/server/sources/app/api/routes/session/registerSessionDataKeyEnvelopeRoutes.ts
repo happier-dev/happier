@@ -17,7 +17,8 @@ import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
+import { hasFullMachineCustody, readRequestMachineDriveReach } from "@/app/machines/machineDriveReach";
+import { isDirectMachineSignIn, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 
 /**
  * Transport for the per-Session recipient envelope collection.
@@ -159,7 +160,10 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
-        if (request.body.delivery !== undefined) {
+        const ownMachine = request.body.delivery?.kind === 'embed' && isDirectMachineSignIn(request)
+            ? readRequestMachineDriveReach(request) : undefined;
+        const fromOwnMachine = hasFullMachineCustody(ownMachine) ? ownMachine?.machineId : undefined;
+        if (request.body.delivery !== undefined && !fromOwnMachine) {
             await requireNonMachinePresentUserSignIn(request, reply);
             if (reply.sent) return;
         }
@@ -170,6 +174,7 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
             sessionId: request.params.sessionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             ...(resolveCurrentSessionMachines ? { resolveCurrentSessionMachines } : {}),
+            ...(fromOwnMachine ? { fromOwnMachine } : {}),
         });
         if (!result.ok) return reply.code(statusForPatchError(result.error)).send({ error: result.error });
         return reply.send({ appliedCount: result.appliedCount });

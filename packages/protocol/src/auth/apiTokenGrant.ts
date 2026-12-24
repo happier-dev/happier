@@ -113,6 +113,27 @@ export function prepareApiTokenApprovalProfileUpdateV1(
   return { ok: true, update: { kind, binding, ...rules } };
 }
 
+/** The profile's rules replace the key's own, end whatever stopped it, and keep its other restrictions. */
+export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, update: AccountApiTokenApprovalProfileUpdateV1): ApiTokenGrantV1 {
+  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, deployApproval, ...base } = stored;
+  const grant = {
+    ...base, approvalProfile: update.binding, actions: update.actions,
+    ...(update.actionPolicy === undefined ? {} : { actionPolicy: update.actionPolicy }),
+  };
+  // Deploying without asking belongs only to a key that can do nothing else.
+  return deployApproval === undefined || !isApiTokenDeploymentGrantV1(grant) ? grant : { ...grant, deployApproval };
+}
+
+/** What the token's owner may sign: an approval profile's rules come from the profile they open, never from the token's row on the Home. */
+export async function resolveOwnApiTokenGrantV1(
+  grant: ApiTokenGrantV1,
+  openProfile: (profileId: string) => Promise<ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>>,
+): Promise<ApiTokenGrantV1 | null> {
+  if (!grant.approvalProfile) return grant;
+  const opened = await openProfile(grant.approvalProfile.profileId);
+  return opened.ok ? applyApiTokenApprovalProfileUpdateV1(grant, opened.update) : null;
+}
+
 const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
 
 /** Applies the admitted credential's Environment scope before any usage operands are read. */

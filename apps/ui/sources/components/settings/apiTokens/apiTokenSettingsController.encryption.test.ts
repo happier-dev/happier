@@ -14,7 +14,9 @@ import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '
 import { decodeBase64 } from '@/encryption/base64';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
 import {
     createApiTokenSettingsControllerHarness,
@@ -167,6 +169,113 @@ describe('trusted token UI encryption lifecycle', () => {
         expect(controller.getState().reveal?.apiToken.label).toBe('Private deployment');
         controller.retire();
     }, 180_000);
+
+    it('gives a limited token its own key and the signed statement of what it may do', async () => {
+        const { controller, requests, scope } = await harness({ mode: 'e2ee' });
+        await controller.refreshEncryptionAvailability();
+        expect(controller.getState().encryptionAvailability).toBe('ready');
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] }, permissionModes: ['default' as const] };
+        controller.setCreateDraft({ label: 'Script', expiryPreset: '90d', access: 'limited', grant });
+
+        await controller.createToken();
+
+        const body = requests.find(entry => entry.path === '/v1/auth/api-tokens/create')?.body;
+        const access = AccountApiTokenEncryptionAccessSchema.parse((body?.encryption as { access: unknown }).access);
+        if (access.v !== 3) throw new Error('Expected a limited token key');
+        const credential = parseAccountApiTokenCredentialV1(controller.getState().reveal!.token);
+        expect(credential).toMatchObject({ accountId: scope.accountId, permissionPublicKey: expect.any(String), wrappingSecret: expect.any(String) });
+        expect(verifyEmbedSessionRecipientBindingV2({ binding: access.embedSessionRecipientBinding, permissionPublicKey: credential!.permissionPublicKey!,
+            expected: { homeId: access.serverIdentityId, accountId: scope.accountId, tokenId: String(body!.tokenId) } }))
+            .toMatchObject({ grant, expiresAt: body!.expiresAt, computers: [] });
+        // What the Home receives doesn't hold the token's own secret.
+        expect(JSON.stringify(body)).not.toContain(credential!.wrappingSecret);
+        controller.retire();
+    }, 180_000);
+
+    describe('a limited token that follows an approval profile', () => {
+        const tokenId = '44444444-4444-4444-8444-444444444444';
+        const base: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] };
+        const rules = (...ids: string[]): ApprovalProfileContentV1 => ({ name: 'Script', unlistedDefault: 'off',
+            actions: Object.fromEntries(ids.map(id => [id, { enabled: true as const }])) });
+
+        /** A token its person signed with the profile's first rules. The profile has since got other rules. */
+        async function withChangedProfile() {
+            const home = await harness({ mode: 'e2ee' });
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const { executeUiApprovalProfileChange } = await import('@/sync/engine/settings/approvalProfileCatalog');
+            const account = await captureLazyActionAccountContext(home.scope.serverId);
+            const change = async (input: Parameters<typeof executeUiApprovalProfileChange>[1]) => {
+                const result = await executeUiApprovalProfileChange(account, input);
+                if (!result.ok) throw new Error(JSON.stringify(result));
+                return result.profile!;
+            };
+            const first = await change({ kind: 'create', profile: rules('session.message.send') });
+            const contentRoot = (await home.encryption!.copyCurrentAccountContentRoot())!;
+            const { serverIdentityId: homeId } = await readHomeIdentity(home.scope.serverId);
+            const expected = { homeId, accountId: home.scope.accountId, tokenId };
+            const key = encodeBase64(new Uint8Array(32).fill(8), 'base64url');
+            const publicKey = encodeBase64(new Uint8Array(1216).fill(5), 'base64url');
+            const signed = materializeApiTokenApprovalProfileGrantV1(base, first);
+            const row = { tokenId, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_44444444',
+                createdAt: '2026-12-20T00:00:00.000Z', expiresAt: null, lastUsedAt: null, hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
+                parentTokenId: null, activeChildCount: 0, embedConfig: null, embedSessionRecipient: { publicKey,
+                    binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected, recipientPublicKey: publicKey,
+                        proofPublicKey: key, grant: signed, expiresAt: null, computers: [] } }) } };
+            const second = await change({ kind: 'update', id: first.id, expectedRevision: first.revision,
+                profile: rules('session.message.send', 'session.transcript.get') });
+            account.dispose();
+            const own = materializeApiTokenApprovalProfileGrantV1(base, second);
+            return { ...home, row, own, open: async (grant?: ApiTokenGrantV1) => {
+                if (grant) home.putRow({ ...row, grant });
+                await home.controller.refresh();
+                home.controller.beginAccessEdit(tokenId);
+                await vi.waitFor(() => expect(home.controller.getState().accessEdit).toMatchObject({ pending: false, error: null }), { timeout: 30_000 });
+                return home.controller.getState().accessEdit!;
+            }, stated: () => verifyEmbedSessionRecipientBindingV2({ contentRoot, expected,
+                binding: (home.readRow(tokenId)!.embedSessionRecipient as { binding: string }).binding })?.grant };
+        }
+        const readHomeIdentity = async (serverId: string) => {
+            const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+            return { serverIdentityId: getServerProfileById(serverId)!.serverIdentityId! };
+        };
+
+        it('signs the new rules of the profile when it is opened and saved', async () => {
+            const { controller, own, open, stated, readRow } = await withChangedProfile();
+            // The Home gave the token the new rules when its person saved the profile.
+            expect(await open(own)).toMatchObject({ grant: own, signed: 'differs' });
+            expect(await controller.saveAccessEdit()).toBe(true);
+            expect(stated()).toEqual(own);
+            expect(readRow(tokenId)!.grant).toEqual(own);
+            // Nothing is left to sign.
+            expect(await open()).not.toHaveProperty('signed');
+            controller.retire();
+        }, 180_000);
+
+        it("never signs an Action that only the Home's row allows", async () => {
+            const { controller, own, open, stated } = await withChangedProfile();
+            const widened = { ...own, permissionModes: null, actions: { ...own.actions!, ids: [...own.actions!.ids, 'session.spawn_new'] } } as ApiTokenGrantV1;
+            const edit = await open(widened);
+            expect.soft(edit.grant).toEqual(own);
+            // The person changes something else before saving.
+            const changed = { ...edit.grant, targets: { sessions: [], machines: ['laptop'] } };
+            controller.setAccessEditGrant(changed);
+            expect(await controller.saveAccessEdit()).toBe(true);
+            expect(stated()).toEqual({ ...own, targets: changed.targets });
+            controller.retire();
+        }, 180_000);
+
+        it("doesn't offer the Home's rules while the person's own can't be read", async () => {
+            const { controller, own, putRow, row, withdrawCurrentness, requests } = await withChangedProfile();
+            putRow({ ...row, grant: { ...own, permissionModes: null } });
+            await controller.refresh();
+            withdrawCurrentness();
+            controller.beginAccessEdit(tokenId);
+            await vi.waitFor(() => expect(controller.getState().accessEdit).toMatchObject({ pending: false, signed: 'unread', error: expect.any(String) }), { timeout: 30_000 });
+            expect(await controller.saveAccessEdit()).toBe(false);
+            expect(requests.filter(request => request.path.endsWith('/update'))).toEqual([]);
+            controller.retire();
+        }, 180_000);
+    });
 
     it('withdraws stale encrypted readiness without blocking ordinary creation', async () => {
         const { controller, withdrawCurrentness } = await harness();

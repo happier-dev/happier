@@ -130,6 +130,19 @@ export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
         ? { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) } : null;
 }
 
+/** The key that receives work for the Account's own Machine, only when the Account content root sealed exactly it. */
+export function readOwnMachineRecipientV1(input: Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]):
+    Readonly<{ machineId: string; installationId: string; installationXWingPublicKey: string }> | null {
+    const { machine } = input;
+    const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
+    if (!machine.installationId || typeof machine.installationPublicKey !== 'string' || !xWing.success) return null;
+    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+        expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId,
+            installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64'),
+            installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } })
+        ? { machineId: machine.id, installationId: machine.installationId, installationXWingPublicKey: xWing.data } : null;
+}
+
 /**
  * Account-signed binding of one Machine installation's keys.
  *

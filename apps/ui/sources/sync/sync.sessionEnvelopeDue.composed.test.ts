@@ -5,6 +5,8 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { removeAccountFromShareStatementV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -23,6 +25,7 @@ import { DEFAULT_EMBED_DRAFT } from '@/components/settings/embeds/embedDraft';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createOwnMachineReadResponseFixture, createOwnMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 
@@ -262,6 +265,99 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await waitForHomeGovernance(() => expect(dueReads).toBe(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
     expect(deliveries).toHaveLength(3);
+});
+
+it('keeps a limited token on its named Sessions, the current computers and the rules its person saved', async () => {
+    const [{ Encryption }, { updateCurrentAccountApiToken }] = await Promise.all([import('./encryption/encryption'), import('./api/account/apiTokens')]);
+    const serverIdentityId = 'srv_limited_token_fixture';
+    const tokenId = '8746a868-aaa3-4f91-bb19-ebf18fa36392';
+    const secret = new Uint8Array(32).fill(87);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const expected = { homeId: serverIdentityId, accountId: ACCOUNT_ID, tokenId };
+    const publicKey = encodeBase64((await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(88))).publicKey, 'base64url');
+    const storedGrant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.message.send'] },
+        targets: { sessions: ['chosen'], machines: ['laptop'] }, permissionModes: ['default' as const] };
+    const laptop = await createOwnMachineRowFixture({ ...expected, contentRoot, machineId: 'laptop', fill: 61 });
+    const added = await createOwnMachineRowFixture({ ...expected, contentRoot, machineId: 'added-later', fill: 62 });
+    const computer = ({ id: machineId, installationId, installationXWingPublicKey }: typeof laptop) => ({ machineId, installationId, installationXWingPublicKey });
+    let stored = { grant: storedGrant, binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected,
+        recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), grant: storedGrant, expiresAt: null,
+        computers: [computer(laptop)] } }) };
+    const writer = await Encryption.create(secret);
+    const createDetail = async (sessionId: string, fill: number) => {
+        const dataKey = new Uint8Array(32).fill(fill);
+        await writer.initializeSessions(new Map([[sessionId, dataKey]]));
+        return V2SessionByIdResponseSchema.parse({ session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
+            encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
+            metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1 }),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: { v: 1, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
+                randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })) } });
+    };
+    const sessions = new Map([['chosen', await createDetail('chosen', 31)], ['same-computer', await createDetail('same-computer', 32)]]);
+    const readToken = () => ({
+        tokenId, grant: stored.grant, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
+        embedConfig: null, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        parentTokenId: null, activeChildCount: 0, hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
+        embedSessionRecipient: { publicKey, binding: stored.binding },
+    });
+    const deliveries: string[] = [];
+    const updates: unknown[] = [];
+    let started = false;
+    await restoreTestAccount({
+        serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
+        physicalRequest: (url, init) => {
+            const { pathname } = new URL(url);
+            const machines = started ? createOwnMachineReadResponseFixture([laptop, added], url, init) : null;
+            if (machines) return Promise.resolve(machines);
+            if (pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) {
+                const recipient = { kind: 'embed', embedTokenId: tokenId, recipientPublicKey: publicKey };
+                return Promise.resolve(jsonResponse(started ? {
+                    items: ['chosen', 'same-computer'].filter(id => !deliveries.includes(id)).map(sessionId => ({ sessionId, recipient })),
+                    embeds: [{ embedTokenId: tokenId, recipientPublicKey: publicKey, binding: stored.binding, targets: stored.grant.targets }], nextCursor: null,
+                } : NOTHING_DUE));
+            }
+            const delivered = /^\/v2\/sessions\/([^/]+)\/data-key\/envelopes$/u.exec(pathname);
+            if (delivered && init?.method === 'PATCH') {
+                deliveries.push(delivered[1]!);
+                return Promise.resolve(jsonResponse({ appliedCount: 1 }));
+            }
+            if (pathname === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return Promise.resolve(jsonResponse({ tokens: [readToken()] }));
+            if (pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as { grant?: typeof storedGrant; embedSessionRecipientBinding?: string };
+                updates.push(body);
+                // The Home refuses new rules without a new statement.
+                if (body.embedSessionRecipientBinding === undefined) return Promise.resolve(Response.json({ error: 'embed_session_binding_required' }, { status: 409 }));
+                stored = { grant: body.grant ?? stored.grant, binding: body.embedSessionRecipientBinding };
+                return Promise.resolve(jsonResponse({ apiToken: readToken() }));
+            }
+            return undefined;
+        },
+        runtimeRequest: path => {
+            const session = sessions.get(path.slice('/v2/sessions/'.length));
+            return session ? jsonResponse(session) : undefined;
+        },
+    });
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    await syncRuntime.resumeSync('changes-catch-up');
+    started = true;
+    await syncRuntime.resumeSync('socket-reconnect');
+    await waitForHomeGovernance(() => expect(deliveries).toEqual(['chosen']));
+    await waitForHomeGovernance(() => expect(updates).toEqual([{ tokenId, embedSessionRecipientBinding: stored.binding }]));
+    const read = () => verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot });
+    expect(read()).toMatchObject({ grant: storedGrant, computers: [computer(added), computer(laptop)] });
+    await flushHookEffects({ cycles: 20, turns: 5 });
+    // Another Session on the same computer isn't handed out, and unchanged computers write nothing.
+    await syncRuntime.resumeSync('socket-reconnect');
+    await flushHookEffects({ cycles: 20, turns: 5 });
+    expect(deliveries).toEqual(['chosen']);
+    expect(updates).toHaveLength(1);
+
+    const grant = { ...storedGrant, targets: { sessions: [], machines: ['laptop'] }, permissionModes: ['default' as const, 'plan' as const] };
+    await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
+    expect(read()).toMatchObject({ grant, computers: [computer(laptop)] });
 });
 
 it('renews the proof for a changed Embed scope, then runs the due pass without waiting for a reconnect', async () => {

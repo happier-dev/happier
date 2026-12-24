@@ -36,11 +36,14 @@ separately from your signed-in sessions.
    token with full access and Encryption access can decrypt all encrypted content
    in that Account, including content created later. Tokens issued before the
    switch keep the original content key. A limited token never carries an
-   Account key, so it can't read or change encrypted content; use a full-access
-   token with Encryption access or the signed-in Happier app for that. An Embed
-   key receives only the keys of the Sessions you allow for it.
+   Account key. It opens only the Sessions it starts and the Sessions you chose
+   for it (see [Limited tokens on an encrypted Account](#limited-tokens-on-an-encrypted-account)).
+   For other encrypted content, use a full-access token with Encryption access or
+   the signed-in Happier app. An Embed key receives only the keys of the Sessions
+   you allow for it.
    To run Actions on your own Machine on an encrypted Account, use the Happier SDK
-   with a full token that has Encryption access, or sign in through Connect.
+   with a limited token or a full token that has Encryption access, or sign in
+   through Connect.
    A token without Encryption access receives `client_required` from the daemon
    before any approval reaches your Inbox.
    Either way, the token's grant still controls what it can request from
@@ -103,6 +106,36 @@ starts an Agent. The start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token
 for those Workflows.
 
+### Limited tokens on an encrypted Account
+
+In 0.3 development builds, a limited token you create in the Happier app can start
+a Session on your own computer and send to the Sessions it started or that you chose
+for it. Use it with the Happier SDK.
+
+When you create the token, the app signs what the token may do: its Actions,
+sessions, computers, models, permission modes and end date. Your computer checks
+that signature on every call. Your Home stores it but can't make or widen it, so
+your Home alone can't start anything on your computer. Permission prompts and
+approvals work as before.
+
+- To read a Session or send to it, the token needs both the Send and the read
+  permission for Sessions. A token that only starts Sessions doesn't need them.
+- A computer you add later is included the next time you open the Happier app.
+- If you change the token, the app signs it again. If you see "What this API token
+  may do has changed", open the token in Happier and save it again. This also
+  happens after you change the approval profile the token uses. The app signs what
+  you chose, not what your Home reports.
+- A Session that is stopped isn't started again by the token's message.
+- Limited tokens created before this version keep working as they did. To use one
+  with an encrypted Account, create a new token.
+- Give the token an end date. Revoking a token takes effect at your Home; the end
+  date also holds on your computer itself.
+- After you replace your recovery key, create new limited tokens.
+- Your Home could deliver one of the token's calls again, without a time limit.
+- An Agent in a Session the token started works with your own access on that computer.
+- The token can't start a Session under a managing Session or in a discussion.
+- Reviews, Workflow Runs and Embeds that start Sessions aren't included yet.
+
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's
@@ -113,7 +146,7 @@ An encryption-capable credential begins with `hapc_v1`. In the development SDK,
 the extra local material protects the complete Action request and result from the
 configured Home while it relays them. Only the embedded bearer is sent for authentication.
 Keep the complete compound credential in your secret manager: it grants access
-to Account-encrypted content, and revocation cannot make already opened keys or
+to encrypted content (for a limited token, only to its own Sessions), and revocation cannot make already opened keys or
 data unknown again.
 
 ## Scope a guest token to a session

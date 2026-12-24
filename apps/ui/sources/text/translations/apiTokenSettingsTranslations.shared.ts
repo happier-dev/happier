@@ -231,6 +231,7 @@ export const english = {
             noWebsites: 'Scripts and servers only',
             content: 'Content access',
             contentOn: 'It can read end-to-end encrypted content through supported SDK calls.',
+            contentOwnSessions: 'It can open only the sessions it starts or that you chose for it.',
             contentOff: 'It can’t read end-to-end encrypted content.',
             children: 'Embedded credentials',
             childrenDescription: 'Short-lived keys your app minted from this token for its pages.',

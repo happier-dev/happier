@@ -110,9 +110,10 @@ export async function createReadyMachineContentRootSlot(input: Readonly<{
     installationId: string;
     installation: tweetnacl.SignKeyPair;
     currentRecipient: RotatedE2eeAccountFixture["currentRecipient"];
+    signInId?: string;
 }>): Promise<MachineContentRootUpgradeSlotV1> {
     const { accountId, machineId, installationId, installation, currentRecipient } = input;
-    const request = { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId, machineId, installationId, signInId: null,
+    const request = { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId, machineId, installationId, signInId: input.signInId ?? null,
         installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
     const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
         accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };

@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../../crypto/base64.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +12,7 @@ import {
     computeMachineInstallationPairingAccountDigestV1,
     createMachineInstallationBindingSigningInputV1,
     readVerifiedMachineInstallationPairingCandidateV1,
+    readOwnMachineRecipientV1,
     sealMachineInstallationKeySelfBindingV1,
     signMachineInstallationBindingV1,
     tagMachineInstallationPairingCandidateV1,
@@ -52,6 +54,14 @@ describe('own Machine installation self-binding', () => {
         const { publicKey: otherRecipient } = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
         const otherTarget = { ...currentTarget, installationXWingPublicKey: otherRecipient };
         expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: otherTarget, contentRoot })).toBe(false);
+
+        const row = (recipient: Uint8Array) => ({ id: target.machineId, installationId: target.installationId,
+            installationPublicKey: encodeBase64(target.installationPublicKey), installationXWingPublicKey: encodeCanonicalBase64Url(recipient),
+            installationKeySelfBindingV1: binding });
+        const read = (machine: ReturnType<typeof row>) => readOwnMachineRecipientV1({ homeId: target.homeId, accountId: target.accountId, contentRoot, machine });
+        expect(read(row(installationXWingPublicKey))).toEqual({ machineId: target.machineId, installationId: target.installationId,
+            installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) });
+        expect(read(row(otherRecipient))).toBeNull();
     });
 });
 

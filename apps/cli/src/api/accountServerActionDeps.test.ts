@@ -1133,6 +1133,53 @@ describe('Account API token HTTP adapter', () => {
     expect(verifyEmbedSessionRecipientBindingV1({ binding: proofs[0], expected: proofFor('after'), contentRoot })).toBe(true);
   });
 
+  it("signs a limited token's changed rules with the person's own computers", async () => {
+    const { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
+    const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { encodeBase64: encode, getRandomBytes } = await import('./encryption');
+    const contentRoot = new Uint8Array(32).fill(52);
+    const keys = tweetnacl.box.keyPair();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const expected = { homeId: 'srv_limited_home', accountId: 'owner', tokenId: '12345678-1234-4234-8234-123456789abd' };
+    const publicKey = encode(new Uint8Array(1216).fill(5), 'base64url');
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default' as const], targets: { sessions: [], machines: ['laptop'] } };
+    const installationXWing = (await createXWingDraft11Recipient(new Uint8Array(32).fill(6))).publicKey;
+    const machine = (id: string, root: Uint8Array) => {
+      const installationPublicKey = new Uint8Array(32).fill(7);
+      return { id, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, managedMachineRef: null,
+        installationId: `installation-${id}`, installationPublicKey: encode(installationPublicKey), installationXWingPublicKey: encode(installationXWing, 'base64url'),
+        installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: root, randomBytes: getRandomBytes, target: { homeId: expected.homeId,
+          accountId: expected.accountId, machineId: id, installationId: `installation-${id}`, installationPublicKey, installationXWingPublicKey: installationXWing } }) };
+    };
+    const row = (binding: string) => ({ tokenId: expected.tokenId, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
+      displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
+      hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null, embedSessionRecipient: { publicKey, binding } });
+    const stored = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected, recipientPublicKey: publicKey,
+      proofPublicKey: encode(new Uint8Array(32).fill(8), 'base64url'), grant, expiresAt: null, computers: [] } });
+    const machines = [machine('laptop', contentRoot), machine('unconfirmed', new Uint8Array(32).fill(53))];
+    // The Home's list leaves out the keys. A read of chosen computers carries them.
+    app.get('/v1/machines', async () => machines.map(({ id }) => ({ id })));
+    app.post('/v1/machines/read-batch', async request => ({ results: (request.body as { machineIds: string[] }).machineIds
+      .map(machineId => ({ machineId, status: 'found', machine: machines.find(({ id }) => id === machineId) })) }));
+    app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row(stored)] }));
+    const statements: string[] = [];
+    app.post('/v1/auth/api-tokens/update', async (request, reply) => {
+      const { embedSessionRecipientBinding } = request.body as { embedSessionRecipientBinding?: string };
+      if (embedSessionRecipientBinding === undefined) return reply.code(409).send({ error: 'embed_session_binding_required' });
+      statements.push(embedSessionRecipientBinding);
+      return { apiToken: row(embedSessionRecipientBinding) };
+    });
+    const deps = createAccountServerActionDeps({ token, serverId: 'home-a', serverIdentityId: expected.homeId, serverHttpBaseUrl: 'http://account.test',
+      credentials: { token, encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey, contentRoot } } });
+    const changed = { ...grant, targets: null, permissionModes: ['default' as const, 'plan' as const] };
+    await expect(deps.accountApiTokensUpdateAction!({ input: { tokenId: expected.tokenId, grant: changed }, context: { surface: 'cli', serverId: 'home-a' } }))
+      .resolves.toMatchObject({ apiToken: { tokenId: expected.tokenId } });
+    expect(statements).toHaveLength(1);
+    expect(verifyEmbedSessionRecipientBindingV2({ binding: statements[0], expected, contentRoot })).toMatchObject({ grant: changed,
+      computers: [{ machineId: 'laptop', installationId: 'installation-laptop', installationXWingPublicKey: encode(installationXWing, 'base64url') }] });
+  });
+
   it.each(['accountApiTokensCreateAction', 'accountApiTokensUpdateAction'] as const)(
     'settles %s cancelled before transport issuance without fabricating uncertainty', async (action) => {
     let requests = 0;

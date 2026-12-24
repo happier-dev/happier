@@ -4313,6 +4313,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                 noWebsites: '仅限脚本和服务器',
                 content: '内容访问',
                 contentOn: '它可以通过受支持的 SDK 调用读取端到端加密内容。',
+                contentOwnSessions: '它只能打开由它启动的会话，或你为它选择的会话。',
                 contentOff: '它无法读取端到端加密内容。',
                 children: '嵌入凭据',
                 childrenDescription: '你的应用从此令牌为其页面签发的短期密钥。',

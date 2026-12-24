@@ -4,7 +4,7 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenApprovalProfileBindingV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
-import { EmbedSessionRecipientBindingV1Schema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -42,14 +42,17 @@ export const AccountApiTokenEncryptionAccessV2Schema = lazyZodSchema(() => z.str
 }));
 export type AccountApiTokenEncryptionAccessV2 = z.infer<typeof AccountApiTokenEncryptionAccessV2Schema>;
 
-/** An Embed carries no Account key. Its own recipient receives the key of each Session the owner allows. */
+/**
+ * An Embed and a limited token carry no Account key. Their own recipient receives the key of each Session the owner
+ * allows. A limited token's binding also states everything the owner lets it do.
+ */
 export const AccountApiTokenEmbedEncryptionAccessSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(3),
   serverIdentityId: ApiTokenHomeIdentitySchema,
   contentPublicKey: ApiTokenContentPublicKeySchema,
   embedSessionRecipientPublicKey: ApiTokenXWingContentPublicKeySchema,
   /** Absent once a scope change dropped a proof its owner couldn't renew. */
-  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingV1Schema),
+  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingSchema),
 }));
 
 export const AccountApiTokenEncryptionAccessSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
@@ -81,7 +84,7 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
-  /** An Embed's own key for current encrypted Sessions; absent on Embeds that have none. */
+  /** An Embed's or limited token's own key for current encrypted Sessions; absent when it has none. */
   embedSessionRecipient: z.optional(EmbedSessionRecipientStateV1Schema),
 }));
 export type AccountApiTokenSummaryV1 = z.infer<typeof AccountApiTokenSummaryV1Schema>;
@@ -178,12 +181,13 @@ function apiTokenUpdateHttpInputSchemaV1(allowProfileUpdate: boolean) {
     oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
     /**
      * The owner's proof for an Embed whose targets change, from the App or computer holding the
-     * content root. Null drops a proof that host can't renew; the Embed then needs a new key.
+     * content root. Alone, it renews a limited token's statement when the owner's computers change. Null drops a proof that host can't renew; the Embed then needs a new key.
      */
-    embedSessionRecipientBinding: z.optional(z.nullable(EmbedSessionRecipientBindingV1Schema)),
+    embedSessionRecipientBinding: z.optional(z.nullable(EmbedSessionRecipientBindingSchema)),
     profileUpdate: z.optional(allowProfileUpdate ? AccountApiTokenApprovalProfileUpdateV1Schema : z.never()),
   }).check(
-    z.refine(value => value.profileUpdate !== undefined || hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined,
+    z.refine(value => value.profileUpdate !== undefined || hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined
+      || value.embedSessionRecipientBinding !== undefined,
       ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED),
     z.refine(value => value.profileUpdate === undefined || (!hasAccountApiTokenUpdateChange(value) && value.oauthEncryptedContent === undefined),
       'Apply an approval profile separately from other token edits.'),

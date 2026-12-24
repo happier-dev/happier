@@ -48,7 +48,7 @@ import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials } from './ownMachineAccountKeys';
+import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
@@ -109,6 +109,7 @@ const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
 const requesterTokenStorage = Symbol('admittedRequesterTokenStorage');
 const requesterAccountMaterial = Symbol('requesterAccountMaterial');
 const requesterTokenContentAdmitted = Symbol('requesterTokenContentAdmitted');
+const requesterLimitedTokenRecipient = Symbol('requesterLimitedTokenRecipient');
 async function readTelemetryEnvironmentArtifactViaHttp(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   artifactId: string;
@@ -186,6 +187,7 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
+  [requesterLimitedTokenRecipient]?: string;
 };
 
 const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
@@ -252,6 +254,8 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
   installedAccountId?: string | null;
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
   opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
+  /** A limited token proved this call and gets no Account root. */
+  limitedToken?: ProvenOwnLimitedToken;
   signal?: AbortSignal;
 }>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
   const { binding, installedAccountId, opened } = input;
@@ -267,6 +271,7 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
     await input.admitPlainOwnAccount?.(binding.accountId);
     return undefined;
   }
+  if (input.limitedToken) return undefined;
   if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
     || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
     || opened.encryption.serverIdentityId !== binding.serverIdentityId) return null;
@@ -336,12 +341,20 @@ export function readRequesterApiTokenExactSessionMaterial(
     ? { sessionId, material: { mode: 'e2ee', dataEncryptionKey }, proof: 'stored_metadata' } : undefined;
 }
 
+/** A proven limited token and the key it receives copies of its Sessions' keys under. */
+export function readProvenLimitedApiToken(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
+  const recipientPublicKey = (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterLimitedTokenRecipient];
+  return authorization && 'credentialId' in authorization.binding && recipientPublicKey
+    ? { tokenId: authorization.binding.credentialId, recipientPublicKey } : undefined;
+}
+
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
   signal?: AbortSignal, options?: Readonly<{
     metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption; exactSessionKey?: Uint8Array;
     openedOwnAccountRoot?: OpenedOwnApiTokenAccountRoot;
+    limitedToken?: ProvenOwnLimitedToken;
   }>,
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
@@ -523,6 +536,10 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       get: () => live && (mode === 'plain' || encryption) ? storage : undefined, enumerable: false,
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
+    if (options?.limitedToken) {
+      const { recipientPublicKey } = options.limitedToken;
+      Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipientPublicKey : undefined, enumerable: false });
+    }
     if (options?.exactSessionKey) {
       exactSessionKey = options.exactSessionKey.slice();
       Object.defineProperty(projection, requesterTokenSessionKey, { get: () => live ? exactSessionKey : undefined, enumerable: false });

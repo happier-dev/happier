@@ -31,7 +31,8 @@ import { type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '@
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
-import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { prepareApiTokenApprovalProfileUpdateV1, resolveOwnApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenStatementCurrentV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionId, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
@@ -98,7 +99,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import type { EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import {
   materializeSessionAccessGrantEnvelope,
   updateSessionShareStatement,
@@ -267,6 +268,7 @@ async function executeAccountSecurityGet<TOutputSchema extends z.ZodMiniType>(
   }
   return params.outputSchema.parse(response.data);
 }
+
 
 /**
  * Thin CLI/daemon adapter for Account-server-owned auth Actions. The canonical
@@ -605,10 +607,22 @@ export function createAccountServerActionDeps(input: Readonly<{
       return { ok: false as const, errorCode: code, error: code };
     }
   }
-  /** Undefined when this computer can't prove it; null when the Embed's current proof no longer counts. */
+  /** The profile as its owner opens it here, projected to the rules a token gets. */
+  const prepareOwnApprovalProfileUpdate = async (kind: AccountApiTokenApprovalProfileUpdateV1['kind'], profileId: string,
+    context: ActionExecutorContext, signal?: AbortSignal) => {
+    const custody = await resolveAccountArtifactCustody(context);
+    if (!custody.ok) return { custody: null, prepared: custody };
+    const profile = profileId === READ_ONLY_APPROVAL_PROFILE_ID ? undefined
+      : await runWithServerHttpBaseUrl(custody.endpoint, async () => {
+        const { readCliSavedApprovalProfile } = await import('@/settings/actionsSettingsProvider');
+        return readCliSavedApprovalProfile(custody.credentials, profileId, signal);
+      });
+    return { custody, prepared: prepareApiTokenApprovalProfileUpdateV1(kind, profileId, profile) };
+  };
+  /** Undefined when this computer can't prove it; a null proof when the current one of the Embed or limited token no longer counts. */
   const prepareEmbedSessionRecipientBinding = async (
-    tokenId: string, targets: EmbedSessionTargetsV1, context: ActionExecutorContext, signal?: AbortSignal,
-  ): Promise<string | null | undefined> => {
+    { tokenId, grant: chosen, profileUpdate }: AccountApiTokensUpdateHttpInputV1, context: ActionExecutorContext, signal?: AbortSignal,
+  ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding'> | undefined> => {
     const credentials = input.credentials?.token === input.token ? input.credentials : undefined;
     if (!credentials || !serverIdentityId || credentials.requesterSessionCredentialScope) return undefined;
     const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }, { getRandomBytes }, { resealEmbedSessionRecipientBindingV1 }] = await Promise.all([
@@ -623,10 +637,41 @@ export function createAccountServerActionDeps(input: Readonly<{
     const parsed = AccountApiTokensListActionOutputV1Schema.safeParse(listed);
     const embed = parsed.success ? parsed.data.tokens.find(token => token.tokenId === tokenId) : undefined;
     if (!embed?.embedSessionRecipient) return undefined;
-    return resealEmbedSessionRecipientBindingV1({
-      recipient: embed.embedSessionRecipient, targets, contentRoot, randomBytes: getRandomBytes,
+    if (!embed.embedConfig) {
+      // A limited token's statement names all its rules and the person's own computers.
+      const [{ renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
+        { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
+        import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
+        import('@happier-dev/protocol/machines/machineReadBatchV1')]);
+      const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+        const headers = resolveRequestHeaders({ context, effectActionId: 'account.apiTokens.update', method, path, ...(body ? { body } : {}) });
+        const answer = headers.ok ? await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method, path, sideEffectClass: 'read',
+          ...(body ? { body, accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}), ...(signal ? { signal } : {}) }) : headers;
+        return answer.ok && 'response' in answer && answer.response.status === 200 ? answer.response.data : null;
+      };
+      // The list doesn't carry the computers' keys. A read of chosen computers does.
+      const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
+      if (!owned.success) return undefined;
+      const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
+        await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
+      if (machines && !machines.success) return undefined;
+      const computers = (machines?.data.results ?? []).flatMap(row => row.status === 'found'
+        && readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine }) || []);
+      const { binding } = embed.embedSessionRecipient;
+      const expected = { homeId: serverIdentityId, accountId, tokenId };
+      // Choosing a profile changes only its part of what the person signed before.
+      const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
+      const changed = chosen ?? (stated && profileUpdate ? { ...stated.grant, approvalProfile: profileUpdate.binding } : undefined);
+      const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId =>
+        (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
+      // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
+      return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected }) }
+        : undefined;
+    }
+    return { ...(chosen ? { grant: chosen } : {}), embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({
+      recipient: embed.embedSessionRecipient, targets: (chosen ?? embed.grant).targets, contentRoot, randomBytes: getRandomBytes,
       current: { homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
-    });
+    }) };
   };
   const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
@@ -800,6 +845,19 @@ export function createAccountServerActionDeps(input: Readonly<{
     return readAccountApiTokenHttpFailure(dispatch.response) ?? settleAccountServerActionHttpOutput({
       data: dispatch.response.data, outputSchema: AccountApiTokensUpdateActionOutputV1Schema, sideEffectClass,
     });
+  };
+  /** An Embed's changed targets or a limited token's changed rules need the owner's proof, which only a computer holding the content root can make. */
+  const updateAccountApiToken: typeof dispatchAccountApiTokenUpdate = async (effectActionId, body, context, signal, assertCurrent) => {
+    const send = (change: AccountApiTokensUpdateHttpInputV1) => dispatchAccountApiTokenUpdate(effectActionId, change, context, signal, assertCurrent);
+    const isRefused = (result: Awaited<ReturnType<typeof send>>) => 'errorCode' in result && result.errorCode === EMBED_SESSION_BINDING_REQUIRED_ERROR;
+    let result = await send(body);
+    // Home stores an approval profile's new rules without a proof, so that one follows.
+    if ((body.grant || body.profileUpdate) && (isRefused(result) || 'apiToken' in result && !isApiTokenStatementCurrentV2(result.apiToken))) {
+      const proof = await prepareEmbedSessionRecipientBinding(body, context, signal);
+      if (proof) result = await send({ ...body, ...proof });
+    }
+    return 'errorCode' in result && isRefused(result)
+      ? { ...result, error: `${result.errorCode}: make this change in the Happier app, or on a computer signed in with your recovery key.` } : result;
   };
   const openShareRecord = async (actionId: ActionId, key: string, context: ActionExecutorContext) => {
     // Work received for somebody else on this computer never writes this Account's record.
@@ -2602,30 +2660,15 @@ export function createAccountServerActionDeps(input: Readonly<{
       const prepared = await prepareApiTokenBody('account.apiTokens.update', actionInput,
         signal ? { ...actionContext, signal } : actionContext);
       if (!prepared.ok) return prepared;
-      const send = (body: AccountApiTokensUpdateHttpInputV1) =>
-        dispatchAccountApiTokenUpdate('account.apiTokens.update', body, actionContext, signal, prepared.assertCurrent);
-      const { body } = prepared;
-      const result = await send(body);
-      if (!('errorCode' in result) || result.errorCode !== EMBED_SESSION_BINDING_REQUIRED_ERROR || !body.grant) return result;
-      // An Embed's changed targets need the owner's proof, which only a computer holding the content root can make.
-      const embedSessionRecipientBinding = await prepareEmbedSessionRecipientBinding(body.tokenId, body.grant.targets, actionContext, signal);
-      return embedSessionRecipientBinding === undefined
-        ? { ...result, error: `${result.errorCode}: change this Embed's targets in the Happier app, or on a computer signed in with your recovery key.` }
-        : send({ ...body, embedSessionRecipientBinding });
+      return updateAccountApiToken('account.apiTokens.update', prepared.body, actionContext, signal, prepared.assertCurrent);
     },
     accountApiTokenApprovalProfileAction: async ({ input: { tokenId, profileId }, kind, context, signal }) => {
       const mismatch = await accountServerTargetMismatch(context);
       if (mismatch) return mismatch;
-      const custody = await resolveAccountArtifactCustody(context);
-      if (!custody.ok) return custody;
-      const profile = profileId === READ_ONLY_APPROVAL_PROFILE_ID ? undefined
-        : await runWithServerHttpBaseUrl(custody.endpoint, async () => {
-          const { readCliSavedApprovalProfile } = await import('@/settings/actionsSettingsProvider');
-          return readCliSavedApprovalProfile(custody.credentials, profileId, signal);
-        });
-      const prepared = prepareApiTokenApprovalProfileUpdateV1(kind, profileId, profile);
+      const { custody, prepared } = await prepareOwnApprovalProfileUpdate(kind, profileId, context, signal);
+      if (!custody) return prepared;
       if (!prepared.ok) return prepared;
-      return dispatchAccountApiTokenUpdate(
+      return updateAccountApiToken(
         kind === 'bind' ? ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 : ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1,
         { tokenId, profileUpdate: prepared.update }, context, signal, async () => {
           signal?.throwIfAborted();

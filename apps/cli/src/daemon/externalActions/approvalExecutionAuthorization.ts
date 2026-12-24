@@ -7,6 +7,7 @@ import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalAc
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitOwnApiTokenAccountRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -56,17 +57,22 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       let access: ExternalActionApiTokenContentAccessV2 | undefined;
       let accessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
       let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
+      let limitedToken: ProvenOwnLimitedToken | undefined;
       if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
         const encryption = await input.resolveEncryption?.(signal, projected);
         if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
-        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: originalActionEnvelope, material: encryption.material,
+        const limited = originalActionEnvelope.invocationKeys
+          ? await openOwnLimitedTokenRequest({ envelope: originalActionEnvelope, binding, own: encryption, ...(signal ? { signal } : {}) }) : undefined;
+        if (limited === null || limited && 'refusal' in limited) return null;
+        limitedToken = limited;
+        const opened = limited?.request ?? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: originalActionEnvelope, material: encryption.material,
           binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
             credentialId: binding.credentialId, actionId: binding.actionId,
             requestId: binding.requestId, target: binding.target } });
         if (!opened) return null;
-        openedOwnTransport = { encryption };
+        if (!limited) openedOwnTransport = { encryption };
         actionInput = opened.input;
-        access = opened.apiTokenContentAccess;
+        access = limited ? undefined : opened.apiTokenContentAccess;
         const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;
         if (access && resolveAuthenticatedOwnAccountId) {
           accessSource = {
@@ -80,7 +86,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
       const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({ binding,
-        opened: openedOwnTransport, admitPlainOwnAccount: input.admitPlainOwnAccount, signal,
+        opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}), admitPlainOwnAccount: input.admitPlainOwnAccount, signal,
       });
       if (openedOwnAccountRoot === null) return null;
       const contentDemand = readExternalActionRequesterAccountContentDemandV1({
@@ -94,7 +100,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
         const content = await prepareApiTokenDeploymentAccountProjection(projected, signal,
-          { ...(contentDemand === true ? {} : { metadataOnly: true as const }),
+          { ...(contentDemand === true && !limitedToken ? {} : { metadataOnly: true as const }),
+            ...(limitedToken ? { limitedToken } : {}),
+            ...(limitedToken?.sessionDataKey ? { exactSessionKey: limitedToken.sessionDataKey } : {}),
             ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
         if (!content) {
           releaseAccess?.();

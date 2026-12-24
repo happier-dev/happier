@@ -13,10 +13,11 @@ import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActi
 import { projectExternalActionWorkflowSessionLeafContextV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { allowsApiTokenContentDelegation, API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnApiTokenAccountRoot, assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -59,7 +60,7 @@ import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionE
 import { completeActionResult, completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
-import { isApiTokenActionEffectWithinTargetV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
@@ -160,6 +161,8 @@ export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorizati
   /** Installed Account material, projected only by the daemon's own credential resolver. */
   accountContentEncryption?: StoredCredentials['encryption'];
   resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
+  /** This computer's own copy of one Session's key, when the Account itself made that copy. */
+  readOwnSessionDataKey?: (sessionId: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
 }> | null>;
 
 /** Home currentness at the reached executor admission boundary, not a cached grant. */
@@ -611,6 +614,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let decodedTokenContentAccess: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['apiTokenContentAccess'];
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
   let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
+  let limitedToken: ProvenOwnLimitedToken | undefined;
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   let prepare = preparedResponse;
@@ -688,8 +692,26 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       refuseExternalActionPhase('encryption_receiver', input.currentMachineId);
       return refuseExternalActionEnvelope(request, 'encryption_receiver_mismatch');
     }
+    let material = encryption.material;
+    if (request.invocationKeys && executionAuthorization?.success) {
+      const proven = await openOwnLimitedTokenRequest({ envelope: request, binding: executionAuthorization.data.binding, own: encryption,
+        ...(input.signal ? { signal: input.signal } : {}) });
+      if (!proven) {
+        refuseExternalActionPhase('limited_api_token', input.currentMachineId);
+        return refuseExternalActionEnvelope(request, 'strict_open_limited_api_token');
+      }
+      invocationSecret = proven.invocationKey;
+      material = { type: 'contentRoot', contentRoot: proven.invocationKey };
+      if ('refusal' in proven) {
+        const prepared = prepareExternalActionResponseV2({ binding, request, execution: proven.refusal,
+          executedMachineId: input.currentMachineId, material, randomBytes });
+        return { kind: 'response', response: prepared.response, prepared };
+      }
+      limitedToken = proven;
+      invocationSessionKey = proven.sessionDataKey;
+    }
     const strictOpen: { phase?: StrictOpenPhase } = {};
-    const opened = timeApprovalPhaseSync('approval.external.request_open', () => openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: encryption.material,
+    const opened = limitedToken?.request ?? timeApprovalPhaseSync('approval.external.request_open', () => openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: encryption.material,
       onFailure: failure => { strictOpen.phase = failure.phase; refuseExternalActionPhase(failure.phase, input.currentMachineId, failure.error, {
         ...readSessionInputAdmissionDiagnostic({ actionId: actionId.data, requestId: request.requestId,
           accountEncryptionMode: executionAuthorization?.success ? executionAuthorization.data.binding.accountEncryptionMode : undefined }),
@@ -701,12 +723,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       return refuseExternalActionEnvelope(request, strictOpen.phase ? `strict_open_${strictOpen.phase}` : 'strict_open_refused');
     }
     try {
-      assertExternalActionResponseSealMaterialV2(request, encryption.material);
+      assertExternalActionResponseSealMaterialV2(request, material);
     } catch (error) {
       refuseExternalActionPhase('response_material', input.currentMachineId, error);
       return refuseExternalActionEnvelope(request, 'response_seal_material_unusable');
     }
-    if (resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
+    if (!limitedToken && resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
       openedOwnTransport = { encryption };
     }
     decodedInput = opened.input;
@@ -722,7 +744,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // Whole-Action transport encryption does not imply Account content custody.
     const contentDemand = readExternalActionRequesterAccountContentDemandV1({ actionId: actionId.data,
       input: opened.input, target: binding.target });
-    decodedTokenContentAccess = allowsApiTokenContentDelegation(contentDemand,
+    decodedTokenContentAccess = !limitedToken && allowsApiTokenContentDelegation(contentDemand,
       executionAuthorization?.success === true && apiTokenPrincipal?.accountId === executionAuthorization.data.binding.custodianAccountId)
       ? opened.apiTokenContentAccess : undefined;
     if (opened.apiTokenContentAccess && (contentDemand === true || decodedTokenContentAccess)
@@ -743,7 +765,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     hasProtectedLogsOperands = opened.resourceContinuation !== undefined || opened.machineServiceLogsGeneration !== undefined;
     prepare = (response) => timeApprovalPhaseSync('approval.external.response_prepare', () => {
       const prepared = prepareExternalActionResponseV2({ binding, request, execution: response.execution,
-        executedMachineId: input.currentMachineId, material: encryption.material, randomBytes });
+        executedMachineId: input.currentMachineId, material, randomBytes });
       return { kind: 'response', response: prepared.response, prepared };
     });
   } else {
@@ -759,14 +781,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({
     binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,
     requesterAccountId: apiTokenPrincipal?.accountId,
-    installedAccountId: input.currentAccountId, opened: openedOwnTransport,
+    installedAccountId: input.currentAccountId, opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}),
     admitPlainOwnAccount: input.admitPlainOwnAccount, signal: input.signal,
   }).catch((error: unknown) => {
     if (error instanceof CliAccountModeDowngradeUnverifiedError) return null;
     throw error;
   });
   if (openedOwnAccountRoot === null) return prepare({ v: 1, actionId: actionId.data,
-    requestId: envelope.data.requestId, execution: apiTokenEncryptionAccessRequired() });
+    requestId: envelope.data.requestId, execution: apiTokenEncryptionAccessRequired(apiTokenPrincipal && isApiTokenGrantRestrictedV1(apiTokenPrincipal.grant)
+      ? API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL : undefined) });
   if (openedOwnAccountRoot) decodedTokenContentAccess = undefined;
 
   // Native inventory retains its admitted invocation codec without Account
@@ -1313,7 +1336,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let homeRefusal: ActionExecuteFailure | null = null;
     try {
       projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal,
-        { ...(tokenAccountProjection === 'metadata' || invocationSessionKey ? { metadataOnly: true as const } : {}),
+        { ...(tokenAccountProjection === 'metadata' || invocationSessionKey || (limitedToken && tokenAccountProjection !== 'required') ? { metadataOnly: true as const } : {}),
+          ...(limitedToken ? { limitedToken } : {}),
           ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}),
           ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
     } catch (error) {

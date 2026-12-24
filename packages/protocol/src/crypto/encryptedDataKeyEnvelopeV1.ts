@@ -61,13 +61,13 @@ type SelfMaterial = Readonly<{ purpose: EncryptedDataKeyPurpose; contentRoot: Ui
 
 /**
  * Account recipients carry no context. A transfer key is always bound to its
- * transfer; Session and Machine keys sealed to a Machine installation are bound
+ * transfer, and a request key to its request; Session and Machine keys sealed to a Machine installation are bound
  * to it by `machineInstallationDataKeyContextV1`.
  */
 type OtherContext =
-  | Readonly<{ purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'session' | 'machine'>; context?: undefined }>
+  | Readonly<{ purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'external-action-request' | 'session' | 'machine'>; context?: undefined }>
   | Readonly<{ purpose: 'session' | 'machine'; context?: Uint8Array }>
-  | Readonly<{ purpose: 'transfer-key'; context: Uint8Array }>;
+  | Readonly<{ purpose: 'transfer-key' | 'external-action-request'; context: Uint8Array }>;
 type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XWingBoxDigest }>;
 
 const emptyContext = new Uint8Array(0);

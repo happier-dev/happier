@@ -4422,6 +4422,7 @@ const apiTokenSettingsTranslations = { pl: translated({
                 noWebsites: 'Tylko skrypty i serwery',
                 content: 'Dostęp do treści',
                 contentOn: 'Może odczytywać treści szyfrowane end-to-end przez obsługiwane wywołania SDK.',
+                contentOwnSessions: 'Może otwierać tylko sesje, które uruchamia lub które dla niego wybrano.',
                 contentOff: 'Nie może odczytywać treści szyfrowanych end-to-end.',
                 children: 'Osadzone poświadczenia',
                 childrenDescription: 'Krótkotrwałe klucze, które Twoja aplikacja wygenerowała z tego tokenu dla swoich stron.',

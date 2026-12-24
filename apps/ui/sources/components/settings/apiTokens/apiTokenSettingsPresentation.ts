@@ -169,6 +169,13 @@ export function formatApiTokenApprovalProfile(grant: ApiTokenGrantV1, savedName:
     return part ? formatApiTokenAccessSummaryPart(part) : null;
 }
 
+type ApiTokenKeyFacts = Pick<AccountApiTokenSummaryV1, 'embedSessionRecipient' | 'embedConfig'>;
+
+/** A limited token has its own key, which opens the Sessions it starts or was given and nothing else. */
+export function opensOnlyOwnSessions(token: Partial<ApiTokenKeyFacts>): boolean {
+    return token.embedSessionRecipient != null && !token.embedConfig;
+}
+
 /**
  * A token's access as one line, always in the order scope → Automations → targets → approve → models → websites →
  * content → expiry (plan 01 §6.1). Quiet defaults (every session, any model, no websites, API access
@@ -176,7 +183,7 @@ export function formatApiTokenApprovalProfile(grant: ApiTokenGrantV1, savedName:
  * review line all read this one owner.
  */
 export function buildApiTokenAccessSummaryParts(params: Readonly<{
-    token: Pick<AccountApiTokenSummaryV1, 'grant' | 'expiresAt' | 'hasEncryptionAccess'>;
+    token: Pick<AccountApiTokenSummaryV1, 'grant' | 'expiresAt' | 'hasEncryptionAccess'> & Partial<ApiTokenKeyFacts>;
     nowMs: number;
     names: ApiTokenAccessSummaryNames;
 }>): readonly ApiTokenAccessSummaryPart[] {
@@ -222,7 +229,7 @@ export function buildApiTokenAccessSummaryParts(params: Readonly<{
     if (grant.origins.length > 0) {
         parts.push({ kind: 'websites', host: grant.origins.length === 1 ? originHost(grant.origins[0]!) : null, count: grant.origins.length });
     }
-    if (params.token.hasEncryptionAccess) parts.push({ kind: 'content' });
+    if (params.token.hasEncryptionAccess && !opensOnlyOwnSessions(params.token)) parts.push({ kind: 'content' });
     const expiresAtMs = params.token.expiresAt ? Date.parse(params.token.expiresAt) : null;
     parts.push(expiresAtMs === null
         ? { kind: 'expiry', state: 'never', at: null }

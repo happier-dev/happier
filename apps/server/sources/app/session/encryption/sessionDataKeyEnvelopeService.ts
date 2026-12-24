@@ -371,6 +371,7 @@ type EmbedEnvelopeCandidate = Readonly<{
     recipientPublicKey: string;
     binding: string;
     grant: ApiTokenGrantV1;
+    limitedToken: boolean;
 }>;
 
 function admitsEmbedEnvelopeDelivery(grant: ApiTokenGrantV1, sessionId: string, targetMachineId?: string): boolean {
@@ -461,7 +462,9 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
         accountId: input.actorAccountId, serverIdentityId: input.serverIdentityId,
         ...(input.cursor ? { fromTokenId: input.cursor.embedTokenId } : {}),
     });
-    if (parents.size === 0) return { candidates: [], nextCursor: null };
+    if (parents.size === 0) return { candidates: [], nextCursor: null, limitedTokens: [] };
+    // Each pass lets the owner's client add a computer that appeared since the token was made.
+    const limitedTokens = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.limitedToken);
     const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
     const select = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
@@ -472,7 +475,8 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     let nextCursor: string | null = null;
     let remaining = input.limit;
     for (const [embedTokenId, recipient] of parents) {
-        const targets = recipient.grant.targets;
+        // A computer in a limited token's rules doesn't hand over that computer's other Sessions.
+        const targets = recipient.limitedToken ? { sessions: recipient.grant.targets?.sessions ?? [], machines: [] } : recipient.grant.targets;
         const narrowedToSessions = targets !== null && targets.machines.length === 0;
         if (narrowedToSessions && targets.sessions.length === 0) continue;
         const afterSessionId = input.cursor?.embedTokenId === embedTokenId ? input.cursor.afterSessionId : null;
@@ -506,7 +510,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     const access = await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.actorAccountId, capability: 'manageAccess', authentication: input.authentication,
     }, [...accessRows.values()]);
-    return { candidates: candidates.filter(candidate => access.get(candidate.sessionId)?.status === 'allowed'), nextCursor };
+    return { candidates: candidates.filter(candidate => access.get(candidate.sessionId)?.status === 'allowed'), nextCursor, limitedTokens };
 }
 
 /** Recover work from current grants even when the previous change cursor has expired. */
@@ -524,12 +528,13 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
         return { direct, embeds };
     });
     if (!snapshot.embeds) return snapshot.direct;
-    const { candidates, nextCursor } = snapshot.embeds;
-    const machineScoped = [...new Set(candidates.flatMap(candidate => candidate.grant.targets?.machines.length
+    const { candidates, nextCursor, limitedTokens } = snapshot.embeds;
+    const machineScoped = [...new Set(candidates.flatMap(candidate => !candidate.limitedToken && candidate.grant.targets?.machines.length
         ? [candidate.sessionId] : []))];
     const machines = machineScoped.length ? await input.resolveCurrentSessionMachines?.(machineScoped) : undefined;
     const items: SessionDataKeyEnvelopeDuePageV1['items'] = [...snapshot.direct.items];
-    const embeds = new Map<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>();
+    const embeds = new Map<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>(limitedTokens.map(
+        ([embedTokenId, { recipientPublicKey, binding, grant }]) => [embedTokenId, { embedTokenId, recipientPublicKey, binding, targets: grant.targets }]));
     for (const { sessionId, embedTokenId, recipientPublicKey, binding, grant } of candidates) {
         if (admitsEmbedEnvelopeDelivery(grant, sessionId, machines?.get(sessionId))) {
             items.push({ sessionId, recipient: { kind: 'embed', embedTokenId, recipientPublicKey } });
@@ -631,14 +636,17 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
     sessionId: string;
     authentication: SessionAccessAuthentication;
     resolveCurrentSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
+    /** The owner's own computer hands a limited token the key of the Session it just started there for it. */
+    fromOwnMachine?: string;
 }> & PatchSessionDataKeyEnvelopeRequestV1): Promise<SessionDataKeyEnvelopePatchResult> {
     const embed = 'encryptedDataKey' in input ? input : null;
-    if (embed && !input.authentication.verifiedPresentAccountCredential) return { ok: false, error: 'forbidden' };
+    if (embed && !input.fromOwnMachine && !input.authentication.verifiedPresentAccountCredential) return { ok: false, error: 'forbidden' };
     const validated = 'entries' in input ? validateEntries(input.entries) : [];
     if (validated === null) return { ok: false, error: "invalid_request" };
     const embedDelivery = embed ? {
         serverIdentityId: await getOrCreateServerIdentityId(),
-        targetMachineId: (await input.resolveCurrentSessionMachines?.([input.sessionId]))?.get(input.sessionId),
+        targetMachineId: input.fromOwnMachine
+            ?? (await input.resolveCurrentSessionMachines?.([input.sessionId]))?.get(input.sessionId),
     } : null;
 
     return await inTx(async tx => {
@@ -684,6 +692,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
                 serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
             });
+            if (input.fromOwnMachine && parent?.limitedToken !== true) return { ok: false, error: 'forbidden' };
             if (parent?.recipientPublicKey !== recipientPublicKey
                 || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
                 return { ok: false, error: 'recipient_changed' };

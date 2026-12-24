@@ -4304,6 +4304,7 @@ const apiTokenSettingsTranslations = { es: translated({
                 noWebsites: 'Solo scripts y servidores',
                 content: 'Acceso al contenido',
                 contentOn: 'Puede leer contenido cifrado de extremo a extremo mediante llamadas del SDK compatibles.',
+                contentOwnSessions: 'Solo puede abrir las sesiones que inicia o que elegiste para él.',
                 contentOff: 'No puede leer contenido cifrado de extremo a extremo.',
                 children: 'Credenciales insertadas',
                 childrenDescription: 'Claves de corta duración que tu app generó a partir de este token para sus páginas.',

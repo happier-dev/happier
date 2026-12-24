@@ -1,6 +1,6 @@
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
@@ -102,8 +102,12 @@ export function createCliTranscriptActionDeps(
         return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       }
       const { getSessionTranscript } = await import("@/session/services/getSessionTranscript");
+      const authorization = context?.externalActionExecutionAuthorization;
+      const exactSessionMaterial = readProvenLimitedApiToken(authorization)
+        ? readRequesterApiTokenExactSessionMaterial(authorization, sessionId) : undefined;
       return await getSessionTranscript({
         credentials: params.credentials,
+        ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
         serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         resolveAuthorizationHeaders,
         idOrPrefix: sessionId,

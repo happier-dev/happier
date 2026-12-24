@@ -1,4 +1,4 @@
-import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
@@ -15,6 +15,13 @@ export type EmbedSessionRecipient = Readonly<{
   tokenId: string;
 }>;
 
+/** What a limited token needs to seal and sign a call: the owner's current statement and its own signing key. */
+export type LimitedApiTokenCaller = Readonly<{
+  recipientBinding: string;
+  permissionPublicKey: string;
+  proofSecretKey: Uint8Array;
+}>;
+
 /** An ordinary encrypted credential opens Account content. An Embed's opens only the Session keys sealed to it. */
 type OpenedCredential =
   | Readonly<{ kind: 'account'; material: ProtectedActionMaterial }>
@@ -23,7 +30,11 @@ type OpenedCredential =
 export type ClientMachineMaterial =
   | Readonly<{ kind: 'plain' }>
   | Readonly<{ kind: 'account'; material: ProtectedActionMaterial; cacheable?: boolean }>
-  | Readonly<{ kind: 'runner' | 'machine'; material: ProtectedActionMaterial }>;
+  | Readonly<{ kind: 'runner' | 'machine'; material: ProtectedActionMaterial }>
+  /** The owner's own computer, called with a limited token's own proof. */
+  | Readonly<{ kind: 'limited' }>;
+
+const hasMaterial = (resolved: ClientMachineMaterial): resolved is Extract<ClientMachineMaterial, { material: unknown }> => 'material' in resolved;
 
 /** One root-client secret lifetime, shared by every derived handle. */
 export function createClientCredential(token: string) {
@@ -38,7 +49,7 @@ export function createClientCredential(token: string) {
   const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
-  const accountXWingPublicKey = parsed.accountXWingPublicKey;
+  const { accountXWingPublicKey, permissionPublicKey } = parsed;
   let credential: OpenedCredential | undefined;
   let initialization: Promise<OpenedCredential> | undefined;
   /**
@@ -116,13 +127,29 @@ export function createClientCredential(token: string) {
   /** Account content and calls made in the owner's name need an Account key, which an Embed never has. */
   const getMaterial = async (retrieve: () => Promise<unknown>): Promise<ProtectedActionMaterial> => {
     const opened = await openCredential(retrieve);
-    if (opened.kind === 'embed') throw new HappierTransportError(EMBED_ENCRYPTED_ACCOUNT_REFUSAL, { code: 'client_required' });
+    if (opened.kind === 'embed') throw new HappierTransportError(permissionPublicKey === undefined
+      ? EMBED_ENCRYPTED_ACCOUNT_REFUSAL : API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'client_required' });
     return opened.material;
   };
   const getEmbedSessionRecipient = async (retrieve: () => Promise<unknown>): Promise<EmbedSessionRecipient | null> => {
     const opened = await openCredential(retrieve);
     return opened.kind === 'embed' ? opened.recipient : null;
   };
+  /** Read for each call: the owner can change the rules or add a computer while this client lives. */
+  const getLimitedTokenCaller = permissionPublicKey === undefined ? undefined
+    : async (retrieve: () => Promise<unknown>): Promise<LimitedApiTokenCaller> => {
+      const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { deriveApiTokenProofKeyPairV1 }, rawResponse] = await Promise.all([
+        import('@happier-dev/protocol/auth/accountApiTokens'),
+        import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
+        retrieve(),
+      ]);
+      if (disposed) throw new HappierClientClosedError();
+      const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(rawResponse);
+      const access = response.success ? response.data.encryptionAccess : undefined;
+      const recipientBinding = access?.v === 3 ? access.embedSessionRecipientBinding : undefined;
+      if (recipientBinding === undefined) throw new HappierTransportError(API_TOKEN_RULES_CHANGED_REFUSAL, { code: 'client_required' });
+      return { recipientBinding, permissionPublicKey, proofSecretKey: deriveApiTokenProofKeyPairV1(wrappingSecret).secretKey };
+    };
   const getMachineMaterial = (
     machineId: string,
     resolve: () => Promise<ClientMachineMaterial>,
@@ -133,7 +160,7 @@ export function createClientCredential(token: string) {
       const shouldRetain = result.kind === 'runner' || (result.kind === 'account' && result.cacheable === true);
       if (!shouldRetain) machineMaterial.delete(machineId);
       if (disposed) {
-        if (result.kind !== 'plain') result.material.machineKey.fill(0);
+        if (hasMaterial(result)) result.material.machineKey.fill(0);
         throw new HappierClientClosedError();
       }
       return result;
@@ -176,7 +203,7 @@ export function createClientCredential(token: string) {
   };
   return {
     bearer,
-    encryption: { pins, getMaterial, getEmbedSessionRecipient, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
+    encryption: { pins, getMaterial, getEmbedSessionRecipient, getLimitedTokenCaller, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
       /** The v2 wrapping secret is eligible only inside a request sealed under this Account's current root. */
       apiTokenContentAccess: (usesCurrentAccountFrame: boolean) => {
         if (disposed) throw new HappierClientClosedError();
@@ -193,7 +220,7 @@ export function createClientCredential(token: string) {
       } else credential?.recipient.recipient.secretKey.fill(0);
       for (const pending of machineMaterial.values()) {
         void pending.then((resolved) => {
-          if (resolved.kind !== 'plain') resolved.material.machineKey.fill(0);
+          if (hasMaterial(resolved)) resolved.material.machineKey.fill(0);
         }, () => undefined);
       }
       for (const resolved of activeSharedMaterial.keys()) resolved.machineKey.fill(0);

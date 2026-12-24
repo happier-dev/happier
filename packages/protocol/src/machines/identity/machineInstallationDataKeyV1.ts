@@ -15,7 +15,9 @@ import { verifyMachineInstallationBindingV1, type MachineInstallationBindingPayl
  */
 export type MachineInstallationDataKeyScopeV1 =
     | Readonly<{ purpose: 'session'; sessionId: string }>
-    | Readonly<{ purpose: 'machine' }>;
+    | Readonly<{ purpose: 'machine' }>
+    /** The one-request key of a limited API token's call. */
+    | Readonly<{ purpose: 'external-action-request'; requestId: string }>;
 
 export type MachineInstallationRecipientV1 = Readonly<{
     homeId: string;
@@ -36,6 +38,7 @@ export function machineInstallationDataKeyContextV1(
         purpose: scope.purpose,
         homeId, accountId, machineId, installationId,
         ...(scope.purpose === 'session' ? { sessionId: scope.sessionId } : {}),
+        ...(scope.purpose === 'external-action-request' ? { requestId: scope.requestId } : {}),
     }));
 }
 

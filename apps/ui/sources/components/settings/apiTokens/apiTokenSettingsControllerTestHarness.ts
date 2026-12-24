@@ -1,6 +1,6 @@
 import React from 'react';
 import { expect } from 'vitest';
-import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
 import 'fake-indexeddb/auto';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -198,8 +198,14 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             } else {
                 const current = rows[rowIndex]!;
                 const storedLabel = PrivateLabelStoredV1Schema.safeParse(body.label);
-                const { oauthEncryptedContent, oauthEncryptedContentProof, ...summaryFields } = body;
+                const { oauthEncryptedContent, oauthEncryptedContentProof, embedSessionRecipientBinding, ...summaryFields } = body;
                 const grant = ApiTokenGrantV1Schema.parse(current.grant);
+                const recipient = current.embedSessionRecipient as { publicKey: string } | undefined;
+                // The Home keeps a limited token's signed rules and asks for new ones when the rules change.
+                if (recipient && embedSessionRecipientBinding === undefined && summaryFields.grant
+                    && JSON.stringify(summaryFields.grant) !== JSON.stringify(current.grant)) {
+                    return Response.json({ error: EMBED_SESSION_BINDING_REQUIRED_ERROR }, { status: 409 });
+                }
                 let updatedGrant = grant;
                 if (grant.oauth && oauthEncryptedContent !== undefined) {
                     const { encryptedContent: _consent, encryptedContentProof: _proof, ...oauth } = grant.oauth;
@@ -211,6 +217,8 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
                     ...current,
                     ...summaryFields,
                     grant: summaryFields.grant ?? updatedGrant,
+                    ...(recipient && embedSessionRecipientBinding !== undefined ? { embedSessionRecipient: { ...recipient,
+                        ...(embedSessionRecipientBinding === null ? {} : { binding: embedSessionRecipientBinding }) } } : {}),
                     ...(storedLabel.success
                         ? { label: projectPrivateLabelForRecipientV1({ stored: storedLabel.data, recipientAccountId: account.scope.accountId }) }
                         : {}),
@@ -257,6 +265,12 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         lifetime,
         setFailure: (next: ApiTokenSettingsControllerHarnessOptions['failure']) => { failure = next; },
         setRevokeFailure: (next: ApiTokenSettingsControllerHarnessOptions['revokeFailure']) => { revokeFailure = next; },
+        /** Adds a row to the Home, or replaces the one with the same id. */
+        putRow: (row: Readonly<Record<string, unknown>>) => {
+            const rowIndex = rows.findIndex((existing) => existing.tokenId === row.tokenId);
+            rows.splice(rowIndex < 0 ? rows.length : rowIndex, 1, { ...row });
+        },
+        readRow: (tokenId: string) => rows.find((row) => row.tokenId === tokenId),
         removeRow: (tokenId: string) => {
             const rowIndex = rows.findIndex((row) => row.tokenId === tokenId);
             if (rowIndex >= 0) rows.splice(rowIndex, 1);

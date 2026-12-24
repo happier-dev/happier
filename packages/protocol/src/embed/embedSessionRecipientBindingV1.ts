@@ -21,6 +21,12 @@ export const EmbedSessionRecipientBindingV1Schema = lazyZodSchema(() => z.string
   value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG,
 )));
 
+/** Version 2 is `embedSessionRecipientBindingV2`'s readable statement: `v2.<payload>.<signature>`. */
+export const EmbedSessionRecipientBindingV2StringSchema = lazyZodSchema(() => z.string().check(z.regex(/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/u)));
+export const EmbedSessionRecipientBindingSchema = lazyZodSchema(() => z.union([
+  EmbedSessionRecipientBindingV1Schema, EmbedSessionRecipientBindingV2StringSchema,
+]));
+
 const TargetIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 /** An API-token grant's targets; null means everything the Account can open. */
 export const EmbedSessionTargetsV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
@@ -30,10 +36,10 @@ export const EmbedSessionTargetsV1Schema = lazyZodSchema(() => z.nullable(z.stri
 })));
 export type EmbedSessionTargetsV1 = z.infer<typeof EmbedSessionTargetsV1Schema>;
 
-/** What the Home stores about one Embed's key. An older key has no binding. */
+/** What the Home stores about the key of one Embed or limited token. An older key has no binding. */
 export const EmbedSessionRecipientStateV1Schema = lazyZodSchema(() => z.strictObject({
   publicKey: ApiTokenXWingContentPublicKeySchema,
-  binding: z.optional(EmbedSessionRecipientBindingV1Schema),
+  binding: z.optional(EmbedSessionRecipientBindingSchema),
 }));
 export type EmbedSessionRecipientStateV1 = z.infer<typeof EmbedSessionRecipientStateV1Schema>;
 

@@ -6,6 +6,9 @@ import { MachineKeyBasisV1Schema, MachinePublishedRowWireV1Schema } from '@happi
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { MachineAgentInventoryItemSchema, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
 
@@ -17,6 +20,25 @@ export function createAnsweredMachineFixture(overrides: Parameters<typeof create
     const machine = createMachineFixture({ presenceProtocolVersion: 1, ...overrides });
     publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
     return machine;
+}
+
+/** The published row of the person's own computer, whose keys their Account confirmed. */
+export async function createOwnMachineRowFixture(input: Readonly<{ homeId: string; accountId: string; contentRoot: Uint8Array; machineId: string; fill: number }>) {
+    const { homeId, accountId, contentRoot, machineId, fill } = input;
+    const installationId = `installation-${machineId}`;
+    const installationPublicKey = new Uint8Array(32).fill(fill);
+    const { publicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(fill));
+    const installationXWingPublicKey = encodeBase64(publicKey, 'base64url');
+    return { ...createPlainMachineRowFixture({ id: machineId, accountId }), installationId, installationPublicKey: encodeBase64(installationPublicKey), installationXWingPublicKey,
+        installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: length => new Uint8Array(length).fill(fill),
+            target: { homeId, accountId, machineId, installationId, installationPublicKey, installationXWingPublicKey: publicKey } }) };
+}
+
+/** The Home's Machine reads for those rows. Its list leaves out the keys, which only a read of chosen Machines carries. */
+export function createOwnMachineReadResponseFixture(rows: readonly Readonly<{ id: string }>[], path: string, init?: RequestInit): Response | null {
+    const { pathname } = new URL(path, 'https://home.test');
+    if (pathname === '/v1/machines') return Response.json(rows.map(row => ({ ...row, installationXWingPublicKey: undefined, installationKeySelfBindingV1: undefined })));
+    return pathname === '/v1/machines/read-batch' ? createMachineReadBatchResponseFixture(init?.body, id => rows.find(row => row.id === id) ?? null) : null;
 }
 
 /** Complete daemon RPC wire response; doctor-only tests replace the snapshot they exercise. */

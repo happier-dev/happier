@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
+import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
@@ -144,6 +145,10 @@ function prepareSessionSpawnCreationIdentity(
     return invalidSpawnParameters;
   }
 
+  // On an encrypted Account a limited token gets the key of the Session it starts, so its keys never name another token's Session.
+  const ownCreationNamespace = ctx.externalActionExecutionAuthorization?.binding.accountEncryptionMode === 'e2ee'
+    && ctx.externalActionCredential && isApiTokenGrantRestrictedV1(ctx.externalActionCredential.grant)
+    ? `:token:${ctx.externalActionCredential.credentialId}` : '';
   // The actual Home's Account/tag index already supplies Home scope. A local
   // server-profile alias or the current caller must not create another slot.
   const callerCreationNamespace = discussionParticipant
@@ -157,7 +162,7 @@ function prepareSessionSpawnCreationIdentity(
     && ctx.externalActionCredential
     && normalizeId(ctx.externalActionCredential.accountId)
     && normalizeId(ctx.externalActionCredential.principalId)
-    ? `api-principal:${normalizeId(ctx.externalActionCredential.accountId)}:${normalizeId(ctx.externalActionCredential.principalId)}`
+    ? `api-principal:${normalizeId(ctx.externalActionCredential.accountId)}:${normalizeId(ctx.externalActionCredential.principalId)}${ownCreationNamespace}`
     : ctx.authority === 'account_automation'
     && ctx.surface === 'agent'
     && normalizeId(ctx.serverId)

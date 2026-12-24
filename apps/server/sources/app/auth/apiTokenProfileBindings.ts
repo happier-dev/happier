@@ -1,5 +1,4 @@
-import { isApiTokenDeploymentGrantV1, readApiTokenGrantAvailabilityV1, StoredApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { AccountApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { readApiTokenGrantAvailabilityV1, StoredApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Prisma } from '@prisma/client';
 
@@ -26,17 +25,6 @@ export function updatingApprovalProfileGrant(profileId: string): Prisma.AccountA
 /** Tell the person's other open key lists, inside the write that changed a key. */
 export async function markApiTokensChangedInTx(tx: Tx, accountId: string): Promise<void> {
     await markAccountChanged(tx, { accountId, kind: 'account', entityId: ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
-}
-
-/** The profile's rules replace the key's own, end whatever stopped it, and keep its other restrictions. */
-export function applyProfileUpdateToGrant(stored: ApiTokenGrantV1, update: AccountApiTokenApprovalProfileUpdateV1): ApiTokenGrantV1 {
-    const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, deployApproval, ...base } = stored;
-    const grant = {
-        ...base, approvalProfile: update.binding, actions: update.actions,
-        ...(update.actionPolicy === undefined ? {} : { actionPolicy: update.actionPolicy }),
-    };
-    // Deploying without asking belongs only to a key that can do nothing else.
-    return deployApproval === undefined || !isApiTokenDeploymentGrantV1(grant) ? grant : { ...grant, deployApproval };
 }
 
 /** Root grants differ per key. Writes each row's own grant as a set under the caller's Account fence. */

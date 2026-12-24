@@ -98,8 +98,6 @@ export function createCliActionExecutorHarness(
     sessionMemoryEnabled?: boolean;
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
-    /** The installed sign-in that seals a held API-token Action for its person. The call itself may hold no keys. */
-    approvalCustodyCredentials?: StoredCredentials;
   }>,
   overrides?: Partial<ActionExecutorDeps>,
 ): Readonly<{
@@ -338,8 +336,8 @@ export function createCliActionExecutorHarness(
   // A call without the Account's keys still waits on and settles the Ask it created.
   // Every other Ask stays sealed to it.
   const createdApprovalIds = new Set<string>();
-  const createdApprovals = params.approvalCustodyCredentials ? createCliApprovalsArtifactStore({
-    credentials: params.approvalCustodyCredentials, serverId: params.serverId, serverIdentityId: params.serverIdentityId,
+  const createdApprovals = params.installedCredentials ? createCliApprovalsArtifactStore({
+    credentials: params.installedCredentials, serverId: params.serverId, serverIdentityId: params.serverIdentityId,
     serverHttpBaseUrl: params.serverHttpBaseUrl, resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
   }) : null;
   const originalApprovalsGet = rawDeps.approvalsGet;
@@ -446,7 +444,7 @@ export function createCliActionExecutorHarness(
     }
     return patBinding && params.credentials && authorization
       ? createCliApprovalsArtifactStore({
-        credentials: params.approvalCustodyCredentials ?? params.credentials, serverId: params.serverId,
+        credentials: params.installedCredentials ?? params.credentials, serverId: params.serverId,
         serverIdentityId: params.serverIdentityId,
         serverHttpBaseUrl: params.serverHttpBaseUrl,
         resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,

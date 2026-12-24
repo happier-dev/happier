@@ -1,7 +1,11 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
 import { MachinePoolCreateInputV1Schema } from '@happier-dev/protocol/machines/pools';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -568,6 +572,48 @@ describe('Happier SDK client', () => {
       await expect(client.machine('machine-1').sessions.list({ folderIds: [] })).resolves.toEqual(fluentResult);
       expect(protectedBodies.join('')).not.toContain('sentinel');
       expect(protectedBodies.join('')).not.toContain(token);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("sends a limited token's call only to a computer its person's current statement lists", async () => {
+    const contentRoot = new Uint8Array(32).fill(5);
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const tokenId = '123e4567-e89b-42d3-a456-426614174000';
+    const owner = { homeId: 'srv_sdk', accountId: 'account-1', tokenId };
+    const contentPublicKey = 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=';
+    const recipientPublicKey = encodeBase64((await createApiTokenEmbedSessionRecipientV1(wrappingSecret)).publicKey, 'base64url');
+    const binding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...owner, recipientPublicKey,
+      proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'), expiresAt: null,
+      grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['laptop', 'server'] } },
+      computers: [{ machineId: 'laptop', installationId: 'installation-1',
+        installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(9))).publicKey, 'base64url') }] } });
+    const bearer = `hap_v1_${tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+    const token = formatAccountApiTokenCredentialV1({ bearer, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      serverIdentityId: owner.homeId, accountId: owner.accountId, contentPublicKey,
+      permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot) });
+    const access = { v: 3, serverIdentityId: owner.homeId, contentPublicKey, embedSessionRecipientPublicKey: recipientPublicKey };
+    let served: object = { ...access, embedSessionRecipientBinding: binding };
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/encryption-access')) return response({ v: 1, accountId: owner.accountId, tokenId, encryptionAccess: served });
+      if (path === '/v1/machines') return response([]);
+      calls.push(String(init?.body));
+      return response({ error: 'stopped_here' }, 409);
+    }));
+    const client = connect({ endpoint: 'http://daemon', token });
+    try {
+      await expect(client.machine('server').sessions.list()).rejects.toThrow(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL);
+      // The Home no longer holds a statement for the token's rules.
+      served = access;
+      await expect(client.machine('laptop').sessions.list()).rejects.toThrow(API_TOKEN_RULES_CHANGED_REFUSAL);
+      expect(calls).toEqual([]);
+      served = { ...access, embedSessionRecipientBinding: binding };
+      await expect(client.machine('laptop').sessions.list()).rejects.toThrow();
+      expect(ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(calls[0]!)).invocationKeys?.map(entry => entry.installationId)).toEqual(['installation-1']);
+      expect(calls.join('')).not.toContain(encodeBase64(wrappingSecret, 'base64url'));
     } finally {
       await client.close();
     }

@@ -56,8 +56,7 @@ export function readApiTokenDeploymentContentAccess(authorization: ExternalActio
  * carries no same-token encryption access: a plain hap_v1 bearer, or a sealed request
  * without content access. It names the missing credential, never Account content.
  */
-export function apiTokenEncryptionAccessRequired() {
-  return { ok: false, errorCode: 'client_required', effectAttempted: false,
-    error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
-    details: { requiredFact: 'api_token_encryption_access', remedy: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } } as const;
+export function apiTokenEncryptionAccessRequired(remedy: string = API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) {
+  return { ok: false, errorCode: 'client_required', effectAttempted: false, error: remedy,
+    details: { requiredFact: 'api_token_encryption_access', remedy } } as const;
 }
