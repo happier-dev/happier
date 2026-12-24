@@ -141,6 +141,9 @@ function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unk
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
     });
     let submitted = false;
+    // Home cannot read an encrypted Preset, so it asks for the plain Start, Stop or Delete.
+    let encryptedPreset = false;
+    const requestedRetention = (effect: 'stop' | 'delete') => encryptedPreset ? effect : resolveMachineRetentionNativeIntentV1(effect, [intent])!;
     const changeListeners = new Set<Parameters<NonNullable<Parameters<typeof createManagedMachineAcquisitionDriver>[0]['subscribeManagedMachineChanges']>>[0]>();
     const reports: unknown[] = [];
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -161,7 +164,7 @@ function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unk
             return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ requestId: preparation.requestId, replayed: false, machine: { ...machine,
                 ...(preparation.purpose.kind === 'accepted-input-start' ? { desired: 'start' as const }
                     : preparation.purpose.kind === 'retention' && machine.retention.kind !== 'until-delete' && !machine.submittedNativeEffect
-                        ? { desired: resolveMachineRetentionNativeIntentV1(machine.retention.effect, [intent])! } : {}),
+                        ? { desired: requestedRetention(machine.retention.effect) } : {}),
                 desiredWhen: 'now', desiredAfterMs: undefined } }) };
         }
         if (path.endsWith('/admit-policy')) {
@@ -171,7 +174,7 @@ function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unk
             machine = { ...machine, intentRevision: 2,
                 ...(admission.purpose.kind === 'accepted-input-start' ? { desired: 'start' as const }
                     : admission.purpose.kind === 'retention' && machine.retention.kind !== 'until-delete' && !machine.submittedNativeEffect
-                        ? { desired: resolveMachineRetentionNativeIntentV1(machine.retention.effect, [intent])! } : {}) };
+                        ? { desired: requestedRetention(machine.retention.effect) } : {}) };
             return { status: 200, data: { machine, requestId: 'control', replayed: submitted } };
         }
         if (path.endsWith('/actions/get')) return { status: 200, data: machine };
@@ -248,6 +251,7 @@ function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unk
         ...(intent === 'delete' ? { reviewedDependencies: true } : {}) }, { ...options, ...(signal ? { signal } : {}) });
     return { effects, nativeInputs, reports, post, readActivity, confirmIdle, reopen, waitForChange, run, driver, driverInput, options, installationKeys,
         retireNative: native.retire,
+        encryptPreset: () => { encryptedPreset = true; },
         readMachine: () => machine,
         setMachine: (update: Partial<typeof machine>) => { machine = { ...machine, ...update }; },
     };
@@ -3960,6 +3964,37 @@ describe('managed native intent through the accepted Action', () => {
         await work;
         expect(test.effects).toEqual(['power']);
         expect(test.nativeInputs).toMatchObject([{ intent: 'suspend' }]);
+    });
+    it('suspends an unused computer made from an encrypted Preset when its provider only suspends', async () => {
+        const observation: ProviderObservationV1 = { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' };
+        const test = setup({ kind: 'idle', since: Date.now() - 60_000 }, undefined, 'suspend', observation);
+        test.encryptPreset();
+        test.setMachine({ desired: 'start', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
+            observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } });
+        const machine = test.readMachine();
+        await expect(test.driver.executePolicy(machine, { kind: 'retention', evidence: signedIdle(machine, 0, Date.now()) }, test.options))
+            .resolves.toMatchObject({ kind: 'accepted', managedId: machine.id });
+        expect(test.nativeInputs).toContainEqual({ resource: machine.resource!.value, intent: 'suspend' });
+        expect(test.readMachine().observation).toMatchObject({ power: 'suspended' });
+    });
+    it('resumes a computer made from an encrypted Preset for accepted work when its provider only resumes', async () => {
+        const observation: ProviderObservationV1 = { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' };
+        const test = setup(undefined, undefined, 'resume', observation, undefined, undefined, false, undefined, {
+            nativeTransport: false, onNativeRole: (role, input) => {
+                roles.push([role, input]);
+                if (role === 'power') observation.power = 'running';
+            },
+        });
+        const roles: unknown[] = [];
+        test.encryptPreset();
+        test.setMachine({ observation: { ...observation } });
+        const machine = test.readMachine();
+        await expect(test.driver.executePolicy(machine, { kind: 'accepted-input-start', target: { homeId: machine.homeId, managedId: machine.id,
+            enrolledMachineId: 'guest', expectedIntentRevision: machine.intentRevision, controller: machine.controller,
+            origin: { kind: 'session-input', session: { homeId: machine.homeId, sessionId: 'session' }, pendingRequestId: 'pending', requestedAt: 1 },
+            reason: 'admitted-work' } }, test.options)).resolves.toMatchObject({ kind: 'accepted', managedId: machine.id });
+        expect(roles).toContainEqual(['power', { resource: machine.resource!.value, intent: 'resume' }]);
+        expect(test.readMachine().observation).toMatchObject({ power: 'running' });
     });
     it('keeps the selected unused interval in waiting until native preparation is due', async () => {
         vi.useFakeTimers({ now: 60_000 });

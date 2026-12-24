@@ -5,6 +5,7 @@ import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machin
 import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isDeepStrictEqual } from 'node:util';
@@ -59,12 +60,25 @@ export function publishSettledManagedNativeOperation(context: ManagedMachineOper
         ? after.allocation === 'confirmed-absent' && observation?.availability === 'absent'
         : observation?.availability === 'present' && observation.power === (
             outstanding.intent === 'start' || outstanding.intent === 'resume' ? 'running'
-                : outstanding.intent === 'stop' ? 'stopped' : 'suspended');
+                // Stop means parked, also where the provider parks by suspending.
+                : outstanding.intent === 'stop' && observation.power !== 'suspended' ? 'stopped' : 'suspended');
     if (outstanding.intent === 'delete' && !succeeded) return;
     context?.settleManagedNativeOperation?.({ managedId: before.id, controller: outstanding.controller,
         ...(before.resource ? { resource: before.resource } : {}),
         requestId: outstanding.requestId, intentRevision: outstanding.intentRevision, intent: outstanding.intent, succeeded });
     return succeeded;
+}
+
+/**
+ * The provider's own verb for what the Home asks by itself. The Home can't read an encrypted Preset, so it
+ * asks for a plain Start or Stop there. A person's own choice is never turned into another one.
+ */
+function resolvePolicyNativeIntent(machine: ManagedMachineFullV1, supportedIntents: Parameters<typeof resolveMachineWakeNativeIntentV1>[1]) {
+    const intent = machine.desired === 'start' || machine.desired === 'resume'
+        ? resolveMachineWakeNativeIntentV1(machine.observation?.power, supportedIntents)
+        : machine.desired === 'stop' || machine.desired === 'suspend'
+            ? resolveMachineRetentionNativeIntentV1('stop', supportedIntents) : machine.desired;
+    return intent ?? machine.desired;
 }
 
 /** Network observations only; the native intent decision remains in this owner. */
@@ -433,7 +447,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             && machine.enrolledMachineId === params.input.controller.machineId
             ? machine.reviewedFacts?.retentionCapabilities.guestLocalStop : undefined;
         const localStop = localEffect ? await params.input.managedGuestLocalStop?.prepare(localEffect, options.signal) : null;
-        if (!localStop && !native().contribution.definition.retention.supportedIntents.includes(machine.desired)) {
+        const nativeIntent = (current: ManagedMachineFullV1) => options.policyPurpose
+            ? resolvePolicyNativeIntent(current, native().contribution.definition.retention.supportedIntents) : current.desired;
+        if (!localStop && !native().contribution.definition.retention.supportedIntents.includes(nativeIntent(machine))) {
             throw new ManagedMachineControllerError('native_intent_unsupported');
         }
         if (machine.desired === 'rebuild' && (!params.rebuild || params.rebuild.managedMachineId !== machine.id
@@ -574,7 +590,7 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                                 assertLive(options.signal);
                                 if (warning) params.onDeleteWarning?.(warning);
                             } } })
-                            : await executeManagedMachinePowerIntent({ machine, invoke: native().invoke, io,
+                            : await executeManagedMachinePowerIntent({ machine: { ...machine, desired: nativeIntent(machine) }, invoke: native().invoke, io,
                                 guestStartup: params.nativeExecWake ? undefined : { transport: native().contribution.definition.bootstrapTransport },
                                 waitForObservation: createManagedNativeObservationWait(options.signal) });
                         if (effect.result.kind === 'refused') releaseDrain = true;
