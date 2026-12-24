@@ -386,7 +386,7 @@ describe('Channels V1 binding policy defaults', () => {
             inputMode: 'allAllowedMessages',
             inboundDebounceMs: 750,
             linkPreviewPolicy: 'suppress',
-            senderFeedback: 'off',
+            senderFeedback: 'eligibleRefusals',
             enabled: false,
         });
         expect(conversationBindingPolicyForOmittedFieldsV1('shared')).toEqual({

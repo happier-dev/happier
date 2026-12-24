@@ -92,6 +92,7 @@ export {
     SessionPullRequestFixProgressV1Schema,
     SessionPullRequestFixSubjectV1Schema,
     SessionPullRequestLatestUpdateV1Schema,
+    SessionPullRequestVisitorTextV1Schema,
     SessionPullRequestLinkV1Schema,
     SessionPullRequestUpdateEventKindV1Schema,
     SessionPullRequestWatchBindingReadV1Schema,
@@ -103,6 +104,7 @@ export {
 export type {
     SessionPullRequestFixProgressV1,
     SessionPullRequestFixSubjectV1,
+    SessionPullRequestVisitorTextV1,
     SessionPullRequestWatchModeV1,
     SessionPullRequestWatchPolicyV1,
     SessionPullRequestWatchStateV1,
@@ -192,7 +194,7 @@ export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewPar
 /** Canonical Launch Profile V2 identity admission for feature Action references. */
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */
-export { ApprovalProfileIdV1ProtocolSchema } from './actionApproval.js';
+export { ApprovalProfileIdV1ProtocolSchema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './actionApproval.js';
 export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';

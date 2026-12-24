@@ -1,4 +1,5 @@
 import {
+  CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   ConversationStartInputV1Schema,
   type ConversationStartResultV1,
   type ConversationSessionBindingTargetV1,
@@ -20,7 +21,7 @@ import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import { readConversationSessionProjectionNoHistoryBaseline } from './sessionProjection.js';
 
 const startedConversationPolicy: ConversationSessionBindingTargetV1['policy'] = {
-  deliveryMode: 'repliesOnly', permissionCeiling: 'read-only',
+  deliveryMode: 'repliesOnly', permissionCeiling: CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   approvals: { kind: 'off' }, newSession: { kind: 'off' },
 };
 

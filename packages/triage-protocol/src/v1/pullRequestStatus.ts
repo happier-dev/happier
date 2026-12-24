@@ -201,6 +201,8 @@ const branch = defineProtocolObject({
     head: TriageTextV1ProtocolSchema.optional(),
     base: TriageTextV1ProtocolSchema.optional(),
     headRevision: TriageIdentifierV1ProtocolSchema.optional(),
+    /** The head isn't a branch of the repository itself, or its repository is gone. */
+    fromFork: defineProtocolLiteral(true).optional(),
     additions: count.optional(),
     deletions: count.optional(),
 }, { policy: 'closed' });

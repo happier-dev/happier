@@ -18,6 +18,8 @@ import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sd
 import { deliverSessionPullRequestConfiguredFix } from './sessionPullRequestWatchConfiguredFix.js';
 import { readSessionPullRequestProvider } from './providerContributions.js';
 import type { SessionPullRequestProvider } from './sessionPullRequestProvider.js';
+import { takeInMessagesOnMachine } from './workIntake.js';
+import { readVisitorTextChoice, visitorTextApprovalProfileId } from './pullRequestVisitorText.js';
 
 /** The authored declaration and its portable entry select one exact activation target. */
 export const SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1 = { target: 'account', account: {
@@ -63,8 +65,9 @@ export function assembleSessionPullRequestWatchMetadata(input: Readonly<{
         const reason = terminal ? 'terminal' as const : policy.mode !== 'off' && !binding.enabled ? 'paused' as const
             : input.connectionReasons?.get(binding.connectionId) ?? ((policy.mode === 'address' || policy.mode === 'autoFix') && isSessionPullRequestFixSequenceExhausted(progress, input.fixAttemptLimit)
                 ? 'exhausted' as const : null);
+        const visitorText = readVisitorTextChoice(binding.defaultApprovalProfileId);
         bindings.push({ bindingId: binding.id, revision: row.revision, link,
-            watch: { policy, reason, fixAttemptLimit: input.fixAttemptLimit,
+            watch: { policy, reason, fixAttemptLimit: input.fixAttemptLimit, ...(visitorText ? { visitorText } : {}),
                 roundsStarted: progress?.roundsStarted ?? 0, watchingMachine: input.watchingMachines?.get(binding.connectionId) ?? null, ...(progress ? { progress } : {}) },
             latestUpdate: null });
     }
@@ -241,7 +244,13 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
         expectedRevision: request.expectedRevision, target: { ...binding.target, pullRequestWatch: {
             ...binding.target.pullRequestWatch, policy: request.policy,
         }, policy: { ...binding.target.policy, permissionCeiling: request.policy.mode === 'analyse' ? 'read-only' : 'safe-yolo', approvals: { kind: 'off' } } },
+        ...(request.visitorText ? { defaultApprovalProfileId: visitorTextApprovalProfileId(request.visitorText) } : {}),
         enabled: request.policy.mode !== 'off' && !terminal, signal: context.signal, now: () => context.invokedAtMs });
+    if (request.policy.mode !== 'off' && !terminal && !binding.enabled) {
+        const connection = await collection.get(binding.connectionId, { signal: context.signal });
+        if (connection) await takeInMessagesOnMachine(readConversationConnectionUpdateRow({
+            row: connection, connectionId: binding.connectionId }).transportOrigin.machineId, context);
+    }
     return { kind: 'updated', bindingId: binding.id, revision: result.revision };
 }
 

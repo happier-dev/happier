@@ -98,7 +98,7 @@ export function conversationBindingPolicyForOmittedFieldsV1(
     inputMode: ConversationBindingInputModeV1;
     inboundDebounceMs: number;
     linkPreviewPolicy: ConversationDeliveryLinkPreviewPolicyV1;
-    senderFeedback: 'off';
+    senderFeedback: 'off' | 'eligibleRefusals';
     enabled: false;
 }> {
     return {
@@ -106,10 +106,18 @@ export function conversationBindingPolicyForOmittedFieldsV1(
         inputMode: audience === 'direct' ? 'allAllowedMessages' : 'directMentionsOnly',
         inboundDebounceMs: 750,
         linkPreviewPolicy: 'suppress',
-        senderFeedback: 'off',
+        // One person writing in a direct chat learns why nothing happens; a shared room stays quiet.
+        senderFeedback: audience === 'direct' ? 'eligibleRefusals' : 'off',
         enabled: false,
     };
 }
+
+/**
+ * What the people a link lets in may have the Session do unless its owner chooses otherwise: work with it, with the
+ * Session's own approval prompts. Every writer and surface that names a ceiling before the owner did uses this one.
+ */
+export const CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1 =
+    'default' satisfies ConversationSessionBindingTargetV1['policy']['permissionCeiling'];
 
 /**
  * What an omitted Session-target delivery mode means at create time.

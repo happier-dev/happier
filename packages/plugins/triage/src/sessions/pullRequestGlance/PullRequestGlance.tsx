@@ -19,6 +19,7 @@ import {
   type TextTone,
 } from '@happier-dev/plugin-ui';
 import type {
+  SessionPullRequestVisitorTextV1,
   SessionPullRequestWatchModeV1,
   SessionPullRequestWatchPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -243,6 +244,15 @@ export function PullRequestIdentity(
 
 
 const MODE_GROUP = 'mode';
+const VISITOR_TEXT_GROUP = 'visitorText';
+const VISITOR_TEXT_CHOICES: readonly SessionPullRequestVisitorTextV1[] = ['run', 'ask'];
+/** Only in these modes does something from the PR reach the agent. */
+const AGENT_MODES: ReadonlySet<SessionPullRequestWatchModeV1> = new Set(['analyse', 'address', 'autoFix']);
+
+function visitorTextLabel(text: Translate, choice: SessionPullRequestVisitorTextV1): string {
+  return choice === 'run' ? text('plugins.triage.prGlance.visitorText.run', 'Run by itself')
+    : text('plugins.triage.prGlance.visitorText.ask', 'Ask me before it changes something');
+}
 const MERGE_ARCHIVE = 'merge:archive';
 const UNLINK = 'unlink';
 
@@ -256,7 +266,9 @@ export function PullRequestWatchMenu(
     agent: string | null;
     disabled?: boolean;
     trigger?: string;
-    onChange(policy: SessionPullRequestWatchPolicyV1): void;
+    /** The choice for a fork's PR; absent on the repository's own. */
+    visitorText?: SessionPullRequestVisitorTextV1 | null;
+    onChange(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
     /** Removes the link from this session (reversible: link it again). Absent where unlinking is not offered. */
     onUnlink?: () => void;
     testID?: string;
@@ -310,6 +322,12 @@ export function PullRequestWatchMenu(
           ),
           items: modes,
         },
+        ...(props.visitorText ? [{
+          id: VISITOR_TEXT_GROUP,
+          accessibilityLabel: text('plugins.triage.prGlance.visitorText.title', 'Visitors’ text'),
+          items: VISITOR_TEXT_CHOICES.map((choice): MenuItem => ({ id: `${VISITOR_TEXT_GROUP}:${choice}`, kind: 'radio',
+            radioGroupId: VISITOR_TEXT_GROUP, label: visitorTextLabel(text, choice) })),
+        }] : []),
         {
           id: 'merge',
           accessibilityLabel: text(
@@ -332,6 +350,11 @@ export function PullRequestWatchMenu(
           ),
           selectedId: `mode:${policy.mode}`,
         },
+        ...(props.visitorText ? [{
+          id: VISITOR_TEXT_GROUP,
+          accessibilityLabel: text('plugins.triage.prGlance.visitorText.title', 'Visitors’ text'),
+          selectedId: `${VISITOR_TEXT_GROUP}:${props.visitorText}`,
+        }] : []),
       ]}
       onSelect={(id) => {
         if (id === UNLINK) {
@@ -343,6 +366,11 @@ export function PullRequestWatchMenu(
             'mode:'.length,
           ) as SessionPullRequestWatchModeV1;
           if (mode !== policy.mode) props.onChange({ ...policy, mode });
+          return;
+        }
+        const visitorText = VISITOR_TEXT_CHOICES.find((choice) => id === `${VISITOR_TEXT_GROUP}:${choice}`);
+        if (visitorText) {
+          if (visitorText !== props.visitorText) props.onChange(policy, visitorText);
           return;
         }
         if (id === MERGE_ARCHIVE)
@@ -364,7 +392,7 @@ export type PullRequestGlanceProps = Readonly<{
   agent: string | null;
   /** A configure in flight disables the picker; the Resource stays the one source of the shown mode. */
   configuring?: boolean;
-  onConfigure(policy: SessionPullRequestWatchPolicyV1): void;
+  onConfigure(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
   onUnlink?: () => void;
   /** After the fix limit: grant the Account's N more rounds to this PR (Watch `retryFix`). */
   onContinueFixing?: () => unknown;
@@ -419,9 +447,24 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
         {showMenu ? (
           <PullRequestWatchMenu policy={policy} agent={props.agent} disabled={props.configuring}
             {...(model.watch.kind === 'off' ? { trigger: text('plugins.triage.prGlance.watch.start', 'Watch') } : {})}
+            {...(model.visitorText ? { visitorText: model.visitorText } : {})}
             onChange={props.onConfigure} {...(props.onUnlink ? { onUnlink: props.onUnlink } : {})} />
         ) : null}
       </Row>
+      {model.visitorText === null && showMenu && AGENT_MODES.has(policy.mode) ? (
+        <Stack gap="small" testID="pr-glance.visitor-text">
+          <Text variant="body" value={text('plugins.triage.prGlance.visitorText.question',
+            'This pull request comes from a fork, so visitors’ text can reach {agent}.',
+            { agent: props.agent ?? text('plugins.triage.prWatch.theAgent', 'the agent') })} />
+          <Row gap="small" align="center" wrap>
+            {VISITOR_TEXT_CHOICES.map((choice) => (
+              <Button key={choice} variant="secondary" size="small" disabled={props.configuring}
+                title={visitorTextLabel(text, choice)} onPress={() => props.onConfigure(policy, choice)}
+                testID={`pr-glance.visitor-text.${choice}`} />
+            ))}
+          </Row>
+        </Stack>
+      ) : null}
       {model.watch.kind === 'exhausted' && props.onContinueFixing ? (
         <Stack gap="small" testID="pr-glance.exhausted">
           <Text variant="body" tone="secondary" value={text('plugins.triage.prGlance.exhaustedDetail',

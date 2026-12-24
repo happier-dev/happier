@@ -73,6 +73,9 @@ export const SessionPullRequestWatchPolicyV1Schema = defineProtocolObject({
     mode: SessionPullRequestWatchModeV1Schema, archiveAfterMerge: boolean,
 }, closed);
 export type SessionPullRequestWatchPolicyV1 = ReturnType<typeof SessionPullRequestWatchPolicyV1Schema.parse>;
+/** What the owner of a fork's pull request chose for work that strangers' text can reach. */
+export const SessionPullRequestVisitorTextV1Schema = defineProtocolUnion([defineProtocolLiteral('run'), defineProtocolLiteral('ask')]);
+export type SessionPullRequestVisitorTextV1 = ReturnType<typeof SessionPullRequestVisitorTextV1Schema.parse>;
 export const SessionPullRequestFixSubjectV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('check'), logicalCheckId: text }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('feedback') }, closed),
@@ -100,6 +103,8 @@ export const SessionPullRequestWatchStateV1Schema = defineProtocolObject({
     reason: defineProtocolUnion([defineProtocolLiteral('paused'), defineProtocolLiteral('exhausted'),
         defineProtocolLiteral('credentials'), defineProtocolLiteral('terminal')]).nullable(),
     fixAttemptLimit: SessionPullRequestFixAttemptLimitV1Schema,
+    /** Absent until chosen; such work then asks. */
+    visitorText: SessionPullRequestVisitorTextV1Schema.optional(),
     roundsStarted: integer,
     watchingMachine: defineProtocolObject({ serverId: text, machineId: text, label: text }, closed).nullable(),
     progress: SessionPullRequestFixProgressV1Schema.optional(),

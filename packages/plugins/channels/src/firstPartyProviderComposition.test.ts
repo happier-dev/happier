@@ -144,10 +144,8 @@ describe('Channels first-party provider composition', () => {
       }, { services, surface: 'agent' })).toEqual({ kind: 'remediated' });
       expect(await core.invokeAction('connection/prepare-v1', setup, { services, surface: 'mcp' }))
         .toMatchObject({ kind: 'ready', recommendedTransport: 'checkpointedPull', setupGuidance: {
-          steps: expect.arrayContaining([
-            expect.objectContaining({ title: { key: expect.any(String), fallback: expect.any(String) }, externalUrl: 'https://t.me/BotFather' }),
-            expect.objectContaining({ title: { key: expect.any(String), fallback: expect.any(String) }, copyableValues: [{ label: { key: expect.any(String), fallback: expect.any(String) }, value: '/newbot' }] }),
-          ]),
+          // The bot exists and its token is stored: only the step that is still left is shown.
+          steps: [{ title: { key: 'channels.telegram.guide.topics', fallback: expect.any(String) } }],
         } });
       expect(request.mock.calls.filter(([request]) => request.url.endsWith('/deleteWebhook'))).toHaveLength(1);
     } finally {
@@ -280,9 +278,7 @@ describe('Channels first-party provider composition', () => {
         // must carry that authenticated truth rather than drop it.
         sharedEndpointInputModes: ['directMentionsOnly', 'addressedMessages'],
         destinationLabel: 'Happier Bot',
-        setupGuidance: expect.objectContaining({ steps: expect.arrayContaining([
-          expect.objectContaining({ externalUrl: 'https://t.me/BotFather' }),
-        ]) }),
+        setupGuidance: expect.objectContaining({ steps: [{ title: { key: 'channels.telegram.guide.topics', fallback: expect.any(String) } }] }),
       });
       expect(telegramAccounts.materialize).toHaveBeenCalledWith(
         'telegram-bot-credential',

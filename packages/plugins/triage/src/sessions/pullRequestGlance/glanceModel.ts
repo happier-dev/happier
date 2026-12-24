@@ -1,4 +1,4 @@
-import type { SessionPullRequestWatchModeV1 } from '@happier-dev/channels-protocol/v1';
+import type { SessionPullRequestVisitorTextV1, SessionPullRequestWatchModeV1 } from '@happier-dev/channels-protocol/v1';
 import type {
   TriageConfigureSourceOfferV1,
   TriagePullRequestStatusV1,
@@ -98,6 +98,8 @@ export type PullRequestGlanceV1 = PullRequestStatusFactsV1 & Readonly<{
   url: string;
   watch: PullRequestGlanceWatchV1;
   freshness: PullRequestGlanceFreshnessV1;
+  /** A fork's PR: strangers' text can reach the agent. `null` until the person chose what then happens. */
+  visitorText?: SessionPullRequestVisitorTextV1 | null;
 }>;
 
 type Status = TriagePullRequestStatusV1;
@@ -260,6 +262,7 @@ export function projectPullRequestGlanceV1(
   const facts = projectPullRequestStatusFactsV1(native.kind === 'unavailable' ? null : native.value, binding.link.state);
   return {
     ...facts,
+    ...(native.kind !== 'unavailable' && native.value.branch?.fromFork ? { visitorText: binding.watch.visitorText ?? null } : {}),
     merge: native.kind === 'stale' && facts.merge.kind === 'ready' ? { kind: 'stale' } : facts.merge,
     number: binding.link.number,
     repository: binding.link.repository,

@@ -226,6 +226,14 @@ Existing Action and Session approvals still apply. Auto-fix preparation uses the
 existing fast-forward-only pull path; an unresolved checkout, branch, remote,
 conflict or approval holds preparation instead of guessing another target.
 
+Comments reach the Agent only from people with write access to the repository.
+A pull request from a fork can still carry a visitor's text: the name and log
+of a check, and the code that a review comment quotes. When such a watch starts to use
+the Agent, its card asks once what that work may do: **Run by itself** or **Ask me
+before it changes something**. Until you choose, it asks. You can change the
+choice in the watch's mode menu. A pull request from a branch of the repository
+itself has no such question.
+
 The local-reproduction control opens the existing workflow/job form. Opening it
 does not run a command, reset a watch allowance or answer its continuation
 question. Optional workflow hints are included only when already known.

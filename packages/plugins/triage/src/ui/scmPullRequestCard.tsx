@@ -4,6 +4,7 @@ import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type {
   SessionPullRequestBindingResultV1,
+  SessionPullRequestVisitorTextV1,
   SessionPullRequestWatchPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
@@ -279,8 +280,8 @@ function ScmPullRequestCardBody(props: Readonly<{
             : undefined
         }
         configuring={watch.state.kind === 'pending'}
-        onConfigure={(policy) => {
-          void watch.configure(binding, policy);
+        onConfigure={(policy, visitorText) => {
+          void watch.configure(binding, policy, visitorText);
         }}
         onUnlink={() => {
           void watch.unlink(binding);
@@ -310,7 +311,7 @@ function BoundBody(
     sessionId: string | null;
     linkEvent: LinkEvent | undefined;
     configuring: boolean;
-    onConfigure(policy: SessionPullRequestWatchPolicyV1): void;
+    onConfigure(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
     onUnlink(): void;
     onContinueFixing(): unknown;
     onOpenLatest: (() => void) | null;

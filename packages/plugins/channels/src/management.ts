@@ -20,7 +20,7 @@ import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequest
   readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
 export { observeSessionPullRequestBindingAction } from './sessionPullRequestRelations.js';
 import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
-import { WORK_INTAKE_ROLE_ID } from './actionIds.js';
+import { takeInMessagesOnMachine } from './workIntake.js';
 import { archiveSessionPullRequestWatchAfterMerge } from './sessionPullRequestWatchLifecycle.js';
 import { resolveSessionPullRequestFixResolutionProgress } from './sessionPullRequestWatchProgress.js';
 import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -56,6 +56,7 @@ import {
   type SessionPullRequestBindingResultV1,
   areConversationEndpointIdentitiesEqual,
   conversationBindingPolicyForOmittedFieldsV1,
+  CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   conversationThreadRouterAllowedPrincipalIdsV1,
   hasCanonicalConversationResolutionCandidateOrderV1,
   type ConversationBindingCreateResultV1,
@@ -4982,7 +4983,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         && pluginJsonValuesEqual(binding.target.pullRequestLink, endpoint.pullRequest)) : undefined;
     const target: ConversationBindingTargetV1 = retained?.target ?? (request.target === undefined ? {
       kind: 'session', sessionId: request.sessionId, pullRequestLink: endpoint.pullRequest!,
-      policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } },
+      policy: { deliveryMode: 'repliesOnly', permissionCeiling: CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1, approvals: { kind: 'off' }, newSession: { kind: 'off' } },
     } : {
       kind: 'automation', automationId: request.target.automationId, policy: { resultDelivery: 'none' },
       scopedTrigger: { sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, triggerKind: request.target.triggerKind, principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest! },
@@ -5465,25 +5466,6 @@ async function takeInMessagesOnConnectionMachine(
 ): Promise<void> {
   const { transportOrigin } = readConversationConnectionUpdateRow({ row: connection.connectionRow, connectionId: connection.connectionId });
   await takeInMessagesOnMachine(transportOrigin.machineId, context);
-}
-
-/**
- * Connecting an app on a machine is the wish that it takes in messages there, and that runs under its Work intake
- * role. The approval of this Action names it and covers it. Without the right to change roles the connection stays
- * saved, and its row says what is missing.
- */
-async function takeInMessagesOnMachine(machineId: string, context: PluginInvocationContext): Promise<void> {
-  try {
-    const current = await context.services.actions.execute('machines.roles.get', { machineId }, { signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(current) || current.status !== 'ready'
-      || current.policy.active.includes(WORK_INTAKE_ROLE_ID)) return;
-    await context.services.actions.execute('machines.roles.set', {
-      machineId, expectedPolicy: current.policy, expectedMetadataVersion: current.metadataVersion,
-      policy: { active: [...current.policy.active, WORK_INTAKE_ROLE_ID] },
-    }, { signal: context.signal });
-  } catch (error) {
-    context.services.logger.debug('Work intake stays off on the machine of a connection', { machineId, error });
-  }
 }
 
 /**

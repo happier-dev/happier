@@ -935,7 +935,7 @@ function createChannelsPlugin(): ChannelsPlugin {
           presentUserUi: false,
         },
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
-        confirmation: { title: { key: 'plugins.channels.text.managePullRequestWatchQuestion', fallback: 'Manage pull request watch?' }, body: { key: 'plugins.channels.text.thisCanChangeHowTheSelectedSession', fallback: 'This can change how the selected Session responds to its pull request or send a configured Fix request.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } },
+        confirmation: { title: { key: 'plugins.channels.text.managePullRequestWatchQuestion', fallback: 'Manage pull request watch?' }, body: { key: 'plugins.channels.text.thisCanChangeHowTheSelectedSession', fallback: 'This can change how the selected Session responds to its pull request, let the computer that watches it take in messages, or send a configured Fix request.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } },
         hostAccess: ['account-storage'],
         run: manageSessionPullRequestWatchForInvocation,
         observeRead: observeSessionPullRequestWatchAction,

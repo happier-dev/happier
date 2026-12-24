@@ -3374,7 +3374,7 @@ describe('Channels mounted binding creation', () => {
       // A direct conversation defaults to mirroring the Session; the shared-room
       // create paths in this file keep proving the opposite default.
       expect(summary?.textContent).toContain('Mirror Session');
-      expect(summary?.textContent).toContain('Read only');
+      expect(summary?.textContent).toContain('Permission ceilingDefault');
       expect(summary?.textContent).toContain('Selected admitted principals: principal-ada');
       expect(summary?.textContent).toContain('Do not create a new Session');
       expect(summary?.textContent).toContain('Durable push');
@@ -3395,7 +3395,7 @@ describe('Channels mounted binding creation', () => {
               sessionId: 'session-1',
               policy: {
                 deliveryMode: 'mirrorSession',
-                permissionCeiling: 'read-only',
+                permissionCeiling: 'default',
                 approvals: {
                   kind: 'enabled',
                   maximumScope: 'request',
@@ -3406,7 +3406,7 @@ describe('Channels mounted binding creation', () => {
             },
             allowBotSenders: false,
             linkPreviewPolicy: 'suppress',
-            senderFeedback: 'off',
+            senderFeedback: 'eligibleRefusals',
             enabled: true,
           },
         }));
@@ -4027,7 +4027,7 @@ describe('Channels mounted binding creation', () => {
               policy: {
                 // A direct conversation mirrors its Session by default.
                 deliveryMode: 'mirrorSession',
-                permissionCeiling: 'read-only',
+                permissionCeiling: 'default',
                 approvals: { kind: 'off' },
                 newSession: { kind: 'off' },
               },
@@ -5781,7 +5781,7 @@ describe('Channels mounted binding creation', () => {
             sessionId: 'session-1',
             policy: {
               deliveryMode: 'mirrorSession',
-              permissionCeiling: 'read-only',
+              permissionCeiling: 'default',
               approvals: { kind: 'off' },
               newSession: { kind: 'off' },
             },
@@ -6627,7 +6627,7 @@ describe('Channels mounted binding editor', () => {
         state: { checked: false },
       }));
       await fixture.press(await fixture.getByRole('radio', {
-        name: 'Eligible refusals',
+        name: 'Tell the sender why',
         state: { checked: false },
       }));
 
@@ -9875,7 +9875,7 @@ describe('Channels offline Account-local binding policy', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
       if (narrowing) await chooseFieldOption('Incoming messages', 'Direct mentions only');
       else await fixture.press(await fixture.getByRole('radio', {
-        name: 'Eligible refusals', state: { checked: false },
+        name: 'Tell the sender why', state: { checked: false },
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
       await vi.waitFor(() => expect(account.collection.rows.get('binding-1')?.revision).toBe(6));
@@ -9924,7 +9924,7 @@ describe('Channels offline Account-local binding policy', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
       await chooseFieldOption('Incoming messages', 'Direct mentions only');
       await fixture.press(await fixture.getByRole('radio', {
-        name: 'Eligible refusals',
+        name: 'Tell the sender why',
         state: { checked: false },
       }));
       await fixture.press(await fixture.getByRole('switch', {

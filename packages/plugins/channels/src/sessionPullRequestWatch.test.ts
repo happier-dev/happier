@@ -392,6 +392,54 @@ describe('portable Account PR Watch Action', () => {
         }
         } finally { await kit.dispose(); }
     });
+    it('lets the machine of the connection take in messages when a watch is turned on, and only then', async () => {
+        const { state, execute, kit, invoke } = await configuredFixFixture();
+        try {
+            const calls: JsonValue[] = [];
+            const fallback = execute.getMockImplementation()!;
+            const policy = { active: ['sessions'] };
+            execute.mockImplementation(async (id, input) => {
+                if (id !== 'machines.roles.get' && id !== 'machines.roles.set') return fallback(id, input);
+                calls.push([id, input ?? null]);
+                return { status: 'ready', policy, metadataVersion: 7 } as never;
+            });
+            const configure = async (mode: 'off' | 'address' | 'analyse') => {
+                const row = await state.get('pr-1');
+                await invoke({ kind: 'configure', sessionId: 'session-a', bindingId: 'pr-1', expectedRevision: row!.revision,
+                    policy: { mode, archiveAfterMerge: false } });
+            };
+            await configure('analyse');
+            await configure('off');
+            expect(calls).toEqual([]);
+            await configure('address');
+            expect(calls).toEqual([
+                ['machines.roles.get', { machineId: 'machine-example' }],
+                ['machines.roles.set', { machineId: 'machine-example', expectedPolicy: policy, expectedMetadataVersion: 7,
+                    policy: { active: ['sessions', 'intake'] } }],
+            ]);
+        } finally { await kit.dispose(); }
+    });
+    it('keeps the choice about strangers\' text until the person makes another one', async () => {
+        const { state, kit, invoke } = await configuredFixFixture();
+        try {
+            const read = async () => {
+                const result = await invoke({ kind: 'get', sessionId: 'session-a' });
+                return 'bindings' in result ? result.bindings.find(binding => binding.bindingId === 'pr-1')?.watch.visitorText : result;
+            };
+            const configure = async (visitorText?: 'run' | 'ask') => {
+                const row = await state.get('pr-1');
+                await invoke({ kind: 'configure', sessionId: 'session-a', bindingId: 'pr-1', expectedRevision: row!.revision,
+                    policy: { mode: 'analyse', archiveAfterMerge: false }, ...(visitorText ? { visitorText } : {}) });
+            };
+            expect(await read()).toBeUndefined();
+            await configure('run');
+            expect(await read()).toBe('run');
+            await configure();
+            expect(await read()).toBe('run');
+            await configure('ask');
+            expect(await read()).toBe('ask');
+        } finally { await kit.dispose(); }
+    });
     it('invalidates once for selected binding/latest changes and only the effective limit setting', async () => {
         const state = new MemoryCollection();
         const value = sessionPullRequestBindingFixture('pr-1', 'session-a', 12);

@@ -1,5 +1,8 @@
 import type { ConversationCommandClassification } from './commands.js';
-import { CONVERSATION_NON_ADMISSION_REASONS_V1 as CONVERSATION_NON_ADMISSION_REASONS } from '@happier-dev/channels-protocol/v1';
+import {
+  CONVERSATION_NON_ADMISSION_REASONS_V1 as CONVERSATION_NON_ADMISSION_REASONS,
+  type ConversationEndpointAudienceV1,
+} from '@happier-dev/channels-protocol/v1';
 export { CONVERSATION_NON_ADMISSION_REASONS };
 
 export type ConversationNonAdmissionReason =
@@ -14,14 +17,15 @@ const SENDER_VISIBLE_REFUSALS = new Set<ConversationNonAdmissionReason>([
 
 export function isConversationSenderFeedbackEligible(input: Readonly<{
   senderFeedback: 'off' | 'eligibleRefusals';
+  audience: ConversationEndpointAudienceV1;
   actorPrincipalId: string | null;
   actorAllowed: boolean;
   reason: ConversationNonAdmissionReason;
 }>): boolean {
-  return input.senderFeedback === 'eligibleRefusals'
-    && input.actorPrincipalId !== null
-    && input.actorAllowed
-    && SENDER_VISIBLE_REFUSALS.has(input.reason);
+  if (input.senderFeedback !== 'eligibleRefusals' || input.actorPrincipalId === null) return false;
+  // Alone with the bot, a person who isn't let in is told so. A shared room never answers strangers.
+  if (input.reason === 'actorNotAllowed') return input.audience === 'direct';
+  return input.actorAllowed && SENDER_VISIBLE_REFUSALS.has(input.reason);
 }
 
 /**
@@ -55,6 +59,7 @@ export type ConversationCommandPolicyInput = Readonly<{
   approvalCommandsEnabled: boolean;
   newSessionEnabled: boolean;
   senderFeedback: 'off' | 'eligibleRefusals';
+  audience: ConversationEndpointAudienceV1;
 }>;
 
 export type ConversationCommandPolicyResult =
@@ -80,6 +85,7 @@ function terminal(
     reason,
     senderFeedbackEligible: commandEligible && isConversationSenderFeedbackEligible({
       senderFeedback: input.senderFeedback,
+      audience: input.audience,
       actorPrincipalId: input.actor.principalId,
       actorAllowed: input.actorAllowed,
       reason,
@@ -113,7 +119,7 @@ export function decideConversationCommandPolicy(
   if (input.actor.principalId === null || input.actor.kind === 'unknown' || input.actor.kind === 'integration') {
     return terminal(input, 'actorUnattributable');
   }
-  if (!input.actorAllowed) return terminal(input, 'actorNotAllowed');
+  if (!input.actorAllowed) return terminal(input, 'actorNotAllowed', input.actor.kind === 'human');
   if (input.actor.kind === 'bot' && !input.allowBotSenders) return terminal(input, 'botSenderDisabled');
   return decideAdmittedConversationCommandPolicy(input);
 }

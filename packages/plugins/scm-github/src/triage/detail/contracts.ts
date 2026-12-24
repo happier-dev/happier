@@ -794,6 +794,7 @@ export const GithubOverviewResultV1Schema = defineProtocolUnion([
     reviewDecision: ReviewDecisionSchema.nullable().optional(),
     headBranch: LabelSchema.optional(),
     baseBranch: LabelSchema.optional(),
+    fromFork: defineProtocolLiteral(true).optional(),
     /** GitHub's durable REST id used by the deployment preview collection. */
     pullRequestId: IdentifierSchema.optional(),
     requestedReviewers: defineProtocolArray(GithubRequestedReviewerV1Schema).optional(),

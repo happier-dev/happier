@@ -123,8 +123,8 @@ export function TriageSessionPullRequestWidget(props: Readonly<{
         title={null}
         agent={agent}
         configuring={configuring}
-        onConfigure={(policy) => {
-          void watch.configure(selected, policy);
+        onConfigure={(policy, visitorText) => {
+          void watch.configure(selected, policy, visitorText);
         }}
         onUnlink={() => {
           void watch.unlink(selected);

@@ -99,6 +99,15 @@ binding's target can be **rotated** without touching the bot underneath. That
 is the move when a session ends and you want the same Discord channel driving
 the next one.
 
+In unreleased 0.3 development source, the people a new binding lets in can work
+with the session: the agent may do for them what it does with its default
+permissions, and asks before anything else. Choose **Read only** when they
+should only ask questions. In a direct chat, somebody whose message isn't
+passed on reads one sentence that says why, also when the chat isn't linked
+yet. A group stays quiet: people who aren't let in get no answer, and you see
+the dropped message on the Channels page. **When a message isn't passed on**
+changes this for one binding.
+
 In unreleased 0.3 development source, an exact thread binding takes precedence,
 even when paused; its messages do not fall through to the parent binding.
 Otherwise, messages in Email, Discord, Slack and Telegram threads use the
@@ -109,8 +118,11 @@ It ignores top-level channel messages that have no child-thread identity.
 
 In 0.3 development, open a linked Session or thread router's binding and
 choose **Approval profile** under **Messages**. Choose a saved profile from the
-same Home or keep **Your approval settings**, the default for conversations. Only a
-GitHub pull request starts with **External / Restricted**, because anyone can comment there.
+same Home or keep **Your approval settings**, the default. That also holds for a
+GitHub issue or pull request: the agent never gets a comment by somebody you
+didn't let in, or, on a linked pull request, by somebody without write access.
+A linked pull request from a fork has [a choice of its own](/code/pull-requests#pr-watch-integration)
+for failed checks and quoted code.
 With **Your approval settings**, people in the conversation can have the Agent act
 in your Account, and it asks only where your approval settings ask. Save
 the binding to apply the choice to later deliveries. In an existing Session, the
@@ -136,7 +148,7 @@ reader. Workflow input currently accepts text only: a message containing files
 is refused in full, with feedback to the sender, instead of running without
 its files.
 
-In development source, changing a label, sender feedback, batching delay or
+In development source, changing a label, the answer to refused messages, batching delay or
 link previews preserves received input that is still waiting to be delivered.
 Revoking access, changing the target or recipients, or changing permission policy
 still prevents that input from using its previous authority.

@@ -38,8 +38,8 @@ import {
   type AutomationConversationAdmitResultV1,
   type AutomationConversationResultDeliveryV1,
 } from '@happier-dev/plugin-sdk/automations';
-import { resolveChannelApprovalProfileId } from './channelApprovalProfile.js';
 import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
+import { pullRequestApprovalProfileId } from './pullRequestVisitorText.js';
 import { hasReviewCommentPublicationMarkerV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   areConversationEndpointIdentitiesEqual,
@@ -1424,6 +1424,7 @@ function ingressAdmissionDecision(input: Readonly<{
     approvalCommandsEnabled,
     newSessionEnabled,
     senderFeedback: binding.payload.senderFeedback,
+    audience: shell.endpoint.audience,
   });
   if (policy.kind === 'terminal') {
     return {
@@ -1502,6 +1503,7 @@ function ingressAdmissionDecision(input: Readonly<{
           senderFeedbackEligible: ingress.reason !== 'unsupportedEdit'
             && isConversationSenderFeedbackEligible({
               senderFeedback: binding.payload.senderFeedback,
+              audience: shell.endpoint.audience,
               actorPrincipalId: shell.actor.principalId,
               actorAllowed,
               reason: ingress.reason,
@@ -1521,6 +1523,7 @@ function ingressAdmissionDecision(input: Readonly<{
           reason: 'notAddressed',
           senderFeedbackEligible: isConversationSenderFeedbackEligible({
             senderFeedback: binding.payload.senderFeedback,
+            audience: shell.endpoint.audience,
             actorPrincipalId: shell.actor.principalId,
             actorAllowed,
             reason: 'notAddressed',
@@ -1668,7 +1671,7 @@ function threadRouterAdmission(
     contentProvenance: shell.message.contentProvenance,
     actorAllowed: shell.actor.principalId !== null && binding.payload.allowedPrincipalIds.includes(shell.actor.principalId),
     allowBotSenders: binding.payload.allowBotSenders, targetKind: 'session',
-    approvalCommandsEnabled: false, newSessionEnabled: false, senderFeedback: 'off',
+    approvalCommandsEnabled: false, newSessionEnabled: false, senderFeedback: 'off', audience: shell.endpoint.audience,
   });
   if (identity.kind === 'terminal') return { kind: 'rejected', reason: identity.reason };
   if (ingress.kind === 'routableNonAdmission') return { kind: 'rejected', reason: ingress.reason };
@@ -1790,10 +1793,9 @@ async function bindingsForThreadObservation(input: Readonly<{
       creationKey: `channel-thread:${router.value.id}:${shell.endpoint.id}`,
       attestedContext: { externalPrincipalId: principalId, sourceMessageId: shell.message.id },
     });
-    const approvalProfileId = resolveChannelApprovalProfileId(router.value.payload.endpoint.kind,
-      spawnInput.approvalProfileId === undefined
-        ? router.value.payload.defaultApprovalProfileId
-        : spawnInput.approvalProfileId);
+    const approvalProfileId = spawnInput.approvalProfileId === undefined
+      ? router.value.payload.defaultApprovalProfileId
+      : spawnInput.approvalProfileId;
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
     const spawned = await context.services.actions.execute(
       'session.spawn_new',
@@ -1848,7 +1850,7 @@ function frozenTargetForBinding(input: Readonly<{
   };
   if (binding.payload.target.kind === 'session') {
     const approvals = binding.payload.target.policy.approvals;
-    const approvalProfileId = resolveChannelApprovalProfileId(binding.payload.endpoint.kind, binding.payload.defaultApprovalProfileId);
+    const approvalProfileId = binding.payload.defaultApprovalProfileId;
     const target: FrozenSessionTarget = {
       kind: 'session',
       sessionId: binding.payload.target.sessionId,
@@ -4027,6 +4029,49 @@ async function dispatchUserActionAnswerMediation(input: Readonly<{
   });
 }
 
+/** What a sender reads when their message goes nowhere, by the reason the admission owner gave. */
+const REFUSAL_RESPONSE_TEXT: Partial<Record<ConversationNonAdmissionReason, string>> = {
+  actorNotAllowed: 'Your message wasn’t delivered, because you aren’t on the list of people who can write here. Ask the person who runs this bot to add you.',
+  unsupportedContent: 'This target does not support this message’s content or attachments. The message was not delivered.',
+  targetUnavailable: 'Your trusted Machine needs to be online to continue. Bring it online and reopen the session in Happier, then send your message again.',
+  messageTooLarge: 'Your message wasn’t delivered, because it’s too long. Please send it in shorter parts.',
+  malformedCommand: 'I couldn’t read that command, so nothing happened. Check how it’s written and send it again.',
+  notAddressed: 'Your message wasn’t delivered, because it doesn’t mention me. Mention me or reply to one of my messages.',
+};
+
+const UNLINKED_DIRECT_CHAT_TEXT =
+  'Your message wasn’t delivered, because this chat isn’t connected in Happier right now. If this is your bot, connect the chat there.';
+
+/**
+ * A direct chat nobody linked has no binding to refuse through, so the connection answers it, once per chat. A `/pair`
+ * that didn't match stays silent: its answer would tell a stranger about the owner's pairing.
+ */
+async function answerUnlinkedDirectChat(input: Readonly<{
+  context: PluginInvocationContext;
+  routingIdentityKey: string;
+  connectionId: string;
+  ingress: ConversationNormalizedIngressV1;
+}>): Promise<IngressCheckpointOutcome> {
+  const { endpoint, actor, message } = ingressShell(input.ingress);
+  const command = classifyConversationCommand(fullTextObservation(input.ingress)?.message.text ?? '');
+  if (endpoint.audience !== 'direct' || actor.kind !== 'human' || actor.isIntegrationSelf
+    || message.contentProvenance === 'viaBot'
+    || command.kind === 'pair' || (command.kind === 'malformedCommand' && command.command === 'pair')) return 'checkpointSafe';
+  const controlId = await opaqueHmacRowId({ routingIdentityKey: input.routingIdentityKey, domain: 'unlinked-direct-chat',
+    parts: [input.connectionId, endpoint.kind, endpoint.id] });
+  return acceptIngressControlResponseCustody({
+    context: input.context,
+    outward: {
+      connectionId: input.connectionId, routeAuthority: {},
+      source: { kind: 'controlResponse', controlId, controlKind: 'refusal' },
+      endpoint, content: { text: UNLINKED_DIRECT_CHAT_TEXT },
+      deliveryKey: `ingress-unlinked-chat:${controlId}`, linkPreviewPolicy: 'suppress',
+    },
+    invalidCode: 'channels_ingress_refusal_custody_invalid',
+    invalidMessage: 'The answer to an unlinked direct chat is invalid.',
+  });
+}
+
 async function settleTerminalRefusalCustody(input: Readonly<{
   context: PluginInvocationContext;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
@@ -4054,11 +4099,7 @@ async function settleTerminalRefusalCustody(input: Readonly<{
       controlKind: 'refusal',
     },
     endpoint: shell.endpoint,
-    content: { text: nonAdmission.reason === 'unsupportedContent'
-      ? 'This target does not support this message’s content or attachments. The message was not delivered.'
-      : nonAdmission.reason === 'targetUnavailable'
-        ? 'Your trusted Machine needs to be online to continue. Bring it online and reopen the session in Happier, then send your message again.'
-        : 'This message could not be admitted.' },
+    content: { text: REFUSAL_RESPONSE_TEXT[nonAdmission.reason] ?? 'Your message wasn’t delivered.' },
     deliveryKey: 'ingress-refusal:' + obligation.value.id,
     replyContext: { replyToMessageId: shell.message.id },
     linkPreviewPolicy: 'suppress',
@@ -4816,6 +4857,9 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
           ...(observation.actor.label === undefined ? {} : { label: observation.actor.label }) },
           text: observation.message.text,
         })) });
+    const approvalProfileId = fullText.endpoint.kind === 'githubPullRequest'
+      ? pullRequestApprovalProfileId(prUpdate, fullText.scopedTriggerKind === 'ciFailed', target.approvalProfileId)
+      : target.approvalProfileId;
     const text = forgeEvidence === undefined ? prepared.text
       : renderSessionInputContextPromptV1({ transformedUserText: carried.length ? prepared.text : transformedUserText, forgeEvidence });
     assertNotAborted(input.context.signal);
@@ -4831,7 +4875,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         remoteApprovalMaxScope: carried.length || fullText.endpoint.kind === 'githubPullRequest' ? 'off' : target.remoteApprovalMaxScope,
         requestedPermissionCeiling: carried.length && target.requestedPermissionCeiling !== 'plan' ? 'read-only'
           : requestedPermissionCeiling ?? target.requestedPermissionCeiling,
-        ...(target.approvalProfileId === undefined ? {} : { approvalProfileId: target.approvalProfileId }),
+        ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
         ...(displayNameSnapshot === undefined ? {} : { displayNameSnapshot }),
         ...sessionExternalProvenance(fullText),
         ...(carried.length ? { contentProvenance: 'forwarded' as const } : {}),
@@ -5294,6 +5338,11 @@ async function ingestConversationObservationForInvocation(
       })
       : 'checkpointSafe';
     checkpointOutcome = combineIngressCheckpointOutcomes(checkpointOutcome, pairingOutcome);
+  }
+  if (ingress !== null && members.length === 0 && pairingReservation === undefined && !pairingPreviouslyAccepted) {
+    checkpointOutcome = combineIngressCheckpointOutcomes(checkpointOutcome, await answerUnlinkedDirectChat({
+      context, routingIdentityKey: connectionState.value.payload.routingIdentityKey, connectionId: connectionState.value.id, ingress,
+    }));
   }
   for (const member of members) {
     assertNotAborted(context.signal);

@@ -12,6 +12,7 @@ import {
   GithubChecksResultV1Schema,
   GithubTimelineResultV1Schema,
 } from './contracts.js';
+import { projectGithubPullRequestOverview } from './overview.js';
 import {
   GITHUB_DETAIL_BOUNDS_V1,
   GITHUB_MAX_CHANGED_FILE_ROWS_V1,
@@ -24,6 +25,16 @@ import {
 } from './projection.js';
 
 const BOUNDS = GITHUB_DETAIL_BOUNDS_V1;
+
+describe('where a pull request comes from', () => {
+  it.each([
+    ['its own repository', { id: 1 }, undefined],
+    ['a fork', { id: 2 }, true],
+    ['a deleted fork', null, true],
+  ])('says whether it comes from %s', (_name, repo, fromFork) => {
+    expect(projectGithubPullRequestOverview({ head: { ref: 'topic', repo }, base: { ref: 'main', repo: { id: 1 } } }).fromFork).toBe(fromFork);
+  });
+});
 
 /** A string of exactly `count` ASCII code points, which is `count` UTF-8 bytes. */
 function filler(count: number): string {

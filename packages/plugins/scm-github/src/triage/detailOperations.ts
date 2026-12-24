@@ -1515,6 +1515,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   const branch: Status['branch'] = head || base || observedHead !== null && !observedHead.truncated ? {
     ...(head ? { head } : {}),
     ...(base ? { base } : {}),
+    ...(read.overview.fromFork ? { fromFork: read.overview.fromFork } : {}),
     ...(observedHead === null || observedHead.truncated ? {} : { headRevision: observedHead.value }),
     ...(read.overview.additions === undefined ? {} : { additions: read.overview.additions }),
     ...(read.overview.deletions === undefined ? {} : { deletions: read.overview.deletions }),

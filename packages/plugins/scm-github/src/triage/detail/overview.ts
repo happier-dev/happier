@@ -155,6 +155,9 @@ export function projectGithubPullRequestOverview(
   const base = isRecord(raw.base) ? raw.base : null;
   const headBranch = head === null ? null : readTrimmed(head.ref);
   const baseBranch = base === null ? null : readTrimmed(base.ref);
+  // GitHub answers `repo: null` once a fork is deleted.
+  const fromFork = head !== null && head.repo !== undefined && base !== null && isRecord(base.repo)
+    && (!isRecord(head.repo) || head.repo.id !== base.repo.id);
   const headRevision = head === null ? null : readTrimmed(head.sha);
   const revision = readGithubPullRequestReviewRevision(raw, headRevision);
   const requestedReviewers = readRequestedReviewers(raw);
@@ -177,6 +180,7 @@ export function projectGithubPullRequestOverview(
     mergeableState,
     ...(headBranch === null ? {} : { headBranch }),
     ...(baseBranch === null ? {} : { baseBranch }),
+    ...(fromFork ? { fromFork } : {}),
     ...(requestedReviewers === null ? {} : { requestedReviewers }),
     ...(headRevision === null ? {} : { headRevision }),
     ...(revision === null ? {} : { baseRevision: revision.baseSha }),

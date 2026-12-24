@@ -16,6 +16,7 @@ export { CONVERSATION_ENDPOINT_AUDIENCES_V1 } from './conversationDelivery.js';
 export { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from './conversationDelivery.js';
 export { CONVERSATION_PROVIDER_FAILURE_REASONS_V1 } from './conversationDelivery.js';
 export { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from './currentUiContext.js';
+export { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './actionApproval.js';
 export { CloudSavedEnvironmentListV1Schema } from './cloudSavedEnvironment.js';
 export type { CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';
 export { CloudSavedEnvironmentV1Schema } from './cloudSavedEnvironment.js';
@@ -249,6 +250,8 @@ export { SessionPullRequestFixProgressV1Schema } from './channelsPullRequestWatc
 export type { SessionPullRequestFixSubjectV1 } from './channelsPullRequestWatch.js';
 export { SessionPullRequestFixSubjectV1Schema } from './channelsPullRequestWatch.js';
 export { SessionPullRequestLatestUpdateV1Schema } from './channelsPullRequestWatch.js';
+export { SessionPullRequestVisitorTextV1Schema } from './channelsPullRequestWatch.js';
+export type { SessionPullRequestVisitorTextV1 } from './channelsPullRequestWatch.js';
 export { SessionPullRequestLinkV1Schema } from './channelsPullRequestWatch.js';
 export { SessionPullRequestUpdateEventKindV1Schema } from './channelsPullRequestWatch.js';
 export { SessionPullRequestWatchBindingReadV1Schema } from './channelsPullRequestWatch.js';

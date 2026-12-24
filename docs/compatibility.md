@@ -13031,8 +13031,13 @@ field.
 
 A Channel binding can set `defaultApprovalProfileId` to a saved Approval Profile or to
 `null` to use Account defaults. Omission also uses Account defaults, because a
-conversation takes messages only from people its owner allowed. For a GitHub pull
-request, omission selects the built-in External / Restricted profile. The Channel freezes the selection for the input it
+conversation takes messages only from people its owner allowed. A pull request from
+a fork can carry a visitor's text: a check's name and log, or the code a review
+comment quotes. Work started by such text uses the built-in External / Restricted
+profile while the field is omitted; `null` lets it run by itself, and the built-in
+profile id asks. Messages of allowed people run under Account defaults either way.
+The watch reads and writes this choice as `visitorText` (`run` or `ask`). The
+Channel freezes the selection for the input it
 admits, including retries. The receiving Session's Actions use that source profile
 for the admitted turn when the Session has no captured profile. A Session profile
 or its explicit Account-default selection takes precedence.

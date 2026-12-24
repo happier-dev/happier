@@ -25,7 +25,6 @@ import {
 } from './hostRefusal.js';
 import { pluginUiTargetedContributionOperationKey, readSessionRecipeModelId } from '@happier-dev/plugin-sdk/ui';
 import { type AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
-import { resolveChannelApprovalProfileId } from '../channelApprovalProfile.js';
 import type {
   PluginActionInputById,
   PluginActionResultById,
@@ -138,6 +137,7 @@ import {
   ConversationPairingResourceV1Schema,
   conversationBindingInputModesForEndpointV1,
   conversationBindingPolicyForOmittedFieldsV1,
+  CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
   type ConversationBindingTargetV1,
@@ -1413,8 +1413,8 @@ function bindingCreateLinkPreviewPolicyLabel(value: string, t: Translate): strin
 
 function bindingCreateSenderFeedbackLabel(value: string, t: Translate): string {
   return value === 'eligibleRefusals'
-    ? t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Eligible refusals')
-    : t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Off');
+    ? t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Tell the sender why')
+    : t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Say nothing');
 }
 
 function bindingEnabledLabel(enabled: boolean, t: Translate): string {
@@ -3972,7 +3972,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             value: bindingCreateLinkPreviewPolicyLabel(draft.linkPreviewPolicy, t),
           },
           {
-            label: t('plugins.channels.surface.bindingCreateSenderFeedback', 'Sender feedback'),
+            label: t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
             value: bindingCreateSenderFeedbackLabel(draft.senderFeedback, t),
           },
           { label: t('plugins.channels.surface.bindingEditEnabled', 'Enable this binding'), value: bindingEnabledLabel(draft.enabled, t) },
@@ -4430,7 +4430,7 @@ function nextRouterRouteId(routes: readonly ThreadRouterRoute[]): string {
 
 const ROUTER_ROUTE_DEFAULT_POLICY: ThreadRouterRoute['policy'] = Object.freeze({
   deliveryMode: 'repliesOnly',
-  permissionCeiling: 'read-only',
+  permissionCeiling: CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   approvals: Object.freeze({ kind: 'off' as const }),
   newSession: Object.freeze({ kind: 'off' as const }),
 });
@@ -5984,11 +5984,11 @@ function BindingCreateJourney(props: Readonly<{
   const [deliveryModeOverride, setDeliveryModeOverride] = React.useState<BindingSessionDeliveryMode | undefined>();
   const [defaultApprovalProfileId, setDefaultApprovalProfileId] = React.useState<string | null>();
   const [automationResultDelivery, setAutomationResultDelivery] = React.useState<'finalResult' | 'none'>('none');
-  const [permissionCeiling, setPermissionCeiling] = React.useState<AgentPermissionIntentV1>('read-only');
+  const [permissionCeiling, setPermissionCeiling] = React.useState<AgentPermissionIntentV1>(CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1);
   const [approvals, setApprovals] = React.useState<BindingEditorSessionTarget['policy']['approvals']>({ kind: 'off' });
   const [retainedApprovalPrincipalIds, setRetainedApprovalPrincipalIds] = React.useState<readonly string[] | undefined>();
   const [linkPreviewPolicy, setLinkPreviewPolicy] = React.useState('suppress');
-  const [senderFeedback, setSenderFeedback] = React.useState('off');
+  const [senderFeedbackOverride, setSenderFeedbackOverride] = React.useState<string | undefined>();
   const [feedback, setFeedback] = React.useState<BindingCreateFeedback | undefined>();
   const [resolverRefusal, setResolverRefusal] = React.useState<ResolverRefusal | undefined>();
   const showResolverNotReady = React.useCallback((failure: ConversationProviderFailureV1) => {
@@ -6024,9 +6024,9 @@ function BindingCreateJourney(props: Readonly<{
   // omitted-field policy comes from that one contract owner rather than a
   // second copy of the same rule.
   const endpointAudience: BindingEndpointAudience = endpointSelection?.selected.audience ?? (privateChatPairing ? 'direct' : 'shared');
-  const defaultInputMode: BindingInputMode = conversationBindingPolicyForOmittedFieldsV1(
-    endpointAudience,
-  ).inputMode;
+  const omittedPolicy = conversationBindingPolicyForOmittedFieldsV1(endpointAudience);
+  const defaultInputMode: BindingInputMode = omittedPolicy.inputMode;
+  const senderFeedback = senderFeedbackOverride ?? omittedPolicy.senderFeedback;
   // Session delivery has the same shape: the create contract requires a value,
   // so the audience-derived answer comes from the one protocol owner instead of
   // a literal that would silently mirror a whole Session into a group room.
@@ -6152,11 +6152,11 @@ function BindingCreateJourney(props: Readonly<{
     setAllowBotSenders(false);
     setInputModeOverride(undefined);
     setDeliveryModeOverride(undefined);
-    setPermissionCeiling('read-only');
+    setPermissionCeiling(CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1);
     setApprovals({ kind: 'off' });
     setRetainedApprovalPrincipalIds(undefined);
     setLinkPreviewPolicy('suppress');
-    setSenderFeedback('off');
+    setSenderFeedbackOverride(undefined);
     setFeedback(undefined);
   }, [resetAutomationPages, resetDiscussionPages, resetSessionPages]);
 
@@ -7215,7 +7215,6 @@ function BindingCreateJourney(props: Readonly<{
               {target.kind === 'session' || target.kind === 'threadRouter' ? (
                 <BindingApprovalProfileField
                   profileId={defaultApprovalProfileId}
-                  endpointKind={endpointSelection?.selected.kind}
                   onChange={setDefaultApprovalProfileId}
                   signal={props.signal}
                   disabled={actionLocked}
@@ -7235,14 +7234,14 @@ function BindingCreateJourney(props: Readonly<{
               />
               <Form.Select
                 testID="channels-binding-create-sender-feedback"
-                label={props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'Sender feedback')}
+                label={props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on')}
                 options={[
-                  { value: 'off', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Off') },
-                  { value: 'eligibleRefusals', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Eligible refusals') },
+                  { value: 'off', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Say nothing') },
+                  { value: 'eligibleRefusals', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Tell the sender why') },
                 ]}
                 value={senderFeedback}
                 disabled={actionLocked}
-                onChange={(next) => { if (typeof next === 'string') setSenderFeedback(next); }}
+                onChange={(next) => { if (typeof next === 'string') setSenderFeedbackOverride(next); }}
               />
               <BindingCreateStepActions
                 disabled={actionLocked}
@@ -7572,7 +7571,7 @@ function BindingCreateJourney(props: Readonly<{
                       value: bindingCreateLinkPreviewPolicyLabel(linkPreviewPolicy, props.t),
                     },
                     {
-                      label: props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'Sender feedback'),
+                      label: props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
                       value: bindingCreateSenderFeedbackLabel(senderFeedback, props.t),
                     },
                     ...(currentConnection?.selectedTransport === 'durablePush' ? [{
@@ -7690,7 +7689,6 @@ function BindingInputModeCapabilityNotice(props: Readonly<{
 
 function BindingApprovalProfileField(props: Readonly<{
   profileId: string | null | undefined;
-  endpointKind: string | undefined;
   onChange: (profileId: string | null) => void;
   disabled: boolean;
   signal: AbortSignal;
@@ -7701,7 +7699,6 @@ function BindingApprovalProfileField(props: Readonly<{
   const [pending, setPending] = React.useState(false);
   const [refusal, setRefusal] = React.useState<ProviderSelectionRefusal>();
   const selecting = React.useRef(false);
-  const applied = resolveChannelApprovalProfileId(props.endpointKind, props.profileId);
   const choose = async () => {
     if (selecting.current || props.signal.aborted) return;
     selecting.current = true;
@@ -7710,7 +7707,7 @@ function BindingApprovalProfileField(props: Readonly<{
     try {
       const result = await host.selectActionInput({
         hostAction: { action: 'session.approval_profile.set', projection: 'approvalProfile' },
-        approvalProfileId: applied ?? null,
+        approvalProfileId: props.profileId ?? null,
       }, { signal: props.signal });
       if (props.signal.aborted || result.kind !== 'approvalProfile') return;
       setPicked(result);
@@ -7724,11 +7721,9 @@ function BindingApprovalProfileField(props: Readonly<{
   };
   const title = props.t('plugins.channels.surface.bindingApprovalProfile', 'Approval profile');
   const subtitle = picked !== undefined && picked.profileId === props.profileId ? picked.label
-    : props.profileId === undefined
-      ? props.t('plugins.channels.surface.bindingApprovalProfileExternal', 'External / Restricted')
-      : props.profileId === null
-        ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Your approval settings')
-        : props.t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile');
+    : props.profileId == null
+      ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Your approval settings')
+      : props.t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile');
   return (
     <Item
       title={title}
@@ -7762,7 +7757,6 @@ function BindingPolicyControls(props: Readonly<{
   fields: BindingPolicyFields;
   signal: AbortSignal;
   showApprovalProfile: boolean;
-  endpointKind: string | undefined;
   disabled: boolean;
   botSendersLocked: boolean;
   debounceValid: boolean;
@@ -7774,7 +7768,7 @@ function BindingPolicyControls(props: Readonly<{
   const enabledLabel = props.t('plugins.channels.surface.bindingEditEnabled', 'Enable this binding');
   const allowBotsLabel = props.t('plugins.channels.surface.bindingCreateAllowBots', 'Allow bot senders');
   const linkPreviewLabel = props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews');
-  const senderFeedbackLabel = props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'Sender feedback');
+  const senderFeedbackLabel = props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on');
   const inputModeLabel = props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages');
   const debounceLabel = props.t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay');
   return (
@@ -7836,7 +7830,6 @@ function BindingPolicyControls(props: Readonly<{
       {props.showApprovalProfile ? (
         <BindingApprovalProfileField
           profileId={fields.defaultApprovalProfileId}
-          endpointKind={props.endpointKind}
           onChange={(defaultApprovalProfileId) => onChange((current) => ({ ...current, defaultApprovalProfileId }))}
           signal={props.signal}
           disabled={props.disabled}
@@ -7899,8 +7892,8 @@ function BindingPolicyControls(props: Readonly<{
             presentation="segmented"
             label={senderFeedbackLabel}
             options={[
-              { value: 'off', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Off') },
-              { value: 'eligibleRefusals', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Eligible refusals') },
+              { value: 'off', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Say nothing') },
+              { value: 'eligibleRefusals', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Tell the sender why') },
             ]}
             value={fields.senderFeedback}
             disabled={props.disabled}
@@ -8678,8 +8671,6 @@ function BindingEditJourney(props: Readonly<{
             fields={draft}
             signal={props.signal}
             showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
-            endpointKind={(draft.audienceSelection?.endpointSelection.selected
-              ?? detail?.binding.endpoint ?? props.presentation?.binding.endpoint)?.kind}
             disabled={actionLocked || finalizingDelete}
             botSendersLocked={selectedAudienceIncludesBot}
             debounceValid={debounceMs !== undefined}
@@ -8850,7 +8841,7 @@ function BindingEditJourney(props: Readonly<{
                     deliveryMode: conversationSessionBindingDeliveryModeForOmittedFieldV1(
                       editorEndpointAudience,
                     ),
-                    permissionCeiling: 'read-only',
+                    permissionCeiling: CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
                     approvals: { kind: 'off' as const },
                     newSession: { kind: 'off' as const },
                   };
@@ -9908,7 +9899,6 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         fields={draft}
         signal={props.signal}
         showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
-        endpointKind={(detail?.binding.endpoint ?? props.presentation?.binding.endpoint)?.kind}
         disabled={actionLocked || finalizingDelete}
         botSendersLocked={false}
         debounceValid={debounceMs !== undefined}

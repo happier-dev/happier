@@ -481,6 +481,34 @@ describe('Companion PR glance controls', () => {
     });
   });
 
+  it('asks once about visitors’ text on a fork the agent acts on, and keeps the choice in the mode menu', async () => {
+    const linked = snapshot.pullRequests[0]!;
+    const resource = (mode: string, fromFork: boolean, visitorText?: 'run' | 'ask') => ({ ...snapshot, pullRequests: [{ ...linked,
+      watch: { ...linked.watch, policy: { mode, archiveAfterMerge: false }, ...(visitorText ? { visitorText } : {}) },
+      nativeStatus: { ...linked.nativeStatus, value: { ...linked.nativeStatus.value,
+        branch: { head: 'topic', base: 'main', ...(fromFork ? { fromFork: true } : {}) } } } }] });
+    const calls: unknown[] = [];
+    const action = ({ input }: { input: unknown }) => { calls.push(input); return { kind: 'updated', bindingId: 'binding-1', revision: 8 }; };
+    const asks = async (value: unknown) => {
+      const glance = await mountGlance(action, { resource: value });
+      await glance.findByRole('button', { name: 'Open' });
+      return (await glance.getAllByRole('button')).filter(button => button.name === 'Run by itself' || button.name === 'Ask me before it changes something').length;
+    };
+    expect(await asks(resource('address', false))).toBe(0);
+    expect(await asks(resource('notify', true))).toBe(0);
+    expect(await asks(resource('address', true, 'ask'))).toBe(0);
+
+    const fixture = await mountGlance(action, { resource: resource('address', true) });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Run by itself' })); });
+    expect(calls).toEqual([{ kind: 'configure', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 7,
+      policy: { mode: 'address', archiveAfterMerge: false }, visitorText: 'run' }]);
+
+    const chosen = await mountGlance(action, { resource: resource('address', true, 'run') });
+    await act(async () => { await chosen.press(await chosen.findByRole('button', { name: 'Watch mode: Address' })); });
+    await act(async () => { await chosen.press(await chosen.findByRole('menuitemradio', { name: 'Ask me before it changes something' })); });
+    expect(calls[1]).toMatchObject({ policy: { mode: 'address' }, visitorText: 'ask' });
+  });
+
   it('says when a change did not go through instead of showing it as applied', async () => {
     const fixture = await mountGlance(() => {
       throw new Error('revision changed');

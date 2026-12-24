@@ -19,6 +19,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: false,
       newSessionEnabled: false,
       senderFeedback: 'eligibleRefusals' as const,
+      audience: 'shared' as const,
     };
     expect(decideConversationCommandPolicy(input)).toEqual({ kind: 'stop' });
     for (const contentProvenance of ['forwarded', 'viaBot'] as const) {
@@ -43,6 +44,7 @@ describe('Channels command policy', () => {
     ] as const) {
       expect(isConversationSenderFeedbackEligible({
         senderFeedback: 'eligibleRefusals',
+        audience: 'shared' as const,
         actorPrincipalId: 'person-1',
         actorAllowed: true,
         reason,
@@ -57,6 +59,7 @@ describe('Channels command policy', () => {
     ] as const) {
       expect(isConversationSenderFeedbackEligible({
         senderFeedback: 'eligibleRefusals',
+        audience: 'shared' as const,
         actorPrincipalId: 'person-1',
         actorAllowed: true,
         reason,
@@ -64,12 +67,14 @@ describe('Channels command policy', () => {
     }
     expect(isConversationSenderFeedbackEligible({
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
       actorPrincipalId: null,
       actorAllowed: true,
       reason: 'messageTooLarge',
     })).toBe(false);
     expect(isConversationSenderFeedbackEligible({
       senderFeedback: 'off',
+      audience: 'shared' as const,
       actorPrincipalId: 'person-1',
       actorAllowed: true,
       reason: 'messageTooLarge',
@@ -77,10 +82,25 @@ describe('Channels command policy', () => {
     expect(CONVERSATION_NON_ADMISSION_REASONS).toContain('unsupportedEdit');
     expect(isConversationSenderFeedbackEligible({
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
       actorPrincipalId: 'person-1',
       actorAllowed: true,
       reason: 'unsupportedEdit' as never,
     })).toBe(false);
+  });
+
+  it('tells a person who is not let in so only when they are alone with the bot', () => {
+    const refused = { senderFeedback: 'eligibleRefusals' as const, actorPrincipalId: 'stranger', actorAllowed: false,
+      reason: 'actorNotAllowed' as const };
+    expect(isConversationSenderFeedbackEligible({ ...refused, audience: 'direct' })).toBe(true);
+    expect(isConversationSenderFeedbackEligible({ ...refused, audience: 'shared' })).toBe(false);
+    expect(isConversationSenderFeedbackEligible({ ...refused, audience: 'direct', senderFeedback: 'off' })).toBe(false);
+    const bot = decideConversationCommandPolicy({
+      command: { kind: 'ordinaryText' }, actor: { principalId: 'other-bot', kind: 'bot', isIntegrationSelf: false },
+      contentProvenance: 'original', actorAllowed: false, allowBotSenders: true, targetKind: 'session',
+      approvalCommandsEnabled: false, newSessionEnabled: false, senderFeedback: 'eligibleRefusals', audience: 'direct',
+    });
+    expect(bot).toMatchObject({ reason: 'actorNotAllowed', senderFeedbackEligible: false });
   });
 
   it('treats forwarded pairing/approval text as ordinary content and never grants bots those commands', () => {
@@ -94,6 +114,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({ kind: 'ordinaryText' });
     expect(decideConversationCommandPolicy({
       command: classifyConversationCommand('/allow request-1 request extra'),
@@ -105,6 +126,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({ kind: 'ordinaryText' });
 
     expect(decideConversationCommandPolicy({
@@ -120,6 +142,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({ kind: 'ordinaryText' });
 
     expect(decideConversationCommandPolicy({
@@ -132,6 +155,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({
       kind: 'terminal',
       disposition: 'rejected',
@@ -148,6 +172,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({
       kind: 'terminal',
       disposition: 'rejected',
@@ -167,6 +192,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'off',
+      audience: 'shared' as const,
     })).toEqual({ kind: 'newSession', initialPrompt: 'investigate this' });
 
     expect(decideConversationCommandPolicy({
@@ -179,6 +205,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: true,
       newSessionEnabled: true,
       senderFeedback: 'eligibleRefusals',
+      audience: 'shared' as const,
     })).toEqual({
       kind: 'terminal',
       disposition: 'rejected',
@@ -197,6 +224,7 @@ describe('Channels command policy', () => {
       approvalCommandsEnabled: false,
       newSessionEnabled: false,
       senderFeedback: 'eligibleRefusals' as const,
+      audience: 'shared' as const,
     };
 
     expect(decideConversationCommandPolicy({
@@ -246,6 +274,7 @@ describe('Channels command policy', () => {
       allowBotSenders: false,
       approvalCommandsEnabled: false,
       senderFeedback: 'eligibleRefusals' as const,
+      audience: 'shared' as const,
     };
     expect(decideConversationCommandPolicy({
       ...common,

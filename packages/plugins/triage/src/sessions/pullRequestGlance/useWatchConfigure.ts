@@ -9,6 +9,7 @@ import {
   SessionPullRequestBindingResultV1Schema,
   SessionPullRequestWatchInputV1Schema,
   SessionPullRequestWatchResultV1Schema,
+  type SessionPullRequestVisitorTextV1,
   type SessionPullRequestWatchPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 
@@ -76,6 +77,7 @@ export function usePullRequestWatchConfigureV1(
     async (
       binding: TriageSessionPullRequestBindingV1,
       policy: SessionPullRequestWatchPolicyV1,
+      visitorText?: SessionPullRequestVisitorTextV1,
     ) => {
       if (sessionId === null) return;
       const input = SessionPullRequestWatchInputV1Schema.parse({
@@ -84,6 +86,7 @@ export function usePullRequestWatchConfigureV1(
         bindingId: binding.bindingId,
         expectedRevision: binding.revision,
         policy,
+        ...(visitorText ? { visitorText } : {}),
       });
       await run(binding.bindingId, WATCH, input, (result) => {
         const parsed = SessionPullRequestWatchResultV1Schema.safeParse(result);

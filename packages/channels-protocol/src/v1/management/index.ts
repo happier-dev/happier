@@ -103,6 +103,7 @@ export {
     conversationBindingInputModesForEndpointV1,
     conversationBindingPolicyForOmittedFieldsV1,
     conversationSessionBindingDeliveryModeForOmittedFieldV1,
+    CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
     isConversationBindingInputModeDeliverableV1,
     ConversationAutomationTargetNotVerifiedResultV1JsonSchema,
     ConversationAutomationTargetNotVerifiedResultV1Schema,

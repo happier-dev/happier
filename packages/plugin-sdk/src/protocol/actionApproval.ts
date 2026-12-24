@@ -5,7 +5,7 @@ import type { ActionApprovalRequestCreatedResult } from '../actions/dtos/pluginA
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
 export const ApprovalProfileIdV1ProtocolSchema: ProtocolComposableSchema<string> = protocolApprovalProfileIdSchema;
-export { resolveDefaultSessionApprovalProfileIdForSource } from '@happier-dev/protocol/actions/approvalProfiles';
+export { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveDefaultSessionApprovalProfileIdForSource } from '@happier-dev/protocol/actions/approvalProfiles';
 
 /** A policy deferral is a pending approval, distinct from every Action's domain result. */
 export const ProtocolActionApprovalRequestCreatedResultSchema: ProtocolComposableSchema<ActionApprovalRequestCreatedResult> = ActionApprovalRequestCreatedResultProtocolSchema;

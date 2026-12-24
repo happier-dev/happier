@@ -14,6 +14,7 @@ import {
     SessionPullRequestFixProgressV1Schema,
     SessionPullRequestFixSubjectV1Schema,
     SessionPullRequestLatestUpdateV1Schema,
+    SessionPullRequestVisitorTextV1Schema,
     SessionPullRequestWatchBindingReadV1Schema,
     SessionPullRequestWatchBindingV1Schema,
     SessionPullRequestWatchModeV1Schema,
@@ -27,6 +28,7 @@ export {
     SessionPullRequestFixProgressV1Schema,
     SessionPullRequestFixSubjectV1Schema,
     SessionPullRequestLatestUpdateV1Schema,
+    SessionPullRequestVisitorTextV1Schema,
     SessionPullRequestWatchBindingReadV1Schema,
     SessionPullRequestWatchBindingV1Schema,
     SessionPullRequestWatchModeV1Schema,
@@ -36,6 +38,7 @@ export {
 export type {
     SessionPullRequestFixProgressV1,
     SessionPullRequestFixSubjectV1,
+    SessionPullRequestVisitorTextV1,
     SessionPullRequestWatchModeV1,
     SessionPullRequestWatchPolicyV1,
     SessionPullRequestWatchStateV1,
@@ -92,7 +95,8 @@ export const SessionPullRequestConfiguredFixResultV1Schema: ProtocolComposableSc
 export const SessionPullRequestWatchInputV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('get'), sessionId: SessionTargetV1Schema }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('list'), cursor: ProtocolCollectionOpaqueCursorV1Schema.optional() }, closed),
-    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, policy: SessionPullRequestWatchPolicyV1Schema }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, policy: SessionPullRequestWatchPolicyV1Schema,
+        visitorText: SessionPullRequestVisitorTextV1Schema.optional() }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('retryFix'), ...mutationIdentity }, closed),
     SessionPullRequestConfiguredFixInputV1Schema,
 ]);
