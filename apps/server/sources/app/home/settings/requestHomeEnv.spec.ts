@@ -22,7 +22,10 @@ vi.mock('@/storage/db', () => {
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { encryptString, initEncrypt } from '@/modules/encrypt';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { readRequestHomeEnv, readRequestHomeFlag } from './requestHomeEnv';
+import { buildStartupHomeEnv } from './startupHomeEnv';
+import { deploymentAllowsPrivateIdentityNetwork } from '@/app/auth/providers/managed/managedIdentityNetworkPolicy';
 
 const flag = SERVER_CONFIG.HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS;
 
@@ -90,6 +93,20 @@ describe('request Home configuration demand', () => {
         } finally {
             opens.mockRestore();
         }
+    });
+
+    // A company sign-in is bound to the network rules it started under. A request that saw this
+    // setting before the rest of the Home refused every sign-in as "changed while you were using it".
+    it('opens private sign-in addresses for a request only when the whole Home reads them open', async () => {
+        const key = 'HAPPIER_FEATURE_AUTH_MANAGED_IDENTITY__PRIVATE_NETWORK_ENABLED';
+        vi.stubEnv(key, undefined);
+        boundary.settings.mockResolvedValue({ revision: 1, values: { [key]: true }, encryptedSecrets: null });
+        expect(deploymentAllowsPrivateIdentityNetwork(await readRequestHomeEnv({})))
+            .toBe(deploymentAllowsPrivateIdentityNetwork(process.env));
+        const restarted = buildStartupHomeEnv({
+            env: {}, stored: { values: { [key]: true }, secrets: {} }, registry: SERVER_CONFIG_REGISTRY, now: new Date(0),
+        });
+        expect(deploymentAllowsPrivateIdentityNetwork(restarted.env)).toBe(true);
     });
 
     it.each([

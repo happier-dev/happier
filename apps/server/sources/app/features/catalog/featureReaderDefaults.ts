@@ -790,6 +790,9 @@ export const FEATURE_READER_DEFAULTS = {
     authManagedIdentityPrivateNetworkEnabled: {
         ...OFF,
         ...POLICY,
+        // Part of every company sign-in's runtime fingerprint, whose Session, API key and Machine
+        // readers use `process.env`: a live value would hold for request readers only.
+        apply: 'restart',
         description: 'Allow managed identity providers on private networks (the Home sets the allowlist).',
     },
 

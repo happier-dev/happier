@@ -128,7 +128,8 @@ Database-managed OIDC in 0.3 development source uses a separate Home-controlled
 policy through the same outbound transport. Its default permits public HTTPS
 endpoints on port 443. A self-hosted deployment must explicitly set
 `HAPPIER_FEATURE_AUTH_MANAGED_IDENTITY__PRIVATE_NETWORK_ENABLED=true` before a Home
-administrator can permit exact private hostnames, CIDRs, and ports. A Team
+administrator can permit exact private hostnames, CIDRs, and ports. It can also be
+turned on in Home settings, and applies after the Home restarts. A Team
 administrator cannot widen that policy, and managed providers never permit
 plaintext HTTP. Changing the effective network policy or the Team connection
 invalidates an older bound OAuth attempt.
