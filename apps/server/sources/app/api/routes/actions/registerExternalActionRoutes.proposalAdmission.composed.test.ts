@@ -9,6 +9,8 @@ import fastify, { type FastifyRequest } from 'fastify';
 import { prepareTeamGroupUpdateActionInput } from '@happier-dev/protocol/teams/group';
 import { prepareTeamCredentialCreateActionInput, TeamCredentialCreateActionInputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { prepareCliPrivateLabels } from '../../../../../../cli/src/api/privateLabels';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +24,6 @@ import { DeploymentPrepareInputV1Schema, encodeBase64, computeDeploymentTransiti
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DeploymentEnvironmentPrincipalsV1Schema, type JsonValue } from '@happier-dev/protocol';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -82,12 +83,23 @@ import { ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDi
     prepareExternalActionResponseEnvelopeV1, prepareExternalActionResponseV2, sealExternalActionRequestV2,
     openExternalActionRequestV2, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions';
 
+import { DeploymentEnvironmentTemplateSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentTemplateProvenanceV1';
+import { isDeploymentCandidatePublicationHttpPurposeInTx } from '@/app/deployments/deploymentPreparationAuthorization';
+import type { Tx } from '@/storage/inTx';
+import { featuresRoutes } from '../features/featuresRoutes';
+import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+
 // Database I/O is the only substitute: installation signatures, Machine and
 // Session admission, credential policy, Home minting and currentness stay real.
 vi.mock('@/storage/db', async importOriginal => ({
     ...await importOriginal<typeof import('@/storage/db')>(),
     db: (await import('../../testkit/installedSessionExternalActionStorage')).installedSessionExternalActionStorage.db,
 }));
+// No client is constructed here, so the SQL builders of the default client stand in for the active one.
+vi.mock('@/storage/prisma', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 
 const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
 const shareableMachineMetadata = encodePlainMachineStoredContent({
@@ -122,7 +134,9 @@ function createApp(kind: 'account' | 'terminal') {
     registerExternalActionRoutes(app, { dispatch });
     const mint = (actionId: string, body: unknown = proposal(actionId)) => app.inject({ method: 'POST',
         url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-        headers: { 'x-test-user-id': 'account', 'x-test-auth-token-kind': kind }, payload: body });
+        headers: { 'x-test-user-id': 'account', 'x-test-auth-token-kind': kind,
+            // An unattended sign-in belongs to the computer that holds it.
+            ...(kind === 'terminal' ? { 'x-test-auth-machine-id': 'machine' } : {}) }, payload: body });
     return { app, mint, dispatch };
 }
 
@@ -135,6 +149,33 @@ function signedRequestProof(authorization: ExternalActionExecutionAuthorizationV
         encodedTarget: encodeExternalActionResolvedTargetV1(request.target), method: request.method, path, body, routeInput,
         machineSignature: signExternalActionMachineRequestV1({ ...request, privateKey: installation.secretKey }),
         resolveCurrentSessionMachine: async () => storage.state.bound ? 'machine' : null };
+}
+
+/** The Home a CLI seals private labels to: the real feature route names it, the recipient census is the database answer. */
+async function startPrivateLabelHome(censusBody: unknown) {
+    const home = createAuthenticatedTestApp({ authentication: 'real' });
+    featuresRoutes(home);
+    const publicKey = tweetnacl.box.keyPair().publicKey;
+    const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: 'account',
+        homeId: storage.state.homeId, recoverySecret: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
+    let censuses = 0;
+    home.post(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, async request => {
+        censuses++;
+        expect(request.body).toEqual(censusBody);
+        return { contentEncryptionMode: 'e2ee', recipients: [{
+            account: { kind: 'account', accountId: 'account', firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
+            signedXWingRecipient: enrollment, recipientEd25519Pk: enrollment.binding.ed25519Pk,
+        }] };
+    });
+    return {
+        endpoint: await home.listen({ port: 0, host: '127.0.0.1' }),
+        token: await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
+        readXWingPublicKey: async () => privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
+        censuses: () => censuses,
+        close: () => home.close(),
+    };
 }
 
 function verifyProposalCurrentness(authorization: ExternalActionExecutionAuthorizationV1) {
@@ -262,6 +303,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 homeId: storage.state.homeId, actionId, requestId: binding.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: requested.sessionActionOrigin } } });
         const { app, mint } = createApp('account');
+        let home: Awaited<ReturnType<typeof startPrivateLabelHome>> | undefined;
         try {
             expect(JSON.stringify(envelope)).not.toContain(privateName);
             expect(JSON.stringify(envelope)).not.toContain(privateDescription);
@@ -274,27 +316,18 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(await verifyExternalActionDomainExecutionRequest(censusProof({ owner: { kind: 'account', accountId: 'other' } }))).toBeNull();
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                 '/v1/account/encryption/currentness', undefined, actionId, 'GET'))).not.toBeNull();
-            const publicKey = tweetnacl.box.keyPair().publicKey;
-            let censuses = 0;
-            vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
-                censuses++;
-                expect(JSON.parse(String(init?.body))).toEqual(censusBody);
-                return Response.json({ contentEncryptionMode: 'e2ee', recipients: [{
-                account: { kind: 'account', accountId: 'account', firstName: null, lastName: null, username: null, avatarUrl: null },
-                readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
-                }] });
-            });
-            // The network census is substituted; semantic preparation and the CLI cipher owner stay real.
+            home = await startPrivateLabelHome(censusBody);
+            const { endpoint, token, readXWingPublicKey } = home;
+            // The Home answers over HTTP; semantic preparation and the CLI cipher owner stay real.
             const prepare: NonNullable<ActionExecutorDeps['privateLabelPrepare']> = async request => await prepareCliPrivateLabels({
-                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee', accountId: 'account',
+                endpoint, token, readXWingPublicKey, accountMode: 'e2ee', accountId: 'account',
                 recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, owner: request.owner, labels: request.labels,
             });
             const wire = intent.groupId !== undefined
                 ? await prepareTeamGroupUpdateActionInput(intent, prepare, { surface: 'agent' })
                 : await prepareTeamCredentialCreateActionInput(TeamCredentialCreateActionInputV1Schema.parse(intent), prepare, { surface: 'agent' });
             const request = bindHomeDomainActionHttpRequestV1(actionId, wire);
-            expect(censuses, 'one Team audience read for the name and description patch').toBe(1);
+            expect(home.censuses(), 'one Team audience read for the name and description patch').toBe(1);
             expect(JSON.stringify(request.body)).not.toContain(privateName);
             expect(JSON.stringify(request.body)).not.toContain(privateDescription);
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
@@ -304,8 +337,8 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                 request.path, wire, 'teams.groups.create', request.method))).toBeNull();
         } finally {
-            vi.unstubAllGlobals();
             storage.account.encryptionMode = previousMode;
+            await home?.close();
             await app.close();
         }
     });
@@ -344,6 +377,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 homeId: storage.state.homeId, actionId, requestId: binding.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: requested.sessionActionOrigin } } });
         const { app, mint } = createApp('account');
+        let home: Awaited<ReturnType<typeof startPrivateLabelHome>> | undefined;
         try {
             expect(JSON.stringify(envelope)).not.toContain(intent.name);
             expect(JSON.stringify(envelope)).not.toContain(intent.description);
@@ -356,24 +390,15 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(await verifyExternalActionDomainExecutionRequest(censusProof({ owner: { kind: 'account', accountId: 'other' } }))).toBeNull();
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                 '/v1/account/encryption/currentness', undefined, actionId, 'GET'))).not.toBeNull();
-            const publicKey = tweetnacl.box.keyPair().publicKey;
-            let censuses = 0;
-            vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
-                censuses++;
-                expect(JSON.parse(String(init?.body))).toEqual(censusBody);
-                return Response.json({ contentEncryptionMode: 'e2ee', recipients: [{
-                account: { kind: 'account', accountId: 'account', firstName: null, lastName: null, username: null, avatarUrl: null },
-                readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
-                }] });
-            });
-            // The network census is substituted; semantic preparation and the CLI cipher owner stay real.
+            home = await startPrivateLabelHome(censusBody);
+            const { endpoint, token, readXWingPublicKey } = home;
+            // The Home answers over HTTP; semantic preparation and the CLI cipher owner stay real.
             const wire = await prepareTeamGroupUpdateActionInput(intent, async request => await prepareCliPrivateLabels({
-                endpoint: 'http://home.test', token: 'captured-account-token', accountMode: 'e2ee', accountId: 'account',
+                endpoint, token, readXWingPublicKey, accountMode: 'e2ee', accountId: 'account',
                 recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, owner: request.owner, labels: request.labels,
             }), { surface: 'agent' });
             const request = bindHomeDomainActionHttpRequestV1(actionId, wire);
-            expect(censuses, 'one Team audience read for the name and description patch').toBe(1);
+            expect(home.censuses(), 'one Team audience read for the name and description patch').toBe(1);
             expect(JSON.stringify(request.body)).not.toContain(intent.name);
             expect(JSON.stringify(request.body)).not.toContain(intent.description);
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
@@ -383,8 +408,8 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                 request.path, wire, 'teams.groups.create', request.method))).toBeNull();
         } finally {
-            vi.unstubAllGlobals();
             storage.account.encryptionMode = previousMode;
+            await home?.close();
             await app.close();
         }
     });
@@ -408,7 +433,8 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 headers: { authorization: `Bearer ${token}` },
                 payload: { v: 2, requestId: 'protected-refused', target: { kind: 'machine', machineId: 'machine' },
                     payload: { t: 'encrypted', c: 'opaque' } } });
-            expect(response.statusCode, response.body).toBe(403);
+            // The Machine refused, not the Home: the caller's own sign-in stays good.
+            expect(response.statusCode, response.body).toBe(400);
             expect(response.json()).toEqual({ error: 'credential_scope_denied', requestId: 'protected-refused',
                 diagnostic: { admissionStage: 'daemon_rpc', errorCode: 'RPC_FORBIDDEN' } });
             expect(response.body).not.toContain('private-error-marker');
@@ -469,10 +495,13 @@ describe('installed Session proposal admission at the Home mint route', () => {
             accountStoredContentCompatibility: compatibility }, timeout: () => ({ emitWithAck }) };
         const io = createSocketRoomDiscoveryHarness(async room => room === target.id
             || room === `rpc:${target.data.userId}:${target.data.sessionId}:${rpcMethod}` ? [target] : []);
-        const call = async (authAuthority: 'present_user' | 'account_automation', sessionOrigin = false, accountId = 'account') => {
+        // Unattended work reaches a Machine from the computer its sign-in belongs to.
+        const call = async (authAuthority: 'present_user' | 'account_automation', sessionOrigin = false, accountId = 'account',
+            authMachineId: string | null = 'machine') => {
             const kind = authAuthority === 'present_user' ? 'account' : 'terminal';
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: sessionOrigin ? 'session-scoped' : 'user-scoped',
                 authAuthority, authTokenKind: kind, accountStoredContentCompatibility: compatibility,
+                ...(authAuthority === 'account_automation' && authMachineId ? { authMachineId } : {}),
                 ...(sessionOrigin ? { sessionId: target.data.sessionId, sessionScopedBinding: target.data.sessionScopedBinding } : {}) } }),
             { handshake: { auth: { token: await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind, authority: authAuthority }) } } });
             rpcHandler(accountId, socket as unknown as Socket, { io });
@@ -486,10 +515,16 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(await call(authority)).toHaveBeenCalledWith({ ok: true, result: { admission: receipt, authority } });
         }
         expect(emitWithAck).toHaveBeenCalledTimes(2);
+        // Reading a Session's own log drives no Machine; running a command or a search does.
+        expect(await call('account_automation', false, 'account', null)).toHaveBeenCalledWith(rpcMethod === RPC_METHODS.SESSION_LOG_TAIL
+            ? { ok: true, result: { admission: receipt, authority: 'account_automation' } }
+            : expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.MACHINE_REACH_DENIED, effectAttempted: false }));
+        expect(emitWithAck).toHaveBeenCalledTimes(rpcMethod === RPC_METHODS.SESSION_LOG_TAIL ? 3 : 2);
+        emitWithAck.mockClear();
         expect(await call('present_user', true)).toHaveBeenCalledWith(expect.objectContaining({
             ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
         }));
-        expect(emitWithAck).toHaveBeenCalledTimes(2);
+        expect(emitWithAck).not.toHaveBeenCalled();
         storage.state.accountGrants.push({ accountId: 'other-account', accessLevel: 'view', account: {
             id: 'other-account', status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null,
         } });
@@ -504,7 +539,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         expect(await call('present_user', false, 'other-account')).toHaveBeenCalledWith(expect.objectContaining({
             ok: false, errorCode: rpcMethod === RPC_METHODS.SESSION_LOG_TAIL ? 'agent_isolation_unavailable' : RPC_ERROR_CODES.FORBIDDEN,
         }));
-        expect(emitWithAck).toHaveBeenCalledTimes(2);
+        expect(emitWithAck).not.toHaveBeenCalled();
         target.data.userId = 'account';
         target.data.sessionId = 'session';
         target.data.sessionScopedBinding.sessionId = 'session';
@@ -512,26 +547,26 @@ describe('installed Session proposal admission at the Home mint route', () => {
         expect(await call('present_user')).toHaveBeenCalledWith(expect.objectContaining({
             ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
         }));
-        expect(emitWithAck).toHaveBeenCalledTimes(2);
+        expect(emitWithAck).not.toHaveBeenCalled();
     });
 
     it.each([
-        ['SCM', RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST, false],
-        ['filesystem', RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, false],
-        ['transfer', RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, false],
-        ['MCP', RPC_METHODS.DAEMON_MCP_SERVERS_TEST, false],
-        ['terminal', RPC_METHODS.DAEMON_TERMINAL_ENSURE, false],
-        ['Session', RPC_METHODS.SESSION_SPAWN_NEW, false],
-        ['raw execution', RPC_METHODS.BASH, false],
-        ['LSP', RPC_METHODS.DAEMON_LSP_QUERY, false],
-        ['capability invocation', RPC_METHODS.CAPABILITIES_INVOKE, true],
-        ['capability detection', RPC_METHODS.CAPABILITIES_DETECT, true],
-        ['diagnostic Session log', RPC_METHODS.DAEMON_SESSION_LOG_TAIL, true],
-        ['diagnostic collector', RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS, true],
+        ['SCM', RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST, false, false],
+        ['filesystem', RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, false, true],
+        ['transfer', RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, false, false],
+        ['MCP', RPC_METHODS.DAEMON_MCP_SERVERS_TEST, false, true],
+        ['terminal', RPC_METHODS.DAEMON_TERMINAL_ENSURE, false, true],
+        ['Session', RPC_METHODS.SESSION_SPAWN_NEW, false, true],
+        ['raw execution', RPC_METHODS.BASH, false, true],
+        ['LSP', RPC_METHODS.DAEMON_LSP_QUERY, false, false],
+        ['capability invocation', RPC_METHODS.CAPABILITIES_INVOKE, true, true],
+        ['capability detection', RPC_METHODS.CAPABILITIES_DETECT, true, false],
+        ['diagnostic Session log', RPC_METHODS.DAEMON_SESSION_LOG_TAIL, true, false],
+        ['diagnostic collector', RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS, true, false],
         // cli-v0.2.17 rpc.ts:182; the retained Session literal is exercised above
         // through today's exact Session route, not a fabricated Machine fallback.
-        ['diagnostic bug-report log', RPC_METHODS.BUGREPORT_GET_LOG_TAIL, true],
-    ] as const)('preserves owner %s Home routing while retaining non-owner enforcement', async (_family, method, reviewWithdrawal) => {
+        ['diagnostic bug-report log', RPC_METHODS.BUGREPORT_GET_LOG_TAIL, true, false],
+    ] as const)('preserves owner %s Home routing while retaining non-owner enforcement', async (_family, method, reviewWithdrawal, drivesMachine) => {
         storage.state.metadata = shareableMachineMetadata;
         storage.state.accountGrants.push({ accountId: 'other-account', accessLevel: 'admin', account: {
             id: 'other-account', status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null,
@@ -552,19 +587,23 @@ describe('installed Session proposal admission at the Home mint route', () => {
             }
             return room === target.id || room === `rpc:account:machine:${method}` ? [target] : [];
         });
-        const call = async (accountId: string, authAuthority: 'present_user' | 'account_automation') => {
+        const call = async (accountId: string, authAuthority: 'present_user' | 'account_automation', authMachineId?: string) => {
             const kind = authAuthority === 'present_user' ? 'account' : 'terminal';
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped',
-                accountStoredContentCompatibility: compatibility, authAuthority, authTokenKind: kind } }),
+                accountStoredContentCompatibility: compatibility, authAuthority, authTokenKind: kind,
+                ...(authMachineId ? { authMachineId } : {}) } }),
             { handshake: { auth: { token: await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind, authority: authAuthority }) } } });
             rpcHandler(accountId, socket as unknown as Socket, { io });
             const reply = vi.fn();
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `machine:${method}`, params: {} }, reply);
             return reply;
         };
-        expect(await call('other-account', 'account_automation')).toHaveBeenCalledWith(expect.objectContaining({
-            ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-        }));
+        // Driving a Machine unattended needs the computer the sign-in belongs to; every other call is decided by role.
+        for (const accountId of drivesMachine ? ['other-account', 'account'] : ['other-account']) {
+            expect(await call(accountId, 'account_automation')).toHaveBeenCalledWith(expect.objectContaining({ ok: false,
+                errorCode: drivesMachine ? RPC_ERROR_CODES.MACHINE_REACH_DENIED : RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            }));
+        }
         expect(emitWithAck).not.toHaveBeenCalled();
         if (reviewWithdrawal) {
             expect(await call('other-account', 'present_user')).toHaveBeenCalledWith(expect.objectContaining({
@@ -594,7 +633,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             }));
             expect(emitWithAck).not.toHaveBeenCalled();
         }
-        expect(await call('account', 'account_automation')).toHaveBeenCalledWith({ ok: true,
+        expect(await call('account', 'account_automation', drivesMachine ? 'machine' : undefined)).toHaveBeenCalledWith({ ok: true,
             result: { admissionAuthority: 'account_automation' } });
         expect(await call('account', 'present_user')).toHaveBeenCalledWith({ ok: true,
             result: { admissionAuthority: 'present_user' } });
@@ -772,18 +811,20 @@ describe('installed Session proposal admission at the Home mint route', () => {
 
     it('retains a permanent unsupported Machine operation in the Home mint refusal', async () => {
         const { app, dispatch } = createApp('account');
+        // Unpublished Machine content is a passing state with its own refusal.
+        storage.state.metadata = shareableMachineMetadata;
         storage.state.accountGrants.push({ accountId: 'other-account', accessLevel: 'view', account: {
             id: 'other-account', status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null,
         } });
         const requestId = 'unsupported-member-client';
         try {
             const response = await app.inject({ method: 'POST',
-                url: bindExternalActionExecutionAuthorizationHttpPathV1('ui.current_context.read'),
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.archive'),
                 headers: { 'x-test-user-id': 'other-account', 'x-test-auth-token-kind': 'api_token',
                     'x-test-api-token-account-id': 'other-account', 'x-test-api-token-principal-id': 'other-account',
                     'x-test-api-token-credential-id': 'member-service' },
                 payload: { v: 1, machineId: 'machine', envelope: { v: 1, requestId,
-                    target: { kind: 'machine', machineId: 'machine' }, input: {} } } });
+                    target: { kind: 'machine', machineId: 'machine' }, input: { sessionId: 'member-session' } } } });
             expect(response.statusCode, response.body).toBe(409);
             expect(response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable',
                 requestId, failureCause: { phase: 'execution_authorization',
@@ -1134,9 +1175,9 @@ describe('installed Session proposal admission at the Home mint route', () => {
                     path.replace('staging', 'another'), { ...body, environmentId: 'another' }, effect, method,
                     { ...body, environmentId: 'another' }))).toBeNull();
             }
-            expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
-                '/v1/deployments/environments/staging/template', { ...body, patch: { buildMachineId: 'another' } }, actionId,
-                'POST', { ...body, patch: { buildMachineId: 'another' } }))).toBeNull();
+            // The signed purpose binds Home and Environment; the route's strict body refuses any other write.
+            expect(DeploymentEnvironmentTemplateSetInputV1Schema.safeParse(body).success).toBe(true);
+            expect(DeploymentEnvironmentTemplateSetInputV1Schema.safeParse({ ...body, patch: { buildMachineId: 'another' } }).success).toBe(false);
             storage.state.deploymentRead.sourceReadable = false;
             expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization, read,
                 undefined, 'deployments.environments.get', 'GET', { serverId, environmentId: 'staging' }))).not.toBeNull();
@@ -1480,6 +1521,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         const rows = storage.state.deploymentRead;
         const creation = storage.state.creation;
         const originalOwner = rows.source.owner;
+        const originalArtifactId = creation.artifact.id;
         rows.enabled = true; rows.sourceReadable = true;
         rows.source.owner = { kind: 'team', teamId: 'source-team' };
         creation.team = { id: 'source-team', name: 'Source Team', description: null, logo: null,
@@ -1498,13 +1540,16 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const minted = await mint(actionId, proposal(actionId, projectNativeJsonValueForTransport(input)));
             expect(minted.statusCode, minted.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            const artifactId = creation.artifact.id;
+            // Preparation may share only the outputs this root itself names.
+            const artifactId = createDeploymentPreparationContentArtifactIdV1(authorization.binding, 'runtimeLink');
+            creation.artifact.id = artifactId;
             const base = `/v1/artifacts/${artifactId}`;
             const grant = { artifactId, principal: { kind: 'team', teamId: 'source-team' }, accessLevel: 'admin' };
             // This proves the signed HTTP purpose, not an E2EE Account or a
             // cryptographic commit. The real Artifact owner still validates
             // audience/key fences; CLI real-store coverage owns sealing.
-            const envelope = encodeBase64(new Uint8Array(SESSION_DATA_KEY_ENVELOPE_BYTES_V1).fill(1));
+            const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
+                recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }));
             const commit = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse({ artifactId, expectedDataEncryptionKey: envelope,
                 recipientKeyEnvelopes: [{ recipientAccountId: 'other-account', encryptedDataKey: envelope,
                     recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` }] });
@@ -1548,7 +1593,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         } finally {
             rows.enabled = false; rows.sourceReadable = true; rows.source.owner = originalOwner;
             creation.team = null; creation.membershipActive = true; creation.artifact.accountId = 'account';
-            creation.artifact.kind = null; creation.artifact.accountGrants = [];
+            creation.artifact.id = originalArtifactId; creation.artifact.kind = null; creation.artifact.accountGrants = [];
             await app.close();
         }
     });
@@ -1801,10 +1846,12 @@ describe('installed Session proposal admission at the Home mint route', () => {
                     const mutateRows = { mutations: [], expectedRefs: [], topologyChange: false };
                     expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                         '/v1/account/project-rows/mutate', mutateRows))).toBeNull();
-                    expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
-                        '/v1/artifacts', { ...candidateCreate, kind: 'v1:other:note.v1' }))).toBeNull();
-                    expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
-                        '/v1/artifacts', { ...candidateCreate, approvalState: 'pending' }))).toBeNull();
+                    // The signed request binds the minted candidate; the Artifact route's candidate guard decides its content.
+                    const publishes = (body: JsonValue) => isDeploymentCandidatePublicationHttpPurposeInTx(storage.db as unknown as Tx,
+                        authorization.binding, actionId, { method: 'POST', path: '/v1/artifacts', body });
+                    expect(await publishes({ ...candidateCreate })).toBe(true);
+                    expect(await publishes({ ...candidateCreate, kind: 'v1:other:note.v1' })).toBe(false);
+                    expect(await publishes({ ...candidateCreate, approvalState: 'pending' })).toBe(false);
                     expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                         '/v1/artifacts/candidate/access/key-envelopes', { envelopes: [] }))).toBeNull();
                 }
@@ -2651,6 +2698,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 // Artifact persistence and the Home domain HTTP effect are
                 // boundaries; the approval, signature and egress owners are real.
                 const deps = {
+                    actionAutomations: createActionAutomationHttpPortV1({ accountId: 'account', request: async () => ({ v: 1, rows: [] }) }),
                     sessionSendMessage: async (args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => {
                         sessionDeliveries.push(args);
                         expect(args.sessionId).toBe('session');

@@ -9,7 +9,7 @@ type HomeSnapshotTables = {
 export const homeConfigSnapshotPostgresQueryMock = {
     async $queryRawUnsafe(this: HomeSnapshotTables, query: string, id: unknown) {
         if (!query.includes('FROM (SELECT 1) AS singleton') || !query.includes('LEFT JOIN "HomeGovernancePolicy"') || id !== 'home') {
-            throw new Error('Unexpected Home snapshot fixture SQL');
+            throw new Error(`Unexpected Home snapshot fixture SQL: ${query}`);
         }
         const [settings, policy] = await Promise.all([
             this.homeSettings.findUnique({ where: { id }, select: { revision: true, values: true, encryptedSecrets: true } }),

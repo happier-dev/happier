@@ -9,6 +9,8 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { TeamRecord } from '../../teams/projections';
 import type { ResourceGrantAccessFacts } from '../../teams/resourceGrantAccess';
+import type { ProjectSourceAccessCapture } from '../../projects/sources/projectSourceReadCapture';
+import type { Prisma } from '@prisma/client';
 
 /** Database I/O boundary for the real Home issuer and installed-Session MCP journey. */
 export function createInstalledSessionExternalActionStorage() {
@@ -40,19 +42,22 @@ export function createInstalledSessionExternalActionStorage() {
             enabled: false, sourceReadable: true,
             candidate: { id: 'candidate', headerVersion: 1, bodyVersion: 1 },
             source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, defaultRef: null, subdir: null,
-                audience: [], owner: ProjectSourceOwnerV1Schema.parse({ kind: 'account', accountId: 'account' }), createdByAccountId: 'account', attachments: [] },
+                audience: [], owner: ProjectSourceOwnerV1Schema.parse({ kind: 'account', accountId: 'account' }), createdByAccountId: 'account', attachments: [],
+                createdAt: new Date(1), updatedAt: new Date(1) },
             environment: { id: 'staging', projectSourceId: 'source', revision: 1, runtimeTargetLinkId: 'runtime',
                 deployerMode: 'members', controllerMachineId: 'machine', protection: 'nonProduction', purpose: 'standard',
                 contentHeaderVersion: 1, contentBodyVersion: 1, previewTemplateEnvironmentId: null,
                 buildMachineId: 'machine', deletedAt: null as Date | null, contentArtifactId: 'environment-content' },
             link: { id: 'runtime', revision: 1, environmentId: 'staging', role: 'runtime', sourceKind: 'host', targetKind: 'ownServer',
+                predecessorTargetLinkId: null as string | null,
                 activeDeploymentId: 'active-receipt', deletedAt: null as Date | null, detachedAt: null as Date | null,
-                contentArtifactId: 'runtime-content', machines: [{ machineId: 'machine', installationId: 'installation', state: 'active' }] },
-            receipt: { id: 'active-receipt', environmentId: 'staging', targetLinkId: 'runtime', contentArtifactId: 'receipt-content' },
+                contentArtifactId: 'runtime-content', contentHeaderVersion: 1, contentBodyVersion: 1, machines: [{ machineId: 'machine', installationId: 'installation', state: 'active' }] },
+            receipt: { id: 'active-receipt', environmentId: 'staging', targetLinkId: 'runtime', contentArtifactId: 'receipt-content',
+                contentHeaderVersion: 1, contentBodyVersion: 1 },
         },
     };
     const account = { id: state.accountId, status: 'active', tokenEpoch: 1,
-        encryptionMode: 'plain' };
+        encryptionMode: 'plain', accountScopedWriteV2At: null as Date | null };
     const otherAccount = { ...account, id: 'other-account' };
     const machine = () => ({ id: state.machineId, accountId: state.machineAccountId ?? state.accountId, kind: 'persistent',
         installationId: state.installationId, installationPublicKey: state.publicKey,
@@ -86,16 +91,55 @@ export function createInstalledSessionExternalActionStorage() {
         return row ? [row] : [];
     });
     const environmentRow = () => ({ ...state.deploymentRead.environment,
-        targetLinks: [state.deploymentRead.link], domains: [],
+        targetLinks: [state.deploymentRead.link], runtimeTargetLink: state.deploymentRead.link, domains: [],
     });
+    // The Environment a promotion takes its receipt from.
+    const environmentRows = () => state.deploymentRead.enabled ? [environmentRow(), { ...environmentRow(), id: 'source-environment',
+        runtimeTargetLinkId: 'source-runtime', contentArtifactId: 'source-environment-content', targetLinks: [] }] : [];
+    const receiptRow = () => ({ ...state.deploymentRead.receipt, targetLink: state.deploymentRead.link });
+    const receiptRows = () => state.deploymentRead.enabled ? [receiptRow(), { ...receiptRow(), id: 'source-receipt',
+        environmentId: 'source-environment', targetLinkId: 'source-runtime', contentArtifactId: 'source-receipt-content' }] : [];
     const sourceRows = () => state.deploymentRead.enabled && state.deploymentRead.sourceReadable
         ? [state.deploymentRead.source] : [];
+    /** The rows one PostgreSQL statement returns for a Source access read; the real evaluators decide access. */
+    const sourceAccessCapture = (actor: typeof account, requestedIds: readonly string[]): ProjectSourceAccessCapture => {
+        const { team, membershipActive } = state.creation;
+        const isOwner = actor.id === account.id;
+        return {
+            actor: { id: actor.id, status: actor.status as 'active', homeRole: 'member', publicKey: null,
+                encryptionMode: actor.encryptionMode as 'plain' | 'e2ee' },
+            sources: sourceRows().filter(row => requestedIds.includes(row.id)).map(row => ({ ...row,
+                deletedAt: row.deletedAt?.getTime() ?? null, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime() })),
+            teams: team ? [{ ...team, archivedAt: team.archivedAt?.getTime() ?? null }] : [],
+            memberships: team && membershipActive ? [{ teamId: team.id, membership: { id: isOwner ? 'source-team-owner' : 'source-team-member',
+                role: isOwner ? 'owner' : 'member', status: 'active', managedExternally: false } }] : [],
+            ownerCounts: team && membershipActive ? [{ teamId: team.id, count: 1 }] : [], groups: [],
+            home: null, providers: [], connections: [], installations: [], hasPasswordCredential: false, identities: [],
+        };
+    };
+    const readAccount = async ({ where }: { where: { id: string } }) =>
+        where.id === account.id ? account : where.id === otherAccount.id ? otherAccount : null;
     const reader = {
         ...homeConfigSnapshotPostgresQueryMock,
         // Substitute the database clock query alongside Home snapshot SQL.
         async $queryRawUnsafe(query: string, id?: unknown): Promise<unknown[]> {
+            // Account admission locks its row before it reads it.
+            if (/^(?:WITH .*)?SELECT "id" FROM "Account" WHERE .* FOR (?:KEY SHARE|NO KEY UPDATE|UPDATE)/su.test(query)) {
+                return [account, otherAccount].filter(row => [id].flat().includes(row.id)).map(row => ({ id: row.id }));
+            }
             if (query === 'SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::double precision AS milliseconds') {
                 return [{ milliseconds: Date.now() }];
+            }
+            // One statement projects each Session with its shares; no Session here is shared.
+            if (query.includes('FROM "Session" s') && query.includes('AS "grants"')) {
+                return [id].flat().flatMap(sessionId => {
+                    const row = readSession(String(sessionId));
+                    return row ? [{ id: row.id, accountId: row.accountId, accountStatus: row.account.status, primaryTeamId: null,
+                        archivedAt: row.archivedAt, runtimeMachineTarget: null, seq: 0, currentStorageState: 'canonical',
+                        acceptedThroughServerSeq: null, materializationPublicationId: null, materializedThroughSourceAt: null,
+                        publishedThroughServerSeq: null, metadataLayoutVersion: 1, latestTurnId: null,
+                        updatedAt: new Date(2), grants: row.shares }] : [];
+                });
             }
             // Ordinary installed Machines have no managed wake binding in this database fixture.
             if (query.includes('FROM "ManagedMachine"')) return [];
@@ -104,8 +148,29 @@ export function createInstalledSessionExternalActionStorage() {
         // The real transaction owner now establishes a PostgreSQL read snapshot.
         // Replace only that database command, leaving currentness/policy real.
         ...inTxPostgresControlStatementMock,
-        account: { findUnique: async ({ where }: { where: { id: string } }) =>
-            where.id === account.id ? account : where.id === otherAccount.id ? otherAccount : null },
+        async $queryRaw(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<unknown[]> {
+            if (Array.isArray(query)) return inTxPostgresControlStatementMock.$queryRaw(query as TemplateStringsArray, ...values);
+            const statement = query as Prisma.Sql;
+            if (statement.sql.includes('WITH capture_sources AS MATERIALIZED')) {
+                const ids = statement.values.find((value): value is string => typeof value === 'string' && value.startsWith('['));
+                return [{ capture: sourceAccessCapture(statement.values.includes(otherAccount.id) ? otherAccount : account, JSON.parse(ids ?? '[]')) }];
+            }
+            // No signed 0.2 pairing has ended in this database.
+            if (statement.sql.includes('"TerminalSignInMachine"')) return [];
+            // Current sealing installation and presence of an Environment's Machines.
+            if (/FROM ["`]Machine["`] m JOIN ["`]Account["`] a/.test(statement.sql)) {
+                const row = machine();
+                return statement.values.includes(row.id) ? [{ id: row.id, installationId: row.installationId, sealingKey: 1,
+                    accountStatus: row.account.status, active: row.active, lastActiveAt: row.lastActiveAt,
+                    revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId }] : [];
+            }
+            throw new Error('Unexpected fixture SQL');
+        },
+        account: { findUnique: readAccount, findUniqueOrThrow: async (args: { where: { id: string } }) => {
+            const row = await readAccount(args);
+            if (!row) throw new Error('Unknown fixture Account');
+            return row;
+        } },
         machine: { findUnique: readMachine, findFirst: readMachine,
             findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
                 where.id.in.includes(state.machineId) ? [machine()] : [],
@@ -152,9 +217,7 @@ export function createInstalledSessionExternalActionStorage() {
             findMany: async ({ where }: { where: unknown }) => sourceRows().filter(row => matchesDbMockWhere(row, where)),
         },
         projectDeploymentDefaults: { findUnique: async () => null, findFirst: async () => null },
-        artifactAccountGrant: { findMany: async () => [] },
-        artifactTeamGrant: { findMany: async () => [] },
-        artifactGroupGrant: { findMany: async () => [] },
+        artifactGrant: { findMany: async () => [] },
         artifact: {
             findUnique: async ({ where }: { where: { id: string } }) => where.id === state.creation.artifact.id
                 ? state.creation.artifact : state.deploymentRead.enabled && where.id === state.deploymentRead.candidate.id
@@ -166,26 +229,24 @@ export function createInstalledSessionExternalActionStorage() {
             },
         },
         deploymentEnvironment: {
-            findUnique: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
-                && matchesDbMockWhere(environmentRow(), where) ? environmentRow() : null,
-            findFirst: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
-                && matchesDbMockWhere(environmentRow(), where) ? environmentRow() : null,
-            findMany: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
-                && matchesDbMockWhere(environmentRow(), where) ? [environmentRow()] : [],
+            findUnique: async ({ where }: { where: unknown }) => environmentRows().find(row => matchesDbMockWhere(row, where)) ?? null,
+            findFirst: async ({ where }: { where: unknown }) => environmentRows().find(row => matchesDbMockWhere(row, where)) ?? null,
+            findMany: async ({ where }: { where: unknown }) => environmentRows().filter(row => matchesDbMockWhere(row, where)),
         },
         deploymentDomain: { count: async () => 0, findFirst: async () => null },
         deploymentTargetLink: {
             count: async ({ where }: { where: unknown }) => Number(state.deploymentRead.enabled
                 && matchesDbMockWhere(state.deploymentRead.link, where)),
             findFirst: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
-            && matchesDbMockWhere(state.deploymentRead.link, where) ? state.deploymentRead.link : null },
+            && matchesDbMockWhere(state.deploymentRead.link, where) ? state.deploymentRead.link : null,
+            findMany: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
+                && matchesDbMockWhere(state.deploymentRead.link, where) ? [{ ...state.deploymentRead.link, accountGrants: [], teamGrants: [],
+                    groupGrants: [], environment: { projectSourceId: state.deploymentRead.source.id } }] : [] },
         deployment: {
             count: async ({ where }: { where: unknown }) => Number(state.deploymentRead.enabled
                 && matchesDbMockWhere(state.deploymentRead.receipt, where)),
-            findUnique: async ({ where }: { where: { id: string } }) => state.deploymentRead.enabled
-                && where.id === state.deploymentRead.receipt.id ? state.deploymentRead.receipt : null,
-            findFirst: async ({ where }: { where: unknown }) => state.deploymentRead.enabled
-                && matchesDbMockWhere(state.deploymentRead.receipt, where) ? state.deploymentRead.receipt : null,
+            findUnique: async ({ where }: { where: { id: string } }) => receiptRows().find(row => row.id === where.id) ?? null,
+            findFirst: async ({ where }: { where: unknown }) => receiptRows().find(row => matchesDbMockWhere(row, where)) ?? null,
         },
     };
     const db = { ...reader, $transaction: async <T>(run: (tx: typeof reader) => Promise<T>) => run(reader) };
