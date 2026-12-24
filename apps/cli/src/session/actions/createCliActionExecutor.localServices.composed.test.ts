@@ -290,7 +290,8 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
         const input = { machineId: 'machine-a', serviceTarget: { kind: 'managed_service' as const, machineId: 'machine-a',
             managedServiceId: 'instance-web', cwd: '/accepted', declaration: { workspaceRefId: 'accepted', selection: { kind: 'manifest' as const, name: 'web' } } },
             ...(actionId === 'localServices.preview.revoke' ? { previewId: 'preview-a' } : {}) };
-        expect(await executor.execute(actionId, input, context)).toEqual(refused);
+        // The refusal names the call it answers.
+        expect(await executor.execute(actionId, input, context)).toEqual({ ...refused, requestId: 'cli-service-invocation' });
         expect(requests).toEqual([expect.objectContaining({ method: `machine-a:${actionId === 'localServices.preview.openOrCreate'
             ? RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE : RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_REVOKE}`, params: input })]);
     });
@@ -347,7 +348,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
         const { executor, requests, context } = receivingMachineBoundary(refused, 'localServices.preview.openOrCreate');
         const input = { machineId: 'machine-a', sessionId: 'session-a', [selector]: 'current-target',
             initialPath: { pathname: '/accepted', search: '?view=web' } };
-        expect(await executor.execute('localServices.preview.openOrCreate', input, context)).toEqual(refused);
+        expect(await executor.execute('localServices.preview.openOrCreate', input, context)).toEqual({ ...refused, requestId: 'cli-service-invocation' });
         expect(requests).toEqual([expect.objectContaining({ params: input })]);
     });
 

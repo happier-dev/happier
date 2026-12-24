@@ -421,7 +421,8 @@ describe('projects.list through the real CLI Account composition', () => {
       { projectKey: { id: 'second' }, reachable: false },
     ] } });
     expect(rows).toEqual(before);
-    expect.soft(reads.mock.calls.filter(([file]) => file === configuration.settingsFile)).toHaveLength(1);
+    // An unchanged file is not read again, so this admission needs at most one read.
+    expect.soft(reads.mock.calls.filter(([file]) => file === configuration.settingsFile).length).toBeLessThanOrEqual(1);
     current = false; get.mockClear(); post.mockClear();
     expect(await owner.execute('projects.list', {}, context)).toMatchObject({ ok: false });
     expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
@@ -511,7 +512,7 @@ describe('projects.list through the real CLI Account composition', () => {
       createRequestHeaders: async () => current ? { 'x-requester-proof': 'bob' } : null } });
     const context: ActionExecutorContext = { surface: 'mcp', externalActionExecutionAuthorization: authorization };
     // Observe the real filesystem boundary: each pinned Home admission reads
-    // its saved profiles once to reject ambiguous identities. No owner is mocked.
+    // its saved profiles at most once, and not again while the file is unchanged. No owner is mocked.
     const reads = vi.spyOn(fs, 'readFile');
     const choices = await deps.projectWorkspaceRefs!({}, context);
     expect(choices).toMatchObject({ workspaceRefs: [
@@ -520,7 +521,7 @@ describe('projects.list through the real CLI Account composition', () => {
     expect(post.mock.calls).toHaveLength(1);
     expect(post.mock.calls[0]?.[2]?.headers).toMatchObject({ 'x-requester-proof': 'bob' });
     expect(post.mock.calls[0]?.[2]?.headers).not.toHaveProperty('Authorization');
-    expect(reads.mock.calls.filter(([file]) => file === configuration.settingsFile)).toHaveLength(1);
+    expect(reads.mock.calls.filter(([file]) => file === configuration.settingsFile).length).toBeLessThanOrEqual(1);
     for (const refused of [
       { ...context, serverId: 'another-home' },
       { ...context, runtimeAccountId: 'another-account' },

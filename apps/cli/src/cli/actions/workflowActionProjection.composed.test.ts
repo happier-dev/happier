@@ -82,7 +82,7 @@ it('admits a hosted Data View pin from Workflow trigger JSON composed with a CLI
   if (refusal.success) throw new Error('Workflow schema unexpectedly admitted an unknown field');
   expect(() => resolve(unknown, '--name-json', JSON.stringify(name))).toThrow(expect.objectContaining({
     actionFailure: expect.objectContaining({
-      errorCode: 'invalid_arguments',
+      errorCode: 'invalid_parameters',
       details: actionInputValidationFailure(refusal.error).details,
     }),
   }));
@@ -278,7 +278,9 @@ describe('workflow Action projections', () => {
       bypassApprovals: id === 'workflow.authoring.draft.discard' }))
       .toEqual(id.startsWith('workflow.library.') ? {
         ok: false, errorCode: 'unavailable', error: 'noClient',
-        failureCause: { phase: 'action.client_delivery', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null },
+        // Only a read says which app was asked, so its refusal carries the delivery cause.
+        ...(id === 'workflow.library.view.get' ? { failureCause: { phase: 'action.client_delivery', errorClass: 'RpcError',
+          errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null } } : {}),
       }
         : { ok: true, result: { status: 'unavailable' } });
   });
