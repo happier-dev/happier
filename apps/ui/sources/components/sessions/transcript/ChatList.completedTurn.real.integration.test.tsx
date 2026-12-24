@@ -389,7 +389,8 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         });
         homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-        await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://work-visibility.test')!.token! });
+        const credentials = { token: homes.findByServerUrl('https://work-visibility.test')!.token! };
+        await restoreConnectionToActiveServer(credentials);
         installTranscriptGeometry(false, () => 1_000);
 
         const createTool = (id: string, createdAt: number, tool: Partial<ToolCallMessage['tool']>): ToolCallMessage => ({
@@ -462,10 +463,12 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         document.body.appendChild(transcript);
         root = createRoot(transcript);
         await act(async () => {
-            root?.render(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
-                <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
-                    onEditPendingMessage={() => {}} />
-            </AppSessionTranscriptSourceProvider>);
+            root?.render(<InjectedAuthProvider credentials={credentials}>
+                <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                    <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
+                        onEditPendingMessage={() => {}} />
+                </AppSessionTranscriptSourceProvider>
+            </InjectedAuthProvider>);
         });
         for (let pass = 0; pass < 8; pass++) {
             await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
@@ -517,13 +520,13 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         const getMutations = () => homes.requests.filter(({ method, path }) =>
             method !== 'GET' && /\/sessions?\//.test(path));
         const existingMutations = getMutations();
-        await act(async () => find('transcript-message-actions-opener:work-start').focus());
-        const row = find('transcript-message-actions:work-start');
+        await act(async () => find('transcript-message-actions-opener:work-answer').focus());
+        const row = find('transcript-message-actions:work-answer');
         const overflow = row.querySelector<HTMLElement>('[data-testid="plugin-message-actions-overflow"]');
         if (!overflow) throw new Error('The transcript did not render the message overflow menu');
         await act(async () => overflow.click());
         await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
-        await act(async () => find('transcript-message-showSteps:work-start').click());
+        await act(async () => find('transcript-message-showSteps:work-answer').click());
         await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
         expect(transcript.textContent).toContain('The release draft is ready.');
         const group = transcript.querySelector<HTMLElement>('[data-testid="transcript-item-toolCalls:turn:work-start:ordinary-read#header"]');
