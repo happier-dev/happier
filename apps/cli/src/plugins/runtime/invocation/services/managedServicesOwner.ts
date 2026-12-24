@@ -2752,7 +2752,7 @@ type ManagedProviderExplicitStartOperationEntry = {
     readonly kind: 'explicitStartOperation';
     readonly operationId: string;
     readonly poolOperationId?: string;
-    /** Requests and streams still joined to this claim. */
+    /** Requests and streams joined to this claim or waiting for it to start. */
     joins: number;
     replaced: boolean;
     readonly pluginId: string;
@@ -3450,12 +3450,28 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         // A failed closer keeps the terminal claim; the operation's own end or its next start retries it.
         void retireExplicitStartOperation(entry).catch(() => undefined);
     };
-    const joinExplicitStart = (
+    /** Joins a claim once it has started; the request counts from the moment it waits. */
+    const joinExplicitStart = async (
         entry: ManagedProviderExplicitStartOperationEntry,
-        outcome: ManagedProviderExplicitStartOperationOutcome,
         joinInput: Pick<ManagedProviderExplicitStartOperationInput, 'signal' | 'isCurrent'>,
-    ): ManagedProviderExplicitStartOperationOutcome => {
+        accepts: (outcome: ManagedProviderExplicitStartOperationOutcome) => boolean,
+    ): Promise<ManagedProviderExplicitStartOperationResult> => {
+        const leave = () => {
+            entry.joins -= 1;
+            retireReplacedExplicitStart(entry);
+        };
         entry.joins += 1;
+        let outcome: ManagedProviderExplicitStartOperationOutcome;
+        try {
+            outcome = await entry.establishment;
+        } catch (error) {
+            leave();
+            throw error;
+        }
+        if (!accepts(outcome)) {
+            leave();
+            return Object.freeze({ status: 'not_current' as const });
+        }
         if (entry.poolOperationId) {
             entry.replaced = false;
             for (const other of resolveExplicitStartOperations({ ...entry, operationId: entry.poolOperationId })) {
@@ -3464,9 +3480,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 retireReplacedExplicitStart(other);
             }
         }
-        return projectManagedProviderExplicitStartJoin(outcome, joinInput, () => {
-            entry.joins -= 1;
-            retireReplacedExplicitStart(entry);
+        return Object.freeze({
+            status: 'established' as const,
+            value: projectManagedProviderExplicitStartJoin(outcome, joinInput, leave),
         });
     };
     const retireExplicitStartOperation = async (
@@ -5447,11 +5463,11 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 if (existing.revalidateRetainedCurrentness && !await existing.revalidateRetainedCurrentness(operationInput.signal)) {
                     return Object.freeze({ status: 'not_current' as const });
                 }
-                const value = await existing.establishment;
-                return acceptsOperation() && !existing.terminal && semanticEntries.get(entryKey) === existing
-                    && readsCurrent(existing.isCurrent) && readsCurrent(operationInput.isCurrent) && readsCurrent(value.projection.isCurrent)
-                    ? Object.freeze({ status: 'established' as const, value: joinExplicitStart(existing, value, operationInput) })
-                    : Object.freeze({ status: 'not_current' as const });
+                const running = existing;
+                return await joinExplicitStart(running, operationInput, value => (
+                    acceptsOperation() && !running.terminal && semanticEntries.get(entryKey) === running
+                    && readsCurrent(running.isCurrent) && readsCurrent(operationInput.isCurrent) && readsCurrent(value.projection.isCurrent)
+                ));
             }
             const retainedServices =
                 managedServiceEntriesForExplicitStartOperation({
@@ -5508,21 +5524,15 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 ) {
                     return Object.freeze({ status: 'not_current' as const });
                 }
-                const value = await existing.establishment;
-                if (existing.terminal) {
-                    await retireExplicitStartOperation(existing);
-                    return Object.freeze({
-                        status: 'not_current' as const,
-                    });
-                }
-                return acceptsOperation()
-                    && semanticEntries.get(entryKey) === existing
+                const running = existing;
+                const joined = await joinExplicitStart(running, operationInput, () => (
+                    !running.terminal
+                    && acceptsOperation()
+                    && semanticEntries.get(entryKey) === running
                     && readsCurrent(operationInput.isCurrent)
-                    ? Object.freeze({
-                        status: 'established' as const,
-                        value: joinExplicitStart(existing, value, operationInput),
-                    })
-                    : Object.freeze({ status: 'not_current' as const });
+                ));
+                if (joined.status !== 'established' && running.terminal) await retireExplicitStartOperation(running);
+                return joined;
             }
 
             // A terminal physical service can outlive its explicit-start
@@ -5600,16 +5610,12 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             semanticEntries.set(entryKey, entry);
             notifyActivity();
             try {
-                const value = await entry.establishment;
-                return acceptsOperation()
+                return await joinExplicitStart(entry, operationInput, () => (
+                    acceptsOperation()
                     && !entry.terminal
                     && semanticEntries.get(entryKey) === entry
                     && readsCurrent(operationInput.isCurrent)
-                    ? Object.freeze({
-                        status: 'established' as const,
-                        value: joinExplicitStart(entry, value, operationInput),
-                    })
-                    : Object.freeze({ status: 'not_current' as const });
+                ));
             } catch (error) {
                 // An establishment failure still owns the external operation
                 // claim until its cleanup and retirement-group acknowledgement

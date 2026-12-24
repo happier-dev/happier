@@ -8471,6 +8471,44 @@ describe('managed-services SVC09 owner', () => {
         await expect(harness.owner.dispose()).resolves.toBeUndefined();
     });
 
+    it('keeps the claim of a pool Account that is still starting when a request joins the claim of the other Account', async () => {
+        const harness = createLifecycleHarness([], 'daemon');
+        const secondStarts = deferred<void>();
+        const cleanups = { first: vi.fn(), second: vi.fn() };
+        const join = (account: 'first' | 'second') => harness.owner.runManagedProviderExplicitStart({
+            operationId: `pool-operation:${account}`, poolOperationId: 'pool-operation',
+            pluginId: 'acme.providers', contributionQualifiedId: 'acme.providers/providers/gateway',
+            occurrenceId: 'provider-p', purposeBindingsEqualityKey: account, lifecycleKind: 'providerBroker',
+            isCurrent: () => true,
+            establish: async () => {
+                if (account === 'second') await secondStarts.promise;
+                return explicitStartOutcome(cleanups[account]);
+            },
+        });
+        const established = (joined: Awaited<ReturnType<typeof join>>) => {
+            if (joined.status !== 'established') throw new Error(`Expected a joined claim: ${joined.status}`);
+            return joined.value.projection;
+        };
+        const first = established(await join('first'));
+
+        const starting = join('second');
+        // Both were admitted for the first Account before the pool moved.
+        const admittedEarlier = established(await join('first'));
+        secondStarts.resolve();
+        const second = established(await starting);
+        expect(second.isCurrent()).toBe(true);
+
+        // The pool's move still stands: the first Account's claim ends with its last request.
+        await first.cleanup();
+        expect(admittedEarlier.isCurrent()).toBe(true);
+        expect(cleanups.first).not.toHaveBeenCalled();
+        await admittedEarlier.cleanup();
+        await vi.waitFor(() => expect(cleanups.first).toHaveBeenCalledOnce());
+        expect(second.isCurrent()).toBe(true);
+        expect(cleanups.second).not.toHaveBeenCalled();
+        await harness.owner.dispose();
+    });
+
     it('revalidates retained broker claims exactly and tears down the broker family without touching public explicit starts', async () => {
         const harness = createLifecycleHarness([], 'daemon');
         const cleanupByOperation = new Map<string, ReturnType<typeof vi.fn>>();

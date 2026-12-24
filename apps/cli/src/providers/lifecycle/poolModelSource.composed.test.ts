@@ -314,7 +314,7 @@ it.each([
       await vi.waitFor(() => expect(runs(first!)).toBe(false), { timeout: 5_000 });
       expect(runs(second!)).toBe(true);
 
-      // Ending the share ends an answer at once, on either Account.
+      // The borrowing side ending its Session or Run ends an answer at once, on either Account.
       const lateStream = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
       const late = (await open(lateStream, 'long answer')).body!.getReader();
       await late.read();

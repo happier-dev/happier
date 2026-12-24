@@ -2376,9 +2376,17 @@ A service without a usage reader has nothing to probe, so its pool moves on the 
 The same holds for a pool picked as the model source, directly or through a managed gateway,
 and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
 account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
-started for a Team pool's previous account stays until its last answer ends.
+started for a Team pool's previous account stays until its last answer ends. The same holds when a share
+ends: the running answer finishes and the next request is refused. An account that was removed or turned
+off ends its answers at once.
 A Session whose model source is that pool shows the same account-switch notice as one that signs its
-Agent in with a pool. The refused message ends as `usage_limit` and isn't sent again by itself.
+Agent in with a pool, and recovers the same way: the refused turn ends as `usage_limit`, then the
+computer continues it on the new account when the person's "continue after a limit" setting allows it.
+The Session's process can't name the account behind the pool, so it only reports the failed turn
+(`modelSourceFailure`) and the computer completes the report from the refusal it recorded. A pool
+remembers a refused account and leaves it alone for its cooldown. Each account is tried once for a
+message. When none is left, nothing repeats: the Session says once that the pool is used up, with the
+earliest time an account can be used again when a provider named one.
 That notice carries account and pool ids, never names or addresses, because everyone the Session is shared with
 reads it. The owner's App names its own accounts and pool; any other reader sees "<service> account". The push goes
 only to the Session's own Account and names them.
