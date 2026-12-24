@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -19,6 +22,7 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { t } from '@/text';
 
+import { CrewMark } from '@/agents/presentation/CrewMark';
 import { CrewCollectionRail, CrewSettingsHome } from './CrewSettingsHome';
 import { CrewDetailScreen } from './CrewDetailScreen';
 import { CrewRosterRow } from './CrewRosterRow';
@@ -41,7 +45,8 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
     return <CrewCollectionContext.Provider value={catalog}>{children}</CrewCollectionContext.Provider>;
 }
 
-async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false) {
+async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false,
+    presets: readonly LaunchProfileV2[] = []) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -66,6 +71,13 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
             if (lists.held && request.method === 'GET' && request.path === '/v1/artifacts') await lists.held;
             // Role overrides, without which no Role is known.
             if (request.path.startsWith('/v1/account/entity-rows/prompt-library')) return await promptLibrary.handle(request.path) ?? undefined;
+            if (presets.length > 0 && request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
+            if (presets.length > 0 && request.path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (presets.length > 0 && request.path === '/v1/account/entity-rows/profiles' && request.method === 'GET') {
+                return Response.json({ status: 'listed', rows: presets.map(profile => ({ id: profile.id, revision: 1, content: { t: 'plain',
+                    v: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile }, enabled: true, promptStack: [], secretBindings: {} }) } })),
+                nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } });
+            }
             if (teams && request.path === '/v1/features') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
             }
@@ -104,7 +116,8 @@ it('creates and copies a Crew for a Team, then filters the already loaded owner 
     const teamOption = `crew.owner:${team.id}`;
     await vi.waitFor(() => expect(draft.findHostByTestId(teamOption)).not.toBeNull());
     await draft.pressByTestIdAsync(teamOption);
-    expect(draft.getTextContent()).toContain('Release crew');
+    // The menu hands its choice over as it closes.
+    await vi.waitFor(() => expect(draft.findByTestId('crew.owner.trigger')?.props.accessibilityLabel).toContain(team.name));
     await draft.pressByTestIdAsync('crew.create');
     const createdId = await vi.waitFor(() => {
         const created = store.list().find(row => row.owner?.kind === 'team');
@@ -177,6 +190,21 @@ it('says who is in each crew under its name, and in a starter before it is yours
     // The rail beside a crew names them too.
     expect(screen.tree.root.findAll(node => node.props.testID === 'settings.crews.rail.release')
         .some(node => node.props.subtitle === 'Builder, Writer, Scout +1')).toBe(true);
+});
+
+it('draws the Agent a listed crew starts on from its presets, on the home and the rail', async () => {
+    const preset = (id: string, preferredAgentTargetKey?: string) => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id, name: id,
+        createdAt: 1, updatedAt: 1, ...(preferredAgentTargetKey ? { preferredAgentTargetKey } : {}) });
+    const setup = (presetId: string) => ({ kind: 'preset' as const, presetId, presetName: presetId });
+    const { screen } = await openCrews([{ id: 'release', access: 'owner', crew: { name: 'Release crew', lead: { ...lead, setup: setup('codex') },
+        members: [{ rowId: 'member', as: 'session', label: 'Member', job: '', setup: setup('plain') }] } }],
+    undefined, false, [preset('codex', 'agent:happier.agent.codex/codex'), preset('plain')]);
+    await vi.waitFor(() => expect(shelf(screen, 'yours')).toBeTruthy());
+    await measureMountedCollections(screen);
+    await vi.waitFor(() => {
+        const marks = screen.findAllByType(CrewMark).filter(mark => mark.props.agentIds.length === 2 && mark.props.agentIds.includes('codex'));
+        expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex']]);
+    });
 });
 
 it('names the page when there are no crews, and Describe goes to Machine setup when nothing can run it', async () => {

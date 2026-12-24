@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
 import type { NewSessionCrewSelection, StartAsRow, StartAsSource } from './startAsPickerTypes';
@@ -43,8 +44,9 @@ export function useStartAsCrewSource(
   const { api, ready, scope } = useScopedCrewActions(serverId, selection !== undefined);
   const crews = useCrewCollection(api, ready);
   const roles = useRoleCatalog(serverId);
-  const markId = useCrewMarkIds(roles.entries);
-  const leadProblem = useCrewLeadProblem(scope, roles);
+  const presets = useHomeAiLaunchProfileCatalog(scope);
+  const markId = useCrewMarkIds(roles.entries, presets.profiles);
+  const leadProblem = useCrewLeadProblem(presets, roles);
   const roleNames = React.useMemo(
     () => new Map(roles.entries.map((entry) => [entry.roleId, roleDisplayName(entry.role)])),
     [roles.entries],

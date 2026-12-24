@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { resolveRoleEngineTargetKey, useDefaultRoleEngineEntry, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { CrewSummary } from './crewEditorActions';
 
 type Mark = CrewSummary['marks'][number];
+
+const NO_PRESETS: readonly AiLaunchProfile[] = [];
 
 /**
  * A Crew's marks in roster order; each member hangs from the lead, which a startable Crew lists first. A list
@@ -17,8 +20,8 @@ export function crewMarkAgentIds({ marks, startable }: Pick<CrewSummary, 'marks'
 
 export function useCrewMarkIds(
     roles: readonly RoleCatalogEntry[],
-    /** The presets that are open here; `undefined` for one that names no Agent. */
-    presetTargets?: ReadonlyMap<string, string | undefined>,
+    /** The presets that are open here. */
+    presets: readonly AiLaunchProfile[] = NO_PRESETS,
 ) {
     const catalog = useRoleEngineCatalog();
     const { entries } = catalog;
@@ -27,12 +30,13 @@ export function useCrewMarkIds(
         const ids = new Map(entries.map(entry => [entry.backendTargetKey, entry.agentCatalogEntry.agentId]));
         const engines = new Map(roles.filter(entry => entry.role.enabled)
             .map(entry => [entry.roleId, entry.role.engine?.agentTargetKey]));
+        const presetTargets = new Map(presets.filter(isLaunchProfileV2).map(preset => [preset.id, preset.preferredAgentTargetKey]));
         // The Agent a row names itself: its Setup's, else its Role's. `null` while the document that decides it is not
         // open here; `undefined` when none of them names one.
         const ownTarget = ({ setup, roleId }: Mark): string | null | undefined => {
             if (setup?.kind === 'custom') return setup.agentTargetKey;
-            if (setup?.kind === 'crew' || setup?.kind === 'preset' && !presetTargets?.has(setup.presetId)) return null;
-            const presetTarget = setup && presetTargets?.get(setup.presetId);
+            if (setup?.kind === 'crew' || setup?.kind === 'preset' && !presetTargets.has(setup.presetId)) return null;
+            const presetTarget = setup && presetTargets.get(setup.presetId);
             if (presetTarget || roleId === undefined) return presetTarget;
             return engines.has(roleId) ? engines.get(roleId) : null;
         };
@@ -46,5 +50,5 @@ export function useCrewMarkIds(
             }
             return startedBySession ? null : defaultAgentId;
         };
-    }, [entries, roles, presetTargets, defaultAgentId]);
+    }, [entries, roles, presets, defaultAgentId]);
 }

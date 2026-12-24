@@ -32,10 +32,8 @@ export function crewCopyRosterNames(copy: PortableCrewV1): string {
 /** A copy carries its own Roles and presets, named by their place in it. Its rows read those, never the Account's. */
 function useCrewCopyRoster(copy: PortableCrewV1) {
     const roles = React.useMemo(() => readCrewCopyRoles(copy), [copy]);
-    const presetTargets = React.useMemo(() => new Map(copy.presets.map(preset =>
-        [preset.id, preset.preferredAgentTargetKey] as const)), [copy]);
     const rows = React.useMemo(() => projectCrewRows(copy.crew), [copy]);
-    const markId = useCrewMarkIds(roles, presetTargets);
+    const markId = useCrewMarkIds(roles, copy.presets);
     return { roles, rows, agentIdForRow: (row: CrewRowV1, starters: readonly CrewRowV1[]) =>
         markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), copy.crew.lead === undefined) };
 }

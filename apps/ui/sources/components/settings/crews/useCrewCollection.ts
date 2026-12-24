@@ -6,6 +6,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createCrewEditorActions, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
+import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { crewRowTitle } from './crewRowPresentation';
 import { useCrewLeadProblem } from './useCrewLeadProblem';
 import { useStartCrewSession } from './useStartCrewSession';
@@ -84,13 +85,14 @@ export function useCrewChanges({ binding, ready }: Pick<ReturnType<typeof useSco
 export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<typeof useScopedCrewActions>, serverId?: string) {
     const start = useStartCrewSession({ binding, execute });
     const roles = useRoleCatalog(serverId);
+    const presets = useHomeAiLaunchProfileCatalog(binding?.scope ?? null);
     const collection = useCrewCollection(api, ready);
     useCrewChanges({ binding, ready }, collection.refresh);
     const roleById = React.useMemo(() => new Map(roles.entries.map(role => [role.roleId, role])), [roles.entries]);
     const rowTitle = React.useCallback((mark: CrewSummary['marks'][number]) =>
         crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status), [roleById, roles.status]);
-    return { ...collection, serverId, binding, start, markId: useCrewMarkIds(roles.entries), rowTitle,
-        leadProblem: useCrewLeadProblem(binding?.scope ?? null, roles) };
+    return { ...collection, serverId, binding, start, markId: useCrewMarkIds(roles.entries, presets.profiles), rowTitle,
+        leadProblem: useCrewLeadProblem(presets, roles) };
 }
 export const CrewCollectionContext = React.createContext<ReturnType<typeof useCrewCatalog> | null>(null);
 export const useCrewSettingsCollection = () => React.useContext(CrewCollectionContext);

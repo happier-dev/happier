@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
@@ -28,10 +28,8 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
     const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
-    const presetTargets = React.useMemo(() => new Map(presets.flatMap(preset => isLaunchProfileV2(preset)
-        ? [[preset.id, preset.preferredAgentTargetKey] as const] : [])), [presets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
-    const markId = useCrewMarkIds(roleEntries, presetTargets);
+    const markId = useCrewMarkIds(roleEntries, presets);
     // What the row starts on: its own engine, or only the Agent of whoever starts it. `null` while a document that
     // decides it is not open here; `undefined` is the agent a new session would start with.
     const startEngineForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []): RoleEngineV1 | undefined | null => {

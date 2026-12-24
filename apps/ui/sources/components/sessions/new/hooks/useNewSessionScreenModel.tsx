@@ -1956,7 +1956,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);
     const chosenCrew = selectedCrewId ? previewCrew : null;
     const selectedCrewMark = React.useMemo(() => chosenCrew
-        ? (size: number) => <SelectedCrewMark crew={chosenCrew} serverId={targetServerId ?? null} size={size} /> : null, [chosenCrew, targetServerId]);
+        ? (size: number) => <SelectedCrewMark crew={chosenCrew} serverId={targetServerId ?? null} presets={launchProfiles} size={size} /> : null,
+    [chosenCrew, launchProfiles, targetServerId]);
     const crewSelection = React.useMemo(() => ({ value: selectedCrewId, onChange: selectCrew,
         keepRunningAsBot: keepRunningAsBot === true, onKeepRunningAsBotChange: setKeepRunningAsBot,
         selectedCrew: chosenCrew,
