@@ -161,6 +161,7 @@ async function switchAccount(accountId: string) {
     setMachine({ active: machine?.active ?? true, daemonStateVersion: machine?.daemonStateVersion ?? 1 });
 }
 
+let releaseAvailability: (() => void) | undefined;
 async function restoreCurrentnessAccount(accountId: string) {
     const home = harness.findByServerUrl('https://relay.example.test');
     if (!home?.token || home.accountId !== accountId) throw new Error('Currentness fixture Home has no matching Account credential');
@@ -181,6 +182,11 @@ async function restoreCurrentnessAccount(accountId: string) {
         expect(storage.getState().profile.id).toBe(accountId);
         expect(storage.getState().isDataReady).toBe(true);
     });
+    // The App's pane host asks for the Account's plugin census while its layout is shown.
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Currentness fixture requires a current Account');
+    releaseAvailability?.();
+    releaseAvailability = (await import('@/sync/sync')).sync.acquirePluginAccountAvailability(lifetime);
     return restored;
 }
 
@@ -313,6 +319,7 @@ describe('usePluginUiProjectionCurrentness', () => {
 
     afterEach(async () => {
         standardCleanup();
+        releaseAvailability?.(); releaseAvailability = undefined;
         retireActiveServerAccountScopeLifetime();
         await connection?.dispose();
         connection = null;
