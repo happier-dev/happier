@@ -2821,6 +2821,8 @@ export const de: TranslationStructure = {
   },
         cleared: "Geleert",
         clearsField: ({ field }: { field: string }) => `Leert ${field}`,
+        uninstallsPlugin: ({ plugin }: { plugin: string }) => `${plugin} wird von diesem Rechner entfernt. Daten und Verbindungen bleiben erhalten`,
+        uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `${plugin} und seine Daten werden auf diesem Rechner gelöscht. Das lässt sich nicht rückgängig machen`,
         confidentialSupplied: 'Angegeben und verborgen gehalten',
         linkRemoved: 'Diese Verbindung existiert nicht mehr',
         usageReview: {

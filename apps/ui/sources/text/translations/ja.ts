@@ -3192,6 +3192,8 @@ export const ja: TranslationStructure = {
   },
     cleared: "クリア済み",
     clearsField: ({ field }: { field: string }) => `${field}をクリア`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `このマシンから${plugin}を削除します。データと接続は残ります`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `このマシンから${plugin}とそのデータを削除します。元に戻せません`,
     confidentialSupplied: "指定済み（非表示）",
     linkRemoved: "このリンクはもう存在しません",
     usageReview: {

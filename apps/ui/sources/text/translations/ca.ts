@@ -3049,6 +3049,8 @@ export const ca: TranslationStructure = {
   },
         cleared: "Esborrat",
         clearsField: ({ field }: { field: string }) => `Esborra ${field}`,
+        uninstallsPlugin: ({ plugin }: { plugin: string }) => `Treu ${plugin} d'aquesta màquina. Se'n conserven les dades i les connexions`,
+        uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Treu ${plugin} i n'elimina les dades en aquesta màquina. No es pot desfer`,
         confidentialSupplied: 'Proporcionat i mantingut ocult',
         linkRemoved: 'Aquest enllaç ja no existeix',
         usageReview: {

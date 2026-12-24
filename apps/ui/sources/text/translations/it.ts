@@ -3028,6 +3028,8 @@ export const it: TranslationStructure = {
   },
     cleared: "Cancellato",
     clearsField: ({ field }: { field: string }) => `Cancella ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Rimuove ${plugin} da questa macchina. I suoi dati e le sue connessioni restano`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Rimuove ${plugin} ed elimina i suoi dati su questa macchina. Non si può annullare`,
     confidentialSupplied: "Fornito e mantenuto nascosto",
     linkRemoved: "Questo collegamento non esiste più",
     usageReview: {

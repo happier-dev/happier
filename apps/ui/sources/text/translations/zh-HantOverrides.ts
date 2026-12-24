@@ -2344,6 +2344,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
     cleared: "已清除",
     clearsField: ({ field }: { field: string }) => `清除${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `從這台機器移除${plugin}。其資料和連線會保留`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `從這台機器移除${plugin}並刪除其資料。此操作無法復原`,
     confidentialSupplied: '已提供，內容保持隱藏',
     linkRemoved: '此連結已不存在',
     usageReview: {

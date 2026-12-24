@@ -455,12 +455,14 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     // An Action's declared description tells an agent how to call it; it is never the person's review copy,
     // even when a receiver carries it as its summary. The person reads `approvalPresentation.summary` and facts.
     const agentInstructions = authoredSummary === spec.description?.trim() || authoredSummary === spec.inputHints?.description?.trim();
-    const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== summarySource
+    // The generated sentence ends with a full stop its Action may leave out; that alone does not make it authored copy.
+    const generatedSummary = authoredSummary && `${authoredSummary}.` === summarySource ? authoredSummary : summarySource;
+    const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== generatedSummary
         && authoredSummary !== canonicalCopySummary ? authoredSummary : null;
     const summary = distinctAuthoredSummary ? distinctAuthoredSummary
         : t('actionPresentation.summary', { actionId: spec.id,
             source: summarySource === `${spec.title}.` ? `${titleSource}.`
-                : english ? summarySource : resolveActionSummary(spec.id, summarySource), subject, role: roleIdentity });
+                : english ? generatedSummary : resolveActionSummary(spec.id, generatedSummary, input.actionArgs), subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);

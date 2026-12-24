@@ -3026,6 +3026,8 @@ export const zhHans: TranslationStructure = {
   },
     cleared: "已清除",
     clearsField: ({ field }: { field: string }) => `清除${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `从这台机器移除${plugin}。其数据和连接会保留`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `从这台机器移除${plugin}并删除其数据。此操作无法撤销`,
     confidentialSupplied: "已提供，内容保持隐藏",
     linkRemoved: "此链接已不存在",
     usageReview: {

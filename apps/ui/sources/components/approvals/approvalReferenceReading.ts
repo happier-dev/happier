@@ -111,6 +111,8 @@ export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; 
     explained?: true;
     /** Approving would act on something this card can't name: Approve stays off, `text` says why. */
     withholdsApproval?: true;
+    /** A Home without a name: `text` is worded for a sentence, so a row showing it alone uses the title. */
+    unnamedHome?: true;
     /** A Session this device read: the reference opens it. */
     session?: Readonly<{ id: string; serverId: string | null }>;
     /** A document this device read: the reference opens it, so a person reads what they approve. */
@@ -1168,12 +1170,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             : { text: t('common.unavailable'), named: false };
     }
     if (reference?.kind === 'home') {
-        const home = resolveApprovalHomeName(reference.id)
-            // Every reader puts this text inside a sentence (a title's subject, a summary), so the unnamed Home reads "this Home".
-            ?? (areServerProfileIdentifiersEquivalent(reference.id, approvalServerId) ? t('settingsAccount.thisHome') : null);
-        return home === null
-            ? { text: reference.unavailableWithoutName ? t('common.unavailable') : literal, named: false }
-            : { text: home, named: true };
+        const home = resolveApprovalHomeName(reference.id);
+        if (home !== null) return { text: home, named: true };
+        // Titles and summaries put this text inside a sentence, so the unnamed Home reads "this Home".
+        return areServerProfileIdentifiersEquivalent(reference.id, approvalServerId)
+            ? { text: t('settingsAccount.thisHome'), named: true, unnamedHome: true }
+            : { text: reference.unavailableWithoutName ? t('common.unavailable') : literal, named: false };
     }
     if (reference?.kind === 'account') {
         const own = viewer !== null && viewer.accountId === reference.id && areServerProfileIdentifiersEquivalent(viewer.serverId, approvalServerId);

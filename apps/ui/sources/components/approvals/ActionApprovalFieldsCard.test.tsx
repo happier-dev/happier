@@ -961,6 +961,8 @@ it('reads the approval\u2019s own Home and Account when the request carries the 
     ], unrepresentable: null }} />);
     const text = screen.getTextContent();
     expect(text).not.toContain('srv_portable_identity');
+    // Alone in its row the unnamed Home reads as a title, not as the piece of a sentence other languages inflect.
+    expect(text).toContain(t('settingsAccount.thisHomeTitle'));
     expect(text).not.toContain(accountId);
     expect(text).toContain('Your account');
 });

@@ -1,5 +1,6 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginUninstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import { getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
 import { resolveActionTitleKey } from './translations/actionTitleKeys';
 
@@ -16,7 +17,12 @@ const ACTION_SUMMARY_KEYS = {
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
 /** Reuse consequence copy only while it still matches the canonical English summary. */
-export function resolveActionSummary(actionId: string, source: string): string {
+export function resolveActionSummary(actionId: string, source: string, actionArgs?: unknown): string {
+    if (actionId === 'plugins.uninstall') {
+        const uninstall = PluginUninstallActionInputSchema.safeParse(actionArgs).data;
+        if (!uninstall) return source;
+        return t(uninstall.deleteData ? 'approvals.uninstallsPluginAndData' : 'approvals.uninstallsPlugin', { plugin: uninstall.pluginId });
+    }
     if (!Object.hasOwn(ACTION_SUMMARY_KEYS, actionId)) return source;
     const key = ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
     return source === getTranslationValue(key, 'en') ? t(key) : source;

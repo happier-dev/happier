@@ -1928,6 +1928,8 @@ const enApprovals = {
   },
   cleared: "Cleared",
   clearsField: ({ field }: { field: string }) => `Clears ${field}`,
+  uninstallsPlugin: ({ plugin }: { plugin: string }) => `Remove ${plugin} from this machine. Its data and connections are kept`,
+  uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Remove ${plugin} and delete its data on this machine. This can't be undone`,
   confidentialSupplied: 'Supplied and kept hidden',
   linkRemoved: 'This link no longer exists',
   usageReview: {

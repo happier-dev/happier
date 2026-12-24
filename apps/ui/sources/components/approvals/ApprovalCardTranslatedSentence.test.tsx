@@ -6,6 +6,7 @@ import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
 const { describeApprovalActionFields } = await import('./approvalFieldValues');
+const { readApprovalPreviewSummary } = await import('./actionApprovalPresentation');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 afterEach(() => { standardCleanup(); setPreferredLanguageFromSettings('en'); });
 it('translates a generated consequence sentence in the existing ordinary row', async () => {
@@ -17,4 +18,14 @@ it('translates a generated consequence sentence in the existing ordinary row', a
     expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: 'Dossier' }));
     expect(screen.getTextContent()).not.toContain('Clears');
     await screen.unmount();
+});
+it.each([
+    [{}, 'Remove uisf.timer from this machine. Its data and connections are kept', 'uisf.timer wird von diesem Rechner entfernt. Daten und Verbindungen bleiben erhalten'],
+    [{ deleteData: true }, "Remove uisf.timer and delete its data on this machine. This can't be undone", 'uisf.timer und seine Daten werden auf diesem Rechner gelöscht. Das lässt sich nicht rückgängig machen'],
+])('says in German what uninstalling a plugin does to its data (%o)', async (options, stored, german) => {
+    await preloadTranslations('de');
+    const request = { actionId: 'plugins.uninstall', actionArgs: { pluginId: 'uisf.timer', ...options }, status: 'open' as const };
+    expect(readApprovalPreviewSummary({ summary: stored }, request)).toBe(stored);
+    setPreferredLanguageFromSettings('de');
+    expect(readApprovalPreviewSummary({ summary: stored }, request)).toBe(german);
 });

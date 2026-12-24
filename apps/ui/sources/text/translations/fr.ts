@@ -3040,6 +3040,8 @@ export const fr: TranslationStructure = {
   },
     cleared: "Effacé",
     clearsField: ({ field }: { field: string }) => `Efface ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Retire ${plugin} de cette machine. Ses données et ses connexions sont conservées`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Retire ${plugin} et supprime ses données sur cette machine. Cette action est irréversible`,
     confidentialSupplied: "Fournie et gardée masquée",
     linkRemoved: "Ce lien n’existe plus",
     usageReview: {

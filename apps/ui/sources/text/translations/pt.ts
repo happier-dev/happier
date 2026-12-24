@@ -3247,6 +3247,8 @@ export const pt: TranslationStructure = {
   },
     cleared: "Limpo",
     clearsField: ({ field }: { field: string }) => `Limpa ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Remove ${plugin} desta máquina. Os dados e as conexões são mantidos`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Remove ${plugin} e exclui seus dados nesta máquina. Isso não pode ser desfeito`,
     confidentialSupplied: "Fornecido e mantido oculto",
     linkRemoved: "Esta ligação já não existe",
     usageReview: {

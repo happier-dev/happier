@@ -3212,6 +3212,8 @@ export const es: TranslationStructure = {
   },
     cleared: "Borrado",
     clearsField: ({ field }: { field: string }) => `Borra ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Quita ${plugin} de esta máquina. Se conservan sus datos y conexiones`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Quita ${plugin} y elimina sus datos en esta máquina. No se puede deshacer`,
     confidentialSupplied: "Proporcionado y mantenido oculto",
     linkRemoved: "Este vínculo ya no existe",
     usageReview: {

@@ -3047,6 +3047,8 @@ export const ru: TranslationStructure = {
   },
     cleared: "Очищено",
     clearsField: ({ field }: { field: string }) => `Очищает ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Удаляет ${plugin} с этой машины. Данные и подключения сохраняются`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Удаляет ${plugin} и его данные с этой машины. Это нельзя отменить`,
     confidentialSupplied: "Указано и скрыто",
     linkRemoved: "Эта связь больше не существует",
     usageReview: {

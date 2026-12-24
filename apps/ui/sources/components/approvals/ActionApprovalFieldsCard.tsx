@@ -626,7 +626,8 @@ function isUnnamedApprovalReference(reference: ApprovalReference | undefined, re
 export function readableApprovalReferenceText(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading,
     format?: (name: string) => string): string {
     const name = reference && reference.kind !== 'setting' && !reading.named && !reading.explained
-        ? t(reading.resolving ? 'common.loading' : 'common.unavailable') : reading.text;
+        ? t(reading.resolving ? 'common.loading' : 'common.unavailable')
+        : reading.unnamedHome ? t('settingsAccount.thisHomeTitle') : reading.text;
     return format ? format(name) : name;
 }
 

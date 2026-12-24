@@ -3046,6 +3046,8 @@ export const pl: TranslationStructure = {
   },
     cleared: "Wyczyszczone",
     clearsField: ({ field }: { field: string }) => `Czyści ${field}`,
+    uninstallsPlugin: ({ plugin }: { plugin: string }) => `Usuwa ${plugin} z tej maszyny. Dane i połączenia zostają zachowane`,
+    uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Usuwa ${plugin} wraz z danymi z tej maszyny. Nie można tego cofnąć`,
     confidentialSupplied: "Podano i ukryto",
     linkRemoved: "To łącze już nie istnieje",
     usageReview: {
