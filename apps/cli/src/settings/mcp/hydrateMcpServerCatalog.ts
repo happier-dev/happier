@@ -65,7 +65,7 @@ function refresh(input: RefreshInput, captured?: CapturedAccount, afterChange = 
           if (!current() || refreshAfterInFlight.has(key)) return;
           commitActiveMcpServerCatalog({ scopeKey, lifetimeToken, catalog: readable });
           for (const reader of entry.readers) reader();
-        }, { maintainSource: requestInput.maintainSource });
+        });
         entry.maintenance.add(maintenance);
         // Keep the existing captured cleanup handle until terminal, while the
         // next demanded GET can reobserve a write without joining that phase.

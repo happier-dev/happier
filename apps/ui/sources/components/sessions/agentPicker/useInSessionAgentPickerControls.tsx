@@ -492,7 +492,6 @@ export function useInSessionAgentPickerControls(
     params: UseInSessionAgentPickerControlsParams,
 ): InSessionAgentPickerControls {
     const { accountScope, currentAgentId, currentAgentLabel, entries, sessionId, source } = params;
-    const sourceMachineId = params.detail.machineId;
     const accountScopeIsCurrent = params.accountScopeIsCurrent ?? ACCOUNT_SCOPE_ALWAYS_CURRENT;
     const featureEnabled = params.featureDecision?.state === 'enabled';
     const featureDefinitelyDisabled = params.featureDecision?.state === 'disabled';
@@ -554,7 +553,7 @@ export function useInSessionAgentPickerControls(
         entry.backendTargetKey !== source.currentBackendTargetKey
     )), [entries, source.currentBackendTargetKey]);
     const purposeCatalog = useConnectedAccountCatalog('purposes', pickerVisible
-        && targetEntries.some(entry => entry.agentCatalogEntry.connectedAccounts.length > 0) ? accountScope : null, { sourceMachineId });
+        && targetEntries.some(entry => entry.agentCatalogEntry.connectedAccounts.length > 0) ? accountScope : null);
     const purposeDefaultsReady = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
         if (entry.agentCatalogEntry.connectedAccounts.length === 0) return true;
         const current = getConnectedAccountCatalogValue(accountScope, 'purposes');
@@ -948,7 +947,7 @@ export function useInSessionAgentPickerControls(
         const [, inspection] = await Promise.all([
             purposeDefaultsReady(entry)
                 ? Promise.resolve()
-                : refreshConnectedAccountCatalog(accountScope, 'purposes', { sourceMachineId }),
+                : refreshConnectedAccountCatalog(accountScope, 'purposes'),
             inspections.request(buildTargetSelection(entry, selection)),
         ]);
         if (pendingArmRef.current !== pending || armScopeRef.current.key !== admittedScopeKey) return false;
@@ -956,7 +955,7 @@ export function useInSessionAgentPickerControls(
         const applied = armOwnerRef.current(entry, currentAgentId, selection, inspection,
             armedTargetKey === entry.backendTargetKey ? armedBindings : undefined);
         return applied;
-    }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady, sourceMachineId]);
+    }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady]);
 
     const applyDraftAgentIntent = React.useCallback(async (intent: NewSessionDraftAgentIntent) => {
         if (intent.kind === 'picker') {

@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import { resolveVoiceAgentCatalogSelectionV1, voiceAgentCatalogSelectionValueV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
-import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -352,8 +351,7 @@ function VoiceAgentRows(props: Readonly<{
   const settingsScope = useAccountSettingsScope();
   const legacyChatActions = useMountedActionExecution(settingsScope);
   const [advancedExpanded, setAdvancedExpanded] = React.useState(false);
-  const needsProviderChatSelection = cfg.agent.providerChat?.status === 'needs_selection'
-    || cfg.agent.providerChat?.status === 'migration_required' && cfg.agent.providerChat.reason === 'provider_catalog_import_required';
+  const needsProviderChatSelection = cfg.agent.providerChat?.status === 'needs_selection';
   // "Custom…" agents (an id the catalog does not list) are entered in place when search asks for them.
   const customAgentRequested = useSettingRevealRequested([SETTINGS.customAgent]);
 
@@ -371,14 +369,6 @@ function VoiceAgentRows(props: Readonly<{
     const entry = resolveCatalogEntry(agentTargetKey);
     if (!entry || legacyChatActions.approval.approvalPending) return;
     fireAndForget((async () => {
-      if (cfg.agent.providerChat?.status === 'migration_required') {
-        const outcome = await legacyChatActions.execute('settings.invoke', { anchor: SETTINGS.agent.anchor });
-        requireActionSuccess(outcome);
-        const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
-        if (result.status === 'cancelled') return;
-        if (result.status !== 'completed') throw new Error('voice_chat_import_failed');
-        return;
-      }
       const input = { anchor: SETTINGS.agent.anchor, value: voiceAgentCatalogSelectionValueV1(entry) };
       const presentation = presentActionApproval({ actionId: 'settings.set', actionArgs: input, kind: 'confirmation' });
       if (!await Modal.confirm(presentation.title ?? t('approvals.untitled'), presentation.summary ?? undefined,
@@ -389,6 +379,7 @@ function VoiceAgentRows(props: Readonly<{
   };
 
   const onEngineChange = useEventCallback((patch: Partial<WorkflowStepExecutionSelection>) => {
+    if (cfg.agent.providerChat?.status === 'migration_required') return;
     if (needsProviderChatSelection) {
       if (patch.agentTarget) chooseImportedChatAgent(buildBackendTargetKeyV2(patch.agentTarget));
       return;

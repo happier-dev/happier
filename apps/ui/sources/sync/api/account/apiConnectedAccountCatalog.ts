@@ -11,7 +11,6 @@ import { connectedAccountCatalogSourceNeedsCleanupV1, loadConnectedAccountCatalo
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
     CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
     ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowMutationResponseV1Schema,
-    readRetainedConnectedAccountCatalogRecordV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
     sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
     type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -24,7 +23,6 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
 import { listSavedSecretVoiceCredentialMutationReferencesV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedServiceConfigurationCatalogHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { randomUUID } from '@/platform/randomUUID';
 import { applyAcknowledgedConnectedAccountCatalog } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
@@ -166,11 +164,10 @@ type ConnectedAccountCatalogReadPublication = Readonly<{
     /** This Account's previous read left its source or history cleanup pending. */
     sourceCleanupPending?: boolean;
 }>;
-export type ConnectedAccountCatalogSourceAdmission = Readonly<{ sourceMachineId?: string | null }>;
 async function readConnectedAccountCatalogWithAdmissionInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal: AbortSignal | undefined,
     publication: ConnectedAccountCatalogReadPublication | null,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission, cleanup?: 'after-initialization',
+    cleanup?: 'after-initialization',
     deferMaintenanceUntilUsable = false): Promise<ConnectedAccountCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
@@ -214,8 +211,7 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                     },
                     beforeCleanup: waitForMaintenance,
                 } : {}),
-                ...(key === 'purposes' ? { hasPendingCleanup: publication?.hasPendingCleanup } : {}),
-                ...(publication === null ? {} : { transfer: {
+                ...(publication === null || key === 'purposes' ? {} : { transfer: {
                     cleanup,
                     sourceCleanupPending,
                     needsSourceCleanup: () => connectedAccountCatalogSourceNeedsCleanupV1({
@@ -232,30 +228,6 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                             && !CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].some(root => Object.hasOwn(source.raw, root));
                         return source;
                     },
-                    prepareActivationSource: async source => {
-                        const retained = key === 'configurations'
-                            ? readRetainedConnectedAccountCatalogRecordV1(source.raw, key) : null;
-                        // Only a complete genuine source with personal references needs
-                        // promotion. Partial source admission remains the catalog owner's.
-                        if (retained?.status === 'ready' && retained.record.key === 'configurations'
-                            && listConnectedConfigurationCatalogSavedSecretRefsV1(retained.record.value)
-                                .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal')) {
-                            const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                            const imported = await importLegacySavedSecretsInContext(context, mode, {
-                                serverId: context.serverId, accountId: context.accountId,
-                            });
-                            context.assertCurrent();
-                            if (imported.status !== 'complete') throw new ConnectedAccountCatalogOperationError('source-transfer-unavailable');
-                            source = await readSource();
-                        }
-                        if (key === 'purposes') {
-                            // Predecessor defaults only ever named built-in Agents, whose declarations ship with the App.
-                            const [{ getResolvedAgentCatalogEntries }, { AGENT_IDS }] = await Promise.all([
-                                import('@/agents/backendCatalog/agentCatalogProjection'), import('@/agents/catalog/catalog')]);
-                            return { ...source, purposeDefaultAgents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) };
-                        }
-                        return source;
-                    },
                     initializeRecord: input => writeConnectedAccountCatalogRecordInContext(context, input, signal),
                     replaceSource: input => context.mutateRawSettings(() => ({ ...input.raw }), {
                         expectedSettingsVersion: input.expectedVersion, rebaseOnConflict: false, observeOutcome: true,
@@ -269,7 +241,7 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 } }),
             });
             const result = await project(catalog);
-            if (cleanup === 'after-initialization' && !publishedEarly) {
+            if ((key === 'purposes' || cleanup === 'after-initialization') && !publishedEarly) {
                 publication?.onReady?.(result, context.accountLifetime.isCurrent);
             }
             return result;
@@ -283,28 +255,25 @@ export function readAdmittedConnectedAccountCatalogInContext(context: ConnectedA
 }
 export function readConnectedAccountCatalogInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal?: AbortSignal,
-    publication?: ConnectedAccountCatalogReadPublication,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<ConnectedAccountCatalogSnapshotV1> {
-    return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {}, sourceAdmission);
+    publication?: ConnectedAccountCatalogReadPublication): Promise<ConnectedAccountCatalogSnapshotV1> {
+    return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {});
 }
-/** Current readers and edits share row authority; only actual absence activates the source owner. */
+/** Current purpose readers and edits share row authority. */
 export function readConnectedAccountCatalogForMutationInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal?: AbortSignal,
-    publication?: ConnectedAccountCatalogReadPublication,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<ConnectedAccountCatalogSnapshotV1> {
-    return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {}, sourceAdmission, 'after-initialization');
+    publication?: ConnectedAccountCatalogReadPublication): Promise<ConnectedAccountCatalogSnapshotV1> {
+    return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {}, 'after-initialization');
 }
 export async function readConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
     signal?: AbortSignal, assertCapturedAccountCurrent?: () => void,
-    publication?: ConnectedAccountCatalogReadPublication,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<ConnectedAccountCatalogSnapshotV1> {
+    publication?: ConnectedAccountCatalogReadPublication): Promise<ConnectedAccountCatalogSnapshotV1> {
     try {
         assertCapturedAccountCurrent?.();
         return await withConnectedAccountCatalogAccount(scope, signal, context => {
             assertCapturedAccountCurrent?.();
             const cleanup = key === 'purposes' && publication ? undefined : 'after-initialization';
             return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal,
-                publication ?? {}, sourceAdmission, cleanup, true);
+                { ...publication }, cleanup, true);
         });
     } catch (error) { return failure(error, signal); }
 }
@@ -324,7 +293,14 @@ export type ConnectedAccountCatalogRecordWriteInput = Readonly<{
 export function prepareConnectedAccountCatalogMutationInContext(context: ConnectedAccountCatalogAccountContext,
     input: ConnectedAccountCatalogRecordWriteInput, signal?: AbortSignal): Promise<ConnectedAccountCatalogRowMutationV1> {
     return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
-        if (input.expectedRevision === 'absent' && input.sourceSettingsVersion === undefined) throw new ConnectedAccountCatalogOperationError('source-currentness-unavailable');
+        let sourceSettingsVersion = input.sourceSettingsVersion;
+        if (input.expectedRevision === 'absent' && sourceSettingsVersion === undefined) {
+            if (input.record.key !== 'purposes') throw new ConnectedAccountCatalogOperationError('source-currentness-unavailable');
+            const { encryption } = await context.resolveAccountEncryption();
+            const baseline = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                request: (path, init) => context.request(path, init, { retry: 'none' }) });
+            sourceSettingsVersion = baseline.version;
+        }
         if (input.voiceCredentialMutation && !input.settingsMutation) {
             throw new ConnectedAccountCatalogOperationError('saved-secret-unavailable');
         }
@@ -345,7 +321,7 @@ export function prepareConnectedAccountCatalogMutationInContext(context: Connect
         });
         const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
             content: sealConnectedAccountCatalogContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
-            ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
+            ...(sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion }),
             ...(input.settingsMutation ? { settingsMutation: input.settingsMutation } : {}),
             ...captured,
         });

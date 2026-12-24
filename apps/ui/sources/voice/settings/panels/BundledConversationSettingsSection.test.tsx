@@ -211,9 +211,9 @@ describe('BundledConversationSettingsSection', () => {
     // Capture action authority from the real current material catalog.
     await waitForTestEvent(subscribeSavedSecretCatalogSnapshots,
       () => getSavedSecretCatalogSnapshot(account.scope),
-      snapshot => snapshot?.status === 'ready' && !snapshot.stale && snapshot.legacyImport?.status === 'complete');
+      snapshot => snapshot?.status === 'ready' && !snapshot.stale);
     expect(getSavedSecretCatalogSnapshot(account.scope)).toMatchObject({
-      status: 'ready', stale: false, legacyImport: { status: 'complete' },
+      status: 'ready', stale: false,
     });
     const reference = resolveAccountVoiceCredential(account.settings, contribution, 'api_key', null);
     expect(reference?.secretId).toMatch(/^happier:shared-secret:v1:/u);
@@ -481,8 +481,6 @@ describe('BundledConversationSettingsSection', () => {
       const catalog = getSavedSecretCatalogSnapshot(account.scope);
       events.push({ phase, version: current.version, baselineVersion: baseline?.version ?? null,
         catalogStatus: catalog?.status ?? null, catalogStale: catalog?.stale ?? null,
-        legacyImportStatus: catalog?.legacyImport?.status ?? null,
-        legacyImportReason: catalog?.legacyImport?.status === 'pending' ? catalog.legacyImport.reason : null,
         savedStatus: current.saved?.status ?? null, savedRevision: current.saved?.revision ?? null,
         savedRef: current.saved?.ref ?? null, sourceKind: current.source?.selection.kind ?? null,
         purposeStatus: current.purposeStatus, purposeStale: current.purposeStale,

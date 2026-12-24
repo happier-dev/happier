@@ -99,7 +99,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         screens.push(screen);
         const page = (): SecretsSettingsPageProps => screen.tree.findByType<typeof PageComponent>(PageComponent).props;
         if (options.sharedEnabled !== false && !options.rejectSettingsWrites) {
-            await vi.waitFor(() => expect(page().onSharePersonal).toBeTypeOf('function'));
+            await vi.waitFor(() => expect(page().onManageAccessShared).toBeTypeOf('function'));
         }
         if (resourceMode) await vi.waitFor(() => expect(page().sharedEntries).toHaveLength(1));
         return { screen, page, account };
@@ -155,7 +155,6 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         const { screen, page } = await render();
         await act(async () => { page().onAdd(); });
         expect(screen.tree.findByType(CreateComponent).props.sharedAvailable).toBe(true);
-        expect(page().onSharePersonal).toBeTypeOf('function');
         expect(page().onRenameShared).toBeTypeOf('function');
         expect(page().onRotateShared).toBeTypeOf('function');
         expect(page().onManageAccessShared).toBeTypeOf('function');
@@ -168,7 +167,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
             createdAt: 1, updatedAt: 1 }] };
         const { screen, page, account } = await render({ rawSettings, settings: settingsParse(rawSettings) }, 'plain');
         await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(account.scope)).toMatchObject({
-            status: 'ready', legacyImport: null,
+            status: 'ready',
         }));
         const catalogReads = () => account.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === resourcesPath).length;
         const readsBeforeRetry = catalogReads();

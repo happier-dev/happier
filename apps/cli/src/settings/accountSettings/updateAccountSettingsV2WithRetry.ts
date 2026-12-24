@@ -22,7 +22,7 @@ import {
   type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { resealAccountSettingsSecrets, resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite, resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettings, AccountSettingMutationV1, AccountSettingsMutationResult, AccountSettingsPersistedObject, AccountSettingsStoredContentEnvelope, AccountSettingsV2UpdateResponse } from '@happier-dev/protocol';
 
 import {
@@ -177,6 +177,8 @@ function useAccountSettingsMaterial<T>(
 
 function normalizeSettingsSecretsForEnvelope(params: Readonly<{
   raw: AccountSettingsPersistedObject;
+  /** The document this write started from; a sealed secret in it that can't be opened may stay as it is. */
+  stored?: Readonly<Record<string, unknown>>;
   envelopeKind: 'plain' | 'encrypted';
   credentials: StoredCredentials;
   randomBytes: (n: number) => Uint8Array;
@@ -192,11 +194,11 @@ function normalizeSettingsSecretsForEnvelope(params: Readonly<{
   }
 
   if (params.writePolicy.writeRule === 'current') {
-    const resealed = useAccountSettingsMaterial(params, material => resealAccountSettingsSecrets(params.raw, {
+    const resealed = useAccountSettingsMaterial(params, material => resealAccountSettingsSecretsForWrite(params.raw, params.stored, {
       material, randomBytes: params.randomBytes, writePolicy: params.writePolicy, history: params.history,
     }));
-    if (!resealed.complete) throw new AccountSettingsEncryptionMaterialUnavailableError('Some Settings require Account recovery before they can be updated.');
-    return parsePersistedAccountSettingsObject(resealed.value);
+    if (!resealed) throw new AccountSettingsEncryptionMaterialUnavailableError('Some Settings require Account recovery before they can be updated.');
+    return parsePersistedAccountSettingsObject(resealed);
   }
   return parsePersistedAccountSettingsObject(
     resealSecretsDeepV1(params.raw, {
@@ -227,6 +229,7 @@ export function sealAccountSettingsV2RawContent(params: Readonly<{
 export function prepareAccountSettingsV2Content(params: Readonly<{
   credentials: StoredCredentials;
   raw: Readonly<Record<string, unknown>>;
+  stored?: Readonly<Record<string, unknown>>;
   envelopeKind: 'plain' | 'encrypted';
   randomBytes?: (n: number) => Uint8Array;
   writePolicy: AdmittedAccountWritePolicy;
@@ -742,11 +745,10 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
   try {
     nextRaw = normalizeSettingsSecretsForEnvelope(normalize);
   } catch (error) {
-    if (parsed.writePolicy.writeRule !== 'current' || !parsed.readPredecessorHistory
-      || !isAccountSettingsEncryptionMaterialUnavailableError(error)) throw error;
-    const history = await params.deps.history.readPredecessorHistory();
-    if (!history) throw error;
-    nextRaw = normalizeSettingsSecretsForEnvelope({ ...normalize, history });
+    if (parsed.writePolicy.writeRule !== 'current' || !isAccountSettingsEncryptionMaterialUnavailableError(error)) throw error;
+    // An older key this Machine still holds comes first: a secret it opens is resealed, not merely kept.
+    const history = parsed.readPredecessorHistory ? await params.deps.history.readPredecessorHistory() : null;
+    nextRaw = normalizeSettingsSecretsForEnvelope({ ...normalize, stored: parsed.raw, ...(history ? { history } : {}) });
   }
   params.signal?.throwIfAborted();
   const didChange = !isDeepStrictEqual(nextRaw, parsed.raw);

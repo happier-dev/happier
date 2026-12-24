@@ -217,7 +217,7 @@ export function readRetainedMcpServerCatalogSourceV1(raw: Readonly<Record<string
   const opened = projectStoredMcpServerCatalogV1({ ...record,
     servers: record.servers === undefined ? [] : record.servers,
     bindings: record.bindings === undefined ? [] : record.bindings }, 'retained-source');
-  return opened.status === 'opened' ? { ...opened, strictMode: record.strictMode === true } : opened;
+  return opened.status === 'unavailable' ? opened : { ...opened, strictMode: record.strictMode === true };
 }
 
 /** Retain the source root until destination proof; policy belongs to this same document. */
@@ -266,8 +266,9 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
   if (catalog.status === 'loading' || catalog.status === 'unavailable' || catalog.status === 'partial') return catalog;
   const transfer = input.transfer;
   if (catalog.status === 'ready' && (!transfer || catalog.authority !== 'active')) return catalog;
-  if (catalog.status === 'absent' && !transfer) return { status: 'unavailable', reason: 'authority-not-confirmed' };
-  if (!transfer) return { status: 'unavailable', reason: 'authority-not-confirmed' };
+  if (!transfer) return catalog.status === 'absent'
+    ? { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: 'absent', authority: 'active', diagnostics: [] }
+    : catalog;
   if (catalog.status === 'ready') {
     await input.onReadyBeforeCleanup?.(catalog);
     if (input.maintainSource === false || input.hasPendingCleanup?.()) return catalog;

@@ -94,7 +94,6 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         && !params.managedBackendTarget;
     const { binding } = useServerCredentialAccountScopeBinding(params.machineTarget?.serverId ?? expectedSettingsScope?.serverId);
     const purposeCatalog = useConnectedAccountCatalog('purposes', binding?.scope ?? null, {
-        sourceMachineId: params.machineTarget?.machineId,
         enabled: followsAccountPurposeDefault,
     });
     const previousPurposeBindings = React.useRef(purposeCatalog.value);

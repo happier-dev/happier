@@ -4,7 +4,6 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 
 import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import type { SavedSecretImportSourceV1, SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1, projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -14,6 +13,7 @@ import {
   accountSettingsKeysChanged,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
+  resolveActiveSavedSecretCatalogCollisionState,
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
@@ -35,14 +35,6 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
 }>;
 
 export type SavedSecretCatalogState = 'ready' | 'temporarily_unavailable' | 'disabled';
-
-/** Transient migration outcome, independent of usable resource material. */
-export type SavedSecretLegacyImportResultV1 =
-  | Readonly<{ status: 'complete'; sourceSettingsVersion?: number;
-      /** Older secrets this Account can't open. They hold up nothing else, and their old copy is untouched. */
-      unreadable?: readonly SavedSecretUnreadableImportV1[];
-      verifiedReferences?: readonly Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number }>[] }>
-  | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'conflict' | 'outcome-unknown' | 'history-pending' }>;
 
 export type SavedSecretDestinationRevisionsV1 =
   | Readonly<{
@@ -223,6 +215,8 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
   isCurrent?: () => boolean;
   /** Host-private, already authenticated installation contents for this exact admitted catalog. */
   openedInstallationContents?: ReadonlyMap<string, SavedSecretResourceContentV1>;
+  /** References whose retained Settings spelling collides with an owned resource identifier. */
+  collidingPersonalRefs?: ReadonlySet<string>;
   externalAcquisitions?: SavedSecretExternalAcquisitionsV1;
   /** Enable only for a materializer confined to one credential acquisition. */
   reuseOpenedContents?: boolean;
@@ -235,7 +229,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       ? input.accountSettings.secrets
       : [],
   );
-  const collidingPersonalRefs = new Set(collisionState.collisions.map((collision) => collision.ref));
+  const collidingPersonalRefs = input.collidingPersonalRefs ?? new Set(collisionState.collisions.map((collision) => collision.ref));
 
   const inspect = (ref: string): SavedSecretInspectionV1 => {
     // A process-local materializer cannot retain private material after its
@@ -449,9 +443,9 @@ export function createSavedSecretMaterializerFromSnapshotV1(
     || (!accountSettingsKeysChanged(capturedActiveSnapshot, getActiveAccountSettingsSnapshot(), savedSecretSettingsKeys)
       && getActiveAccountSettingsSnapshotLifetimeToken() === activeLifetimeToken));
   return createSavedSecretMaterializerV1({
-    accountSettings: snapshot.settings,
-    settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-    settingsCurrentSecretReader: snapshot.settingsCurrentSecretReader,
+    accountSettings: {},
+    settingsSecretsReadKeys: [],
+    collidingPersonalRefs: new Set(resolveActiveSavedSecretCatalogCollisionState(snapshot).collisions.map(collision => collision.ref)),
     resources: snapshot.savedSecretResources ?? [],
     resourceCatalogState: snapshot.savedSecretCatalogState,
     isCurrent,

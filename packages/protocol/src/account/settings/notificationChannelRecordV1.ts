@@ -164,7 +164,7 @@ type NotificationChannelCatalogProjectionV1 = Readonly<{ channels: readonly Noti
   cleanup?: Readonly<{ status: 'complete' | 'cleanup-pending' }> }>;
 export type NotificationChannelCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'unavailable'; reason: NotificationChannelCatalogUnavailableReasonV1 }>
-  | (NotificationChannelCatalogProjectionV1 & Readonly<{ status: 'ready'; revision: number }>)
+  | (NotificationChannelCatalogProjectionV1 & Readonly<{ status: 'ready'; revision: number | 'absent' }>)
   | (NotificationChannelCatalogProjectionV1 & Readonly<{ status: 'partial'; revision: number | 'absent' }>);
 
 /** Sole read-only source adapter for genuine 0.2 channels; callers never derive after activation. */
@@ -187,12 +187,15 @@ export function readLegacyNotificationChannelInventoryV1(raw: Readonly<Record<st
 export function isCompleteLegacyNotificationChannelSourceV1(raw: Readonly<Record<string, unknown>>): boolean {
   if (!Object.hasOwn(raw, 'notificationChannelsV1')) return true;
   if (!Array.isArray(raw.notificationChannelsV1) || readLegacyNotificationChannelInventoryV1(raw).status !== 'ready') return false;
-  return raw.notificationChannelsV1.every((value: unknown) => {
-    const parsed = legacyChannelSource.safeParse(value);
-    if (!parsed.success) return false;
-    if (parsed.data.kind !== 'webhook' || value === null || typeof value !== 'object' || !Object.hasOwn(value, 'signingSecret')) return true;
-    return 'signingSecret' in value && sameStrictJsonValue(value.signingSecret, parsed.data.signingSecret);
-  });
+  return raw.notificationChannelsV1.every(value => isCompleteLegacyNotificationChannelV1(value));
+}
+
+/** One predecessor entry whose every field is represented; an entry with more in it stays recorded. */
+export function isCompleteLegacyNotificationChannelV1(value: unknown): boolean {
+  const parsed = legacyChannelSource.safeParse(value);
+  if (!parsed.success) return false;
+  if (parsed.data.kind !== 'webhook' || value === null || typeof value !== 'object' || !Object.hasOwn(value, 'signingSecret')) return true;
+  return 'signingSecret' in value && sameStrictJsonValue(value.signingSecret, parsed.data.signingSecret);
 }
 
 export type NotificationChannelCatalogDiagnosticV1 = Readonly<{ channelId: string; reason: 'invalid-stored-content' | 'secret-unavailable' }>;

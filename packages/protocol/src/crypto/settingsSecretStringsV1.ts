@@ -1,6 +1,7 @@
 import tweetnacl from 'tweetnacl';
 
 import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
@@ -397,20 +398,16 @@ export function unsealAccountSettingsSecrets<T>(input: T, params: Readonly<{
   });
 }
 
-/** Prepares a selected Settings document for its owner's CAS, retaining unreadable rows intact. */
-export function resealAccountSettingsSecrets<T>(
-  input: T,
-  params: AccountSettingsSecretStringWrite & Readonly<{
-    localReadKeys?: readonly (Uint8Array | null | undefined)[];
-    history?: RecoverySelectedResealHistory;
-  }>,
-): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
-  if (params.writePolicy.writeRule !== 'current') return { value: input, changed: false, complete: false };
+type AccountSettingsSecretsReseal = AccountSettingsSecretStringWrite & Readonly<{
+  localReadKeys?: readonly (Uint8Array | null | undefined)[];
+  history?: RecoverySelectedResealHistory;
+}>;
 
+function resealSettingsSecretRows<T>(input: T, params: AccountSettingsSecretsReseal): Readonly<{ value: T; unreadable: readonly Readonly<Record<string, unknown>>[] }> {
   let currentKey: Uint8Array | undefined;
   let previousKeys: readonly (Uint8Array | null | undefined)[] | undefined;
   let previousV2Keys: readonly Uint8Array[] | undefined;
-  let complete = true;
+  const unreadable: Record<string, unknown>[] = [];
   const readCurrentKey = () => currentKey ??= resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
   const value = replaceSettingsSecretStrings(input, entry => {
     const { value: plaintext, encryptedValue, ...rest } = entry;
@@ -421,7 +418,7 @@ export function resealAccountSettingsSecrets<T>(
     if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') {
       const parsed = EncryptedStringV2Schema.safeParse(encryptedValue);
       if (!parsed.success) {
-        complete = false;
+        unreadable.push(entry);
         return entry;
       }
       if (openSecretString(parsed.data.c, readCurrentKey()) !== null) return entry;
@@ -433,7 +430,7 @@ export function resealAccountSettingsSecrets<T>(
           return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(opened, readCurrentKey(), params.randomBytes) } };
         }
       }
-      complete = false;
+      unreadable.push(entry);
       return entry;
     }
     const parsed = EncryptedStringV1Schema.safeParse(encryptedValue);
@@ -447,10 +444,55 @@ export function resealAccountSettingsSecrets<T>(
     }
     const opened = parsed.success && previousKeys ? decryptSecretStringWithKeysV1(parsed.data, previousKeys) : null;
     if (opened === null) {
-      complete = false;
+      unreadable.push(entry);
       return entry;
     }
     return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(opened, readCurrentKey(), params.randomBytes) } };
   });
-  return complete ? { value, changed: value !== input, complete } : { value: input, changed: false, complete };
+  return { value, unreadable };
+}
+
+/** Prepares a selected Settings document for its owner's CAS, retaining unreadable rows intact. */
+export function resealAccountSettingsSecrets<T>(
+  input: T,
+  params: AccountSettingsSecretsReseal,
+): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
+  if (params.writePolicy.writeRule !== 'current') return { value: input, changed: false, complete: false };
+  const { value, unreadable } = resealSettingsSecretRows(input, params);
+  return unreadable.length === 0 ? { value, changed: value !== input, complete: true } : { value: input, changed: false, complete: false };
+}
+
+/**
+ * An ordinary Settings write under the current rule. A sealed secret that can't be opened must not hold up every other
+ * change, so one that was already in the stored document stays there, in the same place with the same bytes. A new or
+ * changed one that can't be opened still refuses the write: null.
+ */
+export function resealAccountSettingsSecretsForWrite<T>(input: T, stored: unknown, params: AccountSettingsSecretsReseal): T | null {
+  if (params.writePolicy.writeRule !== 'current') return null;
+  const { value, unreadable } = resealSettingsSecretRows(input, params);
+  if (unreadable.length === 0) return value;
+  const places = readSettingsSecretPlaces(input);
+  const storedPlaces = readSettingsSecretPlaces(stored);
+  const retained = new Set([...places].flatMap(([place, row]) =>
+    row && sameStrictJsonValue(storedPlaces.get(place), row) ? [row] : []));
+  return unreadable.every(row => retained.delete(row)) ? value : null;
+}
+
+/** Where each secret sits. A list entry is known by its id, so removing its neighbour doesn't move it. */
+function readSettingsSecretPlaces(document: unknown): ReadonlyMap<string, Readonly<Record<string, unknown>> | null> {
+  const places = new Map<string, Readonly<Record<string, unknown>> | null>();
+  const visit = (value: unknown, path: readonly (string | number)[]): void => {
+    if (Array.isArray(value)) {
+      value.forEach((item: unknown, index) => visit(item, [...path, isPlainObject(item) && typeof item.id === 'string' ? `id:${item.id}` : index]));
+    } else if (isPlainObject(value)) {
+      if (value._isSecretValue === true) {
+        const key = JSON.stringify(path);
+        places.set(key, places.has(key) ? null : value);
+      } else {
+        for (const [key, item] of Object.entries(value)) visit(item, [...path, key]);
+      }
+    }
+  };
+  visit(document, []);
+  return places;
 }

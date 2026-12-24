@@ -848,16 +848,14 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 settings: promotedSettings,
             });
             await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
-                // Voice source selection needs the opened purpose authority, not
-                // an assumed empty facet. The canonical owner admits absence
-                // from Home settings, creates the row, and re-reads it over HTTP.
+                // Voice source selection needs the opened purpose authority. An Account that saved none answers ready and empty.
                 await expect(refreshActiveConnectedAccountCatalog({
                     credentials: { token, encryption: null },
                     key: "purposes",
                 })).resolves.toMatchObject({
                     status: "ready",
                     record: { key: "purposes" },
-                    revision: expect.any(Number),
+                    revision: "absent",
                 });
                 await hydrateSavedSecretCatalog({
                     token,

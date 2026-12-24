@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-common/machines/managed';
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 import { formatSavedSecretCatalogReferenceV1, parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -19,8 +20,6 @@ import { Modal } from '@/modal';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { useSettingsReady } from '@/sync/store/hooks';
-import { getStorage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -32,6 +31,8 @@ import {
     type SavedSecretResourceUpdateResult,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import { deleteUnreadableOlderSecret } from '@/sync/ops/settings/savedSecretDeletion';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -52,17 +53,9 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     const { binding } = useServerCredentialAccountScopeBinding(homeId);
     const scope = homeId ? binding?.scope ?? null : activeScope;
     const catalog = useSavedSecretCatalog({ scope });
-    const settingsReady = useSettingsReady() && areServerAccountScopesEqual(activeScope, scope);
     const scopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
     const currentScopeKey = React.useRef(scopeKey);
     currentScopeKey.current = scopeKey;
-    // The secret whose recipients are being chosen. Nothing is written while it
-    // is set: promotion is irreversible, so it carries the chosen grants and
-    // happens once, on save.
-    const [sharingPersonal, setSharingPersonal] = React.useState<Readonly<{
-        secret: SavedSecret;
-        expectedSettingsVersion: number;
-    }> | null>(null);
     const [creating, setCreating] = React.useState(false);
     const [editorDirty, setEditorDirty] = React.useState(false);
     const editorDirtyRef = React.useRef(false);
@@ -75,7 +68,6 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     const clearEditors = React.useCallback(() => {
         // A successful create navigates before React commits the editor closure.
         editorDirtyRef.current = false;
-        setSharingPersonal(null);
         setAccessSelection(null);
         setCreating(false);
         setEditorDirty(false);
@@ -368,6 +360,13 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         await removeSharedResource(entry.repair.resourceId, entry.repair.expectedRevision, { name: null, shared: false });
     }, [removeSharedResource]);
 
+    const removeUnreadableOlder = React.useCallback(async (secret: SavedSecretUnreadableImportV1) => {
+        if (!scope || !await Modal.confirm(t('secretsSettings.deleteConfirmTitle', { name: secret.name }), t('approvals.irreversibleNote'),
+            { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true })) return;
+        try { await deleteUnreadableOlderSecret(scope, secret); }
+        catch (error) { Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('secrets.catalog.operationFailed'))); }
+    }, [scope]);
+
     // A secret opens as its own page, the same route the Credentials rail selects.
     const openSecret = React.useCallback((ref: string) => {
         void runGuardedNavigation(() => router.push(buildCredentialsSecretRoute({ ref, serverId: homeId ?? undefined }) as never));
@@ -377,29 +376,9 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         `/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`,
     ) : undefined;
 
-    // The one secret whose recipients are being chosen, keyed by its row. Sharing a still-personal
-    // secret and managing a shared one's access are the same editor with a different target.
+    // The selected resource owns the share draft and its revision.
     const accessEditor = (() => {
         if (!catalog.sharedEnabled || !scope) return null;
-        if (settingsReady && sharingPersonal) {
-            return {
-                key: sharingPersonal.secret.id,
-                element: (
-                    <SavedSecretAccessEditor
-                        key={`${scope.serverId}:${scope.accountId}:personal:${sharingPersonal.secret.id}`}
-                        target={{ kind: 'personal', ...sharingPersonal }}
-                        scope={scope}
-                        onClose={clearEditors}
-                        onDirtyChange={updateEditorDirty}
-                        onSaved={catalog.reload}
-                        approvalPending={approval.approvalPending}
-                        approvalId={approvalId}
-                        requestApproval={approval.requestApproval}
-                        onOpenApproval={openApproval}
-                    />
-                ),
-            };
-        }
         if (accessEntry) {
             return {
                 key: accessEntry.ref,
@@ -482,8 +461,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             resolveSharedReference={catalog.resolveReference}
             sharedCatalogStatus={catalog.status}
             sharedCatalogError={catalog.errorCause}
-            olderSecrets={catalog.olderSecrets}
             unreadableOlderSecrets={catalog.unreadableOlderSecrets}
+            onDeleteUnreadableOlder={removeUnreadableOlder}
                 sharedCatalogStale={catalog.status === 'error' || (catalog.status === 'ready' && catalog.stale)}
             onRetrySharedCatalog={catalog.sharedEnabled || catalog.collisionMigrationStatus === 'failed'
                 ? () => { void catalog.reload().catch(() => {}); }
@@ -491,12 +470,6 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             onRenamePersonal={catalog.personalMutations.rename}
             onRotatePersonal={catalog.personalMutations.rotate}
             onDeletePersonal={catalog.personalMutations.delete}
-            onSharePersonal={catalog.sharedEnabled && scope && settingsReady
-                ? (secret) => selectEditor(() => {
-                    const settings = getStorage().getState();
-                    if (!areServerAccountScopesEqual(settings.settingsScope, scope) || settings.settingsVersion === null) return;
-                    setSharingPersonal({ secret, expectedSettingsVersion: settings.settingsVersion });
-                }) : undefined}
             sharedMutationsDisabled={sharedMutationPending || approval.approvalPending}
             approvalId={catalog.sharedEnabled ? approvalId : null}
             onOpenApproval={catalog.sharedEnabled ? openApproval : undefined}

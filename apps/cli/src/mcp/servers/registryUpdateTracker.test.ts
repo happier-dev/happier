@@ -161,16 +161,14 @@ describe('MCP registry update tracker', () => {
     });
   });
 
-  it('opens the absent MCP source under the captured Account identity and still admits the activation write', async () => {
+  it('finds nothing to check, and writes nothing, for an Account that never saved a server', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => { throw new Error('Unexpected registry fetch'); }));
     await withAccount(async fixture => {
       fixture.markAbsent();
 
       expect((await fixture.checker.checkNow({ kind: 'mcpServer' })).results).toEqual([]);
 
-      expect(fixture.catalog()).toEqual({ v: 1, servers: [], bindings: [] });
-      expect(fixture.writes()).toBe(1);
-      expect(fixture.currentnessReads()).toBe(3);
+      expect(fixture.writes()).toBe(0);
     });
   });
 

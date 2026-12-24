@@ -88,7 +88,7 @@ describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
     });
   });
 
-  it('uses connected currentness for the legacy source read and checks fresh authority before initializing the catalog', async () => {
+  it('reads an absent MCP catalog without opening or converting Account Settings', async () => {
     const serverBaseUrl = 'https://mcp-catalog-source.test';
     const accountId = 'mcp-cost-account';
     await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
@@ -110,24 +110,15 @@ describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
           requests.push(`GET ${path}`);
           if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
           if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
-          if (path === '/v2/account/settings') return { status: 200,
-            data: { version: 7, content: { t: 'plain', v: { mcpServersStrictMode: true } } } };
           throw new Error(`Unexpected GET: ${path}`);
         });
-        vi.spyOn(axios, 'post').mockImplementation(async (input, body: unknown) => {
+        vi.spyOn(axios, 'post').mockImplementation(async input => {
           const path = new URL(String(input)).pathname;
-          requests.push(`POST ${path}`);
-          expect(path).toBe(MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
-          expect(body).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7,
-            content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } });
-          return { status: 200, data: { status: 'updated', revision: 1, cursor: 9 } };
+          throw new Error(`Unexpected POST: ${path}`);
         });
         await expect(createCliMcpServerStore({ credentials }).readCatalogForOperation())
-          .resolves.toMatchObject({ status: 'ready', authority: 'active', revision: 1 });
-        expect(requests).toEqual([
-          `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, 'GET /v2/account/settings',
-          'GET /v1/account/encryption/currentness', `POST ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`,
-        ]);
+          .resolves.toMatchObject({ status: 'ready', authority: 'active', revision: 'absent', catalog: { servers: [] } });
+        expect(requests).toContain(`GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`);
       } finally {
         release();
         held.dispose();
@@ -135,7 +126,7 @@ describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
     });
   });
 
-  it('skips redundant 3rd readStorageContext in readCatalogForOperation when onReadyBeforeCleanup already verified mode', async () => {
+  it('reads the catalog once and rechecks the Account mode after the read', async () => {
     const credentials = seedAccount();
     let currentnessGets = 0;
     let catalogGets = 0;
@@ -160,7 +151,6 @@ describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
     const snapshot = await store.readCatalogForOperation();
     expect(snapshot).toMatchObject({ status: 'ready', revision: 3, authority: 'active' });
     expect(catalogGets).toBe(1);
-    // 2 currentness reads (initial + onReadyBeforeCleanup), not 3.
     expect(currentnessGets).toBe(2);
   });
 

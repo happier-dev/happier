@@ -16,6 +16,8 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, ACP_CATALOG_ACCOUN
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema, NOTIFICATION_CHANNELS_CIPHER_KIND_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ListSessionFollowRulesResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -88,11 +90,12 @@ const { prepareAccountRecoveryKeyRotation } = await import('./prepareAccountReco
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
-const { readConnectedAccountCatalog } = await import('@/sync/api/account/apiConnectedAccountCatalog');
+const { readConnectedAccountCatalog, writeConnectedAccountCatalogRecord } = await import('@/sync/api/account/apiConnectedAccountCatalog');
 const { writeAcpCatalogRecord } = await import('@/sync/api/account/apiAcpCatalog');
 const { writeMcpServerCatalog } = await import('@/sync/api/account/apiMcpServerCatalog');
 const { writeProviderCatalog } = await import('@/sync/api/account/apiProviderCatalog');
 const { writeNotificationChannelCatalogInContext } = await import('@/sync/api/account/apiNotificationChannelCatalog');
+const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
 const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
@@ -320,12 +323,17 @@ it.each(['common alphabet', 'URL-specific alphabet after replacement'] as const)
     },
 );
 
+async function writePurposes(scope: Parameters<typeof readConnectedAccountCatalog>[0]) {
+    const empty = await readConnectedAccountCatalog(scope, 'purposes');
+    if (empty.status !== 'ready' || empty.revision !== 'absent') throw new Error('Expected no purposes row yet');
+    expect(await writeConnectedAccountCatalogRecord(scope, { record: empty.record, expectedRevision: 'absent' })).toMatchObject({ status: 'updated' });
+    return empty;
+}
+
 it.each([false, true])('converts an enrolled Account with a purposes row present: %s', async present => {
     await withCurrentAccount(async ({ scope, credentials, request }) => {
         if (present) {
-            // The product's catalog reader initializes the absent purposes row
-            // from retained Settings through the real catalog writer and Home.
-            expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
+            await writePurposes(scope);
         }
         for (const key of ['configurations', 'purposes'] as const) {
             const response = await request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`);
@@ -602,6 +610,16 @@ const withFixtureSettingsSecret = (raw: Readonly<Record<string, unknown>>) => ({
     ...raw, secrets: [{ id: 'fixture-secret', name: 'Fixture secret', kind: 'apiKey',
         encryptedValue: settingsSecret, createdAt: 1, updatedAt: 1 }],
 });
+/** A mode change opens the Account anew, and that opening moves the older secret into its own row. */
+async function expectMovedSecret(scope: CurrentAccount['scope']) {
+    const source = { kind: 'personal-saved-secret' as const, secretId: 'fixture-secret' };
+    const ref = formatSharedSavedSecretRefV1(deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source }));
+    await vi.waitFor(async () => {
+        const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try { expect(await readSavedSecretReferenceInContext(context, ref)).toMatchObject({ ok: true, value: settingsSecret.value }); }
+        finally { context.dispose(); }
+    }, { timeout: 10_000 });
+}
 
 async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
     const { serverId, accountId } = scope;
@@ -629,8 +647,7 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
     expect(await writeAcpCatalogRecord(scope, { record: acp, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
     expect(await writeMcpServerCatalog(scope, { catalog: mcp, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
     expect(await writeProviderCatalog(scope, { catalog: provider, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
-    const purposes = await readConnectedAccountCatalog(scope, 'purposes');
-    if (purposes.status !== 'ready') throw new Error('Could not initialize the purposes catalog');
+    const purposes = await writePurposes(scope);
     const context = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
     try {
         expect(await writeNotificationChannelCatalogInContext(context, { record: notifications, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() }))
@@ -660,7 +677,7 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
         expect(row.status).toBe('present');
         return row.content;
     };
-    const expectEncrypted = async () => {
+    const expectEncrypted = async (secret: 'in Settings' | 'moved') => {
         const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId });
         if (!credentials) throw new Error('Expected the mounted Account credential');
         const context = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
@@ -684,6 +701,7 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
             });
             const response = await request('/v2/account/settings');
             const raw = open((await response.json()).content, 'account_settings') as { secrets: { encryptedValue: unknown }[] };
+            if (secret === 'moved') return await expectMovedSecret(scope);
             const secretSlot = SecretStringV1Schema.parse(raw.secrets[0]?.encryptedValue);
             expect(secretSlot.encryptedValue?.t).toBe('enc-v2');
             expect(decryptSecretValueForAccount(secretSlot, material) === settingsSecret.value).toBe(true);
@@ -693,7 +711,8 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
         for (const [path, value] of catalogs) expect(await readContent(path), path).toEqual({ t: 'plain', v: value });
         expect(await readFollowContent()).toEqual({ t: 'plain', v: { ...ruleDefinition, policy } });
         const response = await request('/v2/account/settings');
-        expect(await response.json()).toMatchObject({ content: { t: 'plain', v: { secrets: [{ encryptedValue: settingsSecret }] } } });
+        expect(await response.json()).toMatchObject({ content: { t: 'plain' } });
+        await expectMovedSecret(scope);
     };
     return { expectEncrypted, expectPlain };
 }
@@ -701,14 +720,14 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
 it('preserves all six current catalogs and Settings secrets through a Settings round trip', async () => {
     await withCurrentAccount(async fixture => {
         const rows = await writeMigrationFixtures(fixture);
-        await rows.expectEncrypted();
+        await rows.expectEncrypted('in Settings');
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             await toggle(false);
             expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
             await rows.expectPlain();
             await toggle(true);
             expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
-            await rows.expectEncrypted();
+            await rows.expectEncrypted('moved');
             expect(migrationRootExposure).toEqual([false, false]);
         });
     });
@@ -745,7 +764,8 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
             expect(content).toMatchObject({ t: 'encrypted' });
             const material = { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) };
             const opened = openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: content.c });
-            expect(opened?.value).toMatchObject({ secrets: [{ id: 'fixture-secret' }] });
+            expect(opened?.value).toBeDefined();
+            await expectMovedSecret(fixture.scope);
         });
     }, 'linked-device', undefined, secret);
 });
@@ -860,7 +880,7 @@ it.each(['Automation', 'Connected Account', 'both'] as const)('preserves catalog
                 ref: credential.ref, credentialRevision: resealed.credentialRevision }));
         }
         const rows = await writeMigrationFixtures(fixture);
-        await rows.expectEncrypted();
+        await rows.expectEncrypted('in Settings');
         if (!sourceRoot) throw new Error('Expected the current Account content root');
         const material = { type: 'contentRoot' as const, contentRoot: sourceRoot };
         expect(openSessionOwnerMetadataV1({ material, ciphertext: predecessor.ciphertext })).toBeNull();

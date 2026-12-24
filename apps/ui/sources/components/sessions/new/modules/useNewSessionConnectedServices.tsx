@@ -249,7 +249,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     && Object.values(explicitBindings ?? {}).every(binding => !binding || binding.source === 'native');
   const needsPurposeCatalog = inheritsPurposeDefaults || needsNativeSignInRecovery;
   const purposeCatalog = useConnectedAccountCatalog('purposes', needsPurposeCatalog ? purposeScope : null,
-    { sourceMachineId: params.sourceMachineId, enabled: needsPurposeCatalog });
+    { enabled: needsPurposeCatalog });
   const connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'] = !inheritsPurposeDefaults
     ? 'ready'
     : !defaultAuthAgentId || !defaultAuthConsumer
@@ -264,9 +264,9 @@ export function useNewSessionConnectedServices(params: Readonly<{
     const canRetry = Boolean(purposeScope && defaultAuthAgentId && defaultAuthConsumer
       && (purposeCatalog.status === 'unavailable' || purposeCatalog.status === 'partial'));
     return buildConnectedAccountDefaultsBlockLine(purposeCatalog.reason, canRetry ? () => {
-      if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes', { sourceMachineId: params.sourceMachineId });
+      if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes');
     } : undefined);
-  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer, params.sourceMachineId]);
+  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer]);
   const requireConnectedAccountDefaultsReady = React.useCallback(() => {
     if (hasOptimisticBindings && !areServerAccountScopesEqual(getActiveServerAccountScope(), activeScope)) {
       throw new ConnectedAccountCatalogOperationError('connected_account_purpose_catalog_unavailable');

@@ -181,88 +181,6 @@ it.each(['plain', 'e2ee'] as const)('admits a captured lossless legacy clone and
   expect(submitted).toHaveLength(1);
 });
 
-it('loads a retained legacy Artifact through the single issued Account catalog capture even when absent from the grant list', async () => {
-  const credentials = { token: 'bob-legacy-artifact', encryption: null };
-  const raw = { profiles: [{ artifactId: 'retained-artifact' }] };
-  const definition = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', secretBindings: {},
-    profile: { v: SESSION_PRESET_BODY_VERSION, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 2 } });
-  const header = buildLaunchProfileArtifactHeaderV1(definition);
-  const row = { id: 'retained-artifact', ownerAccountId: 'bob', access: 'owner' as const, publicAudience: 'none' as const, encryptionMode: 'plain' as const,
-    header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(definition) }),
-    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 4, seq: 4, createdAt: 1, updatedAt: 2 };
-  const context = await runWithServerHttpBaseUrl('https://bob-home.test', async () => createInvocationSavedSecretOperationContextV1({
-    credentials, serverHttpBaseUrl: 'https://bob-home.test', isCurrent: async () => true,
-    snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
-  }));
-  const artifactReads: string[] = [];
-  // Only HTTP is replaced: Account custody, full paging, source selection and
-  // the incumbent Plain Artifact opening/definition projection remain real.
-  vi.spyOn(axios, 'get').mockImplementation(async input => {
-    const url = new URL(String(input));
-    expect(url.origin).toBe('https://bob-home.test');
-    if (url.pathname.endsWith('/currentness')) return { status: 200, data: {
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (url.pathname.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-    if (url.pathname.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
-    if (url.pathname.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
-    if (url.pathname.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed', rows: [],
-      complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
-    if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: raw } } };
-    if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
-    throw new Error(`Unexpected issued Artifact boundary: ${url.pathname}`);
-  });
-  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
-    const url = new URL(String(input));
-    expect(`${url.origin}${url.pathname}`).toBe('https://bob-home.test/v1/artifacts/read');
-    return artifactReadResponse(body, id => {
-      artifactReads.push(id);
-      return id === 'retained-artifact' ? row : null;
-    });
-  });
-  const projection = await createCliProfileStoreForOperation({ operationContext: context }).readCatalog();
-  expect(projection.catalog).toMatchObject({ status: 'ready', source: 'legacy' });
-  expect(projection.artifactsById.get('retained-artifact')).toMatchObject({ artifactId: 'retained-artifact',
-    body: JSON.stringify(definition), revision: { headerVersion: 2, bodyVersion: 4 } });
-  expect(artifactReads).toEqual(['retained-artifact']);
-});
-
-it('refuses a newer predecessor source baseline than the issued Settings capture and recovers after genuine Settings refresh', async () => {
-  const credentials = { token: 'bob-source-version', encryption: null };
-  const raw = { profiles: [{ id: 'legacy', name: 'Current source', createdAt: 1, updatedAt: 2 }] };
-  const context = await runWithServerHttpBaseUrl('https://bob-home.test', async () => createInvocationSavedSecretOperationContextV1({
-    credentials, serverHttpBaseUrl: 'https://bob-home.test', isCurrent: async () => true,
-    snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
-  }));
-  const currentnessReads: string[] = [];
-  vi.spyOn(axios, 'get').mockImplementation(async input => {
-    const path = new URL(String(input)).pathname;
-    if (path.endsWith('/currentness')) {
-      currentnessReads.push(path);
-      return { status: 200, data: {
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    }
-    if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
-    if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
-    if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed', rows: [], complete: true,
-      nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 2, content: { t: 'plain', v: raw } } };
-    throw new Error(`Unexpected source-version boundary: ${path}`);
-  });
-  const store = createCliProfileStoreForOperation({ operationContext: context });
-  await expect(store.readProfileCatalog()).resolves.toEqual({ status: 'unavailable', reason: 'reference-conflict' });
-  expect(currentnessReads).toHaveLength(2);
-  const snapshot = context.readSnapshot();
-  if (!snapshot) throw new Error('Missing issued Account capture');
-  expect(await context.replaceAccountSettings({ ...snapshot, settingsVersion: 2 })).toBe(true);
-  await expect(store.readProfileCatalog()).resolves.toMatchObject({ status: 'ready', source: 'legacy' });
-  expect(currentnessReads).toHaveLength(4);
-
-  await expect(store.readSourceSnapshot()).resolves.toMatchObject({ version: 2, mode: 'plain' });
-  expect(currentnessReads).toHaveLength(5);
-});
-
 it.each(['ready', 'access_removed', 'stale_selection', 'stale_artifact'] as const)('captures private and inherited Artifact binding proofs without caller proofs, refusing %s references before mutation', async state => {
   const credentials = { token: 'bob-retained-binding-proof', encryption: null };
   const aliceCredentials = { token: 'alice-ambient-proof', encryption: null };
@@ -541,36 +459,6 @@ it('classifies a lost mutation response as outcome unknown without replaying the
   await expect(createCliProfileStore({ credentials }).writeRecord({ record, expectedRevision: 4, operation: 'update' }))
     .rejects.toMatchObject({ code: 'outcome_unknown' });
   expect(effects).toEqual(['focused']);
-});
-
-it('rechecks the row census when another client activates and cleans up during the source read', async () => {
-  const credentials = { token: 'profile-activation-race', encryption: null };
-  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 7,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-  let activated = false;
-  const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
-  const transfer = () => activated ? { status: 'present', revision: 2, content: { t: 'plain', v: {
-    v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 1, inventory: [],
-  } } } : { status: 'absent' };
-  vi.spyOn(axios, 'get').mockImplementation(async (input) => {
-    const path = new URL(String(input)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: activated ? 1 : 'absent' } };
-    if (path.endsWith('/transfer')) return { status: 200, data: transfer() };
-    if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed',
-      rows: activated ? [{ id: record.id, revision: 1, content: { t: 'plain', v: record } }] : [],
-      complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: activated ? 1 : 'absent', transferControl: transfer() } };
-    if (path === '/v2/account/settings') {
-      activated = true;
-      return { status: 200, data: { version: 8, content: { t: 'plain', v: {} } } };
-    }
-    throw new Error(`Unexpected activation race boundary: ${path}`);
-  });
-  await expect(createCliProfileStore({ credentials }).readProfileCatalog()).resolves.toEqual({
-    status: 'unavailable', reason: 'reference-conflict',
-  });
 });
 
 it('reads Artifact grants from the same captured Home as its Profile rows', async () => {

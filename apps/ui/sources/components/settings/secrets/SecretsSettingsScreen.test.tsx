@@ -811,7 +811,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         }
     });
 
-    it('ignores unrelated Settings revisions while readiness and an opened sharing baseline stay current', async () => {
+    it('ignores unrelated Settings revisions and keeps the sharing editor limited to current rows', async () => {
         const { screen, commits } = await mount(false);
         const { storage } = await import('@/sync/domains/state/storage');
         const { SecretsSettingsPage } = await import('./SecretsSettingsPage');
@@ -823,15 +823,8 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         }
         expect(commits).not.toHaveBeenCalled();
         await act(async () => storage.setState({ settingsVersion: null }));
-        expect(screen.findByType(SecretsSettingsPage).props.onSharePersonal).toBeUndefined();
         await act(async () => storage.setState({ settingsVersion: 30 }));
-        const share = screen.findByType(SecretsSettingsPage).props.onSharePersonal;
-        expect(share).toBeTypeOf('function');
-        await act(async () => share({ id: 'legacy-personal', name: 'Personal key', kind: 'apiKey',
-            encryptedValue: { _isSecretValue: true, value: 'private' }, createdAt: 1, updatedAt: 1 }));
-        expect(screen.findByType(SecretsSettingsPage).props.accessEditor.element.props.target.expectedSettingsVersion).toBe(30);
-        await act(async () => storage.setState({ settingsVersion: 31 }));
-        expect(screen.findByType(SecretsSettingsPage).props.accessEditor.element.props.target.expectedSettingsVersion).toBe(30);
+        expect(screen.findByType(SecretsSettingsPage).props.accessEditor).toBeNull();
     });
 
     it.each(['ready', 'unread', 'stale'] as const)('sends confirmed deletion using the Home census when local Settings are %s', async localSettings => {

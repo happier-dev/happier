@@ -1,33 +1,25 @@
 import type { StoredCredentials } from '@/persistence';
 import { isDeepStrictEqual } from 'node:util';
-import { migrateLegacyAiLaunchProfilesV1, confirmLegacyAiLaunchProfileMigrationV1, createLegacyProfileMigrationSourceFingerprintV1,
-  listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { migrateLegacyAiLaunchProfilesV1, confirmLegacyAiLaunchProfileMigrationV1, createLegacyProfileMigrationSourceFingerprintV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, resolveEffectiveProfileSecretBindingsV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createCliProfileStore, ProfileAccountTransportError } from '@/settings/profiles/profileStore';
-import { createCliProviderConnectionsStore, type ProviderCatalogObservedSourceSnapshot } from './catalogStore';
+import { createCliProviderConnectionsStore } from './catalogStore';
 import { composeProviderSettingsV1, splitProviderSettingsV1, sealProviderConnectionsContentV1,
   listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema } from '@happier-dev/protocol/providers/selection/v1';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { loadAiLaunchProfileArtifacts, prepareLegacyProfileRecordsV1, readLegacyProfileRecordsV1 } from '@happier-dev/protocol/profiles/read';
-import { AccountSettingsSavedSecretMutationError, promoteProfileEnvironmentVariableSavedSecretReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { prepareProfileEnvironmentVariableSavedSecretPromotionForOperation, promoteSavedSecretResourceForOperation, captureSavedSecretReferenceCatalogsForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
+import { captureSavedSecretReferencesForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import {
   commitActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
   sameAccountSettingsReadCustody,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readLegacyProfileMigrationContributionMap } from '../migrations/coordinator';
 import type { AccountSettings, ProviderAccountSettingsMigrationContextV1, ProviderSettingsMigrationSourceOutcomeV1, LegacyProfileReviewedMappingV1 } from '@happier-dev/protocol';
 
 import {
@@ -39,181 +31,30 @@ import {
   clearAuthoringMemoryLastUsedProfileIfEqual,
 } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 
-/** The catalog owner distinguishes genuine transfer state from native rows. */
-async function readActiveMigrationSource(credentials: StoredCredentials, includeLegacy = false) {
+async function readActiveMigrationSource(credentials: StoredCredentials) {
   const store = createCliProfileStore({ credentials });
-  const { catalog, source: profileSource } = await store.readProfileCatalogCapture();
+  const catalog = await store.readProfileCatalog();
   if (catalog.status !== 'ready') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-  if (catalog.source !== 'destination' && !includeLegacy) return null;
   const providerStore = createCliProviderConnectionsStore({ credentials });
-  let observedSource: ProviderCatalogObservedSourceSnapshot | null = profileSource;
-  const providerCatalog = await providerStore.readCatalog({
-    initialSourceSnapshot: profileSource,
-    onObservedSourceSnapshot: observed => { observedSource = observed; },
-  });
+  const providerCatalog = await providerStore.readCatalog();
   if (providerCatalog.status !== 'ready') throw new ProviderSettingsMigrationError('provider_catalog_unavailable');
   const providerStorage = await providerStore.readStorageContext();
+  const source = await store.readSourceSnapshot(providerStorage);
   store.assertCurrent();
-  const reusableSource = observedSource !== null
-    && observedSource.mode === providerStorage.mode
-    && (providerStorage.mode === 'plain') === (observedSource.envelopeKind === 'plain')
-    && isDeepStrictEqual(observedSource.material, providerStorage.material)
-    && (providerStorage.settingsVersion === undefined || providerStorage.settingsVersion === observedSource.version)
-    ? observedSource
-    : null;
-  const source = reusableSource !== null
-    ? { ...reusableSource, ...providerStorage, writePolicy: providerStorage.admittedWritePolicy }
-    : await store.readSourceSnapshot(providerStorage);
-  if (providerStorage.mode !== source.mode) throw new ProviderSettingsMigrationError('provider_catalog_unavailable');
   const providerSettings = composeProviderSettingsV1(providerCatalog.catalog,
     ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema.parse(source.raw.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {}));
   const ordinaryEnabledById = accountSettingsParse(source.raw).profileEnabledById;
   return { store, catalog, source, providerStore, providerCatalog, providerSettings,
-    raw: catalog.source !== 'destination' ? source.raw : {
+    raw: {
     ...source.raw,
     profiles: catalog.records.map(({ record }) => record.definition.kind === 'artifact'
       ? { id: record.id, artifactId: record.definition.artifactId } : record.definition.profile),
     secretBindingsByProfileId: Object.fromEntries(catalog.records.map(({ record }) => [record.id, record.secretBindings])),
     profileEnabledById: { ...ordinaryEnabledById, ...Object.fromEntries(catalog.records.map(({ record }) => [record.id, record.enabled])) },
-  }, recordContext: catalog.source === 'destination'
-    ? { profileRecordIds: catalog.records.map(({ record }) => record.id), records: catalog.records } : undefined };
+  }, recordContext: { profileRecordIds: catalog.records.map(({ record }) => record.id), records: catalog.records } };
 }
 
 type ActiveMigrationSource = NonNullable<Awaited<ReturnType<typeof readActiveMigrationSource>>>;
-
-/** Accepted Provider descriptors are captured once; raw credentials never leave this owner. */
-export async function prepareLegacyProfileMigrationSource(params: Readonly<{
-  credentials: StoredCredentials;
-  expectedSettingsVersion: number;
-  acquireRegistryLease: () => Promise<Readonly<{ registry: unknown; release: () => Promise<void> }>>;
-  signal?: AbortSignal;
-}>) {
-  const lease = await params.acquireRegistryLease();
-  try {
-    const prepared = await prepareCapturedLegacyProfileMigrationSource({ ...params, registry: lease.registry });
-    return prepared.result;
-  } finally { await lease.release(); }
-}
-
-/** The automatic and guided entry points borrow the same accepted registry generation. */
-async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
-  credentials: StoredCredentials; registry: unknown; expectedSettingsVersion?: number; signal?: AbortSignal;
-}>) {
-  const store = createCliProfileStore({ credentials: params.credentials, signal: params.signal });
-  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
-  let catalog = await store.readProfileCatalog();
-  let source = await store.readSourceSnapshot();
-  if (params.expectedSettingsVersion !== undefined && source.version !== params.expectedSettingsVersion) {
-    throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
-  }
-  const providerContributions = [...readLegacyProfileMigrationContributionMap(params.registry).values()].map(({ definition }) => definition);
-  const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-  const artifactStore = createCredentialedAccountArtifactStore(params.credentials);
-  let operationContext: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
-  for (;;) {
-    if (catalog.status !== 'ready') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-    if (catalog.source !== 'legacy') {
-      throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
-    }
-    const artifactsById = await loadAiLaunchProfileArtifacts([
-      ...(Array.isArray(source.raw.profiles) ? source.raw.profiles : []), ...catalog.records.map(({ record }) => record),
-    ], { read: artifactStore.read }, params.signal);
-    const preparation = prepareLegacyProfileRecordsV1(source.raw, { artifactsById, providerContributions });
-    const current = await store.readSourceSnapshot();
-    if (current.version !== source.version || current.mode !== source.mode || !isDeepStrictEqual(current.raw, source.raw)) {
-      throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
-    }
-    store.assertCurrent();
-    if (preparation.status === 'complete') return { source, catalog, store, result: {
-      status: 'ready' as const, settingsVersion: source.version, records: [...preparation.records] } };
-    const partial = { source, catalog, store, result: { status: 'partial' as const, settingsVersion: source.version,
-      diagnostics: [...preparation.diagnostics] } };
-    if (preparation.diagnostics.some(diagnostic => diagnostic.reason !== 'inline-secret-requires-promotion')) return partial;
-    const accountId = readAccountIdFromToken(params.credentials.token);
-    if (!accountId) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-    const candidates = readLegacyProfileRecordsV1(source.raw, { artifactsById }).records.flatMap(record => {
-      if (record.definition.kind === 'artifact') return [];
-      const profile = record.definition.profile;
-      return listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({
-        environmentVariables: record.definition.kind === 'inline' ? record.definition.profile.extraEnvironmentVariables
-          : record.definition.profile.environmentVariables, envVarRequirements: profile.envVarRequirements ?? [],
-      }, providerContributions).map(envName => ({ profileId: record.id, envName, displayName: profile.name }));
-    });
-    const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
-    if (!operationContext) {
-      const capturedSnapshot = getActiveAccountSettingsSnapshot();
-      if (!capturedSnapshot || capturedSnapshot.scopeKey !== scopeKey) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-      operationContext = createInvocationSavedSecretOperationContextV1({ credentials: params.credentials, serverHttpBaseUrl,
-        snapshot: { ...capturedSnapshot, settings: accountSettingsParse(source.raw), rawSettings: source.raw, settingsVersion: source.version },
-        isCurrent: async () => { store.assertCurrent(); return true; } });
-    }
-    const capturedCatalog = catalog;
-    const artifactCensus = [...artifactsById.values()].map(artifact => {
-      if (!artifact.revision) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-      return { artifactId: artifact.artifactId, ...artifact.revision };
-    });
-    const sharedRefs = [...new Set(catalog.records.flatMap(({ record }) => Object.values(record.secretBindings)))]
-      .filter((ref): ref is string => ref !== null && parseSavedSecretRefV1(ref).kind === 'shared_resource');
-    const referenceCatalogs = await captureSavedSecretReferenceCatalogsForOperation({ credentials: params.credentials,
-      operationContext, signal: params.signal });
-    const secretCapture = await captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
-      references: sharedRefs, signal: params.signal, operationContext });
-    let promoted = false;
-    for (const candidate of candidates) {
-      const selected = { kind: 'profile-environment-variable' as const, profileId: candidate.profileId, envName: candidate.envName };
-      let mutation: Awaited<ReturnType<typeof prepareProfileEnvironmentVariableSavedSecretPromotionForOperation>>;
-      try {
-        mutation = await prepareProfileEnvironmentVariableSavedSecretPromotionForOperation({ credentials: params.credentials, accountId,
-          accountMode: source.mode, rawSettings: source.raw, expectedSettingsVersion: source.version, source: selected,
-          writePolicy: source.writePolicy, material: source.material,
-          profileCatalog: capturedCatalog, artifactsById,
-          referenceCatalogs: referenceCatalogs.catalogs,
-          referenceCensus: { accountMode: source.mode, profileTransferRevision: catalog.controlRevision,
-            catalogs: referenceCatalogs.census,
-            remoteHosts: referenceCatalogs.remoteHosts,
-            notificationChannels: referenceCatalogs.notificationChannels,
-            profiles: { referenceGuardRevision: catalog.referenceGuardRevision,
-              rows: [...catalog.records.map(({ record, revision }) => ({ id: record.id, revision })), ...(catalog.tombstones ?? [])] },
-            ...(artifactCensus.length > 0 ? { artifacts: artifactCensus } : {}) },
-          savedSecretRevisions: secretCapture.savedSecretRevisions,
-          displayName: candidate.displayName, kind: 'apiKey' });
-      } catch (error) {
-        // The canonical source selector, not a second template parser, refuses
-        // unresolved templates, ambiguous carriers and already-bound literals.
-        if (error instanceof AccountSettingsSavedSecretMutationError) continue;
-        throw error;
-      }
-      const expected = promoteProfileEnvironmentVariableSavedSecretReferenceV1(source.raw, {
-        source: selected, sharedSecretRef: formatSharedSavedSecretRefV1(mutation.resourceId),
-      }, { ...referenceCatalogs.catalogs, profileRows: catalog.records, artifactsById });
-      store.assertCurrent();
-      const outcome = await promoteSavedSecretResourceForOperation({ expectedScopeKey: scopeKey, input: mutation, signal: params.signal, operationContext });
-      if (outcome.status === 'outcome_unknown') throw new ProviderSettingsMigrationError('migration_outcome_unknown');
-      if (outcome.status === 'conflict') throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
-      if (outcome.status === 'invalid' && outcome.authorizationFailure) {
-        throw new ProviderSettingsMigrationError('migration_authorization_changed', { cause: outcome.authorizationFailure });
-      }
-      if (outcome.status !== 'applied') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-      let nextSource: Awaited<ReturnType<typeof store.readSourceSnapshot>>;
-      let nextCatalog: Awaited<ReturnType<typeof store.readProfileCatalog>>;
-      try {
-        nextSource = await store.readSourceSnapshot();
-        nextCatalog = await store.readProfileCatalog();
-      } catch { throw new ProviderSettingsMigrationError('migration_outcome_unknown'); }
-      if (nextCatalog.status !== 'ready') throw new ProviderSettingsMigrationError('migration_outcome_unknown');
-      const capturedResources = operationContext.readSnapshot();
-      if (!capturedResources || !await operationContext.replaceAccountSettings({ ...capturedResources,
-        settings: accountSettingsParse(nextSource.raw), rawSettings: nextSource.raw, settingsVersion: nextSource.version })) {
-        throw new ProviderSettingsMigrationError('migration_outcome_unknown');
-      }
-      source = nextSource;
-      catalog = nextCatalog;
-      promoted = true;
-      break;
-    }
-    if (!promoted) return partial;
-  }
-}
 
 async function commitActiveMigrationSource(input: Readonly<{
   credentials: StoredCredentials; captured: ActiveMigrationSource;
@@ -226,7 +67,6 @@ async function commitActiveMigrationSource(input: Readonly<{
   const bindings = byProfile && typeof byProfile === 'object' && !Array.isArray(byProfile) ? byProfile : {};
   const mutations: ProfileRowMutationV1[] = [];
   for (const { record, revision } of captured.catalog.records) {
-    if (captured.catalog.source !== 'destination') break;
     if (record.definition.kind === 'artifact') continue;
     const matches = profiles.filter((profile) => profile && typeof profile === 'object' && Reflect.get(profile, 'id') === record.id);
     if (matches.length !== 1) throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
@@ -246,7 +86,7 @@ async function commitActiveMigrationSource(input: Readonly<{
   // These roots existed only to feed the incumbent translator. They never
   // become a second persisted Profile catalog after the cutover.
   const nextSettings = { ...input.settings };
-  for (const key of captured.catalog.source === 'destination' ? ['profiles', 'secretBindingsByProfileId', 'profileEnabledById'] as const : []) {
+  for (const key of ['profiles', 'secretBindingsByProfileId', 'profileEnabledById'] as const) {
     if (Object.hasOwn(captured.source.raw, key)) nextSettings[key] = captured.source.raw[key];
     else delete nextSettings[key];
   }
@@ -340,8 +180,7 @@ export async function previewLegacyProfileMigration(params: Readonly<{
   deps?: AccountSettingsUpdateV2Deps;
 }>): Promise<Readonly<{ version: number; sourceFingerprint: string }>> {
   const authoringMemory = { lastUsedProfile: await readAuthoringMemoryLastUsedProfile(params.credentials) };
-  const captured = await readActiveMigrationSource(params.credentials, true);
-  if (!captured) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
+  const captured = await readActiveMigrationSource(params.credentials);
   return { version: captured.source.version, sourceFingerprint: createLegacyProfileMigrationSourceFingerprintV1({
     rawSettings: captured.raw, authoringMemory, sourceProfileId: params.sourceProfileId,
     reviewedMapping: params.reviewedMapping, recordContext: captured.recordContext,
@@ -371,14 +210,13 @@ export async function confirmLegacyProfileMigration(params: Readonly<{
   deps?: AccountSettingsUpdateV2Deps;
 }>): Promise<Readonly<{ version: number; settings: AccountSettings }>> {
   const authoringMemory = { lastUsedProfile: await readAuthoringMemoryLastUsedProfile(params.credentials) };
-  const captured = await readActiveMigrationSource(params.credentials, true);
-  if (!captured) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-    const migrated = confirmLegacyAiLaunchProfileMigrationV1({ ...params, rawSettings: captured.raw,
-      providerSettings: captured.providerSettings, authoringMemory, recordContext: captured.recordContext });
-    if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
-    const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });
-    if (migrated.lastUsedProfileClear) await clearAuthoringMemoryLastUsedProfileIfEqual(params.credentials, migrated.lastUsedProfileClear.base);
-    return result;
+  const captured = await readActiveMigrationSource(params.credentials);
+  const migrated = confirmLegacyAiLaunchProfileMigrationV1({ ...params, rawSettings: captured.raw,
+    providerSettings: captured.providerSettings, authoringMemory, recordContext: captured.recordContext });
+  if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
+  const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });
+  if (migrated.lastUsedProfileClear) await clearAuthoringMemoryLastUsedProfileIfEqual(params.credentials, migrated.lastUsedProfileClear.base);
+  return result;
 }
 
 /**
@@ -406,19 +244,13 @@ export async function migrateProviderSettings(params: Readonly<{
   const lease = await params.acquireRegistryLease();
   try {
     const authoringMemory = { lastUsedProfile: await readAuthoringMemoryLastUsedProfile(params.credentials) };
-    let captured = await readActiveMigrationSource(params.credentials);
-    if (!captured) {
-      const prepared = await prepareCapturedLegacyProfileMigrationSource({ credentials: params.credentials, registry: lease.registry });
-      if (prepared.result.status !== 'ready') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-      captured = await readActiveMigrationSource(params.credentials, true);
-    }
-    if (!captured) throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
-      const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings);
-      const migrated = migrateLegacyAiLaunchProfilesV1(captured.raw, captured.providerSettings, context, authoringMemory, captured.recordContext);
-      if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
-      const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });
-      if (migrated.lastUsedProfileClear) await clearAuthoringMemoryLastUsedProfileIfEqual(params.credentials, migrated.lastUsedProfileClear.base);
-      return { ...result, outcomes: migrated.outcomes };
+    const captured = await readActiveMigrationSource(params.credentials);
+    const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings);
+    const migrated = migrateLegacyAiLaunchProfilesV1(captured.raw, captured.providerSettings, context, authoringMemory, captured.recordContext);
+    if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
+    const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });
+    if (migrated.lastUsedProfileClear) await clearAuthoringMemoryLastUsedProfileIfEqual(params.credentials, migrated.lastUsedProfileClear.base);
+    return { ...result, outcomes: migrated.outcomes };
   } finally {
     await lease.release();
   }

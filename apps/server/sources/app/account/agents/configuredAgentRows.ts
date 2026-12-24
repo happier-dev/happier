@@ -6,7 +6,7 @@ import {
     listAcpCatalogSavedSecretRefsV1, listAcpCatalogEnvelopeSavedSecretDiagnosticsV1,
     type StoredAcpCatalogContentV1, type AcpCatalogContentV1, type AcpCatalogRowMutationV1,
 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
+import { prepareAcpCatalogTransferV2, removeTransferredAcpCatalogSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AccountSettingsCleanupV1 } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { isDeepStrictEqual } from 'node:util';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -121,12 +121,13 @@ async function applyConfiguredAgentCatalogMutationInTx(tx: Tx, input: MutationIn
                 } else {
                     const prepared = prepareAcpCatalogTransferV2({ rawSettings: raw, sourceSettingsVersion: fence.account.settingsVersion,
                         savedSecretRefs });
-                    if (prepared.status !== 'ready' || mutation.content.t !== 'plain'
+                    // Only the Settings upgrade may leave an Agent it cannot move behind.
+                    if ((prepared.status !== 'ready' && (prepared.status !== 'partial' || !savedSecretRefs)) || mutation.content.t !== 'plain'
                         || !isDeepStrictEqual(prepared.record, mutation.content.v)) return { status: 'source-transfer-required' };
                 }
                 if (Object.hasOwn(raw, 'acpCatalogSettingsV1')) {
-                    const remaining = { ...raw };
-                    delete remaining.acpCatalogSettingsV1;
+                    const remaining = removeTransferredAcpCatalogSourceV2(raw, new Set(mutation.content.t === 'plain'
+                        ? mutation.content.v.definitions.map(definition => definition.id) : []));
                     if (!mutation.settingsCleanup || !isDeepStrictEqual(mutation.settingsCleanup.nextSettings, { t: 'plain', v: remaining })) {
                         return { status: 'source-transfer-required' };
                     }

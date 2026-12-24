@@ -50,6 +50,24 @@ function isAccountSettingsSourceRetainedOrRemoved(
         || (Object.hasOwn(current, key) && pluginJsonValuesEqual(current[key], next[key]));
 }
 
+/** Conversion and repair can remove exact legacy members after the catalog becomes authoritative. */
+function isUpgradeSourceSubset(current: unknown, next: unknown, members: readonly string[]): boolean {
+    if (!current || typeof current !== 'object' || Array.isArray(current)
+        || !next || typeof next !== 'object' || Array.isArray(next)) return false;
+    const read = (source: object, key: string): unknown => Reflect.get(source, key) ?? [];
+    const withoutMembers = (source: object) => Object.fromEntries(Object.entries(source).filter(([key]) => !members.includes(key)));
+    const isSubsequence = (before: unknown, remaining: unknown): boolean => {
+        if (!Array.isArray(before) || !Array.isArray(remaining)) return false;
+        let index = 0;
+        for (const item of before) {
+            if (index < remaining.length && pluginJsonValuesEqual(item, remaining[index])) index++;
+        }
+        return index === remaining.length;
+    };
+    return pluginJsonValuesEqual(withoutMembers(current), withoutMembers(next))
+        && members.every(key => isSubsequence(read(current, key), read(next, key)));
+}
+
 export type AccountSettingsWriteInTxResult =
     | Readonly<{ status: "success"; version: number;
         remoteAlertPolicyStatus: ReturnType<typeof resolveAccountRemoteAlertPolicyCurrentness>['status'] }>
@@ -193,7 +211,8 @@ export async function writeAccountSettingsInTx(
             || (Object.hasOwn(currentSettings, 'acpCatalogSettingsV1')
                 && !pluginJsonValuesEqual(currentSettings.acpCatalogSettingsV1, nextSettings.acpCatalogSettingsV1));
         const providerChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'providerSettingsV1');
-        const mcpChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1');
+        const mcpChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1')
+            && !isUpgradeSourceSubset(currentSettings.mcpServersSettingsV1, nextSettings.mcpServersSettingsV1, ['servers', 'bindings']);
         const configurationsChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountServiceConfigurationsV1');
         const purposesChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountPurposeBindingsV1');
         const catalogReads: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [];
@@ -313,7 +332,8 @@ export async function writeAccountSettingsInTx(
                         return { status: 'invalid_content' };
                     }
                 }
-                if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(plainChecks.currentSettings, plainChecks.nextSettings, 'acpCatalogSettingsV1')) {
+                if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(plainChecks.currentSettings, plainChecks.nextSettings, 'acpCatalogSettingsV1')
+                    && !isUpgradeSourceSubset(plainChecks.currentSettings.acpCatalogSettingsV1, plainChecks.nextSettings.acpCatalogSettingsV1, ['backends'])) {
                     return { status: 'invalid_content' };
                 }
             }

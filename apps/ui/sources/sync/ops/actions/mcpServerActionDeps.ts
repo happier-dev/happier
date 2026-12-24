@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
     MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -34,6 +35,7 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
         'registryActionExecute' | 'personalSavedSecretActionExecute'> = {}): NonNullable<ActionExecutorDeps['mcpServerAction']> {
     return async request => {
         const { context } = request;
+        const useObservedCatalog = isPresentUserHostInvocation(context);
         const retired = new AbortController();
         const subscription = account.accountLifetime.onRetire(() => retired.abort());
         const cancellation = mergeAbortSignals([retired.signal, context.signal]);
@@ -87,7 +89,7 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
             let admittedCatalog: Promise<McpServerCatalogSnapshotV1> | undefined;
             const readCatalog = async (): Promise<McpServerCatalogSnapshotV1> => {
                 admittedCatalog ??= (async () => {
-                    if (request.actionId === 'mcp.servers.tools.list' || request.actionId === 'mcp.servers.list') {
+                    if (useObservedCatalog && (request.actionId === 'mcp.servers.tools.list' || request.actionId === 'mcp.servers.list')) {
                         // Borrow only authority maintained by the existing observed catalog owner.
                         // First demand after missing wakes synchronously withdraws retained freshness.
                         const scope = account.accountLifetime.scope;

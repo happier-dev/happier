@@ -6,7 +6,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -128,8 +128,8 @@ it.each([
       const operation = await readOrdinaryRequesterSessionAccountOperationContextForHost({ ...input, credentials: rotated });
       const operationSnapshot = operation?.readSnapshot();
       if (!operation || !operationSnapshot) throw new Error('Current ordinary Settings custody was refused.');
-      expect(createSavedSecretMaterializerFromSnapshotV1(operationSnapshot, { operationContext: operation }).resolve('terminal_current'))
-        .toMatchObject({ status: 'ready', value: 'synthetic-ready', source: 'personal' });
+      const retained = operationSnapshot.settings.secrets.find(secret => secret.id === 'terminal_current');
+      expect(readAccountSettingsSecretValue(retained?.encryptedValue, operationSnapshot)).toBe('synthetic-ready');
       expect(settingsReads()).toBe(beforeSettings);
       operation.withdrawCatalog();
       return;

@@ -378,17 +378,14 @@ describe('ACP Action inventory row authority', () => {
           ...beforeFailure.settings, backendEnabledByTargetKey: { ...beforeFailure.settings.backendEnabledByTargetKey,
             'agent:happier.agent.codex/codex': true },
         }) });
-        for (const status of ['unavailable', 'absent'] as const) {
-          setPurposeStatus(status);
-          const incomplete = await read();
-          expect(incomplete).toMatchObject({ profiles: catalog.profiles, automaticProfiles: [],
-            unavailableReason: 'account_metadata_unavailable' });
-          expect(incomplete).not.toHaveProperty('probeFailures');
-          // A transient row failure cannot activate source transfer. Confirmed
-          // absence can; this fixture's unavailable source keeps it incomplete.
-          expect(requests.filter(request => request === 'GET /v2/account/settings'))
-            .toHaveLength(status === 'absent' ? 1 : 0);
-        }
+        setPurposeStatus('unavailable');
+        const incomplete = await read();
+        expect(incomplete).toMatchObject({ profiles: catalog.profiles, automaticProfiles: [],
+          unavailableReason: 'account_metadata_unavailable' });
+        expect(incomplete).not.toHaveProperty('probeFailures');
+        // An Account that never chose one is complete, not unavailable.
+        setPurposeStatus('absent');
+        expect(await read()).not.toHaveProperty('unavailableReason');
         const afterFailure = operationContext.readSnapshot();
         if (!afterFailure) throw new Error('Requester retired during metadata failure');
         await operationContext.replaceAccountSettings({ ...afterFailure, settings: beforeFailure.settings });
@@ -396,7 +393,7 @@ describe('ACP Action inventory row authority', () => {
         const recovered = await read();
         expect(recovered.profiles).toEqual(catalog.profiles);
         expect(recovered).not.toHaveProperty('unavailableReason');
-        expect(requests.filter(request => request === 'GET /v2/account/settings')).toHaveLength(1);
+        expect(requests).not.toContain('GET /v2/account/settings');
         expect(requests).not.toContain('GET /v1/account/encryption');
         expect(requests.filter(request => request.startsWith('POST '))).toEqual([]);
         const current = operationContext.readSnapshot();

@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { SettingsShell } from '@/components/settings/shell/SettingsShell';
+import { AccountSettingsUpgradeNotice } from '@/components/settings/shell/AccountSettingsUpgradeNotice';
 import { NavigationTitleChromeProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider, useNavigationPageTopOpen, useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { RouteModalPortalScope } from '@/components/navigation/RouteModalPortalScope';
@@ -72,6 +73,7 @@ function SettingsLayoutBody() {
             <NavigationTitleChromeProvider showsTitle={hosted ? hostedShowsTitle : !isModalPresentation} pageTopOpen={pageTopOpen} publisher={publisher ?? undefined}>
             <SettingsShell showAccountNavigation={showAccountNavigation}>
                 <VoiceSettingsBalanceDemand />
+                <AccountSettingsUpgradeNotice />
                 {navigator}
             </SettingsShell>
             </NavigationTitleChromeProvider>

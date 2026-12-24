@@ -319,7 +319,6 @@ describe('Profile editor entity writer', () => {
             await vi.waitFor(() => {
                 expect(detail.getCurrent().profile).toMatchObject({ id: record.id, profileRecordRevision: revision });
                 expect(detail.getCurrent().draft.status).not.toBe('loading');
-                expect(getProfileCatalogSnapshot(homeScope)?.cleanup).toEqual({ status: 'complete' });
             });
             expect(inventoryRead).toHaveBeenCalledTimes(1);
             expect(settingsWrites).not.toHaveBeenCalled();

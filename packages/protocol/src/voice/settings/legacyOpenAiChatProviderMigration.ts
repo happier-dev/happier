@@ -1,5 +1,6 @@
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 import { normalizeCustomProviderTemplateV1 } from '../../providers/connections/normalizeCustomTemplateV1.js';
+import { ProviderConnectionV1Schema } from '../../providers/connections/v1.js';
 import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import { readSavedSecretTransferSourceV1 } from '../../account/settings/savedSecretMutationOwner.js';
 
@@ -94,6 +95,38 @@ function resolveMigratedLegacyChatBinding(
 export function readLegacyVoiceOpenAiChatModelId(value: unknown): string | null {
   const parsed = ProviderModelIdSchema.safeParse(typeof value === 'string' ? value.trim() : value);
   return parsed.success ? parsed.data : null;
+}
+
+export function readLegacyVoiceOpenAiChatSavedSecretRef(input: Readonly<MutableRecord>): string | undefined {
+  const config = readLegacyVoiceOpenAiChatConfig(input);
+  const legacy = asRecord(asRecord(config?.agent)?.openaiCompat);
+  const admitted = resolveMigratedLegacyChatBinding(legacy?.chatApiKey, input);
+  return admitted.ok ? admitted.binding?.account.apiKey : undefined;
+}
+
+export function prepareLegacyVoiceOpenAiChatConnection(input: Readonly<MutableRecord>, resourceRef?: string) {
+  if (resolveLegacyVoiceOpenAiChatImportState(input, input)?.reason !== 'provider_catalog_import_required') return null;
+  const config = readLegacyVoiceOpenAiChatConfig(input);
+  const legacy = asRecord(asRecord(config?.agent)?.openaiCompat);
+  if (legacy?.chatApiKey != null && !resourceRef) return null;
+  const chatModelId = readLegacyVoiceOpenAiChatModelId(legacy?.chatModel)!;
+  const commitModelId = readLegacyVoiceOpenAiChatModelId(legacy?.commitModel)!;
+  const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'voice-openai-compatible-chat',
+    source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({
+      name: 'Voice OpenAI-compatible Chat', protocol: 'openai-chat', baseUrl: String(legacy?.chatBaseUrl), catalog: 'manual',
+      ...(resourceRef ? { credentialStyle: 'bearer' as const } : {}),
+    }) }, role: 'named', displayName: 'Voice OpenAI-compatible Chat', displayNameMode: 'custom',
+    revision: 1, createdAt: 0, updatedAt: 0,
+    modelSettings: {
+      [commitModelId]: { temperature: 0.2, maxTokens: legacy?.maxTokens ?? null },
+      [chatModelId]: { temperature: legacy?.temperature ?? 0.4, maxTokens: legacy?.maxTokens ?? null },
+    },
+  });
+  return {
+    candidate: { connection, ...(resourceRef ? { secretBindings: { account: { apiKey: resourceRef } } } : {}),
+      manualModels: [...new Set([chatModelId, commitModelId])].map(id => ({ id, addedAt: 0 })) },
+    providerChat: { status: 'needs_selection' as const, providerConnectionId: connection.id, chatModelId, commitModelId },
+  };
 }
 
 function writeProviderChatState(next: MutableRecord, state: VoiceLocalConversationSettings['agent']['providerChat']): void {

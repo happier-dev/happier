@@ -260,7 +260,7 @@ describe('personal Saved Secret key rotation', () => {
         await expect(execute({ actionId: 'secrets.list', input: { secretId: 'item-1' }, context: { surface: 'cli' } }))
             .resolves.toMatchObject({ secrets: [{ secretId: 'item-1', updatedAt: 7 }] });
         const settingsReads = vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings');
-        expect(settingsReads).toHaveLength(2);
+        expect(settingsReads).toHaveLength(1);
     });
     it.each(['account', 'encryption'] as const)('refuses reference capture on %s mismatch without mutation', async kind => {
         const fixture = await finiteFixture();

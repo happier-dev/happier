@@ -33,7 +33,6 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt';
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
-import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -61,11 +60,6 @@ const connectedAccountDeclaration = { purpose: 'model-api', service: { pluginId:
 const spawnTarget = { kind: 'backend', backendId: agentId } as const;
 const spawnRequests: SessionSpawnNewInputV2[] = [];
 const projectionBoundaryRequests: string[] = [];
-const purposeInitializationRequests: ConnectedAccountCatalogRowMutationV1[] = [];
-const savedSecretImportRequests: string[] = [];
-let retainedPurposeDefaults: Record<string, unknown> | null = null;
-let initializedPurposeContent: ConnectedAccountCatalogRowMutationV1['content'] | null = null;
-let purposeRowReadGate: ReturnType<typeof createDeferred<void>> | null = null;
 let purposeRowReadCount = 0;
 let purposeRowForbidden = false;
 let sharedGuestMachine = false;
@@ -111,11 +105,6 @@ beforeEach(async () => {
     unservedReads.reportOnFailure();
     spawnRequests.length = 0;
     projectionBoundaryRequests.length = 0;
-    purposeInitializationRequests.length = 0;
-    savedSecretImportRequests.length = 0;
-    retainedPurposeDefaults = null;
-    initializedPurposeContent = null;
-    purposeRowReadGate = null;
     purposeRowReadCount = 0;
     purposeRowForbidden = false;
     sharedGuestMachine = false;
@@ -160,7 +149,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a', tokenEpoch: 0,
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
     })).toString('base64url')}.signature` },
-    accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture(retainedPurposeDefaults ? { settingsVersion: 1 } : {}),
+    accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture(),
     // The Plain Home of every case; the App keeps the first answer it reads.
     features: () => createRootLayoutFeaturesResponse({ features: {
         encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
@@ -176,17 +165,6 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     : createPlainMachineRowFixture({ id, accountId: 'account-a' }));
             const actionResponse = await actionBoundary.handle(requestUrl, init);
             if (actionResponse) return actionResponse;
-        }
-        if (retainedPurposeDefaults) {
-            if (requestUrl.pathname === '/v1/account/saved-secrets/resources/materials') {
-                savedSecretImportRequests.push(requestUrl.pathname);
-                return Response.json({ resources: [] });
-            }
-            if (requestUrl.pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (requestUrl.pathname === '/v2/account/settings/history') {
-                savedSecretImportRequests.push(requestUrl.pathname);
-                return Response.json({ snapshots: [] });
-            }
         }
         // Delete's real dependency reader crosses these Home HTTP boundaries before presenting its review.
         if (managedDeleteSettings && managedMachine) {
@@ -246,23 +224,11 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (new URL(String(url)).pathname === '/v2/account/settings') {
             if (managedDeleteSettings) return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: managedDeleteSettings } }, version: 1 });
-            if (retainedPurposeDefaults) return Response.json({ content: { t: 'plain', v: retainedPurposeDefaults }, version: 1 });
             return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
         }
         if (requestUrl.pathname === '/v1/account/entity-rows/connected-accounts/purposes') {
             if (init?.method !== 'POST') purposeRowReadCount += 1;
             if (purposeRowForbidden) return Response.json({ error: 'forbidden' }, { status: 403 });
-            if (retainedPurposeDefaults) {
-                if (init?.method === 'POST') {
-                    const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                    purposeInitializationRequests.push(mutation);
-                    initializedPurposeContent = mutation.content;
-                    return Response.json({ status: 'updated', revision: 1, cursor: 1 });
-                }
-                await purposeRowReadGate?.promise;
-                return Response.json(initializedPurposeContent
-                    ? { status: 'present', revision: 1, content: initializedPurposeContent } : { status: 'absent' });
-            }
             return Response.json({ status: 'present', revision: 1,
                 content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } });
         }
@@ -1824,57 +1790,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 .toMatchObject({ kind: 'failed', code: 'controller_unavailable' });
             expect(spawnRequests).toEqual([]);
         } finally { deleteResult.resolve(); await hook.unmount(); }
-    });
-    it.each(['settled', 'in-flight', 'same-turn'] as const)('activates retained ordinary purpose defaults once, before or after a Machine is selected (%s generic read)', async (phase) => {
-        retainedPurposeDefaults = { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
-            codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } },
-        } } };
-        const inputs = await readCurrentProjection();
-        const { getResolvedAgentCatalogEntries } = await import('@/agents/backendCatalog/agentCatalogProjection');
-        const agent = getResolvedAgentCatalogEntries({ enabledAgentIds: ['codex'],
-            mergedProviderProjectionById: inputs?.mergedProviderProjectionById,
-            mergedBackendProjectionById: inputs?.mergedBackendProjectionById }).find(entry => entry.agentId === 'codex');
-        if (!agent?.identity) throw new Error('Expected actual admitted Codex descriptor');
-        const { resetConnectedAccountCatalogSnapshotsForTests, getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
-        const { resetConnectedAccountCatalogEngineForTests } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
-        resetConnectedAccountCatalogEngineForTests();
-        resetConnectedAccountCatalogSnapshotsForTests();
-        // The retained raw Settings document is process state: an earlier case's head would otherwise be reused as this case's source.
-        (await import('@/sync/engine/settings/accountSettingsRawSnapshot')).resetAccountSettingsRawSnapshotsForTests();
-        const { useNewSessionConnectedServicesAgentOptions } = await import('./screenModel/useNewSessionConnectedServicesAgentOptions');
-        const { useConnectedAccountCatalog } = await import('@/sync/store/settings/useConnectedAccountCatalog');
-        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
-        if (phase === 'in-flight') purposeRowReadGate = createDeferred<void>();
-        const hook = await renderHook((selectedMachineId: string | null) => {
-            // The existing generic Account reader stays mounted while New Session admits a Machine.
-            useConnectedAccountCatalog('purposes', scope);
-            return useNewSessionConnectedServicesAgentOptions({
-            staticAgentId: 'codex', runtimeCarrierAgentId: agent.agentId, selectedMachineId, targetServerId: runtime.serverId,
-            selectedBackendTargetKey: 'codex', connectedAccounts: agent.connectedAccounts, agentIdentity: agent.identity,
-            agentOptionState: null, settings: { connectedServicesDefaultProfileByServiceId: {} },
-            router: { push() {} }, setBackendNewSessionOptionStateByTargetKey() {},
-            });
-        }, { initialProps: phase === 'same-turn' ? 'm1' : null, wrapper: runtime.Wrapper });
-        try {
-            if (phase === 'in-flight') {
-                await vi.waitFor(() => expect(purposeRowReadCount).toBeGreaterThan(0));
-            } else if (phase === 'settled') {
-                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready' }));
-            }
-            // Built-in declarations ship with the App, so no computer is needed to move the defaults (1de8298a12d).
-            if (phase === 'in-flight') expect(purposeInitializationRequests).toEqual([]);
-            expect(retainedPurposeDefaults).toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
-            if (phase !== 'same-turn') await hook.rerender('m1');
-            purposeRowReadGate?.resolve();
-            await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', value: {
-                bindings: [{ purpose: { consumer: agent.identity, purpose: 'primary' }, target: {
-                    kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
-                } }],
-            } }));
-            expect(purposeInitializationRequests).toHaveLength(1);
-            expect(purposeInitializationRequests[0]).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 1 });
-            expect(savedSecretImportRequests).not.toContain('/v1/account/saved-secrets/resources/materials');
-        } finally { purposeRowReadGate?.resolve(); await hook.unmount(); }
     });
     it.each(['before Send', 'during launch preparation'] as const)('retains the authored draft and refuses spawn when inherited purpose authority withdraws %s', async phase => {
         const inputs = await readCurrentProjection();

@@ -166,6 +166,10 @@ describe('Legacy Profile guided source preparation', () => {
             const requested = new URL(String(url));
             if (requested.origin !== serverUrl) throw new Error(`Unexpected Profile migration Home: ${requested.origin}`);
             const path = requested.pathname;
+            // Opening the Account tries its Settings upgrade, which these cases don't cover.
+            if (path === '/v1/account/saved-secrets/resources/promote' && String(init?.body).includes('"operation":"settings-upgrade"')) {
+                return Response.json({ error: 'settings_invalid' }, { status: 400 });
+            }
             if (init?.method && !['GET', 'HEAD'].includes(init.method)
                 && (path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/saved-secrets/resources'))) {
                 resourceWrites.push(path);
@@ -376,7 +380,6 @@ describe('Legacy Profile guided source preparation', () => {
         expect(transferWrites).not.toHaveBeenCalled();
         expect(profileRecordWrites).not.toHaveBeenCalled();
         expect(resourceWrites).toEqual([]);
-        expect(getProfileCatalogSnapshot(homeScope)?.source).not.toBe('destination');
         await screen.unmount();
     });
 
@@ -408,7 +411,6 @@ describe('Legacy Profile guided source preparation', () => {
         expect(profileRecordWrites).not.toHaveBeenCalled();
         expect(resourceWrites).toEqual([]);
         expect(rawSettings).toEqual(sourceBefore);
-        expect(getProfileCatalogSnapshot(homeScope)?.source).toBe('legacy');
         await screen.unmount();
     });
 

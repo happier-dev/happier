@@ -57,8 +57,6 @@ export function useConnectedServicesAgents(options: Options) {
         && selectActiveServerAccountScopeForServer(scope, appShellProjection.serverId)
         ? appShellProjection.machineId : null;
     const catalogMachineId = sourceTarget?.machineId ?? null;
-    // Migration needs already admitted declarations, not merely a catalog acquisition target.
-    const sourceMachineId = options.agents === 'load' ? projectionMachineId : null;
     const daemonAgentProjection = useDaemonMergedProjectionInputs({
         machineId: options.agents === 'load' ? catalogMachineId : projectionMachineId,
         serverId: options.agents === 'load' ? sourceTarget?.serverIdentityId : appShellProjection.serverId,
@@ -75,14 +73,14 @@ export function useConnectedServicesAgents(options: Options) {
         mergedBackendProjectionById: daemonAgentProjection.inputs?.mergedBackendProjectionById ?? null,
     }), [daemonAgentProjection.inputs?.mergedBackendProjectionById, daemonAgentProjection.inputs?.mergedProviderProjectionById]);
     const agentsKnown = agentEntries.some(agent => agent.identity !== null);
-    return { presented, scope, targetSelection, sourceMachineId, appShellProjection, daemonAgentProjection, agentEntries, agentsKnown };
+    return { presented, scope, targetSelection, appShellProjection, daemonAgentProjection, agentEntries, agentsKnown };
 }
 
 /** Saved defaults and their declared Agent consumers; account health and quota are not inputs. */
 export function useConnectedServicesAgentUses(options: Options) {
     const agents = useConnectedServicesAgents(options);
     const purposeBindings = useConnectedAccountCatalog('purposes', agents.scope,
-        { sourceMachineId: agents.sourceMachineId, enabled: agents.presented }, selectPurposeBindings);
+        { enabled: agents.presented }, selectPurposeBindings);
     const { agentEntries, agentsKnown } = agents;
     const agentUses = React.useMemo((): readonly ConnectedServicesIndexAgentUse[] | null => {
         if (!agentsKnown) return null;

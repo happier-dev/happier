@@ -87,10 +87,10 @@ it('uses one Account admission plus one readback guard when projecting an alread
   try {
     await hydrateNotificationChannelCatalogForActiveAccount({ credentials });
     expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toMatchObject({
-      status: 'ready', revision: 2, cleanup: { status: 'complete' },
+      status: 'ready', revision: 2,
     });
     expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(2);
-    expect(reads.filter(path => path === '/v2/account/settings')).toHaveLength(1);
+    expect(reads.filter(path => path === '/v2/account/settings')).toHaveLength(0);
     expect(write).not.toHaveBeenCalled();
   } finally { http.mockRestore(); write.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
 });
@@ -102,8 +102,8 @@ it.each([1, 'absent'] as const)('preserves demanded partial Notification destina
   const requests: string[] = [];
   const mutations: ReturnType<typeof NotificationChannelCatalogMutationV1Schema.parse>[] = [];
   let boundaryError: unknown;
-  // Real HTTP keeps Account admission, source activation, row readback and
-  // publication composed. Only persisted credential lookup is substituted.
+  // Real HTTP composes Account admission, row readback and publication.
+  // Only persisted credential lookup is substituted.
   const server = createServer(async (request, response) => {
     const path = request.url;
     requests.push(`${request.method} ${path}`);
@@ -124,7 +124,6 @@ it.each([1, 'absent'] as const)('preserves demanded partial Notification destina
       } else if (path === '/v2/account/settings' && request.method === 'GET') {
         response.end(JSON.stringify({ version: 7, content: { t: 'plain', v: { notificationChannelsV1: [] } } }));
       } else {
-        // Optional retained-source cleanup cannot undo destination activation.
         response.statusCode = 503;
         response.end(JSON.stringify({ error: 'unavailable' }));
       }
@@ -144,15 +143,12 @@ it.each([1, 'absent'] as const)('preserves demanded partial Notification destina
         notificationChannelCatalog: { status: 'partial', revision, channels: [], diagnostics: [] } });
       await refreshDemandedActiveNotificationChannelCatalog({ token: credentials.token });
       expect(boundaryError).toBeUndefined();
-      expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toMatchObject({ status: 'ready', revision: 2 });
-      if (revision === 'absent') {
-        expect(requests).toContain('GET /v2/account/settings');
-        expect(mutations).toMatchObject([{ expectedRevision: 'absent', sourceSettingsVersion: 7 }]);
-      } else {
-        expect(mutations).toEqual([]);
-        expect(requests.filter(path => path !== 'GET /v1/account/entity-rows/notification-channels'
-          && path !== 'GET /v1/account/encryption/currentness')).toEqual([]);
-      }
+      expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toMatchObject({
+        status: 'ready', revision: revision === 'absent' ? 'absent' : 2,
+      });
+      expect(mutations).toEqual([]);
+      expect(requests.filter(path => path !== 'GET /v1/account/entity-rows/notification-channels'
+        && path !== 'GET /v1/account/encryption/currentness')).toEqual([]);
     });
   } finally {
     stored.mockRestore();
@@ -162,8 +158,8 @@ it.each([1, 'absent'] as const)('preserves demanded partial Notification destina
   }
 });
 
-describe('notification catalog initial signing resource transfer', () => {
-  it.each(['plain', 'e2ee', 'plain-reused', 'plain-reused-unrelated'] as const)('atomically initializes signed channel identities with exact resource packets in persisted %s mode', async state => {
+describe('notification catalog first row custody', () => {
+  it.each(['plain', 'e2ee', 'plain-reused', 'plain-reused-unrelated'] as const)('keeps released signed webhooks for the App opening in %s mode', async state => {
     const mode = state === 'e2ee' ? 'e2ee' : 'plain';
     const reusesExisting = state === 'plain-reused' || state === 'plain-reused-unrelated';
     const accountId = 'cli-initial-signed-account';
@@ -256,43 +252,16 @@ describe('notification catalog initial signing resource transfer', () => {
     try {
       const catalog = await runWithServerHttpBaseUrl(home, () => createCliNotificationChannelStore({ credentials, operationContext })
         .readNotificationChannelCatalog());
-      expect(catalog).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'cleanup-pending' },
-        channels: channels.map((channel, index) => ({ id: channel.id, signingSecretRef: `happier:shared-secret:v1:${resourceIds[index]}` })) });
-      expect(mutations).toHaveLength(1);
-      const mutation = mutations[0]!;
-      const resources = [mutation, ...(mutation.additionalSavedSecretResources ?? [])];
-      expect(resources.map(resource => resource.resourceId)).toEqual(reusesExisting ? resourceIds.slice(1) : resourceIds);
-      if (state === 'plain-reused-unrelated') expect(unrelatedCatalogPublished).toBe(true);
-      for (const resource of resources) {
-        const index = resourceIds.indexOf(resource.resourceId);
-        expect(resource.encryptionMode).toBe(mode);
-        if (mode === 'plain') {
-          expect(resource.keyEnvelopes).toEqual([]);
-          expect(openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode,
-            storedContent: resource.storedContent })).toMatchObject({ v: 1, value: values[index] });
-        } else {
-          const envelope = resource.keyEnvelopes?.[0];
-          expect(envelope?.recipientAccountId).toBe(accountId);
-          if (!envelope) throw new Error('Missing resource owner envelope');
-          const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
-            recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(secret) });
-          if (!dataKey) throw new Error('Resource owner envelope cannot reopen');
-          try { expect(openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode,
-            storedContent: resource.storedContent, resourceDataKey: dataKey })).toMatchObject({ v: 1, value: values[index] }); }
-          finally { dataKey.fill(0); }
-        }
-      }
-      const opened = openNotificationChannelCatalogContentV1({ mode, material, content: mutation.notificationChannelMutation!.content });
-      expect(opened).toMatchObject({ status: 'opened', record: { channels: channels.map((channel, index) => ({
-        id: channel.id, signingSecretRef: `happier:shared-secret:v1:${resourceIds[index]}` })) } });
-      expect(JSON.stringify(opened)).not.toContain('exact signing bytes');
+      expect(catalog).toMatchObject({ status: 'ready', revision: 'absent' });
+      expect(catalog.status === 'ready' && catalog.channels.some(channel => channel.kind === 'webhook')).toBe(false);
+      expect(mutations).toEqual([]);
     } finally { post.mockRestore(); get.mockRestore(); features.mockRestore(); secret.fill(0); }
   });
 });
 
-describe('notification catalog historical signing recovery', () => {
+describe('current notification catalog history isolation', () => {
   it.each(['exact', 'changed-after-admission', 'unavailable', 'unsigned-unavailable', 'unrelated-publication'] as const)(
-    'requires freshly reopened owned signing bytes before removing historical source (%s)', async state => {
+    'opens the current row without reading histories or signing material (%s)', async state => {
       const accountId = 'cli-notification-history-account';
       const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
       const home = 'https://notification-history-home.example';
@@ -305,7 +274,6 @@ describe('notification catalog historical signing recovery', () => {
         serverHttpBaseUrl: home, isCurrent: async () => true,
         snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7, loadedAtMs: 1,
           settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } }));
-      const removable = state === 'exact' || state === 'unsigned-unavailable' || state === 'unrelated-publication';
       let recorded: AccountSettingsStoredContentEnvelope = { t: 'plain', v: {
         notificationChannelsV1: [state === 'unsigned-unavailable' ? { ...channel, signingSecret: null } : channel], preferredLanguage: 'de' } };
       let materialReads = 0;
@@ -324,7 +292,7 @@ describe('notification catalog historical signing recovery', () => {
         expect(url.origin).toBe(home);
         const path = url.pathname;
         if (path === '/v1/account/encryption/currentness') {
-          if (state === 'unrelated-publication' && materialReads > 1 && !publishedUnrelatedSettings) {
+          if (state === 'unrelated-publication' && !publishedUnrelatedSettings) {
             publishedUnrelatedSettings = true;
             const snapshot = operationContext.readSnapshot()!;
             await operationContext.replaceAccountSettings({ ...snapshot, settingsVersion: 8,
@@ -368,20 +336,10 @@ describe('notification catalog historical signing recovery', () => {
       try {
         const catalog = await runWithServerHttpBaseUrl(home, () => createCliNotificationChannelStore({ credentials, operationContext })
           .readNotificationChannelCatalog());
-        expect(catalog).toMatchObject({ status: 'ready', revision: 2,
-          cleanup: { status: removable ? 'complete' : 'cleanup-pending' } });
-        expect(mutations).toHaveLength(removable ? 1 : 0);
-        if (removable) {
-          expect(recorded).toEqual({ t: 'plain', v: { preferredLanguage: 'de' } });
-          if (state === 'exact' || state === 'unrelated-publication') expect(mutations[0]!.operation).toMatchObject({ savedSecretTransfers: [{ source: {
-            kind: 'notification-channel-signing-secret', channelId: channel.id }, resourceId, expectedRevision: 3 }] });
-          else {
-            const operation = mutations[0]!.operation;
-            if (operation.kind !== 'normalize') throw new Error('Expected historical normalization');
-            expect(operation.savedSecretTransfers ?? []).toEqual([]);
-          }
-          expect(JSON.stringify(mutations[0]!.operation)).not.toContain('historical signing bytes');
-        }
+        expect(catalog).toMatchObject({ status: 'ready', revision: 2 });
+        expect(mutations).toEqual([]);
+        expect(materialReads).toBe(0);
+        expect(get.mock.calls.some(([url]) => String(url).includes('/v2/account/settings/history'))).toBe(false);
         expect(operationContext.readSnapshot()?.settingsVersion).toBe(state === 'unrelated-publication' ? 8 : 7);
         if (state === 'unrelated-publication') expect(publishedUnrelatedSettings).toBe(true);
       } finally { post.mockRestore(); get.mockRestore(); features.mockRestore(); }

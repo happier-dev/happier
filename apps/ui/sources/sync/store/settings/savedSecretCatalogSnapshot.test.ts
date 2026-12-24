@@ -7,6 +7,7 @@ import { materializeSavedSecretResources } from '@/sync/engine/settings/material
 import {
     applySavedSecretCatalogFailure,
     applySavedSecretCatalogPage,
+    applySavedSecretUpgradeDiagnostics,
     applyAcknowledgedSavedSecretCatalogEntry,
     beginSavedSecretCatalogLoad,
     getSavedSecretCatalogSnapshot,
@@ -327,27 +328,16 @@ describe('savedSecretCatalogSnapshot', () => {
         expect(getSavedSecretCatalogSnapshot(scope)?.corruptEntries).toEqual([corruptEntries[1]]);
     });
 
-    it('keeps legacy cleanup diagnostics independent of usable resource material and retains them through a failed refresh', () => {
-        const ref = 'happier:shared-secret:v1:resource-a';
-        const page = {
-            scope,
-            entries: [sharedEntry()],
-            materializedSecrets: [{ id: ref, name: 'Shared key', kind: 'apiKey' as const,
-                encryptedValue: { _isSecretValue: true as const, value: 'opened-value' }, createdAt: 1, updatedAt: 1 }],
-            legacyImport: { status: 'pending' as const, reason: 'source-uncharacterized' as const },
-            observedAt: 10,
-        };
+    it('keeps the older secrets the upgrade could not open through a failed refresh and a new page', () => {
+        const left = [{ secretId: 'lost', name: 'Lost', updatedAt: 1 }];
+        const page = { scope, entries: [sharedEntry()], observedAt: 10 };
         applySavedSecretCatalogPage(page);
-        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', legacyImport: page.legacyImport });
-        expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready', secret: { id: ref } });
-
+        applySavedSecretUpgradeDiagnostics(scope, left);
         beginSavedSecretCatalogLoad(scope);
         applySavedSecretCatalogFailure({ scope, error: { kind: 'unreachable', retryable: true } });
-        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ legacyImport: page.legacyImport, materializedSecrets: [] });
-
-        applySavedSecretCatalogPage({ ...page, legacyImport: { status: 'complete' as const }, observedAt: 11 });
-        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', legacyImport: { status: 'complete' } });
-        expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready', secret: { id: ref } });
+        expect(getSavedSecretCatalogSnapshot(scope)?.unreadableOlderSecrets).toBe(left);
+        applySavedSecretCatalogPage({ ...page, observedAt: 11 });
+        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', unreadableOlderSecrets: left });
     });
 
     it('preserves last-known rows while refreshing and after a retryable failure', () => {
@@ -491,8 +481,7 @@ describe('savedSecretCatalogSnapshot', () => {
 
     it('keeps every unchanged content field identical through an invalidated equal reload', () => {
         const page = (observedAt: number) => ({ scope, entries: [sharedEntry()], observedAt,
-            corruptEntries: [{ materialStatus: 'resource_corrupt' as const, relationship: 'recipient' as const, repair: null }],
-            legacyImport: { status: 'pending' as const, reason: 'source-uncharacterized' as const } });
+            corruptEntries: [{ materialStatus: 'resource_corrupt' as const, relationship: 'recipient' as const, repair: null }] });
         applySavedSecretCatalogPage(page(10));
         const settled = getSavedSecretCatalogSnapshot(scope)!;
         invalidateSavedSecretCatalog(scope);
@@ -502,7 +491,6 @@ describe('savedSecretCatalogSnapshot', () => {
         expect(reloaded).toMatchObject({ status: 'ready', stale: false, lastObservedAt: 11 });
         expect(reloaded.data).toBe(settled.data);
         expect(reloaded.corruptEntries).toBe(settled.corruptEntries);
-        expect(reloaded.legacyImport).toBe(settled.legacyImport);
     });
 
     it('withdraws retained metadata when the Home authoritatively refuses access', () => {

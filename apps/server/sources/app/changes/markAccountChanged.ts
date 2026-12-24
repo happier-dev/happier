@@ -809,9 +809,9 @@ async function enqueuePlainBatchChanges(
 export async function markAccountChangesBatch(
     tx: Tx,
     entries: readonly MarkAccountChangeBatchEntry[],
-): Promise<void> {
-    if (entries.length === 0) return;
+): Promise<AccountChangePublication[]> {
     const requests: PlainBatchChangeRequest[] = [];
+    const publications: AccountChangePublication[] = [];
     for (const entry of entries) {
         const entityId = typeof entry.entityId === "string" ? entry.entityId.trim() : "";
         if (!entityId) throw new Error("markAccountChangesBatch: entityId is required");
@@ -820,17 +820,20 @@ export async function markAccountChangesBatch(
             const accountId = typeof rawAccountId === "string" ? rawAccountId.trim() : "";
             if (!accountId) continue;
             const wake = entry.wakeEntityIdForAccount ? entry.wakeEntityIdForAccount(accountId) : entry.wakeEntityId;
+            const pending = pendingCursor(accountId);
+            publications.push(pending.publication);
             requests.push({
                 accountId,
                 kind: "account",
                 entityId,
                 hint: capturedHint,
                 wakeEntityIds: wake ? new Set([wake]) : new Set(),
-                resolvers: [],
+                resolvers: [pending.resolve],
             });
         }
     }
     await enqueuePlainBatchChanges(tx, requests);
+    return publications;
 }
 
 type SessionProjectionPublication = Readonly<{

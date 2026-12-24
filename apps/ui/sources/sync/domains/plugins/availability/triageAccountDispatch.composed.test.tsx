@@ -712,14 +712,14 @@ it.each(['own', 'foreign', 'missing-purpose'] as const)('opens the E2EE GitHub s
             await vi.waitFor(() => expect(screen.findByTestId('connect-sheet:use')?.props.disabled).not.toBe(true));
             await screen.pressByTestIdAsync('connect-sheet:use');
             await vi.waitFor(() => expect({ settled: settled.mock.calls.length, purposeWrites,
-                alerts: vi.mocked(Modal.alert).mock.calls.map(args => args.slice(0, 2)) }).toEqual({ settled: 1, purposeWrites: 2, alerts: [] }));
-            expect(purposeWrites).toBe(2); // Empty catalog initialization, then the person's selection.
+                alerts: vi.mocked(Modal.alert).mock.calls.map(args => args.slice(0, 2)) }).toEqual({ settled: 1, purposeWrites: 1, alerts: [] }));
+            expect(purposeWrites).toBe(1); // Only the person's selection.
             expect(getConnectedAccountCatalogValue(lifetime.scope, 'purposes').value?.bindings).toEqual([{ purpose, target }]);
             await expect(action({ actionId: 'connectedServices.purposes.default.set', input: { purpose,
                 target: { kind: 'account', account: { ...GITHUB_TEST_ACCOUNT, accountId: 'foreign-credential' } } },
                 context: { surface: 'ui', authority: 'present_user' } })).resolves.toMatchObject({ ok: false,
                     errorCode: 'connected_account_purpose_unavailable' });
-            expect(purposeWrites).toBe(2);
+            expect(purposeWrites).toBe(1);
         } else {
             const refusal = screen.findByTestId('connect-sheet:unavailable');
             expect(refusal).not.toBeNull();

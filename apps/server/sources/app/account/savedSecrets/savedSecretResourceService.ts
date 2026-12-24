@@ -19,6 +19,7 @@ import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { deleteObsoleteSavedSecretInstallationGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -30,6 +31,7 @@ import { deriveSavedSecretImportResourceIdV1, listAccountSettingsSavedSecretRefe
     type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { openMcpServerCatalogContentV1, parseMcpServerCatalogMigrationContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { openAcpCatalogContentV1, listAcpCatalogEnvelopeSavedSecretDiagnosticsV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { openProviderConnectionsContentV1, parseProviderConnectionsMigrationContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { openConnectedAccountCatalogContentV1, parseConnectedAccountCatalogMigrationContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { AccountSettingsHistorySavedSecretTransferV1Schema, type AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -42,11 +44,13 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { RemoteHostCatalogRowMutationV1Schema, isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1, type RemoteHostCatalogRowMutationV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { mutateAccountSettingsHistorySnapshotsBatchInTx, recordAccountSettingsSnapshotsForWrite } from '@/app/accountSettings/accountSettingsHistoryRepository';
+import { initializeAccountMachineDriveReachInTx } from '@/app/machines/machineDriveReach';
 import { rewriteMachinePresetContentInTx } from '@/app/machines/managed/machinePresetService';
 import { invalidateManagedMachineInTx, ManagedMachineError, readManagedJsonEqualityOperand } from '@/app/machines/managed/managedRows';
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { readRemoteHostCatalogRowInTx, mutateRemoteHostCatalogRowInTx, validateRemoteHostReferenceCensusInTx } from '@/app/account/remoteHosts/remoteHostRows';
-import { NotificationChannelCatalogMutationV1Schema, readLegacyNotificationChannelInventoryV1, isCompleteLegacyNotificationChannelSourceV1,
+import { NotificationChannelCatalogMutationV1Schema, readLegacyNotificationChannelInventoryV1,
     type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readNotificationChannelCatalogInTx, mutateNotificationChannelCatalogInTx, validateNotificationChannelReferenceCensusInTx } from '@/app/account/notifications/channelRows';
 import type { Prisma } from "@prisma/client";
@@ -75,7 +79,7 @@ import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/con
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readPromptLibraryRowInTx, mutatePromptLibraryRowInTx } from '@/app/account/prompts/promptLibraryRows';
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import {
     RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     attachResourceRecipientPqBindingsInTx,
@@ -160,20 +164,32 @@ export async function validateSavedSecretResourceReferencesInTx(tx: Tx, input: S
     /** Account-fenced writers cannot admit a foreign resource after own-only isolation preflight. */
     ownResourcesOnly?: boolean;
 }>): Promise<boolean> {
+    return validateSavedSecretResourceReferenceSetsInTx(tx, { ...input, captures: [input] });
+}
+
+/** Reads the union once, while requiring each referencing record to capture its own revisions. */
+export async function validateSavedSecretResourceReferenceSetsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    authentication?: TeamOperationAuthenticationContext;
+    ownResourcesOnly?: boolean;
+    captures: readonly SavedSecretResourceReferenceCaptureInput[];
+}>): Promise<boolean> {
     const resourceIds = new Set<string>();
-    for (const reference of input.references) {
-        try {
-            const parsed = parseSavedSecretRefV1(reference);
-            if (parsed.kind === 'shared_resource') resourceIds.add(parsed.resourceId);
-            else if (!input.allowPersonal) return false;
-        } catch {
-            return false;
+    for (const capture of input.captures) {
+        for (const reference of capture.references) {
+            try {
+                const parsed = parseSavedSecretRefV1(reference);
+                if (parsed.kind === 'shared_resource') resourceIds.add(parsed.resourceId);
+                else if (!capture.allowPersonal) return false;
+            } catch {
+                return false;
+            }
         }
     }
     const resources = resourceIds.size > 0
         ? await readSavedSecretResourcesForAccountInTx(tx, input.accountId, input.authentication, [...resourceIds]) : [];
     if (input.ownResourcesOnly && resources.some(resource => resource.relationship !== 'owner')) return false;
-    return validateSavedSecretResourceReferenceCapturesV1(resources, input);
+    return input.captures.every(capture => validateSavedSecretResourceReferenceCapturesV1(resources, capture));
 }
 
 /**
@@ -2080,6 +2096,82 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     }
 }
 
+function isSavedSecretCreateInputValid(input: CreateSavedSecretResourceInput): boolean {
+    try {
+        formatSharedSavedSecretRefV1(input.resourceId);
+    } catch {
+        return false;
+    }
+    if (!input.resourceId.trim() || !input.displayName.trim()) return false;
+    if (input.resourceId.length > 256 || input.displayName.trim().length > 100) return false;
+    if (!["apiKey", "token", "password", "other"].includes(input.kind)) return false;
+    if (input.encryptionMode === "plain" && input.storedContent.t !== "plain") return false;
+    if (input.encryptionMode === "e2ee" && input.storedContent.t !== "encrypted") return false;
+    if (input.storedContent.t === "plain"
+        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
+        return false;
+    }
+    return true;
+}
+
+function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
+    return {
+        id: input.resourceId,
+        ownerAccountId: input.accountId,
+        displayName: input.displayName.trim(),
+        kind: input.kind,
+        encryptionMode: input.encryptionMode,
+        storedContent: storeContent(input.resourceId, input.storedContent),
+    };
+}
+
+const savedSecretResourceCreateReceiptSelect = {
+    id: true,
+    ownerAccountId: true,
+    revision: true,
+    displayName: true,
+    kind: true,
+    encryptionMode: true,
+    storedContent: true,
+    accountGrants: { select: { accountId: true } },
+    teamGrants: { select: { teamId: true } },
+    groupGrants: { select: { teamGroupId: true } },
+    keyEnvelopes: {
+        select: {
+            recipientAccountId: true,
+            encryptedDataKey: true,
+            recipientContentPublicKeyFingerprint: true,
+        },
+    },
+} satisfies Prisma.SavedSecretResourceSelect;
+
+type SavedSecretCreateReceipt = Prisma.SavedSecretResourceGetPayload<{ select: typeof savedSecretResourceCreateReceiptSelect }>;
+
+function matchesSavedSecretCreateReceipt(input: CreateSavedSecretResourceInput, existing: SavedSecretCreateReceipt,
+    recipients: readonly string[], teams: readonly string[], groups: readonly string[],
+    requestedEnvelopes: readonly SavedSecretRecipientEnvelopeInput[]): boolean {
+    const existingEnvelopesByRecipient = new Map(existing.keyEnvelopes.map((envelope) => [
+        envelope.recipientAccountId,
+        envelope,
+    ]));
+    return existing.ownerAccountId === input.accountId
+        && existing.displayName === input.displayName.trim()
+        && existing.kind === input.kind
+        && existing.encryptionMode === input.encryptionMode
+        && isDeepStrictEqual(readStoredContent(input.resourceId, existing.storedContent), input.storedContent)
+        && hasSameStringSet(existing.accountGrants.map((grant) => grant.accountId), recipients)
+        && hasSameStringSet(existing.teamGrants.map((grant) => grant.teamId), teams)
+        && hasSameStringSet(existing.groupGrants.map((grant) => grant.teamGroupId), groups)
+        && hasSameStringSet([...existingEnvelopesByRecipient.keys()], requestedEnvelopes.map(envelope => envelope.recipientAccountId))
+        && requestedEnvelopes.every((requested) => {
+            const persisted = existingEnvelopesByRecipient.get(requested.recipientAccountId);
+            return persisted !== undefined
+                && persisted.recipientContentPublicKeyFingerprint === requested.recipientContentPublicKeyFingerprint
+                && persisted.encryptedDataKey.byteLength === requested.encryptedDataKey.byteLength
+                && timingSafeEqual(persisted.encryptedDataKey, requested.encryptedDataKey);
+        });
+}
+
 /** Creates one owner-controlled resource and its explicit grant tuples. */
 export async function createSavedSecretResourceInTx(
     tx: Tx,
@@ -2095,20 +2187,7 @@ async function writeSavedSecretResourceInTx(
     tx: Tx,
     input: CreateSavedSecretResourceInput,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number; created: boolean }>> {
-    try {
-        formatSharedSavedSecretRefV1(input.resourceId);
-    } catch {
-        return { ok: false, error: "invalid_resource" };
-    }
-    if (!input.resourceId.trim() || !input.displayName.trim()) return { ok: false, error: "invalid_resource" };
-    if (input.resourceId.length > 256 || input.displayName.trim().length > 100) return { ok: false, error: "invalid_resource" };
-    if (!["apiKey", "token", "password", "other"].includes(input.kind)) return { ok: false, error: "invalid_resource" };
-    if (input.encryptionMode === "plain" && input.storedContent.t !== "plain") return { ok: false, error: "invalid_resource" };
-    if (input.encryptionMode === "e2ee" && input.storedContent.t !== "encrypted") return { ok: false, error: "invalid_resource" };
-    if (input.storedContent.t === "plain"
-        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
-        return { ok: false, error: "invalid_resource" };
-    }
+    if (!isSavedSecretCreateInputValid(input)) return { ok: false, error: "invalid_resource" };
     const recheckAudience = await acquireSavedSecretCreationAccountsInTx(tx, { accountId: input.accountId, resources: [input] });
     const owner = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, encryptionMode: true } });
     if (!owner) return { ok: false, error: "resource_not_found" };
@@ -2126,47 +2205,10 @@ async function writeSavedSecretResourceInTx(
     const requestedEnvelopes = input.keyEnvelopes ?? [];
     const existing = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
-        select: {
-            ownerAccountId: true,
-            revision: true,
-            displayName: true,
-            kind: true,
-            encryptionMode: true,
-            storedContent: true,
-            accountGrants: { select: { accountId: true } },
-            teamGrants: { select: { teamId: true } },
-            groupGrants: { select: { teamGroupId: true } },
-            keyEnvelopes: {
-                select: {
-                    recipientAccountId: true,
-                    encryptedDataKey: true,
-                    recipientContentPublicKeyFingerprint: true,
-                },
-            },
-        },
+        select: savedSecretResourceCreateReceiptSelect,
     });
     if (existing) {
-        const existingEnvelopesByRecipient = new Map(existing.keyEnvelopes.map((envelope) => [
-            envelope.recipientAccountId,
-            envelope,
-        ]));
-        const isExactRetry = existing.ownerAccountId === input.accountId
-            && existing.displayName === input.displayName.trim()
-            && existing.kind === input.kind
-            && existing.encryptionMode === input.encryptionMode
-            && isDeepStrictEqual(readStoredContent(input.resourceId, existing.storedContent), input.storedContent)
-            && hasSameStringSet(existing.accountGrants.map((grant) => grant.accountId), recipients)
-            && hasSameStringSet(existing.teamGrants.map((grant) => grant.teamId), teams)
-            && hasSameStringSet(existing.groupGrants.map((grant) => grant.teamGroupId), groups)
-            && hasSameStringSet([...existingEnvelopesByRecipient.keys()], requestedEnvelopes.map(envelope => envelope.recipientAccountId))
-            && requestedEnvelopes.every((requested) => {
-                const persisted = existingEnvelopesByRecipient.get(requested.recipientAccountId);
-                return persisted !== undefined
-                    && persisted.recipientContentPublicKeyFingerprint === requested.recipientContentPublicKeyFingerprint
-                    && persisted.encryptedDataKey.byteLength === requested.encryptedDataKey.byteLength
-                    && timingSafeEqual(persisted.encryptedDataKey, requested.encryptedDataKey);
-            });
-        return isExactRetry
+        return matchesSavedSecretCreateReceipt(input, existing, recipients, teams, groups, requestedEnvelopes)
             ? { ok: true, value: { resourceId: input.resourceId, revision: existing.revision, created: false } }
             : { ok: false, error: "resource_changed" };
     }
@@ -2216,12 +2258,7 @@ async function writeSavedSecretResourceInTx(
     }
     const resource = await tx.savedSecretResource.create({
         data: {
-            id: input.resourceId,
-            ownerAccountId: input.accountId,
-            displayName: input.displayName.trim(),
-            kind: input.kind,
-            encryptionMode: input.encryptionMode,
-            storedContent: storeContent(input.resourceId, input.storedContent),
+            ...savedSecretResourceCreateData(input),
             accountGrants: recipients.length ? { create: recipients.map((accountId) => ({ accountId, createdByAccountId: input.accountId })) } : undefined,
             teamGrants: teams.length ? { create: teams.map((teamId) => ({ teamId, createdByAccountId: input.accountId })) } : undefined,
             groupGrants: groups.length ? { create: groups.map((teamGroupId) => ({ teamGroupId, createdByAccountId: input.accountId })) } : undefined,
@@ -3038,9 +3075,17 @@ async function readSavedSecretHistoryResourceValueInTx(tx: Tx, input: Readonly<{
     return content?.t === 'plain' && content.v.v === 1 ? content.v.value : null;
 }
 
+export type SavedSecretHistoryProofReads = Readonly<{
+    resources: Map<string, ReturnType<typeof readSavedSecretResourcesForAccountInTx>>;
+    values: Map<string, ReturnType<typeof readSavedSecretHistoryResourceValueInTx>>;
+}>;
+export function createSavedSecretHistoryProofReads(): SavedSecretHistoryProofReads { return { resources: new Map(), values: new Map() }; }
+
 export async function validateSavedSecretHistoryTransferProofsInTx(tx: Tx, input: Readonly<{
     accountId: string; transfers: readonly AccountSettingsHistorySavedSecretTransferV1[];
     recordedContent?: AccountSettingsStoredContentEnvelope | null;
+    /** Shared by one batch, so many versions with the same secrets read them once. */
+    reads?: SavedSecretHistoryProofReads;
 }>): Promise<Readonly<{ status: 'ready' | 'conflict' | 'invalid' }>> {
     const sourceIds = new Set<string>();
     for (const transfer of input.transfers) {
@@ -3057,7 +3102,17 @@ export async function validateSavedSecretHistoryTransferProofsInTx(tx: Tx, input
         }
     }
     if (input.transfers.length === 0) return { status: 'ready' };
-    const resources = await readSavedSecretResourcesForAccountInTx(tx, input.accountId, undefined, [...sourceIds]);
+    const reads = input.reads ?? createSavedSecretHistoryProofReads();
+    const resourceKey = JSON.stringify([...sourceIds].sort());
+    const pendingResources = reads.resources.get(resourceKey) ?? readSavedSecretResourcesForAccountInTx(tx, input.accountId, undefined, [...sourceIds]);
+    reads.resources.set(resourceKey, pendingResources);
+    const resources = await pendingResources;
+    const readValue = (transfer: AccountSettingsHistorySavedSecretTransferV1) => {
+        const key = JSON.stringify([transfer.resourceId, transfer.expectedRevision]);
+        const pending = reads.values.get(key) ?? readSavedSecretHistoryResourceValueInTx(tx, transfer);
+        reads.values.set(key, pending);
+        return pending;
+    };
     for (const transfer of input.transfers) {
         const ref = formatSharedSavedSecretRefV1(transfer.resourceId);
         const resource = resources.find(candidate => 'ref' in candidate && candidate.ref === ref);
@@ -3077,17 +3132,17 @@ export async function validateSavedSecretHistoryTransferProofsInTx(tx: Tx, input
             // Opaque nested E2EE material retains the existing exact client proof boundary.
             const value = decryptSecretValueWithKeysV1(secret, []);
             if (value !== null && resource.encryptionMode === 'plain'
-                && await readSavedSecretHistoryResourceValueInTx(tx, transfer) !== value) return { status: 'invalid' };
+                && await readValue(transfer) !== value) return { status: 'invalid' };
         }
         if ('source' in transfer && transfer.source.kind === 'notification-channel-signing-secret' && input.recordedContent?.t === 'plain') {
-            if (!isCompleteLegacyNotificationChannelSourceV1(input.recordedContent.v)) return { status: 'invalid' };
+            // An unreadable neighbor stays recorded; this proof is about the one webhook that moved.
             const inventory = readLegacyNotificationChannelInventoryV1(input.recordedContent.v);
             const source = transfer.source;
-            const channel = inventory.status === 'ready' ? inventory.channels.find(channel => channel.id === source.channelId) : null;
+            const channel = inventory.status !== 'unavailable' ? inventory.channels.find(channel => channel.id === source.channelId) : null;
             if (channel?.kind !== 'webhook' || channel.signingSecret == null) return { status: 'invalid' };
             const value = decryptSecretValueWithKeysV1(channel.signingSecret, []);
             if (value !== null && resource.encryptionMode === 'plain'
-                && await readSavedSecretHistoryResourceValueInTx(tx, transfer) !== value) return { status: 'invalid' };
+                && await readValue(transfer) !== value) return { status: 'invalid' };
         }
     }
     return { status: 'ready' };
@@ -3405,9 +3460,83 @@ async function provePromotedOpaquePresetReferencesInTx(tx: Tx, input: PromoteSav
     return { ok: true, value: null };
 }
 
+/** An owner-only promotion can validate all rows and publish its new resources in sets. */
+function isOwnerOnlySavedSecretPromotion(resources: readonly CreateSavedSecretResourceInput[]): boolean {
+    return resources.every(resource => !resource.accountGrants?.length && !resource.teamGrants?.length
+        && !resource.groupGrants?.length && !hostedWorkerConsents(resource.storedContent).length
+        && (resource.keyEnvelopes ?? []).every(envelope => envelope.recipientAccountId === resource.accountId));
+}
+
+async function settleOwnerOnlySavedSecretPromotionInTx(tx: Tx, accountId: string,
+    resources: readonly CreateSavedSecretResourceInput[], operation: 'create' | 'prove',
+): Promise<SavedSecretResourceServiceResult<readonly string[]>> {
+    if (resources.length === 0) return { ok: true, value: [] };
+    const ids = resources.map(resource => resource.resourceId);
+    if (new Set(ids).size !== ids.length || resources.some(resource => !isSavedSecretCreateInputValid(resource))) {
+        return { ok: false, error: 'invalid_resource' };
+    }
+    const owner = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+    if (!owner) return { ok: false, error: 'resource_not_found' };
+    if (resources.some(resource => resource.encryptionMode === 'e2ee' && owner.encryptionMode !== 'e2ee')) {
+        return { ok: false, error: 'recipient_mode_unsupported' };
+    }
+    if (resources.some(resource => resource.encryptionMode === 'e2ee'
+        ? resource.keyEnvelopes?.length !== 1 : (resource.keyEnvelopes?.length ?? 0) !== 0)) {
+        return { ok: false, error: 'invalid_resource' };
+    }
+    const existing = new Map<string, SavedSecretCreateReceipt>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 0 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] } }, select: savedSecretResourceCreateReceiptSelect,
+        });
+        for (const row of rows) existing.set(row.id, row);
+    }
+    if (operation === 'prove' && existing.size !== resources.length) return { ok: false, error: 'references_conflict' };
+    const missing: CreateSavedSecretResourceInput[] = [];
+    for (const resource of resources) {
+        const row = existing.get(resource.resourceId);
+        if (!row) {
+            if (owner.encryptionMode !== resource.encryptionMode) return { ok: false, error: 'account_mode_mismatch' };
+            missing.push(resource);
+        } else if (row.revision !== 1 || !matchesSavedSecretCreateReceipt(resource, row, [], [], [], resource.keyEnvelopes ?? [])) {
+            return { ok: false, error: 'resource_changed' };
+        }
+    }
+    if (missing.length === 0) return { ok: true, value: [] };
+
+    const envelopes = missing.flatMap(resource => (resource.keyEnvelopes ?? []).map(envelope => ({
+        resourceId: resource.resourceId, recipientAccountId: envelope.recipientAccountId,
+        encryptedDataKey: copyBytes(envelope.encryptedDataKey),
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+    })));
+    if (envelopes.length > 0) {
+        const recipients = await readExplicitResourceRecipientAccountsInTx(tx, [accountId]);
+        const recipientsById = new Map(recipients.map(recipient => [recipient.id, recipient]));
+        if (envelopes.some(envelope => readSavedSecretRecipientEnvelopeRejection([envelope], recipientsById) !== null)) {
+            return { ok: false, error: 'invalid_resource' };
+        }
+    }
+    for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 9, fixedBindings: 0 })) {
+        await tx.savedSecretResource.createMany({ data: chunk.map(savedSecretResourceCreateData) });
+    }
+    for (const chunk of portableQueryChunks({ values: envelopes, bindingsPerValue: 6, fixedBindings: 0 })) {
+        await tx.savedSecretResourceKeyEnvelope.createMany({ data: [...chunk] });
+    }
+    const createdIds = missing.map(resource => resource.resourceId);
+    await markAccountProjectionChanges(tx, 'savedSecretResource', new Map(createdIds.map(id => [id, [accountId]])));
+    return { ok: true, value: createdIds };
+}
+
 async function createSavedSecretPromotionResourcesInTx(tx: Tx, input: PromoteSavedSecretResourceInput): Promise<readonly string[]> {
+    const resources = savedSecretPromotionResources(input);
+    if (isOwnerOnlySavedSecretPromotion(resources)) {
+        const result = await settleOwnerOnlySavedSecretPromotionInTx(tx, input.accountId, resources, 'create');
+        if (!result.ok) throw new SavedSecretResourceTransactionAbort(result.error);
+        await rewritePromotedOpaquePresetReferencesInTx(tx, input);
+        return result.value;
+    }
     const created: string[] = [];
-    for (const resource of savedSecretPromotionResources(input)) {
+    for (const resource of resources) {
         const result = await writeSavedSecretResourceInTx(tx, resource);
         if (!result.ok) throw new SavedSecretResourceTransactionAbort(result.error);
         if (result.value.revision !== 1) throw new SavedSecretResourceTransactionAbort('resource_changed');
@@ -3420,6 +3549,10 @@ async function createSavedSecretPromotionResourcesInTx(tx: Tx, input: PromoteSav
 /** A lost-response receipt can inspect existing resources, never create while proving a prior commit. */
 async function proveSavedSecretPromotionResourcesInTx(tx: Tx, input: PromoteSavedSecretResourceInput): Promise<SavedSecretResourceServiceResult<null>> {
     const resources = savedSecretPromotionResources(input);
+    if (isOwnerOnlySavedSecretPromotion(resources)) {
+        const result = await settleOwnerOnlySavedSecretPromotionInTx(tx, input.accountId, resources, 'prove');
+        return result.ok ? provePromotedOpaquePresetReferencesInTx(tx, input) : result;
+    }
     const existing = await tx.savedSecretResource.count({ where: { id: { in: resources.map(resource => resource.resourceId) } } });
     if (existing !== resources.length) return { ok: false, error: 'references_conflict' };
     for (const resource of resources) {
@@ -3549,6 +3682,70 @@ async function promoteCatalogOnlySavedSecretResourcesInTx(tx: Tx, input: Promote
     }
     return { ok: true, value: { ...receiptValue(fence.account.settingsVersion),
         ...(connectedAccountCredential ? { connectedAccountCredential } : {}) } };
+}
+
+/**
+ * Commits the App's conversion against the exact captured Settings version.
+ * The source remains available after every rejection or interrupted transaction.
+ */
+export async function upgradeAccountSettingsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    authentication: TeamOperationAuthenticationContext;
+    upgrade: AccountSettingsUpgradeInputV1;
+    resources: readonly CreateSavedSecretResourceInput[];
+}>): Promise<SavedSecretResourceServiceResult<{ settingsVersion: number }>> {
+    const { accountId, authentication, upgrade, resources } = input;
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content', { includeSettings: true });
+    if (fence.status === 'account_not_found') return { ok: false, error: 'resource_not_found' };
+    if (fence.status !== 'ready') return { ok: false, error: 'settings_invalid' };
+    if (fence.account.settingsVersion !== upgrade.expectedSettingsVersion) return { ok: false, error: 'settings_conflict' };
+    const mode = fence.account.currentness.encryptionMode;
+    if ((upgrade.nextSettings.t === 'plain' ? 'plain' : 'e2ee') !== mode
+        || resources.some(resource => resource.encryptionMode !== mode)) return { ok: false, error: 'account_mode_mismatch' };
+    if (!isOwnerOnlySavedSecretPromotion(resources)) return { ok: false, error: 'forbidden' };
+
+    const created = await settleOwnerOnlySavedSecretPromotionInTx(tx, accountId, resources, 'create');
+    if (!created.ok) throw new SavedSecretResourceTransactionAbort(created.error);
+    if (upgrade.catalogMutations) {
+        let savedSecretRefs: Map<string, string> | undefined;
+        if (upgrade.catalogMutations.acp && upgrade.nextSettings.t === 'plain') {
+            const current = openPlainAccountSettingsDbValue({ accountId, dbValue: fence.account.settings });
+            if (current?.t !== 'plain') throw new SavedSecretResourceTransactionAbort('settings_invalid');
+            const source = readAcpCatalogTransferSourceV2({ rawSettings: current.v, sourceSettingsVersion: upgrade.expectedSettingsVersion });
+            if (source.status !== 'ready' && source.status !== 'partial') throw new SavedSecretResourceTransactionAbort('settings_invalid');
+            // An Agent whose secret the App could not convert names none here, and stays in Settings.
+            const converted = new Set(upgrade.catalogMutations.acp.referencedSavedSecretIds);
+            savedSecretRefs = new Map(source.references.map(({ secretId }) => [secretId, formatSharedSavedSecretRefV1(
+                deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'personal-saved-secret', secretId } }))] as const)
+                .filter(([, ref]) => converted.has(ref)));
+        }
+        await mutateSavedSecretCatalogsInTx(tx, { accountId, authentication, mutations: upgrade.catalogMutations, savedSecretRefs });
+    }
+    if (upgrade.notificationChannelMutation) {
+        rejectSavedSecretCatalogMutation(await mutateNotificationChannelCatalogInTx(tx,
+            { accountId, authentication, ...upgrade.notificationChannelMutation }));
+    }
+    if (upgrade.profileMutations.length > 0) {
+        rejectSavedSecretCatalogMutation(await mutateProfileRowsInTx(tx, { accountId, authentication,
+            mutations: upgrade.profileMutations, expectedReferenceGuardRevision: upgrade.expectedProfileReferenceGuardRevision }));
+    }
+    if (upgrade.settingsHistory) {
+        // The write below keeps the converted document as history too; a recorded version is never replaced by it.
+        const converted = { accountId, version: upgrade.expectedSettingsVersion,
+            settingsDbValue: fence.account.settings, encryptionMode: mode };
+        await recordAccountSettingsSnapshotsForWrite({ tx, previous: converted, next: converted });
+        const history = await mutateAccountSettingsHistorySnapshotsBatchInTx({ tx, accountId, mutations: upgrade.settingsHistory.mutations });
+        const refused = history.find(({ status }) => status !== 'applied' && status !== 'unchanged' && status !== 'not_found');
+        if (refused) throw new SavedSecretResourceTransactionAbort(refused.status === 'conflict' ? 'settings_conflict' : 'settings_invalid');
+    }
+    const settings = await writeAccountSettingsInTx({ tx, accountId,
+        authenticatedTokenEpoch: authentication.authenticatedTokenEpoch,
+        expectedVersion: upgrade.expectedSettingsVersion, next: { kind: 'v2', content: upgrade.nextSettings },
+    });
+    if (settings.status !== 'success') throw new SavedSecretResourceTransactionAbort(
+        settings.status === 'version_mismatch' ? 'settings_conflict' : 'settings_invalid');
+    if (upgrade.machineDriveReach) await initializeAccountMachineDriveReachInTx(tx, accountId, upgrade.machineDriveReach);
+    return { ok: true, value: { settingsVersion: settings.version } };
 }
 
 /** Creates resources and any paired catalog, private-reference or Settings changes in one rollback boundary. */

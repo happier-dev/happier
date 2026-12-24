@@ -88,6 +88,7 @@ type ProfileCatalogLoadInputV1 = Readonly<{
   readTransfer(): Promise<ProfileTransferRowReadResponseV1>;
   /** Genuine captured predecessor baseline; omitted for pure conversion/reference censuses. */
   readSource?: () => Promise<unknown>;
+  rowsAuthoritative?: true;
   /** Runtime projections opt in; reference/transfer censuses remain read-only. */
   attachmentMigration?: ProfileAttachmentMigrationV1;
   signal?: AbortSignal;
@@ -197,7 +198,9 @@ async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
     return { status: 'unavailable', reason: currentTransfer.status };
   }
   let source: ProfileCatalogInventoryV1['source'];
-  if (control?.record.phase === 'active') {
+  if (input.rowsAuthoritative) {
+    source = 'destination';
+  } else if (control?.record.phase === 'active') {
     source = resolveProfileCatalogAuthorityV1({ rawSettings: undefined, control: control.record });
   } else if (input.readSource) {
     const rawSettings = await input.readSource();

@@ -1,6 +1,7 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-common/machines/managed';
 import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecretReference, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { SharedSavedSecretDeleteOutputV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ManagedResourceDependencyV1, ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { ConnectedAccountSavedSecretCleanupV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
@@ -15,7 +16,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { applySavedSecretCatalogDeletion, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
-import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { applySavedSecretUpgradeDiagnostics, getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOperationError, projectSavedSecretResourceOperationFailure,
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
@@ -199,4 +200,28 @@ export async function deleteRevokedConnectedAccountSecretsInContext(context: Pro
             && result.failure?.code !== 'resource_not_found') outcome = 'incomplete';
     }
     return outcome;
+}
+
+/**
+ * Removes an older secret this Account can't open from its Settings document, where it was left behind. One that changed
+ * since it was listed stays: another device may have repaired it.
+ */
+export async function deleteUnreadableOlderSecret(scope: ServerAccountScope, secret: SavedSecretUnreadableImportV1): Promise<void> {
+    await withProfileAccount(scope, undefined, async context => {
+        let removed = false;
+        const outcome = await context.mutateRawSettings(raw => {
+            removed = false;
+            if (!Array.isArray(raw.secrets)) return { ...raw };
+            const secrets = raw.secrets.filter((stored: unknown) => {
+                const row = readRecord(stored);
+                return row?.id !== secret.secretId || row.updatedAt !== secret.updatedAt;
+            });
+            removed = secrets.length !== raw.secrets.length;
+            return removed ? { ...raw, secrets } : { ...raw };
+        });
+        if (outcome.status !== 'applied' || !removed || !context.accountLifetime.isCurrent()) return;
+        const left = getSavedSecretCatalogSnapshot(scope)?.unreadableOlderSecrets;
+        if (left) applySavedSecretUpgradeDiagnostics(scope, left.filter(item =>
+            item.secretId !== secret.secretId || item.updatedAt !== secret.updatedAt));
+    });
 }

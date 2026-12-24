@@ -13,13 +13,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, readAiLaunchProfileEnabledV1, removeProfilePreferenceReferencesV1, readLegacyProfileRecordsV1,
-    readAiLaunchProfileRecords, resolveProfileCatalogAuthorityV1, readEffectiveProfileSecretBindingsV1,
+import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, readAiLaunchProfileEnabledV1, removeProfilePreferenceReferencesV1,
+    readEffectiveProfileSecretBindingsV1,
     type AiLaunchProfile, type AiLaunchProfileReadDiagnostic, type LegacyProfileRecordPreparationV1 } from '@happier-dev/protocol/profiles/read';
 import { prepareBuiltinProfileAttachmentV1, readAdmittedProfileRecordV1 } from '@happier-dev/protocol/profiles/profileOperations';
-import { transferLegacyProfilesV1, cleanupTransferredProfileSourcesV1,
-    type LegacyProfileTransferResultV1, type ProfileTransferSourceCleanupResultV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
-import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -33,9 +30,7 @@ import { applyAcknowledgedProfileRecord } from '@/sync/store/settings/profileCat
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readCatalogStackSkillHeaders } from './readCatalogStackSkillHeaders';
-import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, ProfileTransferMutationV1Schema,
-    ProfileTransferMutationResponseV1Schema, assertProfileTransferContentForModeV1,
-    type ProfileTransferMutationV1, type ProfileTransferMutationResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { readAuthoringMemoryLastUsedProfileInContext } from './apiAuthoringMemory';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -142,7 +137,7 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
     migrateSkills = false, disclosure: 'final' | 'projection' = 'final',
     beforeSkillMigration?: (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>): Promise<ProfileCatalogSnapshotV1> {
     const catalog = await loadProfileCatalogV1({ mode, material, readPredecessorHistory, signal,
-        ...(readSource ? { readSource } : {}),
+        ...(readSource ? { readSource } : { rowsAuthoritative: true }),
         ...(migrateSkills ? { attachmentMigration: {
             ...prepareProfileAttachmentConversion(context, signal),
             beforeWrite: beforeSkillMigration,
@@ -198,8 +193,6 @@ export type ProfileCatalogProjection = Readonly<{
     source: 'destination' | 'legacy' | null;
     legacyProfiles?: readonly AiLaunchProfile[];
     legacyDiagnostics?: readonly (AiLaunchProfileReadDiagnostic | LegacyProfileRecordPreparationV1['diagnostics'][number])[];
-    transfer?: LegacyProfileTransferResultV1;
-    cleanup?: ProfileTransferSourceCleanupResultV1;
 }>;
 /** UI projection loads granted Artifacts at the very same captured Home, never the focused store. */
 type ProfileReadPublication = Readonly<{
@@ -235,127 +228,25 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
             context.assertCurrent();
             return true;
         } : undefined;
-    const capturedSource: { baseline: Awaited<ReturnType<typeof readProfileTransferSourceInContext>> | null } = { baseline: null };
-    const catalogRead = readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, async () => {
-        capturedSource.baseline = await readProfileTransferSourceInContext(context, 'identity');
-        return capturedSource.baseline.source.raw;
-    }, undefined, migrateSkills, 'projection', beforeSkillMigration);
-    const references = catalogRead.then(catalog => {
-        if (catalog.status !== 'ready' && catalog.status !== 'partial') return [];
-        const legacy = capturedSource.baseline?.source.raw.profiles;
-        return [...catalog.records.map(row => row.record), ...(catalog.source === 'legacy' && Array.isArray(legacy) ? legacy : [])];
-    });
-    const artifactRead = loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal)
+    const catalogRead = readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal,
+        undefined, undefined, migrateSkills, 'projection', beforeSkillMigration);
+    const references = catalogRead.then(catalog => catalog.status === 'ready' || catalog.status === 'partial'
+        ? catalog.records.map(row => row.record) : []);
+    const artifactsRead = loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal)
         .then(value => ({ value }), (error: unknown) => ({ error }));
-    let catalog = await catalogRead;
+    const catalog = await catalogRead;
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
-    // An opened active control is destination authority even when stale source roots remain.
-    // Every other case needs the genuine baseline; row presence never decides the source.
-    if (!catalog.source) return { catalog: { status: 'unavailable', reason: 'invalid-stored-content' }, artifactsById: new Map(), source: null };
-    const baseline = capturedSource.baseline;
-    let source = catalog.source;
-    const artifacts = await artifactRead;
+    const artifacts = await artifactsRead;
     if ('error' in artifacts) throw artifacts.error;
     const artifactsById = artifacts.value;
+    const { encryption } = await context.resolveAccountEncryption();
+    const current = await resolveAccountScopedStorageContext(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId, usage: 'identity',
+    });
     context.assertCurrent();
-    let transfer: LegacyProfileTransferResultV1 | undefined;
-    let cleanup: ProfileTransferSourceCleanupResultV1 | undefined;
-    const project = async (): Promise<ProfileCatalogProjection> => {
-        const { encryption } = await context.resolveAccountEncryption();
-        const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
-        context.assertCurrent();
-        if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
-        if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
-        const openedLegacy = source === 'legacy' && baseline ? readLegacyProfileRecordsV1(baseline.source.raw, { artifactsById }) : null;
-        const legacy = openedLegacy ? readAiLaunchProfileRecords(openedLegacy.records, { artifactsById, includeShared: true }) : null;
-        return { catalog: { ...catalog, source }, artifactsById, source,
-            ...(legacy && openedLegacy ? { legacyProfiles: legacy.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]),
-                legacyDiagnostics: [...openedLegacy.diagnostics, ...legacy.diagnostics] } : {}),
-            ...(transfer ? { transfer } : {}), ...(cleanup ? { cleanup } : {}) };
-    };
-    let publishedLegacyBeforeActivation = false;
-    if (source === 'legacy' && baseline && catalog.status === 'ready') {
-        if (publication?.onReady && !isLaunchUsable()) {
-            const hasPendingActivation = publication.hasPendingCleanup?.();
-            const projection = await project();
-            publication.onReady(projection, context.accountLifetime.isCurrent);
-            if (hasPendingActivation || projection.source !== 'legacy') return projection;
-            publishedLegacyBeforeActivation = true;
-            await whenLaunchUsable();
-            context.assertCurrent();
-        }
-        transfer = await admitProfileAccount(context, async (_captured, writeMode, writeMaterial, writePolicy, writeHistory) => {
-            if (writeMode !== mode) throw new ProfileRowOperationError('account-mode-mismatch');
-            return transferLegacyProfilesV1({ source: baseline.source, catalog, artifactsById,
-                attachmentConversion: prepareProfileAttachmentConversion(context, signal),
-                // UI has no admitted Machine Provider descriptor lease. The canonical transfer
-                // owner refuses historical environment classification, not display/repair.
-                providerContributions: null, homeServerId: context.serverId, mode: writeMode, material: writeMaterial, writePolicy, assertCurrent: context.assertCurrent, signal, randomBytes: getRandomBytes,
-                readSavedSecretRevisions: async refs => {
-                    const metadata = await readSavedSecretCatalogMetadataInContext(context, signal);
-                    context.assertCurrent();
-                    if (!metadata.ok) return { status: 'unavailable' };
-                    const resourcesByRef = new Map<string, Readonly<{ resourceId: string; revision: number }>>();
-                    for (const ref of refs) {
-                        const parsed = parseSavedSecretCatalogReferenceV1(ref);
-                        const resource = parsed?.kind === 'shared_resource'
-                            ? metadata.resources.find(row => row.materialStatus === 'ready' && row.ref === ref) : undefined;
-                        if (!parsed || parsed.kind !== 'shared_resource' || !resource || resource.materialStatus !== 'ready'
-                            || !resource.capabilities.use || resource.revision === null) return { status: 'partial' };
-                        resourcesByRef.set(ref, { resourceId: parsed.id, revision: resource.revision });
-                    }
-                    return { status: 'ready', resourcesByRef };
-                },
-                readArtifactRevisions: async ids => {
-                    const resourcesByRef = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
-                    for (const id of ids) {
-                        // Definition bodies were already authorized at this exact composite version.
-                        const artifact = artifactsById.get(id) ?? await context.workflowArtifacts.read(id, { signal });
-                        context.assertCurrent();
-                        if (!artifact?.revision) return { status: 'partial' };
-                        resourcesByRef.set(id, artifact.revision);
-                    }
-                    return { status: 'ready', resourcesByRef };
-                },
-                mutateTransfer: mutation => mutateProfileTransferInContext(context, mutation, signal),
-                reloadCatalog: () => readCapturedProfileCatalog(context, writeMode, writeMaterial, writeHistory, signal),
-            });
-        });
-        context.assertCurrent();
-        if (transfer.status === 'active') {
-            catalog = await readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, undefined, undefined, migrateSkills, 'projection');
-            if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active'
-                || catalog.control.revision !== transfer.revision) return { catalog: { status: 'unavailable', reason: 'reference-conflict' }, artifactsById: new Map(), source: null };
-            source = resolveProfileCatalogAuthorityV1({ rawSettings: undefined, control: catalog.control.record });
-        }
-    }
-    // Resume pending source/history cleanup on later demand too. Destination edits
-    // do not undo historical activation; the shared owner never rewrites those rows.
-    if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.control?.record.phase === 'active') {
-        if (publication?.onReady && !publishedLegacyBeforeActivation) publication.onReady(await project(), context.accountLifetime.isCurrent);
-        if (!publication?.deferCleanup && !publication?.hasPendingCleanup?.()) cleanup = await cleanupTransferredProfileSourcesV1({ control: catalog.control, assertCurrent: context.assertCurrent, signal,
-            reloadCatalog: () => readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal),
-            readSource: async () => (await readProfileTransferSourceInContext(context)).source,
-            replaceSource: input => context.mutateRawSettings(() => ({ ...input.raw }), {
-                expectedSettingsVersion: input.expectedVersion, expectedProfileTransferRevision: input.expectedProfileTransferRevision,
-                rebaseOnConflict: false, observeOutcome: true,
-            }),
-            normalizeHistory: async input => {
-                const { encryption } = await context.resolveAccountEncryption();
-                return normalizeAccountSettingsHistoryAfterTransfer({ credentials: context.credentials, encryption,
-                    settingsScope: { serverId: context.serverId, accountId: context.accountId },
-                    destinationAuthority: { activeTransferredRoots: input.activeTransferredRoots },
-                    expectedProfileTransferRevision: input.expectedProfileTransferRevision,
-                    requestContext: { request: context.request, isCurrent: () => context.accountLifetime.isCurrent() } });
-            },
-        });
-    }
-    const projection = await project();
-    // Native/inactive and retained predecessor reads have no cleanup phase,
-    // but still carry the same captured Account guard as early active reads.
-    if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.control?.record.phase !== 'active') {
-        publication?.onReady?.(projection, context.accountLifetime.isCurrent);
-    }
+    if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
+    const projection = { catalog, artifactsById, source: 'destination' as const };
+    publication?.onReady?.(projection, context.accountLifetime.isCurrent);
     return projection;
 }
 
@@ -402,17 +293,6 @@ async function requestProfileMutation<T>(context: ProfileAccountContext, path: s
     const parsed = parse(await response.json().catch(() => null));
     if (parsed === null) throw new ProfileRowOperationError(response.ok ? 'outcome_unknown' : `profile_row_http_${response.status}`);
     return parsed;
-}
-
-/** Transfer orchestration owns the proof; this owner admits and dispatches the actual Account carrier. */
-export function mutateProfileTransferInContext(context: ProfileAccountContext, mutation: ProfileTransferMutationV1,
-    signal?: AbortSignal): Promise<ProfileTransferMutationResponseV1> {
-    return admitProfileAccount(context, (captured, mode) => {
-        const input = ProfileTransferMutationV1Schema.parse(mutation);
-        assertProfileTransferContentForModeV1(input.content, mode);
-        return requestProfileMutation(captured, PROFILE_TRANSFER_ROUTE_V1, input,
-            value => { const parsed = ProfileTransferMutationResponseV1Schema.safeParse(value); return parsed.success ? parsed.data : null; }, signal);
-    });
 }
 
 /** Authority reads stay genuine HTTP; initial discovery may borrow both identity and Sync's current document before later admission. */

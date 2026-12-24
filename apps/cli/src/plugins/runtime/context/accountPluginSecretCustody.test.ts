@@ -612,21 +612,15 @@ describe('createAccountPluginSecretCustodyRouter', () => {
     });
 
     it('binds an existing SavedSecret without accepting or returning its material', async () => {
+        const savedSecretId = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'saved-secret-existing' });
         let snapshot: ActiveAccountSettingsSnapshot = {
             source: 'network',
-            settings: accountSettingsParse({
-                secrets: [{
-                    id: 'saved-secret-existing',
-                    name: 'Existing',
-                    kind: 'apiKey',
-                    encryptedValue: {
-                        _isSecretValue: true,
-                        encryptedValue: { t: 'enc-v1', c: 'ciphertext' },
-                    },
-                    createdAt: 1,
-                    updatedAt: 1,
-                }],
-            }),
+            settings: accountSettingsParse({}),
+            savedSecretCatalogState: 'ready',
+            savedSecretResources: [{ resourceId: 'saved-secret-existing', ownerAccountId: 'fixture-owner', displayName: 'Existing',
+                kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready', relationship: 'owner',
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'saved-secret-existing', mode: 'plain',
+                    content: { v: 1, name: 'Existing', kind: 'apiKey', value: 'private-material' } }) }],
             settingsVersion: 4,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
@@ -634,6 +628,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         };
         const owner = {
             readSnapshot: () => snapshot,
+            async admitSharedSecretForOperation() {},
             async updateOnce(input: Readonly<{
                 expectedVersion: number;
                 mutate(settings: Readonly<Record<string, unknown>>): Record<string, unknown>;
@@ -659,17 +654,13 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         const result = await router.bindExisting({
             pluginId: 'acme.example',
             secretId: 'token',
-            savedSecretId: 'saved-secret-existing',
+            savedSecretId,
         });
 
         expect(result).toEqual({ revision: expect.stringMatching(/^account-secret-r1:/u) });
-        expect(JSON.stringify(result)).not.toContain('ciphertext');
-        expect(resolveAccountSettingsPluginSecret(snapshot.settings, {
-            pluginId: 'acme.example',
-            localId: 'token',
-        })).toMatchObject({
-            binding: { savedSecretId: 'saved-secret-existing', createdForBinding: false },
-        });
+        expect(JSON.stringify(result)).not.toContain('private-material');
+        expect(resolveAccountSettingsPluginSecretBinding(snapshot.settings, { pluginId: 'acme.example', localId: 'token' }))
+            .toMatchObject({ savedSecretId, createdForBinding: false });
     });
 
     it('unbinds an Account plugin secret without deleting the SavedSecret it referenced', async () => {

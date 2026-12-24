@@ -5,45 +5,22 @@ import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { captureInvocationSecretMaterial, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
-import {
-  acquireSavedSecretMaterializerForOperation,
-  readRequestedSavedSecretOperationReferences,
-  readSavedSecretCatalogForOperation,
-  readSavedSecretCatalogAdmissionForOperation,
-  assertSavedSecretOperationReferencesReady,
-  captureSavedSecretReferencesForOperation,
-  type SavedSecretCatalogRefreshInputV1,
-  type SavedSecretCatalogOperationAdmissionV1,
-} from './savedSecretCatalogRead';
+import { readSavedSecretCatalogForOperation, readSavedSecretCatalogAdmissionForOperation, captureSavedSecretReferencesForOperation, type SavedSecretCatalogRefreshInputV1, type SavedSecretCatalogOperationAdmissionV1 } from './savedSecretCatalogRead';
 import axios from '@/api/client/credentialAxios';
 import { createAuthenticationHttpStatusError, isAuthenticationStatus, readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { deriveSavedSecretImportResourceIdV1, promoteProfileEnvironmentVariableSavedSecretReferenceV1, promotePersonalSavedSecretReference,
-  promoteLegacyInferenceSavedSecretReferenceV1,
-  promoteLegacyVoiceSavedSecretReferenceV1,
-  readSavedSecretTransferSourceV1,
-  listSavedSecretReferenceCatalogRefsV1,
-  rewriteSavedSecretReferenceCatalogsV1,
-  type SavedSecretReferenceCatalogsV1,
-  type SavedSecretReferenceRewriteResultV1,
-  type SavedSecretLegacyChatCredentialV1,
-  type SavedSecretLegacyVoiceCredentialV1,
-  type SavedSecretImportSourceV1, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { deriveSavedSecretImportResourceIdV1, listSavedSecretReferenceCatalogRefsV1, rewriteSavedSecretReferenceCatalogsV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, openAcpCatalogContentV1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { connectedAccountCatalogCipherKindV1, openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { openRemoteHostCatalogContentV1, REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_CIPHER_KIND_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 
-import { loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 
 import { loadAiLaunchProfileArtifacts, resolveProfileCatalogAuthorityV1, removeTransferredProfileSourcesV1, listTransferredProfileIdsV1,
   readEffectiveProfileSecretBindingsV1 } from '@happier-dev/protocol/profiles/read';
@@ -52,7 +29,7 @@ import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfile
 import type { SavedSecret } from '@happier-dev/protocol';
 import { sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { createAccountScopedStoredContentHistoryReader, resolveAccountContentSecretKey, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedStoredContentHistoryReader, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -64,11 +41,9 @@ import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 
-import { encodeBase64, getRandomBytes } from "@/api/encryption";
+import { getRandomBytes } from "@/api/encryption";
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { prepareAccountSettingsV2Content, parseSettingsFromContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
-import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliProfileStore, createCliProfileStoreForOperation } from '@/settings/profiles/profileStore';
@@ -82,61 +57,26 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot, commitActiveAccountSettingsSnapshot, commitActiveSavedSecretLegacyImport } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
+import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretLegacyImportResultV1 } from "./savedSecretCatalog";
-import { captureManagedMachinePresetSavedSecretPromotionRewritesForOperation } from './managedPresetSavedSecretPromotion';
 export { savedSecretOperationAdmissionStatus } from './savedSecretCatalog';
 export type { SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
-export type { SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
 type SharedSavedSecretPromoteInputV1 = ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>;
 
 export async function refreshSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1 & Readonly<{
   /** This operation's own rows. The live snapshot's keys are retired by any later refresh. */
   material: Pick<ActiveAccountSettingsSnapshot, 'savedSecretResources' | 'savedSecretCatalogState'>;
 }>> {
-  const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const readSnapshot = () => input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-  const imported: { admission?: SavedSecretCatalogOperationAdmissionV1 } = {};
-  const result = await importLegacySavedSecrets(input, admission => { imported.admission = admission; });
-  const observedSnapshot = readSnapshot();
-  const observedSourceVersion = observedSnapshot?.settingsVersion;
-  let admission: SavedSecretCatalogOperationAdmissionV1;
-  let material: ActiveAccountSettingsSnapshot;
-  try {
-    input.signal?.throwIfAborted();
-    // History recovery already admitted these materials in this operation.
-    // A later import/publication or failed refresh withdraws that snapshot.
-    if (imported.admission && imported.admission.snapshot === observedSnapshot) {
-      admission = imported.admission;
-      assertSavedSecretOperationReferencesReady(admission.snapshot, readRequestedSavedSecretOperationReferences(input));
-    } else {
-      admission = await readSavedSecretCatalogAdmissionForOperation(input);
-    }
-    // Capture before the next await: a sibling refresh withdraws the live rows
-    // and zeroes their keys in place.
-    material = captureInvocationSecretMaterial(admission.snapshot);
-  } finally {
-    // A denied reference still has an import outcome to report at this source.
-    const refreshed = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-    if (!refreshed) throw new Error('saved_secret_account_lifetime_changed');
-    const currentResult: SavedSecretLegacyImportResultV1 = observedSourceVersion === refreshed.settingsVersion
-      ? result : { status: 'pending', reason: 'source-unavailable' };
-    const committed = input.operationContext
-      ? await input.operationContext.commitLegacyImportResult({ expectedSettingsVersion: refreshed.settingsVersion, result: currentResult })
-      : commitActiveSavedSecretLegacyImport({ scopeKey: input.expectedScopeKey, lifetimeToken,
-        expectedSettingsVersion: refreshed.settingsVersion, result: currentResult });
-    if (!committed) throw new Error('saved_secret_account_lifetime_changed');
-  }
-  const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-  if (!snapshot) throw new Error('saved_secret_account_lifetime_changed');
-  return { snapshot, catalogRead: admission.catalogRead, material: {
+  const admission = await readSavedSecretCatalogAdmissionForOperation(input);
+  // Capture before the next await: another read can retire the live rows and their keys.
+  const material = captureInvocationSecretMaterial(admission.snapshot);
+  return { ...admission, material: {
     savedSecretResources: material.savedSecretResources, savedSecretCatalogState: material.savedSecretCatalogState } };
 }
 
 export async function refreshSavedSecretCatalogForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<ActiveAccountSettingsSnapshot> {
-  return (await refreshSavedSecretCatalogAdmissionForOperation(input)).snapshot;
+  return (await readSavedSecretCatalogAdmissionForOperation(input)).snapshot;
 }
 
 type SavedSecretDomainReferenceCatalogsV1 = Pick<SavedSecretReferenceCatalogsV1,
@@ -249,7 +189,8 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
       census.registrySources = registryRow.revision; catalogs.registrySources = opened.record.value;
     } else if (registryRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
     const references = listSavedSecretReferenceCatalogRefsV1({ ...catalogs, profileRecords: [] });
-    if (references.some(reference => reference.owner !== 'registrySource'
+    // A moved MCP server keeps its personal reference until that secret is imported, so it can't stop the import.
+    if (references.some(reference => reference.owner !== 'registrySource' && reference.owner !== 'mcp'
       && parseSavedSecretRefV1(reference.secretId).kind !== 'shared_resource')) {
       throw new Error('saved_secret_reference_catalog_unavailable');
     }
@@ -418,19 +359,17 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
       return record;
     });
     if (new Set(records.map(record => record.id)).size !== records.length) return { status: 'invalid' };
-    const staged = { ...snapshot, settings: AccountSettingsSchema.parse({ secrets: records }), rawSettings: { secrets: records },
-      ...readAccountSettingsSecretReadCustody(input.credentials) };
-    const materializer = createSavedSecretMaterializerFromSnapshotV1(staged);
+    const custody = readAccountSettingsSecretReadCustody(input.credentials);
     let catalogs = input.catalogs;
     const resources = [];
     for (const record of records) {
-      const material = materializer.resolve(record.id);
-      if (material.status !== 'ready' || material.source !== 'personal') throw new Error('saved_secret_prepared_material_unavailable');
+      const value = readAccountSettingsSecretValue(record.encryptedValue, custody);
+      if (value === null) throw new Error('saved_secret_prepared_material_unavailable');
       const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'personal-saved-secret', secretId: record.id } });
       catalogs = rewriteSavedSecretReferenceCatalogsV1(catalogs, record.id, formatSharedSavedSecretRefV1(resourceId));
       resources.push(await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId, accountMode: storage.mode,
         serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal,
-        resourceId, displayName: record.name, kind: record.kind, value: material.value }));
+        resourceId, displayName: record.name, kind: record.kind, value }));
     }
     const references = [...new Set(listSavedSecretReferenceCatalogRefsV1(catalogs).map(reference => reference.secretId))];
     assertSharedSavedSecretCatalogReferences(catalogs);
@@ -583,22 +522,6 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
   });
 }
 
-export async function prepareProfileEnvironmentVariableSavedSecretPromotionForOperation(input: SavedSecretPromotionPreparationV1 & Readonly<{
-  source: Extract<SavedSecretImportSourceV1, { kind: 'profile-environment-variable' }>;
-}>): Promise<SharedSavedSecretPromoteInputV1> {
-  if (input.profileCatalog.source !== 'legacy' || input.profileCatalog.control?.record.phase === 'active') {
-    throw new Error('saved_secret_profile_source_changed');
-  }
-  if (input.profileCatalog.tombstones?.some(row => row.id === input.source.profileId)) {
-    throw new Error('saved_secret_profile_source_deleted');
-  }
-  const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: input.accountId, source: input.source });
-  const promoted = promoteProfileEnvironmentVariableSavedSecretReferenceV1(input.rawSettings,
-    { source: input.source, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId) },
-    { ...input.referenceCatalogs, profileRows: input.profileCatalog.records, artifactsById: input.artifactsById });
-  return prepareSavedSecretPromotion(input, resourceId, promoted);
-}
-
 /** Resource preparation is shared by composite Settings and Remote host transactions. */
 export async function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
   credentials: StoredCredentials; accountId: string; accountMode: 'plain' | 'e2ee';
@@ -699,7 +622,7 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
   }
   const randomBytes = input.randomBytes ?? getRandomBytes;
   const nextSettings = prepareAccountSettingsV2Content({ credentials: input.credentials,
-    raw: promoted.settings, envelopeKind: input.accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes,
+    raw: promoted.settings, stored: input.rawSettings, envelopeKind: input.accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes,
     writePolicy: input.writePolicy });
   const storage = { mode: input.accountMode, material: input.material, writePolicy: input.writePolicy, randomBytes };
   const preparedResource = await prepareSavedSecretResourceCreateForOperation({
@@ -739,13 +662,15 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
     }
     const references = [...new Set(listSavedSecretReferenceCatalogRefsV1({ profileRecords: [], [key]: promoted[key] })
       .map(reference => reference.secretId))];
-    const savedSecretRevisions = references.map(ref => {
+    const savedSecretRevisions = references.flatMap(ref => {
       const parsed = parseSavedSecretRefV1(ref);
+      // A moved MCP server keeps naming a secret that isn't imported; it has no revision to prove.
+      if (parsed.kind === 'personal' && key === 'mcp') return [];
       if (parsed.kind !== 'shared_resource') throw new Error('saved_secret_reference_revision_unavailable');
-      if (parsed.resourceId === resourceId) return { resourceId, expectedRevision: 1 };
+      if (parsed.resourceId === resourceId) return [{ resourceId, expectedRevision: 1 }];
       const proofs = input.savedSecretRevisions?.filter(proof => proof.resourceId === parsed.resourceId) ?? [];
       if (proofs.length !== 1) throw new Error('saved_secret_reference_revision_unavailable');
-      return proofs[0]!;
+      return [proofs[0]!];
     });
     return { expectedRevision, referencedSavedSecretIds: references, savedSecretRevisions };
   };
@@ -768,361 +693,6 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
       ...(input.personalSecretId ? { personalSecretPromotions: [{ personalSecretId: input.personalSecretId, resourceId }],
         opaquePresetRewrites: input.opaquePresetRewrites! } : {}),
       ...(Object.keys(catalogMutations).length ? { catalogMutations } : {}) });
-}
-
-type InlineVoiceTransferReceiptV1 =
-  | Readonly<{ kind: 'chat'; credential: SavedSecretLegacyChatCredentialV1 }>
-  | Readonly<{ kind: 'voice'; credential: SavedSecretLegacyVoiceCredentialV1 }>;
-
-function readCurrentInlineVoiceReceipt(raw: Readonly<Record<string, unknown>>, receipt: InlineVoiceTransferReceiptV1) {
-  const source = readSavedSecretTransferSourceV1(raw);
-  return receipt.kind === 'chat' ? source.legacyChatCredential
-    : source.legacyVoiceCredentials?.find(credential => sameStrictJsonValue(credential.candidate, receipt.credential.candidate));
-}
-
-/** Material demand imports recognized legacy sources, without making partial import a catalog failure. */
-export async function importLegacySavedSecretsForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretLegacyImportResultV1> {
-  return importLegacySavedSecrets(input);
-}
-
-async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
-  onCatalogAdmission?: (admission: SavedSecretCatalogOperationAdmissionV1) => void,
-): Promise<SavedSecretLegacyImportResultV1> {
-  const readCatalog = async (request: SavedSecretCatalogRefreshInputV1) => {
-    const admission = await readSavedSecretCatalogAdmissionForOperation(request);
-    if (!input.includeReferenceCensus || request.includeReferenceCensus) onCatalogAdmission?.(admission);
-    return admission.snapshot;
-  };
-  const context = input.operationContext;
-  const captured = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  const raw = captured?.rawSettings;
-  if (!raw || !captured || captured.scopeKey !== input.expectedScopeKey || input.signal?.aborted) return { status: 'pending', reason: 'source-unavailable' };
-  let sourceFrontier = input.sourceExpectation;
-  const matchesSourceFrontier = (source: Readonly<{ mode: 'plain' | 'e2ee'; raw: Readonly<Record<string, unknown>>; version: number }>) =>
-    !sourceFrontier || source.mode === sourceFrontier.mode && source.version === sourceFrontier.version
-      && sameStrictJsonValue(source.raw, sourceFrontier.raw);
-  // A personal-only launch without transfer work has no Resource demand.
-  if ((raw.secrets === undefined || Array.isArray(raw.secrets) && raw.secrets.length === 0)
-    && input.refreshCatalog !== true
-    && !input.sourceExpectation
-    && !readRequestedSavedSecretOperationReferences(input).some(reference => parseSavedSecretRefV1(reference.ref).kind === 'shared_resource')) {
-    return { status: 'complete' };
-  }
-  let initialSource: ReturnType<typeof readSavedSecretTransferSourceV1>;
-  let sourceComplete: boolean;
-  try { initialSource = readSavedSecretTransferSourceV1(raw); sourceComplete = initialSource.complete; }
-  catch { return { status: 'pending', reason: 'source-uncharacterized' }; }
-  const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const baseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const readSnapshot = () => context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  const ambientIsCurrent = () => !input.signal?.aborted && getActiveAccountSettingsSnapshot()?.scopeKey === input.expectedScopeKey
-    && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
-  const isCurrent = async () => !input.signal?.aborted && (context
-    ? await context.isCurrent(input.signal) && context.readSnapshot()?.scopeKey === input.expectedScopeKey : ambientIsCurrent());
-  let pending: SavedSecretLegacyImportResultV1 | null = sourceComplete ? null : { status: 'pending', reason: 'source-uncharacterized' };
-  let historyStarted = false;
-  const readOnlyReceiptChecks: Array<Readonly<{
-    ref: string;
-    verify: (readback: Awaited<ReturnType<ReturnType<typeof createCliProfileStore>['readSourceSnapshot']>>) => boolean;
-  }>> = [];
-  let capturedControlRevision: number | 'absent' | undefined;
-  const transfers: AccountSettingsHistorySavedSecretTransferV1[] = [];
-  const unreadable: SavedSecretUnreadableImportV1[] = [];
-  const verifiedReferences: Array<Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number; value: string }>> = [];
-  try {
-    const credentials = context?.credentials ?? await readStoredCredentials();
-    if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey || !await isCurrent()) {
-      return { status: 'pending', reason: 'source-unavailable' };
-    }
-    const accountId = readAccountIdFromToken(credentials.token);
-    if (!accountId) return { status: 'pending', reason: 'source-unavailable' };
-    const store = context ? createCliProfileStoreForOperation({ operationContext: context, signal: input.signal })
-      : runWithServerHttpBaseUrl(baseUrl, () => createCliProfileStore({ credentials, signal: input.signal }));
-    let acknowledgedSource: Awaited<ReturnType<typeof store.readSourceSnapshot>> | undefined;
-    if (sourceFrontier && !matchesSourceFrontier(await store.readSourceSnapshot())) return { status: 'pending', reason: 'conflict' };
-    const admitInlineResourceReceipt = async (receipt: InlineVoiceTransferReceiptV1,
-      source: Awaited<ReturnType<typeof store.readSourceSnapshot>>, resources: ActiveAccountSettingsSnapshot, ref: string,
-      verifiedReadback?: Awaited<ReturnType<typeof store.readSourceSnapshot>>) => {
-      // A structural binding is not an import receipt: prove the original
-      // inline carrier against the actual owned Resource, without creating an alias.
-      const parsed = parseSavedSecretRefV1(ref);
-      const resource = parsed.kind === 'shared_resource'
-        ? resources.savedSecretResources?.find(resource => resource.resourceId === parsed.resourceId) : undefined;
-      const material = createSavedSecretMaterializerFromSnapshotV1(resources, { operationContext: context }).resolve(ref);
-      const originalValue = readAccountSettingsSecretValue(receipt.credential.encryptedValue,
-        source.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(credentials));
-      if (!resource || resource.relationship !== 'owner' || resource.ownerAccountId !== accountId
-        || resource.capabilities?.use !== true || material.status !== 'ready' || material.source !== 'shared_resource'
-        || originalValue === null || material.value !== originalValue) return false;
-      const expectedReceipt = readCurrentInlineVoiceReceipt(source.raw, receipt);
-      const verify = (readback: Awaited<ReturnType<typeof store.readSourceSnapshot>>) => {
-        const frontier = acknowledgedSource ?? source;
-        if (readback.mode !== frontier.mode || readback.version !== frontier.version
-          || !sameStrictJsonValue(readback.raw, frontier.raw)
-          || !sameStrictJsonValue(readCurrentInlineVoiceReceipt(readback.raw, receipt), expectedReceipt)) return false;
-        const current = readSnapshot();
-        if (!current || current.settingsVersion !== frontier.version || !sameStrictJsonValue(current.rawSettings, frontier.raw)) return false;
-        const currentResource = current.savedSecretResources?.find(candidate => candidate.resourceId === resource.resourceId);
-        const currentMaterial = createSavedSecretMaterializerFromSnapshotV1(current, { operationContext: context }).resolve(ref);
-        return currentResource?.relationship === 'owner' && currentResource.ownerAccountId === accountId
-          && currentResource.capabilities?.use === true && currentResource.revision === resource.revision
-          && currentResource.encryptionMode === resource.encryptionMode
-          && currentMaterial.status === 'ready' && currentMaterial.source === 'shared_resource'
-          && currentMaterial.value === originalValue && currentMaterial.fingerprint === material.fingerprint;
-      };
-      const initialReadback = verifiedReadback ?? await store.readSourceSnapshot();
-      if (!await isCurrent() || !verify(initialReadback)) return false;
-      readOnlyReceiptChecks.push({ ref, verify });
-      return true;
-    };
-    const chat = initialSource.legacyChatCredential;
-    const readOnlyReceipts: InlineVoiceTransferReceiptV1[] = [
-      ...(chat?.source.kind === 'existing-resource-reference' ? [{ kind: 'chat' as const, credential: chat }] : []),
-      ...(initialSource.legacyVoiceCredentials ?? []).filter(credential => credential.source.kind === 'existing-resource-reference')
-        .map(credential => ({ kind: 'voice' as const, credential })),
-    ];
-    if (readOnlyReceipts.length > 0) {
-      const source = await store.readSourceSnapshot();
-      if (source.version !== captured.settingsVersion || !sameStrictJsonValue(source.raw, raw)) {
-        return { status: 'pending', reason: 'conflict' };
-      }
-      const admittedReceipts: Array<Readonly<{ receipt: InlineVoiceTransferReceiptV1; ref: string }>> = [];
-      for (const receipt of readOnlyReceipts) {
-        if (!sameStrictJsonValue(readCurrentInlineVoiceReceipt(source.raw, receipt), receipt.credential)
-          || receipt.credential.source.kind !== 'existing-resource-reference') {
-          return { status: 'pending', reason: 'conflict' };
-        }
-        admittedReceipts.push({ receipt, ref: receipt.credential.source.resourceRef });
-      }
-      const uniqueRefs = [...new Set(admittedReceipts.map(entry => entry.ref))];
-      const resources = await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-        refreshCatalog: true, references: uniqueRefs.map(ref => ({ ref })), signal: input.signal, operationContext: context });
-      for (const { receipt, ref } of admittedReceipts) {
-        if (!await admitInlineResourceReceipt(receipt, source, resources, ref, source)) {
-          return { status: 'pending', reason: 'source-uncharacterized' };
-        }
-      }
-    }
-    const personalVoiceReceipts = (initialSource.legacyVoiceCredentials ?? []).filter(credential => credential.source.kind === 'personal-saved-secret');
-    const voicePersonalIds = new Set(personalVoiceReceipts.flatMap(credential => credential.source.kind === 'personal-saved-secret' ? [credential.source.secretId] : []));
-    const candidates = [...initialSource.secrets.filter(secret => !voicePersonalIds.has(secret.id)).map(secret => ({ kind: 'personal' as const, secret })),
-      ...(initialSource.inferenceCredential ? [{ kind: 'inference' as const, credential: initialSource.inferenceCredential }] : []),
-      ...(chat?.source.kind === 'personal-saved-secret' ? [{ kind: 'chat' as const, credential: chat }] : []),
-      ...personalVoiceReceipts.map(credential => ({ kind: 'voice' as const, credential }))];
-    for (const candidate of candidates) {
-      const preparation = await captureSavedSecretSourcePreparationForOperation({ credentials,
-        expectedScopeKey: input.expectedScopeKey, operationContext: context, signal: input.signal });
-      const { source, profileCatalog: catalog, resources, referenceCatalogs } = preparation;
-      if (!matchesSourceFrontier(source)) { pending = { status: 'pending', reason: 'conflict' }; break; }
-      if (capturedControlRevision !== undefined && capturedControlRevision !== catalog.controlRevision) {
-        pending = { status: 'pending', reason: 'conflict' }; break;
-      }
-      capturedControlRevision ??= catalog.controlRevision;
-      const currentSource = readSavedSecretTransferSourceV1(source.raw);
-      const inline: InlineVoiceTransferReceiptV1 | null = candidate.kind === 'chat' ? { kind: 'chat', credential: candidate.credential }
-        : candidate.kind === 'voice' ? { kind: 'voice', credential: candidate.credential } : null;
-      if (inline) {
-        const currentReceipt = readCurrentInlineVoiceReceipt(source.raw, inline);
-        if (!currentReceipt) continue;
-        if (!sameStrictJsonValue(currentReceipt, inline.credential) || inline.credential.source.kind !== 'personal-saved-secret') {
-          pending = { status: 'pending', reason: 'conflict' }; break;
-        }
-      }
-      const inlinePersonalId = inline?.credential.source.kind === 'personal-saved-secret' ? inline.credential.source.secretId : undefined;
-      const legacy = candidate.kind === 'personal' ? currentSource.secrets.find(secret => secret.id === candidate.secret.id)
-        : inline?.kind === 'voice' && inlinePersonalId ? currentSource.secrets.find(secret => secret.id === inlinePersonalId) : null;
-      const inference = candidate.kind === 'inference' ? currentSource.inferenceCredential : null;
-      if (!legacy && !inference && !inline) continue;
-      const sourceSnapshot: ActiveAccountSettingsSnapshot = { ...resources, settings: AccountSettingsSchema.parse(source.raw),
-        rawSettings: source.raw, settingsVersion: source.version,
-        ...readAccountSettingsSecretReadCustody(credentials) };
-      if (!await isCurrent()) return { status: 'pending', reason: 'source-unavailable' };
-      const material = legacy ? (await acquireSavedSecretMaterializerForOperation({ snapshot: sourceSnapshot, references: [],
-        operationContext: context, signal: input.signal })).resolve(legacy.id) : null;
-      // Without the Account's key nothing opens yet, which says nothing about this secret.
-      if (candidate.kind === 'personal' && legacy && material?.status !== 'ready' && (source.mode === 'plain'
-        || readAccountSettingsSecretReadCustody(credentials).settingsSecretsReadKeys.length > 0)) {
-        unreadable.push({ secretId: legacy.id, name: legacy.name, updatedAt: legacy.updatedAt }); continue;
-      }
-      if (legacy && (material?.status !== 'ready' || material.source !== 'personal')) {
-        pending = { status: 'pending', reason: 'source-uncharacterized' }; continue;
-      }
-      const identity = legacy ? { kind: 'personal-saved-secret' as const, secretId: legacy.id }
-        : inline?.credential.source.kind === 'personal-saved-secret' ? inline.credential.source : inference!.source;
-      const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: identity });
-      const ref = formatSharedSavedSecretRefV1(resourceId);
-      if (inline?.kind === 'chat' && resources.savedSecretResources?.some(resource => resource.resourceId === resourceId)) {
-        if (!await admitInlineResourceReceipt(inline, source, resources, ref)) {
-          pending = { status: 'pending', reason: 'source-uncharacterized' };
-        }
-        continue;
-      }
-      const value = material?.status === 'ready' ? material.value : inference?.value
-        ?? (inline ? readAccountSettingsSecretValue(inline.credential.encryptedValue,
-          source.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(credentials)) : null);
-      if (value === null || value === undefined) { pending = { status: 'pending', reason: 'source-uncharacterized' }; continue; }
-      const promoted: SavedSecretReferenceRewriteResultV1 = inline?.kind === 'voice'
-        ? promoteLegacyVoiceSavedSecretReferenceV1(source.raw, { credential: inline.credential, sharedSecretRef: ref }, referenceCatalogs)
-        : inline?.kind === 'chat' ? { settings: source.raw }
-        : legacy ? promotePersonalSavedSecretReference(source.raw,
-        { secretId: legacy.id, expectedUpdatedAt: legacy.updatedAt, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId) },
-        referenceCatalogs)
-        : promoteLegacyInferenceSavedSecretReferenceV1(source.raw, { source: inference!.source, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId) });
-      const opaquePresetCapture = legacy ? await captureManagedMachinePresetSavedSecretPromotionRewritesForOperation({
-        credentials, accountId, serverHttpBaseUrl: baseUrl,
-        rewrites: [{ personalSecretId: legacy.id, resourceId, resourceRevision: 1 }], signal: input.signal,
-      }) : null;
-      if (legacy && opaquePresetCapture?.kind !== 'ready') {
-        return { status: 'pending', reason: 'source-unavailable' };
-      }
-      const mutation = await prepareSavedSecretPromotion({ ...preparation, serverHttpBaseUrl: baseUrl, signal: input.signal,
-        displayName: legacy?.name ?? inline?.credential.displayName ?? inference!.displayName,
-        kind: legacy?.kind ?? inline?.credential.kind ?? inference!.kind,
-        ...(legacy && opaquePresetCapture?.kind === 'ready' ? { personalSecretId: legacy.id,
-          opaquePresetRewrites: opaquePresetCapture.rewrites, opaquePresetReferences: opaquePresetCapture.opaquePresetReferences } : {}),
-      }, resourceId, { ...promoted, value,
-        profileRows: promoted.profileRecords?.map((record, index) => ({ record, revision: catalog.records[index]!.revision })) });
-      const beforeDispatch = await store.readSourceSnapshot();
-      if (beforeDispatch.mode !== source.mode || beforeDispatch.version !== source.version || !sameStrictJsonValue(beforeDispatch.raw, source.raw)) {
-        pending = { status: 'pending', reason: 'conflict' }; break;
-      }
-      const result = await promoteSavedSecretResourceForOperation({ expectedScopeKey: input.expectedScopeKey,
-        input: mutation, signal: input.signal, operationContext: context });
-      if (result.status !== 'applied') {
-        pending = { status: 'pending', reason: result.status === 'outcome_unknown' ? 'outcome-unknown' : result.status === 'conflict' ? 'conflict' : 'source-unavailable' };
-        break;
-      }
-      const readback = await store.readSourceSnapshot();
-      if (!mutation.nextSettings) throw new Error('saved_secret_source_readback_unavailable');
-      const expected = await parseSettingsFromContent({ credentials, content: mutation.nextSettings, emptyEnvelopeKind: mutation.nextSettings.t });
-      if (readback.version !== result.settingsVersion || readback.mode !== source.mode || !sameStrictJsonValue(readback.raw, expected.raw) || !await isCurrent()) {
-        pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-      }
-      const observedSnapshot = readSnapshot();
-      if (!observedSnapshot) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
-      const nextSnapshot: ActiveAccountSettingsSnapshot = { ...observedSnapshot, source: 'network',
-        settings: AccountSettingsSchema.parse(readback.raw), rawSettings: readback.raw, settingsVersion: readback.version,
-        ...readAccountSettingsSecretReadCustody(credentials) };
-      if (context) {
-        if (!await context.replaceAccountSettings(nextSnapshot)) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
-      } else commitActiveAccountSettingsSnapshot(nextSnapshot);
-      const publishedSource = readSnapshot();
-      if (!publishedSource || publishedSource.settingsVersion !== result.settingsVersion
-        || !sameStrictJsonValue(publishedSource.rawSettings, expected.raw)) {
-        pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-      }
-      // Advance this invocation's receipt frontier only through our sealed
-      // transaction and exact acknowledged source readback, never user churn.
-      acknowledgedSource = readback;
-      if (sourceFrontier) sourceFrontier = readback;
-      verifiedReferences.push({ source: identity, resourceRef: ref, revision: 1, value });
-      // The same composite may have replaced native Profile rows. Re-read
-      // their canonical projection at the acknowledged Settings frontier;
-      // carrying the pre-dispatch rows forward would stale this invocation.
-      const publishedCatalog = await store.readProfileCatalog();
-      if (publishedCatalog.status !== 'ready' || !await isCurrent()) {
-        pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-      }
-      if (context) {
-        if (!await context.commitProfileCatalog({ expectedSettingsVersion: result.settingsVersion, catalog: publishedCatalog })) {
-          pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-        }
-      } else {
-        const current = getActiveAccountSettingsSnapshot();
-        if (!current || current.settingsVersion !== result.settingsVersion) {
-          pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-        }
-        commitActiveAccountSettingsSnapshot({ ...current, profileCatalog: publishedCatalog });
-      }
-      if (mutation.catalogMutations?.registrySources) {
-        const prompts = createCliPromptLibraryStore({ credentials, operationContext: context, signal: input.signal });
-        const storage = await prompts.readStorageContext();
-        const publishedPrompts = await loadPromptLibraryCatalogV1({ ...storage, signal: input.signal, readRows: prompts.readRows });
-        const acknowledged = publishedPrompts.status === 'ready' || publishedPrompts.status === 'partial'
-          ? publishedPrompts.rows.find(row => row.record.key === 'registry-sources') : undefined;
-        const expectedRevision = mutation.catalogMutations.registrySources.expectedRevision;
-        if (!acknowledged || acknowledged.revision !== (expectedRevision === 'absent' ? 0 : expectedRevision + 1)
-          || acknowledged.record.key !== 'registry-sources' || !isDeepStrictEqual(acknowledged.record.value, promoted.registrySources)
-          || !await isCurrent()) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
-        if (context) {
-          if (!await context.commitPromptLibraryCatalog({ expectedSettingsVersion: result.settingsVersion,
-            catalog: publishedPrompts, signal: input.signal })) {
-            pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-          }
-        } else {
-          const current = getActiveAccountSettingsSnapshot();
-          if (!current || current.settingsVersion !== result.settingsVersion) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
-          commitActiveAccountSettingsSnapshot({ ...current, promptLibraryCatalog: publishedPrompts });
-        }
-      }
-      if (inline) {
-        const admitted = await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-          refreshCatalog: true, references: [{ ref, revision: 1 }], signal: input.signal, operationContext: context });
-        if (!await admitInlineResourceReceipt(inline, readback, admitted, ref)) {
-          pending = { status: 'pending', reason: 'outcome-unknown' }; break;
-        }
-      }
-      if (inline?.kind !== 'chat') transfers.push(identity.kind === 'personal-saved-secret' ? { savedSecretId: identity.secretId, resourceId, expectedRevision: 1 }
-        : { source: identity, resourceId, expectedRevision: 1 });
-    }
-    if (acknowledgedSource && await isCurrent()) {
-      const source = await store.readSourceSnapshot();
-      if (!matchesSourceFrontier(source)) return { status: 'pending', reason: 'conflict' };
-      const resources = await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-        refreshCatalog: true, signal: input.signal, operationContext: context });
-      const materializer = createSavedSecretMaterializerFromSnapshotV1(resources, { operationContext: context });
-      const admittedResources = (resources.savedSecretResources ?? []).filter(resource =>
-        materializer.resolve(formatSharedSavedSecretRefV1(resource.resourceId)).status === 'ready');
-      historyStarted = true;
-      const cleanup = await normalizeCliAccountSettingsHistoryAfterTransfer({ credentials, serverBaseUrl: baseUrl,
-        isCurrent, signal: input.signal, expectedProfileTransferRevision: capturedControlRevision,
-        savedSecretRecovery: { accountId, source: { raw: source.raw, version: source.version }, resources: admittedResources },
-        destinationAuthority: { activeTransferredRoots: [], savedSecretTransfers: transfers } });
-      if (cleanup.status !== 'complete') pending ??= { status: 'pending', reason: 'history-pending' };
-    }
-    const retained = readSnapshot()?.rawSettings?.secrets;
-    const result: SavedSecretLegacyImportResultV1 = pending ?? (retained === undefined || Array.isArray(retained) && retained.length === unreadable.length ? { status: 'complete', ...(unreadable.length ? { unreadable } : {}) }
-      : { status: 'pending', reason: 'source-uncharacterized' });
-    if (result.status === 'complete' && readOnlyReceiptChecks.length > 0) {
-      const checkRefs = [...new Set(readOnlyReceiptChecks.map(check => check.ref))];
-      await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-        refreshCatalog: true, references: checkRefs.map(ref => ({ ref })), signal: input.signal, operationContext: context });
-      const readback = await store.readSourceSnapshot();
-      if (!await isCurrent()) return { status: 'pending', reason: 'conflict' };
-      for (const check of readOnlyReceiptChecks) {
-        if (!check.verify(readback)) return { status: 'pending', reason: 'conflict' };
-      }
-    }
-    if (result.status === 'complete' && sourceFrontier) {
-      if (verifiedReferences.length) {
-        const admitted = await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-          refreshCatalog: true, operationContext: context, signal: input.signal,
-          references: verifiedReferences.map(reference => ({ ref: reference.resourceRef, revision: reference.revision })) });
-        const materializer = createSavedSecretMaterializerFromSnapshotV1(admitted, { operationContext: context });
-        for (const reference of verifiedReferences) {
-          const resource = admitted.savedSecretResources?.find(resource => formatSharedSavedSecretRefV1(resource.resourceId) === reference.resourceRef);
-          const material = materializer.resolve(reference.resourceRef);
-          if (resource?.relationship !== 'owner' || resource.ownerAccountId !== accountId
-            || material.status !== 'ready' || material.source !== 'shared_resource' || material.value !== reference.value) {
-            return { status: 'pending', reason: 'source-unavailable' };
-          }
-        }
-      }
-      if (!matchesSourceFrontier(await store.readSourceSnapshot())) return { status: 'pending', reason: 'conflict' };
-      const current = readSnapshot();
-      if (!current || current.settingsVersion !== sourceFrontier.version || !sameStrictJsonValue(current.rawSettings, sourceFrontier.raw)) {
-        return { status: 'pending', reason: 'conflict' };
-      }
-      return { status: 'complete', ...(unreadable.length ? { unreadable } : {}), sourceSettingsVersion: sourceFrontier.version,
-        ...(verifiedReferences.length ? { verifiedReferences: verifiedReferences.map(({ source, resourceRef, revision }) =>
-          ({ source, resourceRef, revision })) } : {}) };
-    }
-    return result;
-  } catch {
-    // A retained unsupported source or failed cleanup cannot revoke unrelated,
-    // already-admitted resource material. No committed import is replayed here.
-    return pending ?? { status: 'pending', reason: transfers.length || historyStarted ? 'history-pending' : 'source-unavailable' };
-  }
 }
 
 /** One atomic import dispatch; the source owner prepares its exact Settings and Profile CAS. */

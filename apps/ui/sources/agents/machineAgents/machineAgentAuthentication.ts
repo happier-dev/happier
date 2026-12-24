@@ -82,7 +82,7 @@ export async function loadMachineAgentAuthentication(input: Readonly<{
     await Promise.all([
         getServerFeaturesSnapshot({ serverId: input.scope.serverId, signal: input.signal }),
         purposes.status !== 'ready' || purposes.stale
-            ? refreshConnectedAccountCatalog(input.scope, 'purposes', { sourceMachineId: input.machineId }) : Promise.resolve(),
+            ? refreshConnectedAccountCatalog(input.scope, 'purposes') : Promise.resolve(),
     ]);
 }
 

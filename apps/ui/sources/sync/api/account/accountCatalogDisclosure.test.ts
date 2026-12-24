@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { Socket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -29,7 +29,6 @@ import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
 import { readSavedSecretReferenceInContext } from './apiSavedSecretCatalog';
 import { readRemoteHostCatalog, readRemoteHostCatalogProjection, readRemoteHostCatalogProjectionInContext } from './apiRemoteHostCatalog';
 import { readProfileCatalogProjection } from './apiProfileCatalog';
-import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -46,13 +45,8 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 
-it.each([
-    { kind: 'profile', authority: 'matching', pinned: false },
-    { kind: 'profile', authority: 'revoked', pinned: false },
-    { kind: 'importer', authority: 'revoked', pinned: false },
-    { kind: 'importer', authority: 'revoked', pinned: true },
-] as const)('borrows only initial Settings discovery ($kind, $authority, pinned=$pinned)', async ({ kind, authority, pinned }) => {
-    const accountId = `source-discovery-${kind}-${authority}-${pinned}`;
+it.each(['matching', 'revoked'] as const)('finishes an admitted Profile read and nothing after it (%s)', async authority => {
+    const accountId = `profile-disclosure-${authority}`;
     const serverUrl = `https://${accountId}.test`;
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
         secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
@@ -60,20 +54,17 @@ it.each([
     if (!material) throw new Error('Expected real E2EE discovery material');
     const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
-    const serverId = await home.addHome({ name: 'Initial source discovery', serverUrl, accountId, credentials,
+    const serverId = await home.addHome({ name: 'Profile disclosure', serverUrl, accountId, credentials,
         accountEncryptionMode: 'e2ee', currentAccount: true });
     const requested = createDeferred<void>();
     const bodyReady = createDeferred<void>();
     let committed = false;
     let authorityReads = 0;
-    let authorityAtFirstSettings: number | undefined;
     let settingsReads = 0;
-    const afterCommitRequests: string[] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'private-profile', enabled: true, promptStack: [], secretBindings: {},
         definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private-profile', name: 'Privately opened', createdAt: 1, updatedAt: 1 } } });
     setRuntimeFetch(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
-        if (committed) afterCommitRequests.push(`${init?.method ?? 'GET'} ${path}`);
         // A withdrawn sign-in: the Home refuses every request that follows. The admitted one still finishes.
         if (committed && authority === 'revoked') return Response.json({}, { status: 401 });
         if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
@@ -82,20 +73,16 @@ it.each([
                 signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1,
                 recipientEnvelopeReadiness: { status: 'available' } } : { mode: 'e2ee', updatedAt: 1 });
         }
-        if (path === '/v2/account/settings') {
-            settingsReads++;
-            authorityAtFirstSettings ??= authorityReads;
-            const payload = { version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                kind: 'account_settings', material, payload: {}, randomBytes: tweetnacl.randomBytes }) } };
+        if (path === '/v2/account/settings') settingsReads++;
+        if (path === PROFILE_ROWS_ROUTE_V1) {
+            const payload = { status: 'listed', rows: [{ id: record.id, revision: 1,
+                content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material, record }) }],
+                complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } };
             return new Response(new ReadableStream<Uint8Array>({ start(controller) {
                 requested.resolve(undefined);
                 void bodyReady.promise.then(() => { controller.enqueue(new TextEncoder().encode(JSON.stringify(payload))); controller.close(); });
             } }), { headers: { 'Content-Type': 'application/json' } });
         }
-        if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [{ id: record.id, revision: 1,
-            content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material, record }) }], complete: true, nextCursor: null,
-            diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         if (path === '/v1/account/saved-secrets/resources/materials') {
@@ -115,24 +102,15 @@ it.each([
         expect(authorityReads).toBe(1);
         authorityReads = 0;
         const scope = { serverId, accountId };
-        const read = kind === 'profile' ? readProfileCatalogProjection(scope, undefined, { deferCleanup: true, migrateSkills: false })
-            : importLegacySavedSecretsInContext(captured, 'e2ee', scope, undefined,
-                pinned ? { mode: 'e2ee', raw: {}, version: 1 } : undefined);
-        await Promise.race([requested.promise, read.then(() => { throw new Error('Source completed before its private Settings body was held'); })]);
+        const read = readProfileCatalogProjection(scope, undefined, { deferCleanup: true, migrateSkills: false });
+        await Promise.race([requested.promise, read.then(() => { throw new Error('Read completed before the private row was held'); })]);
         committed = true;
         bodyReady.resolve(undefined);
         const result = await read;
-        if (kind === 'profile') {
-            expect(result).toMatchObject(authority === 'matching' ? { catalog: { status: 'ready', records: [{ record }] } }
-                : { catalog: { status: 'unavailable' }, artifactsById: new Map(), source: null });
-        } else {
-            // A refused maintenance step is pending history, never a completed import.
-            expect(result).toEqual({ status: 'pending', reason: 'history-pending' });
-            expect(settingsReads).toBe(1);
-            expect(afterCommitRequests.filter(request => !request.startsWith('GET '))).toEqual([]);
-        }
-        // A read borrows the state the connection admitted; a pinned import must still admit afresh.
-        expect(authorityAtFirstSettings).toBe(pinned ? 1 : 0);
+        expect(result).toMatchObject(authority === 'matching' ? { catalog: { status: 'ready', records: [{ record }] } }
+            : { catalog: { status: 'unavailable' }, artifactsById: new Map(), source: null });
+        // The read borrows the state the connection admitted, and never opens Settings.
+        expect({ authorityReads, settingsReads }).toEqual({ authorityReads: 0, settingsReads: 0 });
     } finally {
         bodyReady.resolve(undefined);
         captured.dispose();

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogEntryV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { SharedSavedSecretRepairOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 import { View } from 'react-native';
@@ -14,7 +13,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
-    promotePersonalSavedSecretResource,
     readSavedSecretResourceRecipientReadiness,
     setSavedSecretResourceGrants,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -39,22 +37,11 @@ import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 
-/**
- * Who a Saved Secret reaches — for a secret that is already shared, and for one
- * that is still personal and is being shared for the first time.
- *
- * Promotion is irreversible: it rewrites the Account-settings reference and
- * seals the value into a Home-side resource, and nothing demotes it again. So
- * the two cases are one editor rather than two: recipients are chosen first,
- * and the single write that follows carries them. Backing out of a personal
- * target leaves a personal secret.
- */
-export type SavedSecretAccessTarget =
-    | Readonly<{ kind: 'shared'; entry: SavedSecretCatalogEntryV1 }>
-    | Readonly<{ kind: 'personal'; secret: SavedSecret; expectedSettingsVersion: number }>;
+/** Whose Saved Secret this is and who it reaches. A secret nobody else uses yet is the same target with an empty audience. */
+export type SavedSecretAccessTarget = Readonly<{ kind: 'shared'; entry: SavedSecretCatalogEntryV1 }>;
 
 function draftFromTarget(target: SavedSecretAccessTarget): SavedSecretGrantDraft {
-    return savedSecretGrantDraftFromAudience(target.kind === 'shared' ? target.entry.audience : null);
+    return savedSecretGrantDraftFromAudience(target.entry.audience);
 }
 
 /** What one recipient can do with an E2EE secret, in the owner's words. */
@@ -141,8 +128,8 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
 }>) {
     const { theme } = useUnistyles();
     const target = props.target;
-    const entry = target.kind === 'shared' ? target.entry : null;
-    const parsed = entry === null ? null : parseSavedSecretCatalogReferenceV1(entry.ref);
+    const entry = target.entry;
+    const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
     const [draft, setDraft] = React.useState(() => draftFromTarget(target));
     const [baselineDraft, setBaselineDraft] = React.useState(draft);
     const dirty = !sameSavedSecretGrantDraft(draft, baselineDraft);
@@ -151,9 +138,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
     const [failure, setFailure] = React.useState<string | null>(null);
     const operationFailed = t('secrets.catalog.operationFailed');
     /** Confirmation belongs to the revision the person reviewed before submission. */
-    const targetKey = entry === null
-        ? `${props.scope.serverId}:${props.scope.accountId}:personal:${target.kind === 'personal' ? target.secret.id : ''}`
-        : `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}:${entry.revision ?? -1}`;
+    const targetKey = `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}:${entry.revision ?? -1}`;
     const currentTargetKey = React.useRef(targetKey);
     currentTargetKey.current = targetKey;
     /**
@@ -166,23 +151,20 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
      * credential editor does it: seed once, keep the draft, offer an explicit
      * reload.
      */
-    const targetIdentity = entry === null
-        ? `${props.scope.serverId}:${props.scope.accountId}:personal:${target.kind === 'personal' ? target.secret.id : ''}`
-        : `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}`;
+    const targetIdentity = `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}`;
     const currentTargetIdentity = React.useRef(targetIdentity);
     currentTargetIdentity.current = targetIdentity;
     const targetMounted = React.useRef(false);
     /** The revision this draft was seeded from; the save is fenced on it. */
-    const [basis, setBasis] = React.useState<number | null>(() => entry?.revision ?? null);
-    const movedUnderEditor = entry !== null && basis !== null && entry.revision !== basis;
-    const ownsEncryptedResource = entry !== null
-        && entry.relationship === 'owner'
+    const [basis, setBasis] = React.useState<number | null>(() => entry.revision);
+    const movedUnderEditor = basis !== null && entry.revision !== basis;
+    const ownsEncryptedResource = entry.relationship === 'owner'
         && entry.encryptionMode === 'e2ee'
         && parsed?.kind === 'shared_resource';
     const readiness = useSavedSecretRecipientReadiness({
         scope: props.scope,
         resourceId: ownsEncryptedResource && parsed?.kind === 'shared_resource' ? parsed.id : null,
-        revision: entry?.revision ?? null,
+        revision: entry.revision,
     });
     const [finishingSharing, setFinishingSharing] = React.useState(false);
     React.useEffect(() => {
@@ -194,12 +176,12 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         const nextDraft = draftFromTarget(props.target);
         setDraft(nextDraft);
         setBaselineDraft(nextDraft);
-        setBasis(props.target.kind === 'shared' ? props.target.entry.revision : null);
+        setBasis(props.target.entry.revision);
         setSaving(false);
         setFailure(null);
     }, [targetIdentity]);
 
-    if (entry !== null && (parsed?.kind !== 'shared_resource' || entry.revision === null || entry.encryptionMode === null)) {
+    if (parsed?.kind !== 'shared_resource' || entry.revision === null || entry.encryptionMode === null) {
         return (
             <View style={styles.body}>
                 <Text accessibilityRole="alert" style={[styles.notice, { color: theme.colors.state.danger.textForeground }]}>
@@ -218,17 +200,14 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         // else already changed.
         if (!dirty || saving || props.approvalPending || movedUnderEditor) return;
         const requestedTargetKey = targetKey;
-        const currentGrantCount = (entry?.audience?.accounts.length ?? 0)
-            + (entry?.audience?.teams.length ?? 0)
-            + (entry?.audience?.groups.length ?? 0);
+        const currentGrantCount = (entry.audience?.accounts.length ?? 0)
+            + (entry.audience?.teams.length ?? 0)
+            + (entry.audience?.groups.length ?? 0);
         const nextGrantCount = draft.length;
         setSaving(true);
         setFailure(null);
         try {
-        // Sharing a personal secret is itself the first
-        // disclosure, so it is confirmed exactly like the first
-        // external grant on an already-shared one.
-        if ((currentGrantCount === 0 && nextGrantCount > 0) || target.kind === 'personal') {
+        if (currentGrantCount === 0 && nextGrantCount > 0) {
             // Open the selected content at the disclosure boundary; the catalog's storage
             // descriptor is presentation metadata and cannot decide what will be shared.
             const referenceDisclosure = entry
@@ -242,7 +221,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             const target = t('secrets.catalog.shareDisclosureTargetCount', { count: nextGrantCount });
             const confirmed = await Modal.confirm(
                 t('secrets.catalog.shareDisclosureTitle'),
-                savedSecretShareDisclosureMessage(source, entry?.storage?.kind === 'external' ? entry.storage.providerLabel : undefined),
+                savedSecretShareDisclosureMessage(source, entry.storage?.kind === 'external' ? entry.storage.providerLabel : undefined),
                 {
                     cancelText: t('common.cancel'),
                     confirmText: t('secrets.catalog.shareDisclosureConfirm', { target }),
@@ -251,7 +230,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             if (!confirmed || currentTargetKey.current !== requestedTargetKey) return;
         }
         const announceSavedAudience = () => announceShareGrantRemovals(
-            Object.values(savedSecretAudiencePresentations(entry?.audience, props.scope.accountId, null)), draft);
+            Object.values(savedSecretAudiencePresentations(entry.audience, props.scope.accountId, null)), draft);
         const finishApproved = async () => {
             if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
             setSaving(true);
@@ -268,27 +247,15 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             setSaving(false);
             setFailure(resolveActionExecutionErrorMessage({ code }, operationFailed));
         };
-        // One write either way: the personal target becomes a
-        // shared resource carrying these grants, and the shared
-        // one replaces its audience under its own revision fence.
-        const result = target.kind === 'personal'
-            ? await promotePersonalSavedSecretResource({
-                scope: props.scope,
-                expectedSettingsVersion: target.expectedSettingsVersion,
-                secret: target.secret,
-                ...savedSecretGrantInputs(draft),
-                onApprovalSucceeded: finishApproved,
-                onApprovalFailed,
-            })
-            : await setSavedSecretResourceGrants({
-                scope: props.scope,
-                resourceId: parsed!.id,
-                expectedRevision: basis ?? entry!.revision!,
-                encryptionMode: entry!.encryptionMode!,
-                ...savedSecretGrantInputs(draft),
-                onApprovalSucceeded: finishApproved,
-                onApprovalFailed,
-            });
+        const result = await setSavedSecretResourceGrants({
+            scope: props.scope,
+            resourceId: parsed.id,
+            expectedRevision: basis ?? entry.revision!,
+            encryptionMode: entry.encryptionMode!,
+            ...savedSecretGrantInputs(draft),
+            onApprovalSucceeded: finishApproved,
+            onApprovalFailed,
+        });
         // A successful write advances this row's revision. Completion belongs to
         // the resource, while the server's expectedRevision owns write admission.
         if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
@@ -355,7 +322,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
     const failureText = failure ?? (movedUnderEditor && !saving ? operationFailed : null);
 
     // Rendered inside the secret's expanded row: the recipients, what each one needs, then the one
-    // write. Nothing is shared until Save (or Share, for a still-personal secret) is pressed.
+    // write. Nothing is shared until Save is pressed.
     return (
         <View style={styles.body} testID="saved-secret-access-editor-body">
             {props.approvalId && props.onOpenApproval ? (
@@ -371,10 +338,10 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 draft={draft}
                 onChange={setDraft}
                 disabled={saving || props.approvalPending}
-                retainedAudience={entry?.audience ?? undefined}
+                retainedAudience={entry.audience ?? undefined}
             />
 
-            {entry?.audience && (entry.audience.teams.length + entry.audience.accounts.length + entry.audience.groups.length > 0) ? (
+            {entry.audience && (entry.audience.teams.length + entry.audience.accounts.length + entry.audience.groups.length > 0) ? (
                 <SavedSecretAutomationScopeSharing key={targetKey} scope={props.scope} entry={entry}
                     disabled={saving || dirty || movedUnderEditor || Boolean(props.approvalPending)}
                     onPendingChange={setSaving} onSaved={props.onSaved} requestApproval={props.requestApproval} />
@@ -483,12 +450,12 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 />
                 <RoundButton
                     testID="saved-secret-access-save"
-                    title={target.kind === 'personal' ? t('secretsSettings.share') : t('common.save')}
+                    title={t('common.save')}
                     loading={saving || props.approvalPending}
                     disabled={!dirty || saving || props.approvalPending || movedUnderEditor}
                     onPress={() => { void save(); }}
                 />
-                {movedUnderEditor && entry !== null ? (
+                {movedUnderEditor ? (
                     <RoundButton
                         testID="saved-secret-access-reload"
                         display="secondary"

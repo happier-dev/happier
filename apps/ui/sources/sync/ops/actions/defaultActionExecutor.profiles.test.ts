@@ -123,7 +123,7 @@ async function fixture() {
     let conflictFavorite = false;
     let rows: ProfileRowV1[] = [];
     const catalogAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
-    const settingsAfterWrite = { pending: false, readStarted: false, readsAfterWrite: 0, release: undefined as (() => void) | undefined };
+    const settingsAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
     const delayedProfileReceipt = { pending: false, committed: false, release: undefined as (() => void) | undefined };
     const historyCleanup = { active: false, pending: false, release: undefined as (() => void) | undefined };
     const transferControl = () => historyCleanup.active ? { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -174,11 +174,8 @@ async function fixture() {
                 settingsVersion += 1;
                 return Response.json({ success: true, version: settingsVersion });
             }
-            // Hold the refresh read, not the separate authoritative remembered-selection cleanup read.
-            // The cleanup read is the Action's own awaited step and reaches the Home first; the refresh
-            // read follows its Account currentness check.
-            if (settingsAfterWrite.pending && !settingsAfterWrite.readStarted && profileMutations.some(mutation => mutation.settingsCleanup)
-                && ++settingsAfterWrite.readsAfterWrite === 2) {
+            // Hold the refresh that follows the acknowledged deletion.
+            if (settingsAfterWrite.pending && !settingsAfterWrite.readStarted && profileMutations.some(mutation => mutation.settingsCleanup)) {
                 settingsAfterWrite.readStarted = true;
                 await new Promise<void>(resolve => { settingsAfterWrite.release = resolve; });
             }
@@ -434,9 +431,7 @@ describe('UI Profile Action front door', () => {
             await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } }));
             expect(f.profileMutations[0]?.settingsCleanup).toBeDefined();
             expect(f.profileRows()[0]).toMatchObject({ revision: 5, content: null });
-            // The Action's own awaited cleanup read already published the cleaned Settings (version 2); only the
-            // separate post-ACK refresh read is still held, and the Action settled without waiting for it.
-            expect(getStorage().getState().settingsVersion).toBe(2);
+            // The Action settled without waiting for the held refresh.
             expect(f.settingsAfterWrite.release).toBeDefined();
         } finally {
             f.settingsAfterWrite.pending = false;

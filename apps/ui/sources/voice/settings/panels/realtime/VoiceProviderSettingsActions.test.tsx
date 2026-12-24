@@ -86,7 +86,7 @@ async function saveCredential() {
   // Admit the operation only after the real material catalog is current.
   await waitForTestEvent(subscribeSavedSecretCatalogSnapshots, () => {
     expect(getSavedSecretCatalogSnapshot(accountFixture.scope)).toMatchObject({
-      status: 'ready', stale: false, legacyImport: { status: 'complete' },
+      status: 'ready', stale: false,
     });
     const binding = accountFixture.settings.voiceSettingsV1.credentialBindings.find(candidate =>
       candidate.contribution.pluginId === PLUGIN_MANIFEST.id && candidate.contribution.localId === 'realtime-elevenlabs');

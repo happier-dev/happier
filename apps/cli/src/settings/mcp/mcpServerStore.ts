@@ -5,8 +5,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { registryUpstreamEqualV1, type RegistryUpstreamV1 } from '@happier-dev/protocol/registries/registryUpstreamV1';
 import type { RegistryProvenanceV1 } from '@happier-dev/protocol/registries/registryItemsV1';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1, readRetainedMcpServerCatalogSourceV1, type McpServerCatalogMutationV1,
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1, type McpServerCatalogMutationV1,
   type McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readPluginMcpServerMetadata } from '@/mcp/runtime/pluginMcpServerItems';
@@ -25,10 +25,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveAccountSettingsSnapshot, commitActiveMcpServerCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
+import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { importLegacySavedSecretsForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { captureSavedSecretReferencesForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 
 export type McpServerStoreAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
@@ -198,6 +196,12 @@ function createCapturedStore(input: Readonly<{
     let catalog = value.catalog;
     let referencedSavedSecretIds = [...new Set(listMcpServerCatalogSavedSecretRefsV1(catalog).map(ref => ref.secretId))];
     let savedSecretRevisions: { resourceId: string; expectedRevision: number }[] = [];
+    // A moved or already stored server keeps the reference it held, so every server moves.
+    const held = previousCatalog && new Set(listMcpServerCatalogSavedSecretRefsV1(previousCatalog).map(ref => ref.secretId));
+    const transferring = value.expectedRevision === 'absent' && value.sourceSettingsVersion !== undefined;
+    const carried = new Set(input.requesterAccountId ? [] : referencedSavedSecretIds.filter(ref =>
+      parseSavedSecretRefV1(ref).kind === 'personal' && (transferring || held?.has(ref))));
+    referencedSavedSecretIds = referencedSavedSecretIds.filter(ref => !carried.has(ref));
     if (input.requesterAccountId && referencedSavedSecretIds.some(ref => parseSavedSecretRefV1(ref).kind !== 'personal')) {
       // The signed catalog effect carries no Saved Secret resource-revision grant.
       throw Object.assign(new Error('Shared MCP references are unavailable to this requester'), { code: 'reference_unavailable' });
@@ -206,9 +210,7 @@ function createCapturedStore(input: Readonly<{
       const context = await operationContext();
       const scopeKey = context.readSnapshot()?.scopeKey;
       if (!scopeKey) throw Object.assign(new Error('MCP references are unavailable'), { code: 'invalid-reference' });
-      let previousReferences: Set<string> | undefined;
-      const canResolveResourceId = previousCatalog && ((id: string) =>
-        !(previousReferences ??= new Set(listMcpServerCatalogSavedSecretRefsV1(previousCatalog).map(ref => ref.secretId))).has(id));
+      const canResolveResourceId = held && ((id: string) => !held.has(id));
       const proof = await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
         operationContext: context, signal: input.signal, references: referencedSavedSecretIds, canResolveResourceId })).catch(cause => {
         if (cause instanceof SavedSecretOperationAdmissionError) {
@@ -223,7 +225,7 @@ function createCapturedStore(input: Readonly<{
     const context = await readStorageContext();
     const mutation = adoptParsedNativeJsonValueForTransport(McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       content: sealMcpServerCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, catalog }), sourceSettingsVersion: value.sourceSettingsVersion,
-      referencedSavedSecretIds, savedSecretRevisions }));
+      referencedSavedSecretIds: [...referencedSavedSecretIds, ...carried], savedSecretRevisions }));
     const result = McpServerCatalogRowMutationResponseV1Schema.safeParse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('MCP mutation outcome is unknown'), { code: 'outcome_unknown' });
     return { result: result.data, catalog };
@@ -243,88 +245,19 @@ function createCapturedStore(input: Readonly<{
     return result;
   };
   let admittedCatalog: McpServerCatalogSnapshotV1 | undefined;
-  const readCatalog = async (onReady?: (catalog: McpServerCatalogSnapshotV1) => void,
-    options?: Readonly<{ maintainSource?: false }>) => {
+  const readCatalog = async (onReady?: (catalog: McpServerCatalogSnapshotV1) => void) => {
     const launchRead = input.operationContext?.captureLaunchCatalogRead?.('mcp');
     const context = await readStorageContext('identity');
-    let absent = false;
-    let modeVerifiedAfterReady = false;
-    const catalog = await loadMcpServerCatalogV1({ ...context, signal: input.signal, ...options,
-      readRow: async () => { const row = await readRow(); absent = row.status === 'absent'; return row; },
-      hasPendingCleanup: input.hasPendingCleanup,
-      onReadyBeforeCleanup: async catalog => {
-        const admitted = await readStorageContext('identity');
-        await verifyCurrent();
-        if (admitted.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
-        modeVerifiedAfterReady = true;
-        admittedCatalog = catalog;
-        await input.publishCatalog?.(catalog, launchRead);
-        onReady?.(catalog);
-      },
-      transfer: {
-        readSourceSnapshot: () => (async () => {
-          modeVerifiedAfterReady = false;
-          // The SavedSecret owner rewrites personal references before the domain
-          // captures its first activation CAS. Raw census never calls this path.
-          // Opening retained Settings uses the row's admission. Promotion,
-          // sealing and the final publication have their own authority checks.
-          const source = await readSourceSnapshot(context);
-          if (!absent) return source;
-          const retained = readRetainedMcpServerCatalogSourceV1(source.raw);
-          if (retained.status !== 'opened' || !listMcpServerCatalogSavedSecretRefsV1(retained.catalog)
-            .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal')) return source;
-          const captured = await operationContext();
-          const scopeKey = captured.readSnapshot()?.scopeKey;
-          if (scopeKey) {
-            await runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey,
-              operationContext: captured, signal: input.signal }));
-          }
-          return readSourceSnapshot();
-        })(),
-        initializeCatalog: value => { modeVerifiedAfterReady = false; return writeCatalog(value); },
-        replaceSource: value => (async () => {
-          modeVerifiedAfterReady = false;
-          const current = await readStorageContext();
-          if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
-          const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, signal: input.signal,
-            raw: value.raw, expectedVersion: value.expectedVersion, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountSettingsWriteAuthority: async () => ({
-                mode: current.mode,
-                writePolicy: current.admittedWritePolicy,
-              }),
-              updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
-            } });
-          if (response.success) await publishObservedSource(value.raw, response.version);
-          return response.success ? { status: 'applied' as const, settingsVersion: response.version }
-            : response.error === 'version-mismatch' ? { status: 'conflict' as const, currentSettingsVersion: response.currentVersion }
-              : { status: 'rejected' as const };
-        })(),
-        normalizeHistory: value => {
-          modeVerifiedAfterReady = false;
-          return normalizeCliAccountSettingsHistoryAfterTransfer({ credentials: input.credentials,
-            serverBaseUrl: base, signal: input.signal, destinationAuthority: value,
-            isCurrent: async () => { try { await verifyCurrent(); return true; } catch { return false; } } });
-        },
-      } });
-    let result: McpServerCatalogSnapshotV1;
-    if (modeVerifiedAfterReady) {
-      await verifyCurrent();
-      result = catalog;
-    } else {
-      const admitted = await readStorageContext('identity');
-      await verifyCurrent();
-      result = admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
-    }
-    // Maintenance may attach cleanup metadata, but cannot invalidate the
-    // immutable first-ready capture merely by returning a different object.
-    if (result.status !== 'ready' || admittedCatalog === undefined) admittedCatalog = result;
-    if (!modeVerifiedAfterReady) await input.publishCatalog?.(result, launchRead);
+    const catalog = await loadMcpServerCatalogV1({ ...context, signal: input.signal, readRow });
+    const admitted = await readStorageContext('identity');
+    await verifyCurrent();
+    const result = admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
+    admittedCatalog = result;
+    await input.publishCatalog?.(result, launchRead);
+    if (result.status === 'ready') onReady?.(result);
     return result;
   };
-  /** Finite operations use the same admission owner without starting optional retained maintenance. */
-  const readCatalogForOperation = async (): Promise<McpServerCatalogSnapshotV1> => {
-    return readCatalog(undefined, { maintainSource: false });
-  };
+  const readCatalogForOperation = () => readCatalog();
   const requireMutableCatalog = (snapshot: McpServerCatalogSnapshotV1) => {
     if (snapshot.status !== 'ready') throw new McpServerCatalogUnavailableError(
       snapshot.status === 'unavailable' ? snapshot.reason : snapshot.status);
@@ -350,7 +283,7 @@ function createCapturedStore(input: Readonly<{
         upstreamObservedAt: Math.max(now, (entry.origin.upstreamObservedAt ?? -1) + 1) } };
     });
     if (attempted.length === 0) return;
-    const receipt = await writeAndPublishCatalog({ catalog: { ...snapshot.catalog, servers }, expectedRevision: snapshot.revision });
+    const receipt = await writeAndPublishCatalog({ catalog: { ...snapshot.catalog, servers }, expectedRevision: snapshot.revision }, snapshot.catalog);
     if (receipt.status === 'updated') return;
     if (receipt.status === 'conflict') {
       const current = requireMutableCatalog(await readCatalogForOperation());
@@ -379,10 +312,10 @@ function createCapturedStore(input: Readonly<{
       const snapshot = capturedCatalog ?? (incumbent?.status === 'ready' ? incumbent : incumbent === undefined ? admittedCatalog : undefined)
         ?? await readCatalogForOperation();
       await verifyCurrent();
-      if (snapshot.status !== 'ready' || snapshot.authority !== 'active' || snapshot.revision === 'absent') throw Object.assign(new Error('MCP catalog is unavailable'), {
+      if (snapshot.status !== 'ready' || snapshot.authority !== 'active') throw Object.assign(new Error('MCP catalog is unavailable'), {
         code: 'mcp_catalog_unavailable', reason: snapshot.status === 'unavailable' ? snapshot.reason : snapshot.status });
       if (expectedRevision !== undefined && snapshot.revision !== expectedRevision) return { status: 'conflict' as const,
-        revision: snapshot.revision };
+        revision: snapshot.revision === 'absent' ? -1 : snapshot.revision };
       let pluginItemIds: readonly string[] = [];
       if (change.kind === 'plugin-defaults') {
         // Install defaults operate on admitted declarations from the prepared runtime.
@@ -394,10 +327,11 @@ function createCapturedStore(input: Readonly<{
         pluginItemIds = (await readPluginMcpServerMetadata()).map(item => item.id);
       }
       await verifyCurrent();
-      const commit = (current: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }> & { revision: number }) =>
+      const sourceSettingsVersion = snapshot.revision === 'absent' ? (await readSourceSnapshot()).version : undefined;
+      const commit = (current: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }>) =>
         commitMcpServerCatalogMutationV1({ catalog: current.catalog, revision: current.revision, change, scope,
         ctx: { nowMs: Date.now(), newId: randomUUID, pluginItemIds },
-        writeCatalog: value => writeAndPublishCatalog(value, current.catalog) });
+        writeCatalog: value => writeAndPublishCatalog({ ...value, ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion } : {}) }, current.catalog) });
       let current = { ...snapshot, revision: snapshot.revision };
       let result = await commit(current);
       if (change.kind !== 'tools-snapshot') return result;
@@ -405,10 +339,10 @@ function createCapturedStore(input: Readonly<{
       while (result.status === 'conflict') {
         // Only this conflict's committed advancement permits rebasing; a newer
         // later read cannot authorize replay after a non-advancing refusal.
-        if (result.revision <= current.revision) return result;
+        if (current.revision !== 'absent' && result.revision <= current.revision) return result;
         const observed = await readCatalogForOperation();
         if (observed.status !== 'ready' || observed.authority !== 'active' || typeof observed.revision !== 'number'
-          || observed.revision <= current.revision
+          || current.revision !== 'absent' && observed.revision <= current.revision
           || !isDeepStrictEqual(testedConfiguration, readSnapshotConfiguration(observed.catalog, change.serverId))) return result;
         // A peer's observation advances the shared row without changing what
         // this probe tested. Reapply only this observation at the same CAS owner.

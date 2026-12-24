@@ -19,10 +19,10 @@ import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { replaceSavedSecretCatalogInSnapshot, withdrawSavedSecretCatalogInSnapshot, type ActiveAccountSettingsSnapshot, replaceSavedSecretLegacyImportInSnapshot, replaceProfileCatalogInSnapshot, replaceProviderConnectionsCatalogInSnapshot, preserveAccountCatalogsInSnapshot, preserveConnectedAccountCatalogCleanup, replaceNotificationChannelCatalogInSnapshot, resolveAcpCatalogRevisionAdmission } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
+import { replaceSavedSecretCatalogInSnapshot, withdrawSavedSecretCatalogInSnapshot, type ActiveAccountSettingsSnapshot, replaceProfileCatalogInSnapshot, replaceProviderConnectionsCatalogInSnapshot, preserveAccountCatalogsInSnapshot, preserveConnectedAccountCatalogCleanup, replaceNotificationChannelCatalogInSnapshot, resolveAcpCatalogRevisionAdmission } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState, SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
+import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState } from './savedSecretCatalog';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 
 type RetainLaunchCatalogObservation = () => import('@/api/client/accountEncryptionCurrentnessObservation').RetainedLaunchCatalogObservation;
@@ -48,7 +48,6 @@ export type SavedSecretOperationContextV1 = Readonly<{
   subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   replaceAccountSettings(snapshot: ActiveAccountSettingsSnapshot, signal?: AbortSignal): Promise<boolean>;
-  commitLegacyImportResult(input: Readonly<{ expectedSettingsVersion: number; result: SavedSecretLegacyImportResultV1 }>): Promise<boolean>;
   commitProfileCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProfileCatalogSnapshotV1 }>): Promise<boolean>;
   commitApprovalProfileCatalog(catalog: NonNullable<ActiveAccountSettingsSnapshot['approvalProfileCatalog']>): Promise<boolean>;
   commitNotificationChannelCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: NotificationChannelCatalogSnapshotV1; signal?: AbortSignal }>): Promise<boolean>;
@@ -292,11 +291,6 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot, resourceIds));
       return true;
     },
-    commitLegacyImportResult: async (result: Parameters<SavedSecretOperationContextV1['commitLegacyImportResult']>[0]) => {
-      if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== result.expectedSettingsVersion) return false;
-      replaceSnapshot(replaceSavedSecretLegacyImportInSnapshot(snapshot, result.result));
-      return true;
-    },
     commitProfileCatalog: async (profile: Parameters<SavedSecretOperationContextV1['commitProfileCatalog']>[0]) => {
       if (!readSnapshot() || !snapshot || snapshot.settingsVersion !== profile.expectedSettingsVersion) return false;
       replaceSnapshot(replaceProfileCatalogInSnapshot(snapshot, profile.catalog));
@@ -319,8 +313,9 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     },
     commitMcpCatalog: async (catalog, launchRead, signal) => {
       if (!await isCurrent(signal) || !snapshot) return false;
-      // An inactive source observation is not confirmed destination authority.
-      if (catalog.status === 'ready' && catalog.revision === 'absent') return false;
+      // Nothing saved yet is an ordinary answer, unless this operation already saw a saved row.
+      if (catalog.status === 'ready' && catalog.revision === 'absent'
+        && (catalog.authority !== 'active' || mcpRevision !== undefined)) return false;
       if (catalog.status === 'ready' && typeof catalog.revision === 'number') {
         if (mcpRevision !== undefined && catalog.revision < mcpRevision) return false;
         mcpRevision = catalog.revision;

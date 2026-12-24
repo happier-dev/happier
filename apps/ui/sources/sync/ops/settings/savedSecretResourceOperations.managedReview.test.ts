@@ -6,9 +6,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -26,25 +25,18 @@ import { readProfileCatalog } from '@/sync/api/account/apiProfileCatalog';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
-import { createSavedSecretResource, deleteSavedSecretResource, updateSavedSecretResource, promotePersonalSavedSecretResource } from './savedSecretResourceOperations';
+import { createSavedSecretResource, deleteSavedSecretResource, updateSavedSecretResource } from './savedSecretResourceOperations';
 import { TokenStorage, type AuthCredentials, type HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema,
-    SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
-import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { deriveSettingsSecretsKeySet, encryptSecretString } from '@/sync/encryption/secretSettings';
-import type { ArtifactCreateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import tweetnacl from 'tweetnacl';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -145,7 +137,7 @@ describe('Saved Secret native responsibility review through its real delete owne
         expect(getSyncSingleton().encryption).toBe(focusedEncryption);
     });
 
-    it.each(['convert', 'approved-promotion'] as const)('uses captured E2EE keys with a focused keyless Plain Account (%s)', async operation => {
+    it('uses captured E2EE keys with a focused keyless Plain Account', async () => {
         const accountId = 'encrypted-secret-owner';
         const targetUrl = 'https://encrypted-secret-target.test';
         const targetProfile = await upsertServerProfileOnly({ serverUrl: targetUrl, name: 'Encrypted destination' });
@@ -176,106 +168,56 @@ describe('Saved Secret native responsibility review through its real delete owne
         expect(getSyncSingleton().encryption).toBeNull();
         await persistTargetCredentials(targetUrl, targetHome.id, targetCredentials);
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(targetHome.id), accountId };
-        const secret = { id: 'personal-cross-home', name: 'Key', kind: 'token' as const, createdAt: 1, updatedAt: 2,
-            encryptedValue: { _isSecretValue: true as const, encryptedValue: encryptSecretString('target-private', deriveSettingsSecretsKeySet(targetMaterial).writeKey) } };
-        const resourceId = operation === 'convert' ? 'resource-cross-home' : deriveSavedSecretImportResourceIdV1({ accountId,
-            source: { kind: 'personal-saved-secret', secretId: secret.id } });
-        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, ...(operation === 'convert'
-            ? { approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] } }
-            : { actions: { 'secrets.shared.promote': { approvalRequiredSurfaces: ['ui'] } } }) });
-        let source: Record<string, unknown> = { actionsSettingsV1, ...(operation === 'approved-promotion' ? { secrets: [secret] } : {}) };
-        let approved = false;
-        const resourceDataKey = new Uint8Array(32).fill(19);
+        const resourceId = 'resource-cross-home';
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] } });
         const writes: { path: string; body: unknown }[] = [];
-        const artifacts: ArtifactCreateRequest[] = [];
-        const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
             if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
             expect(url.origin).toBe(targetUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${targetCredentials.token}`);
-            const artifactResponse = artifactStore.handle(`${url.pathname}${url.search}`, init);
-            if (artifactResponse) {
-                if (url.pathname === '/v1/artifacts' && init?.method === 'POST') artifacts.push(JSON.parse(String(init.body)));
-                return artifactResponse;
-            }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
             if (url.pathname === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
             // 263571943a8a includes retained machine presets in the promotion reference census.
             if (url.pathname === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [] });
             if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [] });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
-                settingsVersion: approved ? 5 : 4, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
+                settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: targetMaterial, payload: source, randomBytes: tweetnacl.randomBytes }) }, version: approved ? 5 : 4 });
+                c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: targetMaterial, payload: { actionsSettingsV1 }, randomBytes: tweetnacl.randomBytes }) }, version: 4 });
             if (url.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], complete: true,
                 nextCursor: null, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] });
             if (url.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
             if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
             if (url.pathname === REMOTE_HOST_ROWS_ROUTE_V1) return Response.json(RemoteHostCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
             if (emptyReferenceCatalogRows.has(url.pathname)) return Response.json(emptyReferenceCatalogRows.get(url.pathname));
-            if (url.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: operation === 'approved-promotion' && !approved ? [] : [{
-                resourceId, encryptionMode: approved ? 'e2ee' : 'plain',
-                storedContent: approved ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-                    content: { v: 1, name: 'Key', kind: 'token', value: 'target-private' }, randomBytes: tweetnacl.randomBytes })
-                    : { t: 'plain', v: { v: 1, name: 'Key', kind: 'token', value: 'target-private' } },
-                recipientEnvelope: approved ? { encryptedDataKey: encryptDataKeyForRecipientV0(resourceDataKey, encodeBase64(targetEncryption.contentDataKey, 'base64')),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(targetEncryption.contentDataKey) } : null,
+            if (url.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
+                resourceId, encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Key', kind: 'token', value: 'target-private' } },
+                recipientEnvelope: null,
                 entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
-                    name: 'Key', kind: 'token', revision: approved ? 1 : 3, materialStatus: 'ready',
+                    name: 'Key', kind: 'token', revision: 3, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
-            if (url.pathname === '/v1/account/saved-secrets/resources/envelope-census') return Response.json({ resourceId, revision: approved ? 1 : 4,
+            if (url.pathname === '/v1/account/saved-secrets/resources/envelope-census') return Response.json({ resourceId, revision: 4,
                 nextCursor: null, recipients: [{ account: { kind: 'account', accountId: 'ready-recipient', firstName: null, lastName: null, username: null, avatarUrl: null }, envelopeStatus: 'missing',
                     readiness: { status: 'available', contentPublicKey: encodeBase64(targetEncryption.contentDataKey, 'base64'),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(targetEncryption.contentDataKey) } }] });
             if (init?.method === 'POST') {
                 const body: unknown = JSON.parse(String(init.body));
                 writes.push({ path: url.pathname, body });
-                if (url.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
-                    const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
-                    if (mutation.nextSettings?.t !== 'encrypted') throw new Error('Expected captured encrypted source rewrite');
-                    source = AccountSettingsPersistedObjectSchema.parse(openAccountScopedBlobCiphertext({ kind: 'account_settings',
-                        material: targetMaterial, ciphertext: mutation.nextSettings.c })?.value);
-                    approved = true;
-                    return Response.json({ resourceId: mutation.resourceId, settingsVersion: 5 });
-                }
-                return Response.json({ resourceId, revision: approved ? 1 : 4 });
+                return Response.json({ resourceId, revision: 4 });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        if (operation === 'convert') {
-            expect(await updateSavedSecretResource({ scope, resourceId, expectedRevision: 3, toMode: 'e2ee',
-                decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true });
-            const write = writes.find(value => value.path.endsWith('/update'));
-            expect(write).toBeDefined();
-            const mutation = SharedSavedSecretUpdateInputV1Schema.parse(write!.body);
-            const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
-            expect(key).not.toBeNull();
-            expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!, storedContent: mutation.storedContent })).toMatchObject({ value: 'target-private' });
-        } else {
-            // 87d625db617: the person's own UI Ask confirms in this invocation.
-            const { Modal } = await import('@/modal');
-            const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
-            try {
-                expect(await promotePersonalSavedSecretResource({ scope, expectedSettingsVersion: 4, secret,
-                    accountGrants: ['ready-recipient'], teamGrants: [], groupGrants: [] }))
-                    .toEqual({ ok: true, resourceRef: `happier:shared-secret:v1:${resourceId}` });
-                expect(confirmation).toHaveBeenCalledTimes(1);
-            } finally { confirmation.mockRestore(); }
-            expect(artifacts).toEqual([]);
-            const promotions = writes.filter(value => value.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']);
-            expect(promotions).toHaveLength(1);
-            const promotion = SharedSavedSecretPromoteInputV1Schema.parse(promotions[0]!.body);
-            const key = await targetEncryption.decryptEncryptionKey(promotion.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
-            expect(key).not.toBeNull();
-            expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!,
-                storedContent: promotion.storedContent })).toMatchObject({ value: 'target-private' });
-            const repairs = writes.filter(value => value.path.endsWith('/envelopes/repair'));
-            expect(repairs).toHaveLength(1);
-            expect(SavedSecretResourceEnvelopeRepairInputV1Schema.parse(repairs[0]!.body)).toMatchObject({ resourceId, expectedRevision: 1,
-                keyEnvelopes: [{ recipientAccountId: 'ready-recipient' }] });
-        }
+        expect(await updateSavedSecretResource({ scope, resourceId, expectedRevision: 3, toMode: 'e2ee',
+            decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true });
+        const write = writes.find(value => value.path.endsWith('/update'));
+        expect(write).toBeDefined();
+        const mutation = SharedSavedSecretUpdateInputV1Schema.parse(write!.body);
+        const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
+        expect(key).not.toBeNull();
+        expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!, storedContent: mutation.storedContent })).toMatchObject({ value: 'target-private' });
         expect(getSyncSingleton().encryption).toBeNull();
     });
 

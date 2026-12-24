@@ -115,9 +115,8 @@ describe('scoped Profile publication', () => {
         const record = ProfileRecordV1Schema.parse({ v: 1, id: 'p', definition: { kind: 'artifact', artifactId: 'a' }, enabled: true, promptStack: [], secretBindings: {} });
         const ready = { status: 'ready' as const, authority: 'inactive' as const, source: 'destination' as const, control: null, controlRevision: 'absent' as const,
             records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 };
-        const projection = { cleanup: { status: 'cleanup-pending' as const, reason: 'source-conflict' as const } };
         const artifacts = new Map([['a', { artifactId: 'a', header: { kind: 'launch-profile.v1' }, body: '{}' }]]);
-        owner.applyProfileCatalogSnapshot(scope, ready, true, artifacts, projection);
+        owner.applyProfileCatalogSnapshot(scope, ready, true, artifacts);
         const initial = owner.getProfileCatalogSnapshot(scope)!;
         expect(initial).toMatchObject({ source: 'destination' });
         owner.beginProfileCatalogLoad(scope);
@@ -125,10 +124,9 @@ describe('scoped Profile publication', () => {
         expect(owner.getProfileCatalogSnapshot(scope)?.data).toBe(initial.data);
         expect(owner.getProfileCatalogSnapshot(scope)?.dataComplete).toBe(true);
         expect(owner.getProfileCatalogSnapshot(scope)).toMatchObject({ source: 'destination' });
-        expect(owner.getProfileCatalogSnapshot(scope)?.cleanup).toBe(initial.cleanup);
         owner.applyProfileCatalogSnapshot(scope, ready, false);
         expect(owner.getProfileCatalogSnapshot(scope)?.catalog.status).toBe('loading');
-        owner.applyProfileCatalogSnapshot(scope, ready, true, artifacts, projection);
+        owner.applyProfileCatalogSnapshot(scope, ready, true, artifacts);
         expect(owner.getProfileCatalogSnapshot(scope)?.data).toBe(initial.data);
         const restored = owner.getProfileCatalogSnapshot(scope);
         owner.applyProfileCatalogSnapshot({ serverId: 'other', accountId: 'account' }, ready, true);
@@ -143,6 +141,5 @@ describe('scoped Profile publication', () => {
         expect(owner.getProfileCatalogSnapshot(scope)?.dataComplete).toBe(false);
         owner.applyProfileCatalogSnapshot(scope, { status: 'unavailable', reason: 'unauthorized' }, true);
         expect(owner.getProfileCatalogSnapshot(scope)).toMatchObject({ data: null, source: null, dataComplete: false });
-        expect(owner.getProfileCatalogSnapshot(scope)?.cleanup).toBeUndefined();
     });
 });

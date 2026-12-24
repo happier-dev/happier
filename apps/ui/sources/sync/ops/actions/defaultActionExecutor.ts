@@ -2621,14 +2621,7 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       mutationServices: { readAgentCatalog: createVoiceAgentSettingsCatalogReader(accountContext ?? null),
         prepareLegacyAgentSelection: createLegacyVoiceChatSelectionPreparer(accountContext ?? null,
-          createVoiceAgentSettingsCatalogReader(accountContext ?? null),
-          { onBlockingApprovalPending: opts?.onBlockingApprovalPending }),
-        ...(accountContext ? { importLegacyVoiceChat: async (context: ActionExecutorContext) => {
-          const { importLegacyVoiceOpenAiChatProvider } = await import('@/sync/ops/settings/legacyVoiceChatImport');
-          return importLegacyVoiceOpenAiChatProvider(accountContext.accountLifetime.scope, undefined, {
-            actionContext: context, executorOptions: { onBlockingApprovalPending: opts?.onBlockingApprovalPending },
-          });
-        } } : {}),
+          createVoiceAgentSettingsCatalogReader(accountContext ?? null)),
         ...(accountContext && opts?.voiceSettingsEdit ? { voiceSettingsEdit: opts.voiceSettingsEdit } : {}),
         ...(accountContext && opts?.voiceModelPackPresentation ? { voiceModelPackPresentation: opts.voiceModelPackPresentation } : {}),
         ...(accountContext ? createAtmosphereSettingServices(accountContext) : {}),

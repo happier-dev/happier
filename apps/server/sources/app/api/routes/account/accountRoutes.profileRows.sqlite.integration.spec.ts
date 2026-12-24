@@ -90,6 +90,42 @@ describe('Account Profile rows (SQLite)', () => {
         } finally { await app.close(); }
     });
 
+    it('imports 2 or 20 Profiles with Saved Secret bindings in the same number of SQL statements', async () => {
+        const counts = [];
+        for (const size of [2, 20]) {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const resourceId = randomUUID();
+            const ref = formatSharedSavedSecretRefV1(resourceId);
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, displayName: 'Fixture', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'token', value: 'fixture-private' } },
+            }))).toMatchObject({ ok: true });
+            const mutations = Array.from({ length: size }, (_, index) => {
+                const id = `released-${index}`;
+                return { id, operation: 'import' as const, expectedRevision: 'absent' as const,
+                    content: { t: 'plain' as const, v: ProfileRecordV1Schema.parse({
+                        ...record, id, secretBindings: { TOKEN: ref },
+                        definition: { ...record.definition, profile: { ...record.definition.profile, id } },
+                    }) }, referencedSavedSecretIds: [ref], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] };
+            });
+            if (size === 2) {
+                const [first, second] = mutations;
+                await expect(mutateProfileRows({ accountId: owner.id, mutations: [
+                    first, { ...second, savedSecretRevisions: [] },
+                ] })).resolves.toMatchObject({ status: 'invalid-reference' });
+                expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(0);
+            }
+            const { result, summary } = await captureSqlTelemetry(() => mutateProfileRows({ accountId: owner.id, mutations }));
+            expect(result).toMatchObject({ status: 'updated', rows: mutations.map(mutation => ({
+                id: mutation.id, revision: 0, content: mutation.content,
+            })) });
+            if (!summary?.sqlFingerprints) throw new Error('Expected Profile import SQL telemetry');
+            counts.push(summary.sqlFingerprints.reduce((count, query) => count + query.count, 0));
+        }
+        expect(counts[0]).toBeGreaterThan(0);
+        expect(counts[1]).toBe(counts[0]);
+    });
+
     it('opens one active Profile page with only its catalog snapshot statements', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
             settings: JSON.stringify({ t: 'plain', v: { profiles: [] } }) } });

@@ -4,14 +4,13 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { AccountSettingsV2UpdateRequestSchema, AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { ProfileTransferMutationV1Schema, type ProfileTransferRowReadResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { type ProfileTransferRowReadResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { refreshActiveProfileCatalog, reobserveActiveProfileCatalog } from './hydrateProfileCatalog';
+import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
 import { readAccountLaunchProfiles } from './readProfilesFromAccountSettings';
 import { resolveCanonicalSpawnProfile } from './validateSpawnProfile';
 import { resolveSpawnLaunchProfileDefaults } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
@@ -25,10 +24,9 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 it.each([
-  { state: 'active', custody: 'daemon' }, { state: 'absent', custody: 'daemon' },
-  { state: 'active', custody: 'requester' }, { state: 'absent', custody: 'requester' },
-] as const)('reads current launch Profiles without maintenance while retaining activation ($state, $custody)', async ({ state, custody }) => {
-  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: `profile-current-${state}-${custody}` })).toString('base64url')}.signature`, encryption: null };
+  'daemon', 'requester',
+] as const)('reads current launch Profiles without reading Settings (%s)', async custody => {
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: `profile-current-${custody}` })).toString('base64url')}.signature`, encryption: null };
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
     definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Fresh', createdAt: 1, updatedAt: 1 } } });
   const controlRecord = { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 7, migratedLogicalRevision: 7,
@@ -36,13 +34,11 @@ it.each([
   const activeCatalog: ProfileCatalogSnapshotV1 = { status: 'ready', source: 'destination', authority: 'active',
     records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 0,
     control: { record: controlRecord, revision: 1 }, controlRevision: 1 };
-  let control: ProfileTransferRowReadResponseV1 = state === 'active'
-    ? { status: 'present', revision: 1, content: { t: 'plain', v: controlRecord } } : { status: 'absent' };
-  let rows: Extract<ReturnType<typeof ProfileRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] = state === 'active'
-    ? [{ id: record.id, revision: 2, content: { t: 'plain', v: record } }] : [];
+  const control: ProfileTransferRowReadResponseV1 = { status: 'present', revision: 1, content: { t: 'plain', v: controlRecord } };
+  const rows: Extract<ReturnType<typeof ProfileRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] =
+    [{ id: record.id, revision: 2, content: { t: 'plain', v: record } }];
   const requests: string[] = [];
   const catalogSourceRequests: string[] = [];
-  const mutations: ReturnType<typeof ProfileTransferMutationV1Schema.parse>[] = [];
   let authoringMemoryObserved = false;
   let revokeAfterPage = false;
   let revoked = false;
@@ -59,23 +55,14 @@ it.each([
       } else if (path === '/v1/account/entity-rows/profiles') {
         if (revokeAfterPage) revoked = true;
         response.end(JSON.stringify({ status: 'listed', rows, nextCursor: null, complete: true,
-          diagnostics: [], referenceGuardRevision: rows.length ? 0 : 'absent', transferControl: control }));
+          diagnostics: [], referenceGuardRevision: 0, transferControl: control }));
       } else if (path === '/v1/account/entity-rows/profiles/reference-guard') {
-        response.end(JSON.stringify({ status: 'ready', revision: rows.length ? 0 : 'absent' }));
-      } else if (path === '/v1/account/entity-rows/profiles/transfer' && request.method === 'POST') {
-        let body = '';
-        for await (const chunk of request) body += String(chunk);
-        const mutation = ProfileTransferMutationV1Schema.parse(JSON.parse(body));
-        mutations.push(mutation);
-        if (mutation.operation === 'prepare') rows = mutation.imports.map(row => ({ id: row.id, revision: 0, content: row.content }));
-        control = { status: 'present', revision: mutation.operation === 'prepare' ? 1 : 2, content: mutation.content };
-        response.end(JSON.stringify({ status: 'updated', revision: control.revision, cursor: control.revision }));
+        response.end(JSON.stringify({ status: 'ready', revision: 0 }));
       } else if (path === '/v1/account/entity-rows/profiles/transfer') {
         response.end(JSON.stringify(control));
       } else if (path === '/v2/account/settings' && request.method === 'GET') {
         if (!authoringMemoryObserved) catalogSourceRequests.push(path);
-        response.end(JSON.stringify({ version: 7, content: { t: 'plain', v: state === 'absent'
-          ? { profiles: [{ v: 2, id: 'focused', name: 'Fresh', createdAt: 1, updatedAt: 1 }] } : {} } }));
+        response.end(JSON.stringify({ version: 7, content: { t: 'plain', v: {} } }));
       } else if (path === '/v1/account/encryption') {
         response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
       } else if (path === '/v1/account/authoring-memory/lastUsedProfile') {
@@ -101,34 +88,30 @@ it.each([
       const settings = accountSettingsParse({});
       const snapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 7, loadedAtMs: 1,
         settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
-        ...(state === 'active' ? { profileCatalog: activeCatalog } : {}) };
+        profileCatalog: activeCatalog };
       // Requester admission is the custody boundary; final Account-mode proof
       // remains actual HTTP after the private page and reference reads.
       const operationContext = custody === 'requester' ? createInvocationSavedSecretOperationContextV1({
         credentials, snapshot, serverHttpBaseUrl: base, isCurrent: async () => true,
       }) : undefined;
       setActiveAccountSettingsSnapshot(operationContext ? { ...snapshot, scopeKey: 'foreign-daemon',
-        profileCatalog: state === 'absent' ? activeCatalog : undefined } : snapshot);
+        profileCatalog: undefined } : snapshot);
       const daemonSnapshot = getActiveAccountSettingsSnapshot();
       const read = () => readAccountLaunchProfiles(settings, credentials, undefined, undefined, operationContext);
       expect((await read()).profiles.find(profile => profile.id === 'focused')).toMatchObject({ name: 'Fresh',
-        profileRecordRevision: state === 'active' ? 2 : 0 });
+        profileRecordRevision: 2 });
       expect(boundaryError).toBeUndefined();
       expect(requests.some(path => path.startsWith('GET /v1/artifacts'))).toBe(true);
-      if (state === 'absent') expect(mutations.map(mutation => mutation.operation)).toEqual(['prepare', 'activate']);
-      else {
-        expect(mutations).toEqual([]);
-        // The separate Authoring Memory owner still inspects its retained
-        // Settings source after its row. Catalog reobservation must not do so.
-        expect(catalogSourceRequests).toEqual([]);
-        expect(requests.filter(path => path.startsWith('GET /v2/account/settings/history')
-          || path.startsWith('GET /v1/account/entity-rows/') && !path.startsWith('GET /v1/account/entity-rows/profiles'))).toEqual([]);
-        revokeAfterPage = true;
-        await expect(read()).rejects.toMatchObject({ code: 'profile_catalog_unavailable' });
-        expect(revoked).toBe(true);
-        expect((operationContext ? operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.profileCatalog)
-          .not.toMatchObject({ status: 'ready' });
-      }
+      // The separate Authoring Memory owner still inspects its retained
+      // Settings source after its row. Catalog reobservation must not do so.
+      expect(catalogSourceRequests).toEqual([]);
+      expect(requests.filter(path => path.startsWith('GET /v2/account/settings/history')
+        || path.startsWith('GET /v1/account/entity-rows/') && !path.startsWith('GET /v1/account/entity-rows/profiles'))).toEqual([]);
+      revokeAfterPage = true;
+      await expect(read()).rejects.toMatchObject({ code: 'profile_catalog_unavailable' });
+      expect(revoked).toBe(true);
+      expect((operationContext ? operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.profileCatalog)
+        .not.toMatchObject({ status: 'ready' });
       if (operationContext) expect(getActiveAccountSettingsSnapshot()).toBe(daemonSnapshot);
     });
   } finally {
@@ -390,78 +373,6 @@ it.each(['enabled', 'remembered'] as const)('admits a visible native builtin pre
   raw = { favoriteProfiles: [profileId], profileEnabledById: { [profileId]: false } };
   settingsVersion += 1;
   expect(resolveCanonicalSpawnProfile(await capture())).toMatchObject({ ok: false });
-});
-
-it.each(['applied', 'conflict'] as const)('cleans transferred source and retained history under the original active control while keeping destination admission on history %s', async historyResult => {
-  const credentials = { token: 'transfer-demand-test', encryption: null };
-  let raw: Record<string, unknown> = { profiles: [{ v: 2, id: 'retained', name: 'Retained', createdAt: 1, updatedAt: 1 }],
-    futurePreference: { preserve: true } };
-  let settingsVersion = 7;
-  let historyContent = { t: 'plain' as const, v: raw };
-  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 7,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-  let control: ProfileTransferRowReadResponseV1 = { status: 'absent' };
-  let rows: ReadonlyArray<{ id: string; revision: number; content: unknown }> = [];
-  const operations: string[] = [];
-  vi.spyOn(axios, 'get').mockImplementation(async (input) => {
-    const path = new URL(String(input)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, settingsVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-    if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
-    if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: rows.length ? 0 : 'absent' } };
-    if (path.endsWith('/transfer')) return { status: 200, data: control };
-    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: raw }, version: settingsVersion } };
-    // The history owner captures every private catalog before normalizing; this
-    // predecessor fixture has no catalog besides the transferred Profiles.
-    if (path.startsWith('/v1/account/entity-rows/') && path !== '/v1/account/entity-rows/profiles') {
-      return { status: 404, data: {} };
-    }
-    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
-      version: 7, contentKind: 'plain', byteLength: 100, createdAt: '2026-01-01T00:00:00.000Z' }] } };
-    if (path === '/v2/account/settings/history/7') return { status: 200, data: {
-      version: 7, content: historyContent, createdAt: '2026-01-01T00:00:00.000Z' } };
-    if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows,
-      nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: rows.length ? 0 : 'absent', transferControl: control } };
-    throw new Error(`Unexpected transfer read: ${path}`);
-  });
-  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
-    const path = new URL(String(input)).pathname;
-    if (path === '/v2/account/settings') {
-      const request = AccountSettingsV2UpdateRequestSchema.parse(body);
-      expect(request).toMatchObject({ expectedVersion: 7, expectedProfileTransferRevision: 2,
-        content: { t: 'plain', v: { futurePreference: { preserve: true } } } });
-      if (request.content?.t !== 'plain') throw new Error('Expected actual Plain source cleanup envelope');
-      raw = request.content.v;
-      settingsVersion = 8;
-      operations.push('source-cleanup');
-      return { status: 200, data: { success: true, version: settingsVersion } };
-    }
-    if (path === '/v2/account/settings/history/7/mutate') {
-      const request = AccountSettingsV2HistoryMutationRequestSchema.parse(body);
-      expect(request).toMatchObject({ expectedSettingsVersion: 8, expectedProfileTransferRevision: 2,
-        expectedContent: historyContent, operation: { kind: 'normalize', transferredProfileIds: ['retained'],
-          removedRoots: ['profiles', 'secretBindingsByProfileId'], content: { t: 'plain', v: { futurePreference: { preserve: true } } } } });
-      if (request.operation.kind !== 'normalize' || request.operation.content?.t !== 'plain') {
-        throw new Error('Expected actual Plain retained-history normalization');
-      }
-      if (historyResult === 'applied') historyContent = request.operation.content;
-      operations.push('history-normalize');
-      return { status: 200, data: { status: historyResult } };
-    }
-    expect(path).toBe('/v1/account/entity-rows/profiles/transfer');
-    const mutation = ProfileTransferMutationV1Schema.parse(body);
-    operations.push(mutation.operation);
-    if (mutation.operation === 'prepare') rows = mutation.imports.map((row) => ({ id: row.id, revision: 0, content: row.content }));
-    control = { status: 'present', revision: mutation.operation === 'prepare' ? 1 : 2, content: mutation.content };
-    return { status: 200, data: { status: 'updated', revision: control.revision, cursor: control.revision } };
-  });
-  const catalog = await reobserveActiveProfileCatalog({ credentials });
-  expect(catalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'active', records: [{ revision: 0, record: { id: 'retained' } }] });
-  expect(operations, `cold Profile transfer: ${JSON.stringify(operations)}`).toEqual(['prepare', 'activate', 'source-cleanup', 'history-normalize']);
-  expect(raw).toEqual({ futurePreference: { preserve: true } });
-  expect(historyContent.v).toEqual(historyResult === 'applied' ? raw
-    : { profiles: [{ v: 2, id: 'retained', name: 'Retained', createdAt: 1, updatedAt: 1 }], futurePreference: { preserve: true } });
 });
 
 it('reads the full captured predecessor source rather than its bounded preference projection', async () => {

@@ -395,7 +395,7 @@ describe('SecretsSettingsPage', () => {
     });
 
     it('never renders a secret value, and runs each personal operation from the expanded row', async () => {
-        const { screen, props } = await renderPage({ onSharePersonal: vi.fn() });
+        const { screen, props } = await renderPage();
 
         expect(screen.getTextContent()).not.toContain('sk-never-rendered');
         await screen.pressByTestIdAsync('saved-secret:personal-a:header');
@@ -406,12 +406,10 @@ describe('SecretsSettingsPage', () => {
         await screen.pressByTestIdAsync('saved-secret:personal-a:rename');
         await act(async () => { screen.changeTextByTestId('saved-secret:personal-a:edit-input', 'Renamed key'); });
         await screen.pressByTestIdAsync('saved-secret:personal-a:edit-save');
-        await screen.pressByTestIdAsync('saved-secret:personal-a:share');
         await screen.pressByTestIdAsync('saved-secret:personal-a:delete');
 
         expect(props.onRotatePersonal).toHaveBeenCalledWith(PERSONAL, 'replacement-secret');
         expect(props.onRenamePersonal).toHaveBeenCalledWith(PERSONAL, 'Renamed key');
-        expect(props.onSharePersonal).toHaveBeenCalledWith(PERSONAL);
         expect(props.onDeletePersonal).toHaveBeenCalledWith(PERSONAL);
         expect(screen.getTextContent()).not.toContain('sk-never-rendered');
     });
@@ -500,16 +498,16 @@ describe('SecretsSettingsPage', () => {
         expect(glyph(ready.ref)).toBeUndefined();
     });
 
-    it('opens the access editor inside the secret\'s own row, and the create editor in a draft row', async () => {
-        const accessElement = <React.Fragment key="access"><AccessProbe /></React.Fragment>;
+    it('opens the access editor on the secret\'s own page, and the create editor in a draft row', async () => {
+        const owned = ownedEntry({ ref: 'happier:shared-secret:v1:shared-a', name: 'Shared key', kind: 'apiKey',
+            audience: { accounts: [], teams: [], groups: [] } });
+        const { screen: detail } = await renderPage({ personalSecrets: [], sharedEntries: [owned], selectedRef: owned.ref, onManageAccessShared: vi.fn(),
+            accessEditor: { key: owned.ref, element: <AccessProbe /> } });
+        expect(detail.findByTestId('access-probe')).toBeTruthy();
         const { screen } = await renderPage({
-            onSharePersonal: vi.fn(),
-            accessEditor: { key: PERSONAL.id, element: accessElement },
             createEditor: <CreateProbe />,
         });
 
-        // The row with the open access editor is expanded without being pressed.
-        expect(screen.findByTestId('access-probe')).toBeTruthy();
         expect(screen.findByTestId('saved-secret-draft')).toBeTruthy();
         expect(screen.findByTestId('create-probe')).toBeTruthy();
         // While adding, the section's Add is not offered a second time.

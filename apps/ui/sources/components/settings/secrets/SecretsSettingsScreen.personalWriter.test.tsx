@@ -2,7 +2,6 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
@@ -110,22 +109,11 @@ it('explains a refused personal creation and keeps its draft available for retry
     await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-editor')).toBeNull());
 });
 
-it('renames and replaces an imported private resource directly, but confirms deletion once', async () => {
-    const secret = { id: 'personal-inline', name: 'Personal key', kind: 'apiKey' as const,
-        encryptedValue: { _isSecretValue: true as const, value: 'original-personal-secret' }, createdAt: 1, updatedAt: 1 };
-    const settings = settingsParse({ secrets: [secret],
-        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-            approvalWaivedSurfaces: { 'secrets.shared.promote': ['ui'] },
-        }),
-    });
-    // This fixture supplies Home-stored Plain content before device key setup.
-    home = await createSecretSettingsTestHarness({ settings, rawSettings: settings });
-    const ref = `happier:shared-secret:v1:${deriveSavedSecretImportResourceIdV1({ accountId: home.scope.accountId,
-        source: { kind: 'personal-saved-secret', secretId: secret.id } })}`;
+it('renames and replaces a private resource directly, but confirms deletion once', async () => {
+    home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+    const { ref } = (await home.addOwnerResource('plain', 'private-resource')).entry;
     const screen = await renderSecretPage(ref);
-    await vi.waitFor(() => expect(home?.promotions).toHaveLength(1));
     await waitForSecretPage(ref, screen);
-    expect(home.persistedSettings.secrets).toEqual([]);
     const settingsWritesBeforeEdit = home.settingsWrites.length;
     confirm.mockClear();
 

@@ -92,7 +92,6 @@ it('reads shared material once per Provider admission while retaining history re
       .toMatchObject({ status: 'ready', value: rotatedValue });
     expect(unexpected).toEqual([]);
     expect(calls.filter(call => call.path === '/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
-    expect(operationContext.readSnapshot()?.savedSecretLegacyImport).toMatchObject({ status: 'complete' });
   }
   access = false;
   calls.length = 0;

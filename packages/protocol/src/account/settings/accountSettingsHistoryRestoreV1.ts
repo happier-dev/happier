@@ -4,14 +4,14 @@ import * as z from '../../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { removeTransferredProfileSourcesV1 } from '../../profiles/read.js';
 import { SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
-import { readSavedSecretTransferSourceV1 } from './savedSecretMutationOwner.js';
+import { readSavedSecretTransferSourceV1, removeLegacyInlineVoiceCredentialV1, removeLegacyProfileEnvironmentVariableV1 } from './savedSecretMutationOwner.js';
 import type { AccountSettingsHistorySavedSecretTransferV1, AccountSettingsHistoryLegacyRoleArtifactTransferV1,
   AccountSettingsHistoryPrivateCatalogRevisionsV1 } from './accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from './rolesV1Migration.js';
 import type { PromptLibraryCatalogKeyV1 } from '../../prompts/library/promptLibraryRowsV1.js';
 import { removeTransferredPromptLibrarySourcesV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { removeTransferredProviderConnectionsSourceV1 } from '../../providers/connections/providerConnectionsCatalogV1.js';
-import { isCompleteLegacyNotificationChannelSourceV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
+import { isCompleteLegacyNotificationChannelSourceV1, isCompleteLegacyNotificationChannelV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 import { extractRetainedMcpServerCatalogPolicyV1 } from '../../mcp/servers/serverCatalogV1.js';
@@ -128,6 +128,10 @@ export function normalizeTransferredAccountSettingsHistoryV1(
     if (!completeSource) {
       activeRoots.delete('notificationChannelsV1');
       retainedNotificationSource = true;
+      // An entry nobody can prove holds back only itself: a moved webhook leaves with its signing secret.
+      if (provedSigningSources.size && Array.isArray(recorded.notificationChannelsV1)) recorded = { ...recorded,
+        notificationChannelsV1: recorded.notificationChannelsV1.filter((channel: unknown) => !(channel !== null && typeof channel === 'object'
+          && 'id' in channel && typeof channel.id === 'string' && provedSigningSources.has(channel.id) && isCompleteLegacyNotificationChannelV1(channel))) };
     }
   }
   let retainedRemoteHostSource = false;
@@ -144,8 +148,13 @@ export function normalizeTransferredAccountSettingsHistoryV1(
   const stripped = Object.fromEntries(Object.entries(recorded).filter(([key]) => !activeRoots.has(key)));
   const profilesRemoved = authority.activeTransferredProfileIds === undefined ? stripped
     : removeTransferredProfileSourcesV1(stripped, authority.activeTransferredProfileIds);
-  const next = authority.activePromptLibraryKeys === undefined ? profilesRemoved
+  const promptsRemoved = authority.activePromptLibraryKeys === undefined ? profilesRemoved
     : removeTransferredPromptLibrarySourcesV1(profilesRemoved, authority.activePromptLibraryKeys);
+  // Voice settings and Profiles can repeat a secret, or hold one that was never in the list.
+  const next: Record<string, unknown> = { ...(authority.savedSecretTransfers ?? []).reduce<Readonly<Record<string, unknown>>>((settings, transfer) =>
+    'savedSecretId' in transfer ? removeLegacyInlineVoiceCredentialV1(settings, transfer.savedSecretId)
+      : transfer.source.kind === 'profile-environment-variable' ? removeLegacyProfileEnvironmentVariableV1(settings, transfer.source)
+        : settings, promptsRemoved) };
   if (authority.savedSecretTransfers?.length && Array.isArray(next.secrets)) {
     const migrated = new Set(authority.savedSecretTransfers.flatMap(transfer => 'savedSecretId' in transfer ? [transfer.savedSecretId] : []));
     next.secrets = next.secrets.filter(entry => {

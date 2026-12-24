@@ -46,7 +46,7 @@ type DirectMaterialSourcePredicate =
 type DirectMaterialSourceRevisions = Readonly<{
   settings: number | null;
   providerCatalog: number | 'absent' | null;
-  connectedConfiguration: number | null;
+  connectedConfiguration: number | 'absent' | null;
   accountLifetime: number | null;
 }>;
 

@@ -143,7 +143,7 @@ export function replaceConnectedServiceConfigurationCatalogV1(input: Readonly<{
   createSecretId?: () => string;
   createRevision(): string;
 }>): ConnectedServiceConfigurationCatalogWriteV1 | null {
-  if (input.catalog.record.key !== 'configurations') throw invalid('Configuration catalog is unavailable');
+  if (input.catalog.record.key !== 'configurations' || input.catalog.revision === 'absent') throw invalid('Configuration catalog is unavailable');
   const catalog = input.catalog.record.value;
   const matches = (entry: typeof catalog.entries[number]) => entry.service.pluginId === input.target.service.pluginId
     && entry.service.localId === input.target.service.localId && entry.modeId === input.target.modeId;

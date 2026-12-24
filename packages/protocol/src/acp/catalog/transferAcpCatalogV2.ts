@@ -85,41 +85,61 @@ export function readAcpCatalogTransferSourceV2(input: Readonly<{
     return !unclassifiedPaths.some(reference => reference === path || reference.startsWith(`${path}.`) || reference.startsWith(`${path}[`));
   });
   const references: { path: string; secretId: string }[] = [];
-  for (const { index, definition } of safeDefinitions) {
-    for (const reference of listAcpCatalogSavedSecretRefsV1({ v: 1, definitions: [definition] })) {
-      try {
-        if (parseSavedSecretRefV1(reference.secretId).kind === 'personal') {
-          references.push({ ...reference, path: reference.path.replace(/^definitions\[0\]/u, `backends[${index}]`) });
-        }
-      } catch { return { status: 'unavailable', reason: 'saved-secret-unavailable' }; }
+  const readableDefinitions = safeDefinitions.filter(({ index, definition }) => {
+    const found = listAcpCatalogSavedSecretRefsV1({ v: 1, definitions: [definition] });
+    try {
+      references.push(...found.filter(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal')
+        .map(reference => ({ ...reference, path: reference.path.replace(/^definitions\[0\]/u, `backends[${index}]`) })));
+      return true;
+    } catch {
+      diagnostics.push({ path: `backends[${index}]`, reason: 'unclassified_reference' });
+      return false;
     }
-  }
+  });
   const inventoryResult = { sourceSettingsVersion: input.sourceSettingsVersion,
-    definitions: safeDefinitions.map(({ definition }) => definition), references };
+    definitions: readableDefinitions.map(({ definition }) => definition), references };
   return diagnostics.length > 0 ? { status: 'partial', reason: 'incomplete-inventory', ...inventoryResult, diagnostics }
     : { status: 'ready', ...inventoryResult };
 }
 
-/** Read-only projection. Only complete ready results may transfer authority; mappings come from the Secret owner. */
+/** What stays in Settings after these Agents moved; one that could not move keeps its exact stored entry. */
+export function removeTransferredAcpCatalogSourceV2(rawSettings: Readonly<Record<string, unknown>>,
+  transferredIds: ReadonlySet<string>): Record<string, unknown> {
+  const next = { ...rawSettings };
+  const inventory = predecessorInventory.safeParse(rawSettings.acpCatalogSettingsV1);
+  const root = rawSettings.acpCatalogSettingsV1;
+  if (!inventory.success || !root || typeof root !== 'object') return next;
+  const backends = inventory.data.backends.filter(backend => {
+    const id: unknown = backend && typeof backend === 'object' ? Reflect.get(backend, 'id') : undefined;
+    return typeof id !== 'string' || !transferredIds.has(id);
+  });
+  if (backends.length) next.acpCatalogSettingsV1 = { ...root, backends };
+  else delete next.acpCatalogSettingsV1;
+  return next;
+}
+
+/** Read-only projection; mappings come from the Secret owner. An Agent whose secret has none stays behind alone. */
 export function prepareAcpCatalogTransferV2(input: Readonly<{
   rawSettings: unknown; sourceSettingsVersion: number; savedSecretRefs?: ReadonlyMap<string, string>;
 }>): AcpCatalogTransferV2Result {
   const source = readAcpCatalogTransferSourceV2(input);
   if (source.status !== 'ready' && source.status !== 'partial') return source;
   const transferred: AcpBackendDefinitionV1[] = [];
+  const diagnostics = source.status === 'partial' ? [...source.diagnostics] : [];
   for (const definition of source.definitions) {
     const { transportProfile, auth, ...current } = definition;
     const env: AcpBackendDefinitionV1['env'] = {};
+    let missingSecret = false;
     for (const [name, value] of Object.entries(definition.env)) {
       if (value.t !== 'savedSecret') { env[name] = value; continue; }
-      try {
-        const ref = parseSavedSecretRefV1(value.secretId);
-        const secretId = ref.kind === 'shared_resource' ? value.secretId : input.savedSecretRefs?.get(value.secretId);
-        if (!secretId || parseSavedSecretRefV1(secretId).kind !== 'shared_resource') {
-          return { status: 'unavailable', reason: 'saved-secret-unavailable' };
-        }
-        env[name] = { t: 'savedSecret', secretId };
-      } catch { return { status: 'unavailable', reason: 'saved-secret-unavailable' }; }
+      const ref = parseSavedSecretRefV1(value.secretId);
+      const secretId = ref.kind === 'shared_resource' ? value.secretId : input.savedSecretRefs?.get(value.secretId);
+      if (secretId) env[name] = { t: 'savedSecret', secretId };
+      else missingSecret = true;
+    }
+    if (missingSecret) {
+      diagnostics.push({ path: `definitions[${source.definitions.indexOf(definition)}].env`, reason: 'unclassified_reference' });
+      continue;
     }
     let runtime = current.runtime;
     if (transportProfile === 'kiro') {
@@ -140,7 +160,7 @@ export function prepareAcpCatalogTransferV2(input: Readonly<{
   }
   const record = AcpCatalogRecordV1Schema.safeParse({ v: 1, definitions: transferred });
   if (!record.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
-  return source.status === 'partial' ? { status: 'partial', reason: 'incomplete-inventory', record: record.data,
-    sourceSettingsVersion: source.sourceSettingsVersion, diagnostics: source.diagnostics }
+  return diagnostics.length ? { status: 'partial', reason: 'incomplete-inventory', record: record.data,
+    sourceSettingsVersion: source.sourceSettingsVersion, diagnostics }
     : { status: 'ready', sourceSettingsVersion: input.sourceSettingsVersion, record: record.data };
 }

@@ -857,24 +857,16 @@ reconstruct authority from a missing control or from a loose record array.
 Source cleanup retains the original transfer-control revision through history
 normalization; a later control winner leaves the inventoried history versions
 cleanup-pending instead of authorizing a different rewrite.
-After SavedSecret source cleanup, a fresh invocation can resume retained-history
-cleanup using the exact current raw Settings/version and admitted owned, usable
-resources with the deterministic Account/source identity. A still-present,
-uncharacterized or stale source supplies no recovered proof. Unrecognized
-historical credentials remain cleanup-pending rather than being removed wholesale.
-Within one material-demand operation, the Saved Secret owner reuses the current
-material admission produced by that recovery when validating the selected
-references. It reads material again if the recovery's snapshot was replaced or
-the caller requires a reference census the recovery did not request. A later
-operation still observes material and access anew.
+Saved Secret sources and their retained history move together in the
+[Settings upgrade](api.md#opening-a-02-account-in-03). Only the App can open
+encrypted Settings versions, so it prepares the rewritten envelopes and the Home
+applies them. Unrecognized historical credentials stay in their version.
 
 The predecessor UI's `accountLegacySettingDefinitions` admits
 `inferenceOpenAIKey` as a nullable bare Account string, not a SavedSecret object
-or binding. The same importer preserves its exact opened value as an `apiKey`
-resource under the canonical `legacy-inference-openai-key` source identity, then
-removes only that root through captured Settings CAS. Its closed history proof
-and fresh-invocation recovery use the same owned-resource authority. Unknown
-root shapes remain pending; no replacement inference consumer is introduced.
+or binding. The Settings upgrade preserves its exact opened value as an `apiKey`
+resource under the canonical `legacy-inference-openai-key` source identity and
+removes only that root. Unknown root shapes stay in Settings; no replacement inference consumer is introduced.
 The retained alias reader is needed until this source and its retained history
 have been transferred, not as a second credential writer.
 In 0.3 development this grammar lives only at

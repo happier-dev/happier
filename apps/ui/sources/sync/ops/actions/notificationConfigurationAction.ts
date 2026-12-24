@@ -24,7 +24,7 @@ import { playBundledSound, resolveNotificationSoundPreviewTarget } from './playB
 import { createUiAccountAction } from './accountActionDeps';
 import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-async function updateBuiltinPreferences(account: LazyActionAccountContext, record: NotificationChannelCatalogRecordV1, revision: number,
+async function updateBuiltinPreferences(account: LazyActionAccountContext, record: NotificationChannelCatalogRecordV1, revision: number | 'absent',
     patch: NotificationChannelConfigurationPatch, signal?: AbortSignal): Promise<void> {
     const baseline = await account.readRawSettingsSnapshot();
     const { accountMode, encryption } = await account.resolveAccountEncryption();
@@ -178,11 +178,11 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             return { tokenId, removed: true };
         }
         if (!isAccountNotificationConfigurationActionId(actionId)) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-        const { catalog } = await readNotificationChannelCatalogProjectionInContext(account, context.signal, undefined,
-            actionId === 'notifications.expoPush.update' ? record => { requireBuiltin(record.channels); } : undefined);
+        const { catalog } = await readNotificationChannelCatalogProjectionInContext(account, context.signal);
         if (catalog.status !== 'ready') throw new NotificationChannelCatalogOperationError(
             catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content');
         const channels = catalog.channels;
+        if (actionId === 'notifications.expoPush.update') requireBuiltin(channels);
         const edit = prepareAccountNotificationChannelAction(actionId, input, channels);
         account.assertCurrent();
         if (edit.kind === 'list') return { items: edit.items };
@@ -194,7 +194,8 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             const created = await createSavedSecretResourcesWithCatalogMutationInContext(account, {
                 scope: account.accountLifetime.scope, resources: [resource], referenceScope: 'full',
                 mutateCatalogs: captured => {
-                    if (!sameStrictJsonValue(captured.catalogs.notificationChannels, { v: 1, channels })) return { ok: false, reason: 'changed' };
+                    const expected = catalog.revision === 'absent' ? undefined : { v: 1, channels };
+                    if (!sameStrictJsonValue(captured.catalogs.notificationChannels, expected)) return { ok: false, reason: 'changed' };
                     const ref = captured.resourceRefs.get(resource.id);
                     if (!ref) return { ok: false, reason: 'unavailable' };
                     return { settings: captured.rawSettings, catalogs: { ...captured.catalogs, notificationChannels: edit.attach(ref) } };

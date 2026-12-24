@@ -116,7 +116,6 @@ export type SettingsMutationServices = Readonly<{
     }> | null>;
     readAgentCatalog?: import('@happier-dev/protocol/voice/settings/voiceSettingBindings').VoiceSettingsMutationServicesV1<Settings>['readAgentCatalog'];
     prepareLegacyAgentSelection?: import('@happier-dev/protocol/voice/settings/voiceSettingBindings').VoiceSettingsMutationServicesV1<Settings>['prepareLegacyAgentSelection'];
-    importLegacyVoiceChat?: (context: ActionExecutorContext) => ReturnType<typeof import('@/sync/ops/settings/legacyVoiceChatImport').importLegacyVoiceOpenAiChatProvider>;
 }>;
 
 /** Explicitly admitted preference; declarations never infer a writer from a row id. */

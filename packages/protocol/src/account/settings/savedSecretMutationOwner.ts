@@ -344,6 +344,42 @@ export function promoteLegacyVoiceSavedSecretReferenceV1(
   return Object.freeze({ ...result, settings: Object.freeze(nextSettings), encryptedValue: classified.rawSecret });
 }
 
+/** Voice keys still written inside the Voice settings themselves, by the id their Saved Secret would get. */
+export function listLegacyInlineVoiceCredentialsV1(settings: Readonly<Record<string, unknown>>):
+  readonly Readonly<{ secretId: string; displayName: string; path: readonly string[] }>[] {
+  const voice = ownRecord(settings.voice);
+  return listLegacyVoiceCredentialMigrationCandidatesV1(voice?.providerId).flatMap(candidate => {
+    const classified = classifyLegacyVoiceCredentialCandidateV1({ candidate, rawAdapters: voice?.adapters,
+      personalSources: Array.isArray(settings.secrets) ? settings.secrets : [], credentialBindings: voice?.credentialBindings });
+    return classified.kind === 'inline-personal-alias'
+      ? [{ secretId: classified.secretId, displayName: `Voice: ${candidate.providerId}`, path: candidate.path }] : [];
+  });
+}
+
+/** Removes the key of this Saved Secret from the Voice settings, also where they only repeat a stored one. */
+export function removeLegacyInlineVoiceCredentialV1(settings: Readonly<Record<string, unknown>>, secretId: string): Readonly<Record<string, unknown>> {
+  const voice = ownRecord(settings.voice);
+  return listLegacyVoiceCredentialMigrationCandidatesV1(voice?.providerId).filter(candidate => {
+    const classified = classifyLegacyVoiceCredentialCandidateV1({ candidate, rawAdapters: voice?.adapters,
+      personalSources: Array.isArray(settings.secrets) ? settings.secrets : [], credentialBindings: voice?.credentialBindings });
+    return (classified.kind === 'inline-personal-alias' || classified.kind === 'existing-personal') && classified.secretId === secretId;
+  }).reduce((next, candidate) => removeLegacyVoiceOriginScalarV1(next, candidate.path), settings);
+}
+
+/** A key typed into a Profile leaves; a reference to a variable is no secret and stays. */
+export function removeLegacyProfileEnvironmentVariableV1(settings: Readonly<Record<string, unknown>>,
+  source: Extract<SavedSecretImportSourceV1, { kind: 'profile-environment-variable' }>): Readonly<Record<string, unknown>> {
+  if (!Array.isArray(settings.profiles)) return settings;
+  return { ...settings, profiles: settings.profiles.map((stored: unknown) => {
+    const profile = ownRecord(stored);
+    if (profile?.id !== source.profileId || !Array.isArray(profile.environmentVariables)) return stored;
+    return { ...profile, environmentVariables: profile.environmentVariables.filter((entry: unknown) => {
+      const variable = ownRecord(entry);
+      return variable?.name !== source.envName || typeof variable.value !== 'string' || variable.value.length === 0 || variable.value.includes('${');
+    }) };
+  }) };
+}
+
 function removeLegacyVoiceOriginScalarV1(
   settings: Readonly<Record<string, unknown>>,
   path: readonly string[],
@@ -704,11 +740,9 @@ export function readSavedSecretTransferSourceV1(settings: Readonly<Record<string
     const parsed = SavedSecretSchema.safeParse(value);
     return parsed.success ? [value as SavedSecret] : [];
   });
+  // 0.2 used the first of two entries with one id; the transfer decides which of them it can still open.
   const identities = raw.flatMap(value => typeof ownRecord(value)?.id === 'string' ? [ownRecord(value)!.id] : []);
-  if (new Set(identities).size !== identities.length) {
-    throw new AccountSettingsSavedSecretMutationError('saved_secret_invalid', 'Account Settings SavedSecret identities are ambiguous');
-  }
-  return { secrets, complete: sourceComplete && secrets.length === raw.length, ...source };
+  return { secrets, complete: sourceComplete && secrets.length === raw.length && new Set(identities).size === identities.length, ...source };
 }
 
 /**
@@ -716,31 +750,6 @@ export function readSavedSecretTransferSourceV1(settings: Readonly<Record<string
  * complete without it.
  */
 export type SavedSecretUnreadableImportV1 = Readonly<{ secretId: string; name: string; updatedAt: number }>;
-
-/**
- * Whether an Account Settings document still carries a secret that only its import turns into a Saved Secret (0.2 kept
- * them in the document). Answered from the document alone, so a reader that shows no values can ask it for free.
- *
- * `unreadable` names the ones an import already found it can't open: they stay in the document and are not due again.
- */
-export function hasLegacySavedSecretSourceV1(settings: Readonly<Record<string, unknown>>,
-  unreadable: readonly SavedSecretUnreadableImportV1[] = []): boolean {
-  const source = readSavedSecretTransferSourceV1(settings);
-  return source.secrets.some(secret => !unreadable.some(known => known.secretId === secret.id && known.updatedAt === secret.updatedAt)) || source.inferenceCredential !== undefined
-    || source.legacyChatCredential !== undefined || Boolean(source.legacyVoiceCredentials?.length);
-}
-
-/** An older secret still in the document: one its import has yet to bring over, or one this Account can't open. */
-export type RemainingLegacySavedSecretV1 = Readonly<{ secretId?: string; name: string; status: 'pending' | 'unreadable' }>;
-
-/** What a value-free list still has to mention, by name, so it never passes for the whole Account. */
-export function listRemainingLegacySavedSecretsV1(settings: Readonly<Record<string, unknown>>,
-  unreadable: readonly SavedSecretUnreadableImportV1[] = []): RemainingLegacySavedSecretV1[] {
-  const source = readSavedSecretTransferSourceV1(settings);
-  return [...source.secrets.map(({ id, name }): RemainingLegacySavedSecretV1 => ({ secretId: id, name,
-    status: unreadable.some(known => known.secretId === id) ? 'unreadable' : 'pending' })),
-  ...(source.inferenceCredential ? [{ name: source.inferenceCredential.displayName, status: 'pending' as const }] : [])];
-}
 
 /** Receipt of the exact predecessor carrier, not a synthesized Settings record. */
 function readLegacyVoiceTransferCredentialsV1(

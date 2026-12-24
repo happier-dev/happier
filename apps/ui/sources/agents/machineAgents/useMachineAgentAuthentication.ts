@@ -41,8 +41,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     const profileSlice = useStorage(selectMachineAgentAuthProfileSlice, MACHINE_AGENT_AUTH_PROFILE_SCOPE, shallow);
     const savedProfile = React.useMemo(() => lifetime ? loadAccountProfile(lifetime.scope) : profileDefaults, [lifetime]);
     const profile = lifetime && areServerAccountScopesEqual(profileSlice.scope, lifetime.scope) ? profileSlice : savedProfile;
-    const purposeCatalog = useConnectedAccountCatalog('purposes', enabled ? lifetime?.scope ?? null : null,
-        { sourceMachineId: input.sourceMachineId });
+    const purposeCatalog = useConnectedAccountCatalog('purposes', enabled ? lifetime?.scope ?? null : null);
     const liveFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled });
     // Every producer of one Machine inventory must evaluate the same Account fact. The imperative reader
     // (`readMachineAgentAuthentication`) uses the settled cache; a mounted observer whose own snapshot is

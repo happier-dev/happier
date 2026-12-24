@@ -213,6 +213,7 @@ async function applyAccountScope(scope: AccountScope | null, retiringSession?: R
         return response;
       }
       if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: scope.accountId });
+      if (path === '/v1/account/saved-secrets/resources') return Response.json({ resources: resourceMaterials.map(resource => resource.entry) });
       if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: resourceMaterials });
       if (path === '/v1/account/saved-secrets/resources') return Response.json({ resources: resourceMaterials.map(resource => resource.entry) });
       return Response.json({}, { status: 404 });
@@ -1628,7 +1629,6 @@ describe('VoiceSessionRuntime', () => {
     const mounted = await prepareMountedOpenAiRuntime();
     const { environment, browser, lifecycle } = mounted;
     const { storage } = await import('@/sync/domains/state/storage');
-    const { applyAccountSettingsSavedSecretMutation } = await import('@happier-dev/protocol/account/settings/savedSecretMutationOwner');
     const { OpenAiRealtimeSettingsV1Schema } = await import('../../../../../packages/plugins/openai/src/protocol/voice/settings');
     const start = (await import('./voiceSession')).voiceSessionManager.toggle(null);
     void start.catch(() => undefined);
@@ -1640,13 +1640,7 @@ describe('VoiceSessionRuntime', () => {
     await act(async () => { await start; });
     expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, status: 'connected' });
 
-    const selectedSecret = storage.getState().settings.secrets.find(secret => secret.id === 'realtime-openai-composed-secret');
-    if (!selectedSecret) throw new Error('Canonical selected SavedSecret unavailable');
-    const rotated = applyAccountSettingsSavedSecretMutation(storage.getState().settings, {
-      kind: 'rotateGlobal', secretId: selectedSecret.id, expectedUpdatedAt: selectedSecret.updatedAt,
-      encryptedValue: { _isSecretValue: true, value: 'selected-secret-next-start' }, updatedAt: selectedSecret.updatedAt + 1,
-    });
-    await environment.publishAccountSettings(settingsParse(rotated.settings));
+    await environment.replaceSavedSecretMaterial('selected-secret-next-start');
     const voice = writeVoiceProviderSettingsConfig(storage.getState().settings.voice, OPENAI_PROVIDER_ID, {
       ...OpenAiRealtimeSettingsV1Schema.parse(storage.getState().settings.voice.providers[OPENAI_PROVIDER_ID]?.config), voice: 'cedar',
     });

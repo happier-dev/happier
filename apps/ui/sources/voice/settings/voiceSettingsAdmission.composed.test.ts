@@ -42,7 +42,7 @@ describe('finite Voice Settings Action admission', () => {
             declaration: runtime.entry.declaration, pluginId: runtime.entry.pluginId, resourceId: 'cold-catalog-secret' }));
         await refreshSavedSecretCatalog(account.scope);
         await waitForTestEvent(subscribeSavedSecretCatalogSnapshots, () => getSavedSecretCatalogSnapshot(account.scope),
-            snapshot => snapshot?.status === 'ready' && !snapshot.stale && snapshot.legacyImport?.status === 'complete');
+            snapshot => snapshot?.status === 'ready' && !snapshot.stale);
         const demand = await import('@/voice/session/voiceProviderRuntimeDemand');
         // The host consumes the real demand notification and commits the real
         // plugin activation. Only Account/vendor HTTP transports are fixtures.
@@ -112,7 +112,7 @@ describe('finite Voice Settings Action admission', () => {
         account.replaceSettings(settings);
         await refreshSavedSecretCatalog(account.scope);
         await waitForTestEvent(subscribeSavedSecretCatalogSnapshots, () => getSavedSecretCatalogSnapshot(account.scope),
-            snapshot => snapshot?.status === 'ready' && !snapshot.stale && snapshot.legacyImport?.status === 'complete');
+            snapshot => snapshot?.status === 'ready' && !snapshot.stale);
         await runtime.register();
         const executor = createDefaultActionExecutor();
         const actionContext = { surface: 'agent' as const, authority: 'account_automation' as const,

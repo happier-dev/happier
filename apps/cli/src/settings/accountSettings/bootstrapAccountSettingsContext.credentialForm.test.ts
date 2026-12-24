@@ -8,7 +8,7 @@ import { admitAccountWritePolicy,
 import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { getActiveAccountSettingsSnapshot } from './activeAccountSettingsSnapshot';
 import { refreshAccountSettingsForMinimumVersion } from './refreshAccountSettingsForMinimumVersion';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import nacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -184,7 +184,7 @@ it('reauthenticates the Settings publication after a same Account credential epo
 });
 
 
-it('opens an active personal Saved Secret with current Settings custody after root-only recovery', async () => {
+it('opens a secret still kept in Settings with current Settings custody after root-only recovery', async () => {
   const contentRoot = nacl.randomBytes(32);
   const recoveryLocator = nacl.randomBytes(32);
   const material = { type: 'contentRoot', contentRoot } as const;
@@ -211,8 +211,9 @@ it('opens an active personal Saved Secret with current Settings custody after ro
     const snapshot = getActiveAccountSettingsSnapshot();
     expect(snapshot).not.toBeNull();
     if (!snapshot) throw new Error('Expected the bootstrapped Settings snapshot.');
-    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
-    expect(materializer.resolve('personal_current')).toMatchObject({ status: 'ready', value: 'synthetic-current-secret', source: 'personal' });
+    const read = () => readAccountSettingsSecretValue(
+      snapshot.settings.secrets.find(secret => secret.id === 'personal_current')?.encryptedValue, snapshot);
+    expect(read()).toBe('synthetic-current-secret');
     const nextRoot = nacl.randomBytes(32);
     await bootstrapAccountSettingsContext({
       credentials: { ...credentials, encryption: { type: 'rotatedContent', contentRoot: nextRoot, recoveryLocator } },
@@ -224,7 +225,7 @@ it('opens an active personal Saved Secret with current Settings custody after ro
         }) } }),
       },
     });
-    expect(materializer.resolve('personal_current')).toEqual({ status: 'temporarily_unavailable' });
+    expect(getActiveAccountSettingsSnapshot()?.settings.secrets).toEqual([]);
   } finally {
     resetInMemoryAccountSettingsContextForTests();
   }

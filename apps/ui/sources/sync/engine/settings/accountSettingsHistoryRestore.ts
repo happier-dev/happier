@@ -1,5 +1,10 @@
-import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { applyAccountSettingsHistoryRestoreV1, type AccountSettingsHistoryDestinationAuthorityV1, type AccountSettingsHistoryRestoreInvalidReasonV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
+import { prepareLegacyNotificationChannelCatalogV1, type NotificationChannelSigningSecretPreparationV1 }
+    from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
+import { AccountSettingsV2GetResponseSchema, AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema,
+    AccountSettingsV2HistoryMutationRequestSchema, type AccountSettingsHistorySavedSecretTransferV1,
+    type AccountSettingsV2HistoryMutationBatchRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { applyAccountSettingsHistoryRestoreV1, normalizeTransferredAccountSettingsHistoryV1, type AccountSettingsHistoryDestinationAuthorityV1, type AccountSettingsHistoryRestoreInvalidReasonV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
 import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSettingsHistoryClientV1,
     areAccountSettingsHistoryRecoveryInputsEqualV1, mutateAccountSettingsHistoryVersionsV1,
     type AccountSettingsHistoryClientPortsV1, type AccountSettingsHistoryCleanupResultV1,
@@ -139,6 +144,84 @@ function createHistoryCapturePorts(params: Readonly<{
         resolveTransferStorage: params.resolveTransferStorage,
         unavailable: (status, message) => { throw new AccountSettingsHistoryRestoreUnavailableError(status, message); },
     };
+}
+
+async function resealHistorySnapshot(params: Readonly<{ credentials: AuthCredentials; encryption: Encryption | null;
+    settingsScope: AccountSettingsScope; request: ServerFetch; signal?: AbortSignal }>,
+...[raw, recorded, currentness]: Parameters<AccountSettingsHistoryClientPortsV1['resealSnapshot']>): Promise<AccountSettingsStoredContentEnvelope> {
+    if (recorded.t === 'plain') return { t: 'plain', v: raw };
+    const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+    if (writePolicy.writeRule === 'current') {
+        const admitted = await readAccountSettingsWriteMaterial({ ...params, expectedMode: 'e2ee', admittedWriteCurrentness: currentness });
+        admitted.assertCurrent();
+        if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
+        return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+            material: admitted.material, writePolicy: admitted.writePolicy, payload: raw, randomBytes: getRandomBytes }) };
+    }
+    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'account_settings',
+        material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
+        payload: raw, randomBytes: getRandomBytes }) };
+}
+
+/**
+ * Earlier Settings versions still hold the secrets an upgrade converts. Only this App can open them; the Home applies
+ * these rewrites in the upgrade's own transaction. The version being converted is always among them, because the
+ * upgrade's write keeps it as history. One this App can't open stays as it is.
+ */
+export async function prepareAccountSettingsHistoryUpgrade(params: Readonly<{
+    credentials: AuthCredentials; encryption: Encryption | null; settingsScope: AccountSettingsScope; settingsVersion: number;
+    savedSecretTransfers: readonly AccountSettingsHistorySavedSecretTransferV1[];
+    /** Signing secrets that move with their webhook. A version that signed with another one keeps that webhook. */
+    signingSecrets: readonly Pick<NotificationChannelSigningSecretPreparationV1, 'resourceId' | 'value'>[];
+    settingsSecretsReadKeys: readonly (Uint8Array | null | undefined)[];
+    /** The revision the upgrade gives the webhook row; without one no webhook leaves an earlier version. */
+    notificationChannelsRevision?: number;
+    requestContext: Readonly<{ request: ServerFetch; signal?: AbortSignal; isCurrent(): boolean }>;
+}>): Promise<AccountSettingsV2HistoryMutationBatchRequest | null> {
+    const { request, isCurrent, signal } = params.requestContext;
+    const ports = createHistoryCapturePorts({ credentials: params.credentials, request, isCurrent,
+        resolveTransferStorage: currentness => resolveHistoryTransferStorage({ ...params, request, signal }, projectAccountEncryptionIdentity(currentness)) });
+    const read = async (path: string) => {
+        const response = await ports.request(path, { method: 'GET' });
+        if (!isCurrent()) throwStaleRestoreScope();
+        return response.status >= 200 && response.status < 300 ? response.data : ports.unavailable(response.status, 'Settings history unavailable');
+    };
+    const [currentness, listed, control] = await Promise.all([ports.readCurrentness(),
+        read('/v2/account/settings/history').then(data => AccountSettingsV2HistoryListResponseSchema.parse(data).snapshots.map(row => row.version)),
+        read(PROFILE_TRANSFER_ROUTE_V1).then(data => ProfileTransferRowReadResponseV1Schema.parse(data))]);
+    const recorded = await Promise.all([...listed.map(async version => ({ version, content: (await fetchHistorySnapshot(request, version, isCurrent)).content })),
+        ...(listed.includes(params.settingsVersion) ? [] : [read('/v2/account/settings').then(data => ({ version: params.settingsVersion,
+            content: AccountSettingsV2GetResponseSchema.parse(data).content }))])]);
+    const roots = params.notificationChannelsRevision === undefined ? [] : ['notificationChannelsV1'];
+    const reader = createAccountSettingsStoredContentReader(params.encryption, signal);
+    try {
+        const mutations = await Promise.all(recorded.map(async ({ version, content }) => {
+            if (!content) return [];
+            const opened = await reader.open({ content }).catch(() => null);
+            if (!isCurrent()) throwStaleRestoreScope();
+            if (!opened) return [];
+            const channels = params.signingSecrets.length ? prepareLegacyNotificationChannelCatalogV1({ accountId: params.settingsScope.accountId,
+                raw: opened.raw, settingsSecretsReadKeys: params.settingsSecretsReadKeys }) : null;
+            const signed = channels && channels.status !== 'unavailable' ? channels.signingSecrets : [];
+            const savedSecretTransfers = params.savedSecretTransfers.filter(transfer => {
+                const moved = params.signingSecrets.find(secret => secret.resourceId === transfer.resourceId);
+                return !moved || signed.some(secret => secret.resourceId === moved.resourceId && secret.value === moved.value);
+            });
+            const normalized = normalizeTransferredAccountSettingsHistoryV1(opened.raw, { activeTransferredRoots: roots, savedSecretTransfers });
+            if (normalized.status !== 'applied') return [];
+            return [{ version, mutation: { expectedSettingsVersion: params.settingsVersion,
+                expectedProfileTransferRevision: control.status === 'present' || control.status === 'deleted' ? control.revision : 'absent' as const,
+                expectedEncryptionCurrentness: { mode: currentness.mode, signingKeyFingerprint: currentness.signingKeyFingerprint,
+                    contentKeyFingerprint: currentness.contentKeyFingerprint },
+                expectedContent: content, operation: { kind: 'normalize' as const, removedRoots: roots,
+                    content: await resealHistorySnapshot({ ...params, request, signal }, normalized.raw, content, currentness),
+                    savedSecretTransfers,
+                    ...(params.notificationChannelsRevision === undefined ? {} : {
+                        transferredPrivateCatalogRevisions: { notificationChannels: params.notificationChannelsRevision } }) } } }];
+        }));
+        const applied = mutations.flat();
+        return applied.length ? { mutations: applied } : null;
+    } finally { reader.dispose(); }
 }
 
 export type AccountSettingsHistoryCleanupResult = AccountSettingsHistoryCleanupResultV1;
@@ -525,22 +608,7 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
             if (!captured.isCurrent()) throwStaleRestoreScope();
             return opened.raw;
         },
-        resealSnapshot: async (raw, recorded, currentness) => {
-            if (recorded.t === 'plain') return { t: 'plain', v: raw };
-            const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
-            if (writePolicy.writeRule === 'current') {
-                const admitted = await readAccountSettingsWriteMaterial({
-                    ...params, request: captured.request, expectedMode: 'e2ee', admittedWriteCurrentness: currentness,
-                });
-                admitted.assertCurrent();
-                if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
-                return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
-                    material: admitted.material, writePolicy: admitted.writePolicy, payload: raw, randomBytes: getRandomBytes }) };
-            }
-            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'account_settings',
-                material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
-                payload: raw, randomBytes: getRandomBytes }) };
-        },
+        resealSnapshot: (raw, recorded, currentness) => resealHistorySnapshot({ ...params, request: captured.request }, raw, recorded, currentness),
     } }).finally(reader.dispose);
     if (!captured.isCurrent()) throwStaleRestoreScope();
     // Verified-unchanged rows are evidence too: a later head move re-reads only new rows.

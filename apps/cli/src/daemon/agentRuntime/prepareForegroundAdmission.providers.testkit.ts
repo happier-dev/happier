@@ -20,7 +20,6 @@ import {
   ProviderSettingsV1Schema,
   SavedSecretResourceMaterialsResponseV1Schema,
   buildBackendTargetKeyV2,
-  encryptSecretStringV1,
   sealAccountScopedBlobCiphertext,
   sealEncryptedDataKeyEnvelopeV1,
   sealSavedSecretResourceStoredContentV1,
@@ -40,7 +39,6 @@ import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { beginActiveSavedSecretCatalogRefresh, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { deriveSettingsSecretsKeyForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionSpawnComposedBoundary } from '@/session/creation/sessionSpawnComposed.testkit';
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
@@ -79,7 +77,6 @@ type RequestOverrides = NonNullable<Parameters<BaseContext['prepare']>[0]>;
 type SettingsOptions = Readonly<{
   version: number;
   defaultPermissionMode?: 'acceptEdits';
-  corruptProfileSecret?: boolean;
   providerSecretValue?: string;
   providerSecretUpdatedAt?: number;
   profileSecretRef?: string;
@@ -107,6 +104,7 @@ const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
 const contributionKey = 'acme.gateway/gateway';
 const sharedReference = 'happier:shared-secret:v1:resource-profile-shared';
 const providerSecretReference = 'happier:shared-secret:v1:resource-provider';
+const ownProfileSecretReference = 'happier:shared-secret:v1:resource-profile';
 const externalAgentPluginId = 'acme.foreground';
 const externalAgentId = 'acme.foreground/fixture';
 
@@ -192,6 +190,13 @@ function sharedMaterial(options: FixtureOptions, settings: SettingsOptions, acco
         kind: 'apiKey', value: 'shared-profile-plaintext' },
     }) : null,
   }, {
+    resourceId: 'resource-profile', encryptionMode: 'plain', recipientEnvelope: null,
+    entry: { ref: ownProfileSecretReference, source: 'shared_resource', relationship: 'recipient', name: 'Profile secret',
+      kind: 'apiKey', ownerAccountId: 'owner-account', revision: 1, materialStatus: 'ready',
+      capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-profile', mode: 'plain', content: { v: 1,
+      name: 'Profile secret', kind: 'apiKey', value: 'profile-plaintext' } }),
+  }, {
     resourceId: 'resource-provider', encryptionMode: providerSecretMode, recipientEnvelope,
     entry: { ref: providerSecretReference, source: 'shared_resource', relationship: 'recipient', name: 'Provider secret',
       kind: 'apiKey', ownerAccountId: 'owner-account', revision: settings.providerSecretUpdatedAt ?? 1, materialStatus: 'ready',
@@ -207,6 +212,7 @@ type ProviderContext = BaseContext & Readonly<{
   connectionId: typeof connectionId;
   contributionKey: string;
   sharedReference: string;
+  ownProfileSecretReference: string;
   agentId: string;
   agentPluginId: string;
   agentTargetKey: string;
@@ -264,7 +270,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     const initialProfile = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
       definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Profile', createdAt: 1, updatedAt: 1,
         envVarRequirements: [{ name: 'PROFILE_SECRET', kind: 'secret', required: true }] } },
-      promptStack: [], secretBindings: { PROFILE_SECRET: options.settings?.profileSecretRef ?? 'profile-secret' },
+      promptStack: [], secretBindings: { PROFILE_SECRET: options.settings?.profileSecretRef ?? ownProfileSecretReference },
     });
     let profileRow: Readonly<{ id: string; revision: number; content: ReturnType<typeof sealProfileRecordContentV1> }> | null = {
       id: initialProfile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: initialProfile }),
@@ -396,18 +402,13 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
         content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
       });
-      const secretKey = deriveSettingsSecretsKeyForCredentials(credentials);
       let scopeKey = '';
       let currentVersion = options.settings?.version ?? 1;
       const publishSettings = async (params: SettingsOptions) => {
         publishedSettings = params;
-        const secret = (id: string, value: string, updatedAt = 1) => ({ id, name: id, kind: 'apiKey', createdAt: 1, updatedAt,
-          encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(value, secretKey, (length) => new Uint8Array(length).fill(3)) } });
         const settings = AccountSettingsSchema.parse({
           sessionDefaultPermissionModeByTargetKey: params.defaultPermissionMode
             ? { [agentTargetKey]: params.defaultPermissionMode } : undefined,
-          secrets: [params.corruptProfileSecret ? { ...secret('profile-secret', 'unused'), encryptedValue: { _isSecretValue: true, encryptedValue: 'invalid' } }
-              : secret('profile-secret', 'profile-plaintext')],
         });
         settingsResponse = { version: params.version, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
           material: { type: 'legacy', secret: accountSecret }, payload: settings, randomBytes: (length) => new Uint8Array(length).fill(9) }) } };
@@ -487,7 +488,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
           ...overrides,
         });
       };
-      return await run({ ...base, connectionId, contributionKey, sharedReference, agentId, agentPluginId, agentTargetKey,
+      return await run({ ...base, connectionId, contributionKey, sharedReference, ownProfileSecretReference, agentId, agentPluginId, agentTargetKey,
         get scopeKey() { return scopeKey; }, request, publishSettings,
         publishProfileRecord(record, revision) {
           profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };

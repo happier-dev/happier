@@ -3,6 +3,8 @@ import { expect, vi } from 'vitest';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { deriveSavedSecretImportResourceIdV1, promotePersonalSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { DaemonVoiceClientAccountOperationRequestV1 } from '@happier-dev/protocol/daemon/voiceCredentials';
 import type { installVoiceWebRtcBrowserBoundary } from './voiceWebRtcHarness';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
@@ -60,6 +62,7 @@ export type OpenAiVoiceRuntimeEnvironment = {
   configureVoice(input: unknown): Promise<void>;
   selectConnectedAccount(accountId: string | null): Promise<void>;
   installSavedSecretSettings(): Promise<ConnectedPurposeCatalogV1>;
+  replaceSavedSecretMaterial(value: string | null): Promise<void>;
   installConnectedAccountSettings(): Promise<void>;
   createRuntime(browser: ReturnType<typeof installVoiceWebRtcBrowserBoundary>, options?: OpenAiRuntimeOptions): Promise<OpenAiVoiceRuntime>;
   dispose(): Promise<void>;
@@ -100,8 +103,10 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
   const { answerVoiceRealtimePreparationHttpRequest } = await import('@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary');
   const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+  const { createPlainAccountSettingsUpgradeHttpBoundary } = await import('./plainAccountSettingsUpgradeHttpBoundary');
   const { resetConnectedAccountCatalogEngineForTests } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
   const { resetConnectedAccountCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+  const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
   const { restoreServerAccountForTest, createServerAccountConnectionProbeHttpResponse } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
   const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
   const { getActiveServerSnapshot, upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
@@ -134,6 +139,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   const OPENAI_HISTORY_SESSION_ID = 'voice-history-openai-composed';
   const OPENAI_CREDENTIAL_MACHINE_ID = 'openai-credential-machine';
   const OPENAI_SOURCE_CREDENTIAL = 'sk_source_composed';
+  const OPENAI_SECRET_SOURCE_ID = 'realtime-openai-composed-secret';
+  const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: 'openai-composed-account',
+    source: { kind: 'personal-saved-secret', secretId: OPENAI_SECRET_SOURCE_ID } });
   let daemonAccountOperationTransport: OpenAiMintTransport;
 
   let transcriptRequest: ReturnType<typeof vi.fn<typeof fetch>>;
@@ -145,6 +153,13 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   let purposes: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary>;
   let persistedAccountSettings: ReturnType<typeof storage.getState>['settings'];
   let accountSettingsVersion = 1;
+  const upgradeHome = createPlainAccountSettingsUpgradeHttpBoundary({ accountId: 'openai-composed-account',
+    readSettingsVersion: () => accountSettingsVersion,
+    commitSettings(raw, version) {
+      persistedAccountSettings = settingsParse(raw);
+      accountSettingsVersion = version;
+    },
+  });
   let accountProfile = AccountProfileSchema.parse({ id: 'openai-composed-account' });
 
   function openAiEntry() {
@@ -253,7 +268,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       expectedSettingsVersion: 1,
       currentDeclaration: entry.declaration,
       value: OPENAI_SOURCE_CREDENTIAL,
-      generateId: () => 'realtime-openai-composed-secret',
+      generateId: () => OPENAI_SECRET_SOURCE_ID,
       now: 1,
       expectedSecretId: null,
       expectedSecretUpdatedAt: null,
@@ -552,6 +567,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       const url = String(input);
       const voiceResponse = await options.voiceRequest?.(new URL(url).pathname);
       if (voiceResponse) return voiceResponse;
+      const upgradeResponse = upgradeHome.handle(new URL(url).pathname, init);
+      if (upgradeResponse) return upgradeResponse;
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
       if (new URL(url).pathname === '/v2/account/settings') {
         const snapshot = { version: accountSettingsVersion, content: { t: 'plain' as const,
@@ -683,13 +700,26 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     accountSettingsVersion += 1;
     await sync.refreshAccountSettingsFromServer(accountSettingsVersion, storage.getState().settingsScope);
   }
+  async function replaceSavedSecretMaterial(value: string | null): Promise<void> {
+    if (value === null) upgradeHome.removeResource(resourceId);
+    else upgradeHome.writeFixtureResource(resourceId, 'OpenAI Voice key', value);
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Voice fixture Account scope was not admitted');
+    await refreshSavedSecretCatalog(scope);
+  }
   const configureVoice = async (input: unknown): Promise<void> => {
     const current = storage.getState().settings;
     await publishAccountSettings(applySettings(current, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse(input) }, current)));
   };
   const installOpenAiSettings = async () => {
     const selected = buildOpenAiSavedSecretSettings();
-    await publishAccountSettings(selected.settings);
+    const source = selected.settings.secrets.find(secret => secret.id === OPENAI_SECRET_SOURCE_ID);
+    if (!source) throw new Error('OpenAI Voice fixture did not seed its Saved Secret');
+    const promoted = promotePersonalSavedSecretReference({
+      secrets: [source], voiceSettingsV1: selected.settings.voiceSettingsV1,
+    }, { secretId: source.id, expectedUpdatedAt: source.updatedAt, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId) });
+    await replaceSavedSecretMaterial(OPENAI_SOURCE_CREDENTIAL);
+    await publishAccountSettings(settingsParse({ ...selected.settings, ...promoted.settings }));
     return selected.connectedPurposes;
   };
   const installOpenAiConnectedAccountSettings = async () => {
@@ -715,7 +745,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     set persistedAccountSettings(value) { persistedAccountSettings = value; },
     get historySessionPost() { return historySessionPost; },
     set historySessionPost(value) { historySessionPost = value; },
-    publishAccountSettings, configureVoice, selectConnectedAccount, installSavedSecretSettings: installOpenAiSettings, installConnectedAccountSettings: installOpenAiConnectedAccountSettings,
+    publishAccountSettings, configureVoice, selectConnectedAccount, installSavedSecretSettings: installOpenAiSettings, replaceSavedSecretMaterial,
+    installConnectedAccountSettings: installOpenAiConnectedAccountSettings,
     createRuntime: createSourceComposedOpenAiRuntime, dispose,
   };
 }

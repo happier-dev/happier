@@ -775,7 +775,6 @@ describe('useSavedSecretCatalog resource authority', () => {
             return useSavedSecretCatalogPersonalSecrets({ scope });
         });
         await vi.waitFor(() => expect(selectedReader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } }));
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
         expect(personalReader.getCurrent().map(secret => secret.id)).toEqual([entry.ref]);
         const idleResolver = unusedReader.getCurrent();
         const selectedResolution = selectedReader.getCurrent();
@@ -847,7 +846,6 @@ describe('useSavedSecretCatalog resource authority', () => {
             return refs.map(ref => reader.resolve(ref));
         }, { initialProps: { refs: [entry.ref] } });
         await vi.waitFor(() => expect(hook.getCurrent()[0]?.status).toBe('ready'));
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
         await hook.rerender({ refs: [] });
         const count = () => home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials')).length;
         const before = count();
@@ -908,7 +906,6 @@ describe('useSavedSecretCatalog resource authority', () => {
         // The finite reload resolves its usable foreground before legacy-import
         // maintenance publishes. Measure unrelated Settings only once that
         // independently owned catalog publication has settled.
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
         const baseline = renders;
         const currentSettings = home.persistedSettings;
         for (let version = 2; version <= 21; version += 1) {

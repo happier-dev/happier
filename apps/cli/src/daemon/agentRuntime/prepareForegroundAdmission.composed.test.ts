@@ -723,7 +723,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       const admitted = await fixture.prepare({ selection: undefined, profileRecordRevision: 1 });
       expect(admitted).toMatchObject({ ok: true });
       if (!admitted.ok) throw new Error(admitted.error.code);
-      fixture.publishProfileRecord({ ...record, secretBindings: { PROFILE_SECRET: 'profile-secret' } }, 2);
+      fixture.publishProfileRecord({ ...record, secretBindings: { PROFILE_SECRET: fixture.ownProfileSecretReference } }, 2);
       // Observe the Home's changed row through the real catalog reader; the
       // HTTP fixture does not publish the Account change carrier itself.
       expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
@@ -753,7 +753,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
           definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'profile-1', name: 'Profile',
             ...(written ? { environmentVariables: [{ name: key, value: written }] }
               : { envVarRequirements: [{ name: key, kind: 'secret', required: true }] }) }) },
-          promptStack: [], secretBindings: written ? {} : { [key]: 'profile-secret' },
+          promptStack: [], secretBindings: written ? {} : { [key]: fixture.ownProfileSecretReference },
         }), 1);
         const credentials = await readStoredCredentials();
         if (!credentials) throw new Error('Physical foreground credentials unavailable');
@@ -872,21 +872,6 @@ describe('foreground admission composed real Provider authorization seam', () =>
         foregroundSatisfiedProfileSecretRequirementNames: [],
       });
       expect(claimed).toMatchObject({ ok: true, environment: { HAPPIER_CODEX_PROVIDER_API_KEY: 'provider-plaintext' } });
-      await admitted.prepared.cleanup();
-    });
-  });
-
-  it('asks for a Preset secret it cannot open and hands out no environment', async () => {
-    await withForegroundProviderFixture({ settings: { version: 1, corruptProfileSecret: true } }, async (fixture) => {
-      const admitted = await fixture.prepare();
-      expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
-      if (!admitted.ok) throw new Error(admitted.error.code);
-      const claimed = await admitted.prepared.claim({
-        canonicalSessionId: 'canonical-session-unreadable-secret', httpPort: 40123,
-        foregroundSatisfiedProfileSecretRequirementNames: [],
-      });
-      expect(claimed).toMatchObject({ ok: false, profileSecretRecovery: { requirementNames: ['PROFILE_SECRET'] } });
-      expect(claimed).not.toHaveProperty('environment');
       await admitted.prepared.cleanup();
     });
   });

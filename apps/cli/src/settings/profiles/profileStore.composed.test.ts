@@ -2,7 +2,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { ProfileRecordV1Schema, buildProfilePhysicalKey, sealProfileRecordContentV1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -25,28 +25,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
-import { readActiveProfileCatalog, refreshActiveProfileCatalog, refreshRetainedProfileCatalogAfterRegistryApplied } from './hydrateProfileCatalog';
-import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/zai/src/provider/contribution';
-
-// The authoritative plugin runtime is the process boundary that loads Provider
-// plugins; the descriptor it serves here is the real Z.AI contribution.
-const runtimeLease = vi.hoisted(() => ({
-  contributions: null as readonly unknown[] | null,
-  onUnavailable: undefined as (() => void) | undefined,
-}));
-vi.mock('@/plugins/runtime/reload/runtimeLease', async importOriginal => ({
-  ...await importOriginal<typeof import('@/plugins/runtime/reload/runtimeLease')>(),
-  tryAcquireAuthoritativePluginRuntimeRegistryLease: () => {
-    if (runtimeLease.contributions === null) {
-      runtimeLease.onUnavailable?.();
-      return null;
-    }
-    return {
-      registry: { contributes: { providersByContributionKey: new Map(runtimeLease.contributions.map((definition, index) => [`provider-${index}`, { definition }])) } },
-      release: async () => {},
-    };
-  },
-}));
+import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
 
 it('opens one addressed Profile after a real source cutover without reading siblings', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
@@ -369,22 +348,6 @@ it('converts disabled unavailable Profile custody into its Role once through rea
   }
 }, 120_000);
 
-// F9 Upgrade: a released 0.2 Account's Settings carry its profiles as the 0.2
-// AIBackendProfile writer stored them (../0.2 925f6a19372
-// packages/protocol/src/profiles/backendProfileSchema.ts:42), with the Z.AI
-// credential template copied from the 0.2 built-in
-// (packages/protocol/src/providers/claude/builtInBackendProfiles.ts:50-75) and its
-// per-profile maps from apps/ui/sources/sync/domains/settings/registry/account/accountProfilesSettingDefinitions.ts:66-130.
-// 0.2's documented credential flow keeps the key in the daemon environment and maps
-// it with ${Z_AI_AUTH_TOKEN} (apps/ui/sources/sync/domains/profiles/profileCatalog.ts:8-18).
-// The Machine hydrate holds the Provider descriptors the UI lacks, so the one transfer
-// owner must reach an active destination here without any UI-driven source preparation.
-const zaiEnvironment = [
-  { name: 'ANTHROPIC_BASE_URL', value: '${Z_AI_BASE_URL:-https://api.z.ai/api/anthropic}' },
-  { name: 'ANTHROPIC_AUTH_TOKEN', value: '${Z_AI_AUTH_TOKEN}' },
-  { name: 'API_TIMEOUT_MS', value: '${Z_AI_API_TIMEOUT_MS:-3000000}' },
-  { name: 'ANTHROPIC_MODEL', value: '${Z_AI_MODEL:-GLM-4.6}' },
-];
 const releasedProfile = (id: string, name: string, environmentVariables: readonly unknown[], envVarRequirements: readonly unknown[]) => ({
   id, name, environmentVariables, envVarRequirements, defaultPermissionModeByTargetKey: { 'agent:claude': 'default' },
   defaultPermissionModeByAgent: {}, defaultPersistenceModeByTargetKey: {}, defaultPersistenceModeByAgent: {},
@@ -392,69 +355,37 @@ const releasedProfile = (id: string, name: string, environmentVariables: readonl
   defaultBackendTargetKey: 'agent:claude', compatibility: {}, isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0',
 });
 
-it.each(['cold', 'pending', 'in flight'] as const)('F9: applied Providers activate a %s retained 0.2 Profile catalog', async (phase) => {
-  const settings = {
-    profiles: [
-      releasedProfile('my-glm', 'My GLM', zaiEnvironment, [{ name: 'Z_AI_AUTH_TOKEN', kind: 'secret', required: true }]),
-      releasedProfile('plain-review', 'Plain review', [{ name: 'REVIEW_DEPTH', value: 'deep' }], []),
-    ],
-    profileEnabledById: { 'my-glm': true, 'plain-review': true },
-  };
-  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-f9-upgrade-', initAuth: true, initEncrypt: true });
+it('waits for App conversion of released Profile settings and reads only the resulting rows', async () => {
+  const profile = releasedProfile('review', 'Review', [], []);
+  const settings = { profiles: [profile] };
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-upgrade-reader-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
       settings: JSON.stringify({ t: 'plain', v: settings }) } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
-    const transferWrites: string[] = [];
-    server.addHook('preHandler', async request => {
-      if (request.method === 'POST' && request.url === PROFILE_TRANSFER_ROUTE_V1) {
-        transferWrites.push(ProfileTransferMutationV1Schema.parse(request.body).operation);
-      }
-    });
+    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const credentials = { token, encryption: null };
     accountRoutes(server);
-    artifactsRoutes(server);
     const origin = await server.listen({ port: 0, host: '127.0.0.1' });
     await runWithServerHttpBaseUrl(origin, async () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(settings), rawSettings: settings,
         settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-      const publishRegistry = () => {
-        runtimeLease.contributions = [ZAI_PROVIDER_CONTRIBUTION];
-        return refreshRetainedProfileCatalogAfterRegistryApplied({ credentials });
-      };
-      if (phase === 'in flight') {
-        // Publication follows selection of an unavailable lease in this pass.
-        // Only a new pass can consume the now-applied Provider classification.
-        let publication: ReturnType<typeof publishRegistry> | undefined;
-        runtimeLease.onUnavailable = () => {
-          runtimeLease.onUnavailable = undefined;
-          publication = publishRegistry();
-        };
-        await refreshActiveProfileCatalog({ credentials });
-        expect(publication).toBeDefined();
-        await publication;
-      } else {
-        if (phase === 'pending') {
-          expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({
-            status: 'ready', source: 'legacy', authority: 'inactive', control: null,
-          });
-        } else {
-          expect(readActiveProfileCatalog()).toEqual({ status: 'loading' });
-        }
-        expect(transferWrites).toEqual([]);
-        await publishRegistry();
-      }
-      const catalog = await createCliProfileStore({ credentials }).readProfileCatalog();
-      expect(catalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'active',
-        control: { record: { phase: 'active' } } });
-      if (catalog.status !== 'ready') throw new Error('Expected the transferred Profile catalog to reopen');
-      expect(catalog.records.map(row => row.record.id).sort()).toEqual(['my-glm', 'plain-review']);
-      expect(readActiveProfileCatalog()).toMatchObject({ status: 'ready', source: 'destination', authority: 'active' });
-      expect(transferWrites).toEqual(['prepare', 'activate']);
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination', records: [] });
+      expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(7);
+      const response = await server.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/promote',
+        headers: { authorization: `Bearer ${token}` }, payload: { operation: 'settings-upgrade', expectedSettingsVersion: 7,
+          nextSettings: { t: 'plain', v: {} }, savedSecrets: [], expectedProfileReferenceGuardRevision: 'absent',
+          profileMutations: [{ id: 'review', operation: 'import', expectedRevision: 'absent', artifactRevision: null,
+            referencedSavedSecretIds: [], savedSecretRevisions: [], content: sealProfileRecordContentV1({ mode: 'plain', material: null,
+              writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+              record: ProfileRecordV1Schema.parse({ v: 1, id: 'review', enabled: true, promptStack: [], secretBindings: {},
+                definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse(profile) } }) }) }],
+        } });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination',
+        records: [{ record: { id: 'review' } }] });
     });
   } finally {
-    runtimeLease.onUnavailable = undefined;
-    runtimeLease.contributions = null;
     resetActiveAccountSettingsSnapshotForTests();
     await server.close(); await database.close();
   }

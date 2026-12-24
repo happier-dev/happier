@@ -1,11 +1,12 @@
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1, SavedSecretCatalogMaterialStatusV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSavedSecretCatalogFingerprintV1, formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import type { SavedSecret, SavedSecretLegacyImportState } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     isAuthoritativeScopedSnapshotRefusal,
@@ -28,20 +29,22 @@ export type SavedSecretCatalogSnapshot = Readonly<{
     materialErrors?: Readonly<Record<string, ScopedSnapshotError>>;
     /** Metadata-only reads cannot establish material readiness, including for an empty catalog. */
     includesMaterial?: boolean;
-    legacyImport: SavedSecretLegacyImportState | null;
+    /** Older secrets the Account's upgrade left in its Settings because it can't open them. */
+    unreadableOlderSecrets?: readonly SavedSecretUnreadableImportV1[];
     lastObservedAt: number | null;
     stale: boolean;
     reachability: ScopedSnapshotReachability;
     error: ScopedSnapshotError | null;
 }>;
 
+const key = (scope: ServerAccountScope): string => serverAccountScopeKeySuffix({ ...scope,
+    serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) });
 const snapshots = new Map<string, SavedSecretCatalogSnapshot>();
 const receiptOrdering = createRowInventoryReceiptOrdering();
-const references = createSavedSecretCatalogReferences();
+const references = createSavedSecretCatalogReferences(key);
 const listeners = new Set<() => void>();
 let unsubscribeCredentialChange: (() => void) | null = null;
 
-const key = (scope: ServerAccountScope): string => serverAccountScopeKeySuffix(scope);
 
 function notify(): void {
     for (const listener of [...listeners]) listener();
@@ -104,6 +107,18 @@ export const readSavedSecretCatalogName = references.readName;
 export function getSavedSecretCatalogSnapshot(scope: ServerAccountScope | null | undefined): SavedSecretCatalogSnapshot | null {
     return scope ? snapshots.get(key(scope)) ?? null : null;
 }
+/** The Account upgrade publishes only the repair information kept in the admitted Settings. */
+export function applySavedSecretUpgradeDiagnostics(scope: ServerAccountScope,
+    unreadable: readonly SavedSecretUnreadableImportV1[]): void {
+    const current = getSavedSecretCatalogSnapshot(scope);
+    if (!current && !unreadable.length) return;
+    publish(current ? { ...current, unreadableOlderSecrets: unreadable } : {
+        scope, status: 'ready', data: null, corruptEntries: EMPTY_CORRUPT_ENTRIES,
+        materializedSecrets: EMPTY_MATERIALIZED_SECRETS, unreadableOlderSecrets: unreadable, lastObservedAt: null,
+        stale: true, reachability: 'unknown', error: null,
+    });
+}
+
 /** A receipt establishes metadata, never permission to reuse pre-write material. */
 export function applyAcknowledgedSavedSecretCatalogEntry(scope: ServerAccountScope, entry: SavedSecretCatalogEntryV1, current: boolean): void {
     if (!current) return;
@@ -114,7 +129,7 @@ export function applyAcknowledgedSavedSecretCatalogEntry(scope: ServerAccountSco
     const data = old ? entries.map(candidate => candidate.ref === entry.ref ? entry : candidate) : [...entries, entry];
     publish({ scope, status: 'refreshing', data: Object.freeze(data),
         corruptEntries: previous?.corruptEntries ?? EMPTY_CORRUPT_ENTRIES, materializedSecrets: EMPTY_MATERIALIZED_SECRETS,
-        legacyImport: previous?.legacyImport ?? null, lastObservedAt: previous?.lastObservedAt ?? null,
+        unreadableOlderSecrets: previous?.unreadableOlderSecrets, lastObservedAt: previous?.lastObservedAt ?? null,
         stale: true, reachability: previous?.reachability ?? 'unknown', error: null });
 }
 
@@ -132,7 +147,7 @@ export function invalidateSavedSecretCatalogMaterial(scope: ServerAccountScope):
     const current = getSavedSecretCatalogSnapshot(scope);
     if (!current?.includesMaterial) return;
     publish({ ...current, includesMaterial: false, materializedSecrets: EMPTY_MATERIALIZED_SECRETS,
-        materialErrors: undefined, legacyImport: null });
+        materialErrors: undefined });
 }
 
 export function beginSavedSecretCatalogLoad(scope: ServerAccountScope): void {
@@ -146,7 +161,7 @@ export function beginSavedSecretCatalogLoad(scope: ServerAccountScope): void {
         // observer gaps and failures withdraw its authority through invalidation.
         materializedSecrets: hasCurrentMaterial(current) ? current.materializedSecrets : EMPTY_MATERIALIZED_SECRETS,
         includesMaterial: hasCurrentMaterial(current) && current.includesMaterial === true,
-        legacyImport: current?.legacyImport ?? null,
+        unreadableOlderSecrets: current?.unreadableOlderSecrets,
         lastObservedAt: current?.lastObservedAt ?? null,
         stale: current?.stale ?? false,
         reachability: current?.reachability ?? 'unknown',
@@ -154,7 +169,7 @@ export function beginSavedSecretCatalogLoad(scope: ServerAccountScope): void {
     });
 }
 
-export function applySavedSecretCatalogPage(params: Readonly<{ scope: ServerAccountScope; entries: readonly SavedSecretCatalogEntryV1[]; materialErrors?: Readonly<Record<string, ScopedSnapshotError>>; corruptEntries?: readonly SavedSecretCatalogCorruptEntryV1[]; materializedSecrets?: readonly SavedSecret[]; includesMaterial?: boolean; legacyImport?: SavedSecretLegacyImportState; observedAt: number; current?: boolean }>): void {
+export function applySavedSecretCatalogPage(params: Readonly<{ scope: ServerAccountScope; entries: readonly SavedSecretCatalogEntryV1[]; materialErrors?: Readonly<Record<string, ScopedSnapshotError>>; corruptEntries?: readonly SavedSecretCatalogCorruptEntryV1[]; materializedSecrets?: readonly SavedSecret[]; includesMaterial?: boolean; observedAt: number; current?: boolean }>): void {
     const previous = getSavedSecretCatalogSnapshot(params.scope);
     for (const entry of params.entries) receiptOrdering.retain(params.scope, entry.ref, entry.revision);
     for (const entry of params.corruptEntries ?? []) {
@@ -176,7 +191,7 @@ export function applySavedSecretCatalogPage(params: Readonly<{ scope: ServerAcco
         materializedSecrets: retainKeyedRows(previous?.materializedSecrets ?? null,
             params.materializedSecrets ?? EMPTY_MATERIALIZED_SECRETS, secret => secret.id),
         includesMaterial: params.includesMaterial !== false,
-        legacyImport: retainDeep(previous?.legacyImport, params.legacyImport ?? null),
+        unreadableOlderSecrets: previous?.unreadableOlderSecrets,
         lastObservedAt: params.observedAt,
         stale: params.current === false,
         reachability: 'reachable',
@@ -197,7 +212,7 @@ export function applySavedSecretCatalogFailure(params: Readonly<{ scope: ServerA
             ? EMPTY_CORRUPT_ENTRIES
             : (current?.corruptEntries ?? EMPTY_CORRUPT_ENTRIES),
         materializedSecrets: EMPTY_MATERIALIZED_SECRETS,
-        legacyImport: authoritativeRefusal ? null : current?.legacyImport ?? null,
+        unreadableOlderSecrets: authoritativeRefusal ? undefined : current?.unreadableOlderSecrets,
         lastObservedAt: current?.lastObservedAt ?? null,
         stale: true,
         reachability: reachabilityForScopedSnapshotError(params.error),

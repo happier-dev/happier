@@ -13,6 +13,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -96,8 +97,11 @@ export async function ensureRecoveryAccountPqRecipientAtHome(
 /** Returns whether enrollment finished for the still-current original credential. */
 export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<boolean> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });
+    // A 0.2 sign-in is exchanged beside this run. The Account and its key stay the same, so the run goes on.
+    const continuesSignIn = (current: AuthCredentials) => isSameAuthBearerSignIn(current.token, token)
+        || (isLegacyHomeAccountToken(token) && parseToken(current.token) === parseToken(token));
     const credentials = await readCredential();
-    if (home.isCurrent?.() === false || !credentials || !isSameAuthBearerSignIn(credentials.token, token) || !('secret' in credentials)
+    if (home.isCurrent?.() === false || !credentials || !continuesSignIn(credentials) || !('secret' in credentials)
         || credentials.custody === 'historical' || credentials.recoveryLocator) return false;
 
     const accountId = parseToken(credentials.token);
@@ -111,7 +115,8 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
     let mutationCredentials: AuthCredentials = credentials;
     const credentialIsCurrent = async () => {
         const current = await readCredential();
-        if (home.isCurrent?.() === false || !current || resolveAuthCredentialsScopeKey(current) !== credentialScopeKey) return false;
+        if (home.isCurrent?.() === false || !current || !continuesSignIn(current)
+            || resolveAuthCredentialsScopeKey({ ...current, token: credentials.token }) !== credentialScopeKey) return false;
         // Each mutation uses the bearer from the scope check immediately preceding it.
         mutationCredentials = current;
         return true;

@@ -497,6 +497,7 @@ import {
     type OneShotAccountSettingsMutationResult,
     type SyncSettingsParams,
 } from './engine/settings/syncSettings';
+import type { AccountSettingsUpgradeOpening } from './engine/settings/accountSettingsUpgradeOpening';
 import { removeCommittedPendingSettings } from './engine/settings/writeback/accountSettingsRawDeltaMerge';
 import { isAccountSettingsDocumentRefused } from './engine/settings/writeback/postAccountSettingsV2';
 import {
@@ -1658,6 +1659,7 @@ class Sync {
     private settingsSync: InvalidateSync;
     /** Aborted when this Account is left, so the settings queue goes on with the next one. */
     private settingsLifetime = new AbortController();
+    private settingsUpgradeOpening: AccountSettingsUpgradeOpening = { state: 'pending' };
     private profileSync: InvalidateSync;
     private machinesSync: InvalidateSync;
     private machineCensusValidator: { value: string; isCurrent(): boolean } | null = null;
@@ -1762,6 +1764,8 @@ class Sync {
       private postSubscriptionChangesCatchUpPending = false;
       /** Machine key deliveries that met this device's 0.2 sign-in, until its exchange replaces it. */
       private machineContentRootDeliveriesAwaitingSignIn: Array<(credentials: AuthCredentials) => void> = [];
+      /** Machine key deliveries that met an undecided Settings upgrade, until a later sync decides it. */
+      private machineContentRootDeliveriesAwaitingUpgrade: Array<() => void> = [];
     private settingsSecretsKey: Uint8Array | null = null;
     private settingsSecretsReadKeys: readonly Uint8Array[] = [];
     private messageTransport: SyncMessageTransport = createDefaultMessageTransport();
@@ -1870,6 +1874,12 @@ class Sync {
                 if (target && apiSocket.getPreparedAccountCredentials({
                     endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
                 }) === undefined) apiSocket.invalidateRequests('credentials-changed');
+                if (previousCredentials && credentials && !accountLeft && isLegacyHomeAccountToken(previousCredentials.token)
+                    && !isLegacyHomeAccountToken(credentials.token) && this.settingsUpgradeOpening.state !== 'ready') {
+                    // This is the first accepted sign-in during a released bearer exchange. Queue Settings
+                    // even if the opening read is still settling its old admission.
+                    this.settingsSync.invalidate();
+                }
                 const waiting = this.machineContentRootDeliveriesAwaitingSignIn.splice(0);
                 if (credentials && !accountLeft) for (const start of waiting) start(credentials);
             }
@@ -3065,6 +3075,7 @@ class Sync {
         await this.configureSettingsSecretKeys(credentials, settingsScope);
         this.syncJsThreadLagTelemetryRuntime();
         assertSyncServerTargetCurrent(appliedServerTarget);
+        if (!this.readAccountAwaitingKeySetup(credentials, appliedServerTarget)) this.settingsUpgradeOpening.keySetupSettled = true;
         await this.#init();
         assertSyncServerTargetCurrent(appliedServerTarget);
 
@@ -3326,6 +3337,7 @@ class Sync {
         await this.configureSettingsSecretKeys(credentials, settingsScope);
         this.syncJsThreadLagTelemetryRuntime();
         assertSyncServerTargetCurrent(appliedServerTarget);
+        if (!this.readAccountAwaitingKeySetup(credentials, appliedServerTarget)) this.settingsUpgradeOpening.keySetupSettled = true;
         await this.#init();
         assertSyncServerTargetCurrent(appliedServerTarget);
         const features = refreshAuthenticatedServerFeaturesSnapshot({
@@ -3336,16 +3348,29 @@ class Sync {
         this.scheduleAppliedAccountPqEnrollment(credentials, appliedServerTarget, features);
     }
 
+    /** The encrypted Account this device still has to give its post-quantum key. */
+    private readAccountAwaitingKeySetup(credentials: AuthCredentials, target: SyncServerTarget) {
+        if (!isLegacyAuthCredentials(credentials)
+            || credentials.custody === 'historical' || credentials.recoveryLocator) return null;
+        const identity = readScopedAccountEncryptionIdentity(target.serverId, credentials);
+        return identity?.mode === 'e2ee' && !identity.signedXWingRecipient && !identity.rotatedContentKeyFingerprint ? identity : null;
+    }
+
     private scheduleAppliedAccountPqEnrollment(
         credentials: AuthCredentials,
         appliedServerTarget: SyncServerTarget,
         features: ReturnType<typeof refreshAuthenticatedServerFeaturesSnapshot>,
     ): void {
-        if (!isLegacyAuthCredentials(credentials)
-            || credentials.custody === 'historical' || credentials.recoveryLocator) return;
+        const opening = this.settingsUpgradeOpening;
+        // Every way this setup ends lets the first Settings opening decide.
+        const settle = () => {
+            if (opening.keySetupSettled) return;
+            opening.keySetupSettled = true;
+            if (this.settingsUpgradeOpening === opening && opening.state === 'pending') this.settingsSync.invalidate();
+        };
+        const identity = this.readAccountAwaitingKeySetup(credentials, appliedServerTarget);
+        if (!identity) return settle();
         const { serverId, serverUrl, runtimeOrigin, homeCarrier, certificateEndpoint } = appliedServerTarget;
-        const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
-        if (identity?.mode !== 'e2ee' || identity.signedXWingRecipient || identity.rotatedContentKeyFingerprint) return;
         // A key-free socket observation can carry the verifier hint without the proof.
         const verifyExistingRecipient = identity.pqEnrollmentAvailable === true;
 
@@ -3355,7 +3380,7 @@ class Sync {
             && resolveAuthCredentialsScopeKey(this.credentials) === enrollmentCredentialScope;
         const schedule = (serverIdentityId: string | null | undefined) => {
             if (!serverIdentityId || !isScopeCurrent() || !isCredentialCurrent()) return;
-            scheduleCreatedAccountPqEnrollment({
+            return scheduleCreatedAccountPqEnrollment({
                 canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
                 ...(runtimeOrigin ? { runtimeOrigin } : {}),
                 ...(homeCarrier ? { homeCarrier } : {}),
@@ -3370,8 +3395,8 @@ class Sync {
         fireAndForget(features.then(snapshot => {
             if (!isFocusedSyncServerTargetCurrent(appliedServerTarget)) return;
             const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
-            schedule(snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId);
-        }), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
+            return schedule(snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId);
+        }).finally(settle), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
     }
 
     /**
@@ -3864,6 +3889,8 @@ class Sync {
     private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
         this.settingsLifetime.abort();
         this.settingsLifetime = new AbortController();
+        this.settingsUpgradeOpening = { state: 'pending' };
+        this.machineContentRootDeliveriesAwaitingUpgrade = [];
         this.bootstrapPauseWaitController?.abort();
         this.retirePendingInitialChangesCursorPrefetch();
         this.bootstrapForegroundReady = null;
@@ -12186,12 +12213,19 @@ class Sync {
         const settingsScope = this.pendingSettingsScope;
         const requestContext = this.createAppliedSettingsRequestContext(settingsScope);
         if (!requestContext) return;
+        const { signal } = this.settingsLifetime;
+        const target = this.getAppliedTransportTarget();
+        const liveCredentials = target && apiSocket.getPreparedAccountCredentials({
+            endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
+        });
         const settingsSyncParams: SyncSettingsParams = {
-            credentials: this.credentials,
+            signal,
+            credentials: liveCredentials ?? this.credentials,
             encryption: this.encryption,
             settingsScope,
             requestContext,
             withThemeProfileLibrary: this.withThemeProfileLibrary,
+            ...(!this.embedSessionScope && !isEmbedWindowContext() ? { upgradeReleasedSettings: this.settingsUpgradeOpening } : {}),
             pendingSettings: this.pendingSettings,
             getPendingSettings: () => areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)
                 ? this.pendingSettings
@@ -12211,7 +12245,6 @@ class Sync {
                 }
             },
         };
-        const { signal } = this.settingsLifetime;
         const sent = syncSettingsEngine(settingsSyncParams).catch(async (error: unknown) => {
             if (!isAccountSettingsDocumentRefused(error)) throw error;
             // Loaded with the refusal: its copy owner reaches far more than a start-up needs.
@@ -12226,6 +12259,9 @@ class Sync {
             signal.addEventListener('abort', leave, { once: true });
             void sent.then(() => resolve(), reject).finally(() => signal.removeEventListener('abort', leave));
         });
+        if (this.settingsUpgradeOpening.state === 'ready' || this.settingsUpgradeOpening.state === 'deferred') {
+            for (const start of this.machineContentRootDeliveriesAwaitingUpgrade.splice(0)) start();
+        }
     }
 
     public prepareAccountSettingsForDaemonSpawn = async (): Promise<PreparedAccountSettingsForDaemonSpawn> => {
@@ -12437,11 +12473,18 @@ class Sync {
             this.machineContentRootDeliveriesAwaitingSignIn.push(next => this.startMachineContentRootDelivery(target, request, next));
             return;
         }
-        fireAndForget(import('@/sync/ops/account/deliverPendingMachineContentRoot')
-            .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots({
-                ...request, credentials, request: this.createAppliedTransportRequest(target),
-                serverId: target.serverId, generation: target.generation,
-            })), { tag: 'Sync.machineContentRootDelivery' });
+        const opening = this.settingsUpgradeOpening;
+        fireAndForget(this.settingsSync.invalidateAndAwait({ coalesce: true, signal: this.settingsLifetime.signal }).then(async () => {
+            if (!request.isCurrent()) return;
+            if (opening.state === 'pending' || opening.state === 'awaiting-sign-in') {
+                this.machineContentRootDeliveriesAwaitingUpgrade.push(() => this.startMachineContentRootDelivery(target, request));
+                return;
+            }
+            const { deliverPendingMachineContentRoots } = await import('@/sync/ops/account/deliverPendingMachineContentRoot');
+            if (!request.isCurrent()) return;
+            await deliverPendingMachineContentRoots({ ...request, credentials,
+                request: this.createAppliedTransportRequest(target), serverId: target.serverId, generation: target.generation });
+        }), { tag: 'Sync.machineContentRootDelivery' });
     }
 
     private fetchProfile = async () => {

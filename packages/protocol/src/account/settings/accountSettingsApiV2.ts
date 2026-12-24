@@ -144,6 +144,8 @@ export const AccountSettingsHistorySavedSecretTransferV1Schema = lazyZodSchema((
   return z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(destination, { savedSecretId: z.string().check(z.minLength(1)) })),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(destination, { source: z.strictObject({ kind: z.literal('legacy-inference-openai-key') }) })),
+    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(destination, { source: z.strictObject({ kind: z.literal('profile-environment-variable'),
+      profileId: z.string().check(z.minLength(1)), envName: z.string().check(z.minLength(1)) }) })),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(destination, { source: z.strictObject({ kind: z.literal('notification-channel-signing-secret'), channelId: z.string().check(z.minLength(1)) }) })),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(destination, { source: z.strictObject({ kind: z.literal('remote-host-ssh-credential'), hostId: z.string().check(z.minLength(1)),
       slot: z.enum(['password', 'identityPrivateKey']) }) })),

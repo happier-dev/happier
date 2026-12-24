@@ -25,7 +25,6 @@ import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFac
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { OlderSecretsNotice, type OlderSecretsState } from './OlderSecretsNotice';
 import { alertSavedSecretOperationFailure } from './savedSecretFailureAlerts';
 import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -59,8 +58,6 @@ export interface SecretsListProps {
     sharedCatalogStale?: boolean;
     sharedCatalogError?: ScopedSnapshotError | null;
     onRetrySharedCatalog?: () => void;
-    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
-    olderSecrets?: OlderSecretsState | null;
     /** Older secrets this Account can't open: named, never selectable. */
     unreadableOlderSecrets?: readonly SavedSecretUnreadableImportV1[];
 
@@ -225,8 +222,8 @@ export function SecretsList(props: SecretsListProps) {
     };
 
     // A group with no rows would be a label over a bare rule; a Home that only shares secrets with you starts at its group.
-    const showsEmptyLine = !props.olderSecrets && !props.unreadableOlderSecrets?.length && !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
-    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || Boolean(props.olderSecrets) || Boolean(props.unreadableOlderSecrets?.length) || homeUnreachable || props.includeNoneRow
+    const showsEmptyLine = !props.unreadableOlderSecrets?.length && !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
+    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || Boolean(props.unreadableOlderSecrets?.length) || homeUnreachable || props.includeNoneRow
         || unavailableSelection || noMatches || showsEmptyLine || personalChoices.length > 0 || ownerSharedEntries.length > 0;
     const group = (
         <>
@@ -252,7 +249,6 @@ export function SecretsList(props: SecretsListProps) {
                         action={{ label: t('common.retry'), onPress: props.onRetrySharedCatalog, testID: 'saved-secret-catalog-retry' }}
                     />
                 ) : null}
-                {props.olderSecrets ? <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} /> : null}
                 {homeUnreachable ? (
                     <SurfaceStateCard
                         testID="saved-secret-catalog-unreachable"

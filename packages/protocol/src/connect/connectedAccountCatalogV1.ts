@@ -1,5 +1,4 @@
 import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
-import type { AgentConnectedAccountPurposeMigrationDescriptor } from '../account/settings/connectedServicesSettings.js';
 import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
 import type { ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
@@ -22,9 +21,8 @@ export type ConnectedAccountCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'unavailable'; reason: ConnectedAccountCatalogUnavailableReasonV1 }>
   | Readonly<{ status: 'partial'; authority: 'active' | 'inactive'; revision: number | 'absent';
     record: ConnectedAccountCatalogRecordV1; diagnostics: readonly ConnectedAccountCatalogDiagnosticV1[] }>
-  | Readonly<{ status: 'ready'; record: ConnectedAccountCatalogRecordV1; revision: number; cleanup?: ConnectedAccountCatalogSourceCleanupV1 }>;
-type ConnectedAccountCatalogSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number;
-  purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>;
+  | Readonly<{ status: 'ready'; record: ConnectedAccountCatalogRecordV1; revision: number | 'absent'; cleanup?: ConnectedAccountCatalogSourceCleanupV1 }>;
+type ConnectedAccountCatalogSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
 export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
   cleanup?: 'after-initialization';
   /** A previous pass may have removed the live roots while history cleanup remained pending. */
@@ -33,7 +31,6 @@ export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
   needsSourceCleanup?(): boolean;
   readSourceSnapshot(input: Readonly<{ purpose: 'initialization' | 'cleanup' }>):
     Promise<ConnectedAccountCatalogSourceSnapshotV1>;
-  prepareActivationSource?(source: ConnectedAccountCatalogSourceSnapshotV1): Promise<ConnectedAccountCatalogSourceSnapshotV1>;
   initializeRecord(input: Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
     Promise<ConnectedAccountCatalogRowMutationResponseV1>;
   replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
@@ -120,6 +117,8 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
   if (input.mode === 'e2ee' && !input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
   let destination = await readDestination(input);
   if (destination.status === 'unavailable' || destination.status === 'partial') return destination;
+  if (input.key === 'purposes') return destination.status === 'absent'
+    ? { status: 'ready', record: emptyConnectedAccountCatalogRecordV1(input.key), revision: 'absent' } : destination;
   if (!input.transfer) return destination.status === 'absent' ? { status: 'unavailable', reason: 'authority-not-confirmed' } : destination;
   if (destination.status === 'ready') {
     if (input.transfer.cleanup === 'after-initialization') return destination;
@@ -135,7 +134,7 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
     : { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   if (destination.status === 'absent') {
-    let sourceRecord = readRetainedConnectedAccountCatalogRecordV1(source.raw, input.key);
+    const sourceRecord = readRetainedConnectedAccountCatalogRecordV1(source.raw, input.key);
     if (sourceRecord.status !== 'ready') return sourceRecord.status === 'partial'
       ? { ...sourceRecord, authority: 'inactive', revision: 'absent' } : sourceRecord;
     if (input.beforeActivation && CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[input.key].some(root => Object.hasOwn(source.raw, root))) {
@@ -143,32 +142,7 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
         record: sourceRecord.record, diagnostics: [] };
       if (!await input.beforeActivation(projection)) return projection;
     }
-    if (input.transfer.prepareActivationSource) {
-      try {
-        const prepared = await input.transfer.prepareActivationSource(source);
-        if (prepared.raw !== source.raw) {
-          sourceRecord = readRetainedConnectedAccountCatalogRecordV1(prepared.raw, input.key);
-          if (sourceRecord.status !== 'ready') return sourceRecord.status === 'partial'
-            ? { ...sourceRecord, authority: 'inactive', revision: 'absent' } : sourceRecord;
-        }
-        source = prepared;
-      } catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
-    }
-    let record = sourceRecord.record;
-    if (record.key === 'purposes') {
-      const { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } =
-        await import('../account/settings/connectedServicesSettings.js');
-      const migrated = migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation({
-        settings: {
-          connectedServicesDefaultAuthByAgentIdV1: source.raw.connectedServicesDefaultAuthByAgentIdV1,
-          connectedServicesAdditionalDefaultAuthByAgentIdV1: source.raw.connectedServicesAdditionalDefaultAuthByAgentIdV1,
-        },
-        purposeBindings: record.value,
-        agents: source.purposeDefaultAgents ?? null,
-      });
-      if (migrated.status !== 'ready') return migrated;
-      record = { key: 'purposes', value: migrated.purposeBindings };
-    }
+    const record = sourceRecord.record;
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     const initialized = await resolveCatalogRowInitializationV1({
       initialize: () => input.transfer!.initializeRecord({ record, expectedRevision: 'absent', sourceSettingsVersion: source.version }),

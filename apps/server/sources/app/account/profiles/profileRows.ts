@@ -16,8 +16,8 @@ import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol
 import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@/storage/inTx';
 import { inTx, transactionResult, type TransactionResult } from '@/storage/inTx';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
-import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { markAccountChanged, markAccountChangesBatch } from '@/app/changes/markAccountChanged';
+import { validateSavedSecretResourceReferenceSetsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailableError } from '@/app/encryption/accountSettingsStorage';
@@ -74,8 +74,9 @@ export async function advanceProfileReferenceGuardInTx(tx: Tx, input: Readonly<{
 }
 
 export async function markProfileRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; id: string; revision: number }>): ReturnType<typeof markAccountChanged> {
-    return markAccountChanged(tx, { accountId: input.accountId, kind: 'account', entityId: buildProfilePhysicalKey(input.id),
-        hint: { profiles: true, id: input.id, revision: input.revision } });
+    const [publication] = await markAccountChangesBatch(tx, [{ accountIds: [input.accountId], entityId: buildProfilePhysicalKey(input.id),
+        hint: { profiles: true, id: input.id, revision: input.revision } }]);
+    return publication!;
 }
 
 export async function readProfileRowInTx(tx: Tx, input: Readonly<{ accountId: string; id: string }>) {
@@ -297,6 +298,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     let nextPlainSettings = accountMode === 'plain'
         ? admittedSettings === undefined ? openPlainAccountSettingsDbValue({ accountId: input.accountId, dbValue: fence.account.settings }) : admittedSettings : null;
     let settingsCleanup: ProfileRowMutationV1['settingsCleanup'];
+    const savedSecretCaptures: Array<Parameters<typeof validateSavedSecretResourceReferenceSetsInTx>[1]['captures'][number]> = [];
     for (const mutation of mutations) {
         let previousDefinition: ProfileRecordV1['definition'] | undefined;
         let previousReadonlyRecord: ProfileRecordV1 | undefined;
@@ -385,10 +387,9 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         }
         const references = bindings === undefined ? mutation.referencedSavedSecretIds : [...new Set(Object.values(bindings))];
         if (mutation.content?.t === 'plain' && !isDeepStrictEqual([...references].sort(), [...new Set(mutation.referencedSavedSecretIds)].sort())) return { status: 'invalid-reference' };
-        if (!await validateSavedSecretResourceReferencesInTx(tx, {
-            accountId: input.accountId, authentication: input.authentication,
+        savedSecretCaptures.push({
             references, savedSecretRevisions: mutation.savedSecretRevisions ?? [], allowPersonal: mutation.operation === 'import',
-        })) return { status: 'invalid-reference' };
+        });
         if (mutation.operation === 'remove' && nextPlainSettings?.t === 'plain') {
             const next = removeProfilePreferenceReferencesV1(nextPlainSettings.v, mutation.id, previousDefinition);
             if (!isDeepStrictEqual(next, nextPlainSettings.v) && !mutation.settingsCleanup) return { status: 'invalid-stored-content' };
@@ -399,6 +400,9 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
             settingsCleanup = mutation.settingsCleanup;
         }
     }
+    if (!await validateSavedSecretResourceReferenceSetsInTx(tx, {
+        accountId: input.accountId, authentication: input.authentication, captures: savedSecretCaptures,
+    })) return { status: 'invalid-reference' };
     if (settingsCleanup !== undefined && nextPlainSettings?.t === 'plain' && !isDeepStrictEqual(nextPlainSettings, settingsCleanup.nextSettings)) return { status: 'invalid-stored-content' };
     let settingsChanged = false;
     if (settingsCleanup) {

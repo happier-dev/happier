@@ -29,20 +29,9 @@ import { fetchOperationAccountEncryptionIdentity, invalidateAccountEncryptionMod
 import { applyPlannedChangeActions } from '@/sync/runtime/orchestration/changesApplier';
 import { planSyncActionsFromChanges, plannedChangesAffectProfileCatalog } from '@/sync/runtime/orchestration/changesPlanner';
 import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { SharedSavedSecretPromoteInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -444,7 +433,6 @@ describe('SavedSecret catalog captured request boundary', () => {
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
         let release = observeSavedSecretCatalog(scope);
         await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false }));
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).toBeTruthy());
         const settled = materialReads;
         // A page hidden through Activity releases its observation and takes it again on return.
         for (let index = 0; index < 3; index += 1) {
@@ -460,7 +448,7 @@ describe('SavedSecret catalog captured request boundary', () => {
 
     describe('incumbent loaded material demand', () => {
 
-    it('publishes retained-source diagnostics from actual material demand while keeping current resources usable', async () => {
+    it('keeps current resources usable without rereading or importing retained Settings on material demand', async () => {
         const accountId = 'saved-secret-demand-account';
         const homeId = 'srv_saved_secret_demand';
         const ref = 'happier:shared-secret:v1:current';
@@ -509,9 +497,10 @@ describe('SavedSecret catalog captured request boundary', () => {
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
         // Measure settled-Home demand independently of legitimate restore and
         // initial Settings publication. Retire only this fixture's loader state.
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
         await refreshSavedSecretCatalog(scope);
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport)
-            .toMatchObject({ status: 'pending', reason: 'source-uncharacterized' }));
+        expect(getSavedSecretCatalogSnapshot(scope)?.unreadableOlderSecrets).toMatchObject([{ secretId: 'future-material', updatedAt: 1 }]);
         resetSavedSecretCatalogEngineForTests();
         resetSavedSecretCatalogSnapshotsForTests();
         const materialReadBaseline = reads.get('/v1/account/saved-secrets/resources/materials') ?? 0;
@@ -521,8 +510,7 @@ describe('SavedSecret catalog captured request boundary', () => {
         const releases = Array.from({ length: 32 }, () => observeSavedSecretCatalog(scope));
         const release = () => releases.forEach(dispose => dispose());
         try {
-            await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready',
-                legacyImport: { status: 'pending', reason: 'source-uncharacterized' } }));
+            await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready' }));
             expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready',
                 secret: { id: ref, encryptedValue: { _isSecretValue: true, value: 'current-private' } } });
             expect(writes).toEqual([]);
@@ -545,9 +533,6 @@ describe('SavedSecret catalog captured request boundary', () => {
             const readCounts = () => measuredPaths.map(path => reads.get(path) ?? 0);
             const idleReads = readCounts();
             for (let index = 0; index < 20; index += 1) {
-                // An early content-free wake carries no new material. The
-                // subsequent Artifact receipt also changes no Saved Secret.
-                publishHomeAccountChange(scope.serverId, undefined, { source: 'catch-up-pending' });
                 publishHomeAccountChange(scope.serverId, [`approval-artifact-${index}`], { changeKinds: ['artifact'] });
                 publishHomeAccountChange(scope.serverId, [buildProfilePhysicalKey(`profile-${index}`)], {
                     source: 'socket', changeKinds: ['account'], sessionSystemRecords: [],
@@ -560,6 +545,16 @@ describe('SavedSecret catalog captured request boundary', () => {
             const idleWakeReads = readCounts().map((count, index) => count - idleReads[index]!);
             expect(idleWakeReads).toEqual([0, 0, 0, 0]);
             expect(getSavedSecretCatalogSnapshot(scope)).toBe(before);
+
+            // The producer uses an unscoped catch-up wake for a blocked cursor.
+            // Recover current resources without reading the legacy Settings again.
+            const beforeRecoveryReads = readCounts();
+            publishHomeAccountChange(scope.serverId, undefined, { source: 'catch-up-pending' });
+            await vi.waitFor(() => {
+                expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false });
+                expect(readCounts().map((count, index) => count - beforeRecoveryReads[index]!)).toEqual([0, 0, 1, 0]);
+            });
+
             const resourceChanges = planSyncActionsFromChanges([{ cursor: 2, kind: 'savedSecretResource', entityId: 'current', changedAt: 2 }]);
             const beforeResourceReads = readCounts();
             resourceRevision = 2;
@@ -569,8 +564,7 @@ describe('SavedSecret catalog captured request boundary', () => {
             });
             expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'temporarily_unavailable' });
             await vi.waitFor(() => {
-                expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false,
-                    legacyImport: { status: 'pending', reason: 'source-uncharacterized' } });
+                expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false });
                 expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready' });
                 expect(getSavedSecretCatalogSnapshot(scope)?.data?.[0]).toMatchObject({ name: 'Current 2', revision: 2 });
             });
@@ -595,11 +589,10 @@ describe('SavedSecret catalog captured request boundary', () => {
             for (const deliver of socketUpdates) deliver(sourceUpdate);
             await vi.waitFor(() => expect(readRetainedAccountSettingsRawSnapshot(scope))
                 .toMatchObject({ version: sourceVersion, raw }));
-            publishHomeAccountChange(scope.serverId, ['self'], { changeKinds: ['account'], accountSettingsAffects: true });
-            await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false,
-                legacyImport: { status: 'complete' } }));
+
+            await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false }));
             expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready' });
-            expect(readCounts()[2]! - beforeSourceReads[2]!).toBe(1);
+            expect(readCounts()[2]! - beforeSourceReads[2]!).toBe(0);
             expect(readCounts()[3]! - beforeSourceReads[3]!).toBe(0);
             // The focused change applier also awaits materialization before it
             // checkpoints. Its Home publication is not a second read demand.
@@ -626,8 +619,7 @@ describe('SavedSecret catalog captured request boundary', () => {
             });
             expect(applied).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
             await vi.waitFor(() => {
-                expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false,
-                    legacyImport: { status: 'complete' } });
+                expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false });
                 // P03 R3: catalog projections borrow the held Account observation.
                 expect(readCounts()[1]! - focusedReads[1]!).toBe(0);
                 expect(readCounts()[3]! - focusedReads[3]!).toBe(0);
@@ -644,120 +636,5 @@ describe('SavedSecret catalog captured request boundary', () => {
         } finally { release(); }
     });
 
-    it.each(['personal', 'legacy-inference'] as const)('retries retained %s history through explicit maintenance without replaying an acknowledged import', async sourceKind => {
-        const accountId = 'saved-secret-history-account';
-        const features = createRootLayoutFeaturesResponse();
-        expect(tryWriteServerEnabledBitInPlace(features, 'teams', true)).toBe(true);
-        expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
-        const secret = { id: 'old-token', name: 'Old', kind: 'token', createdAt: 1, updatedAt: 2,
-            encryptedValue: { _isSecretValue: true, value: 'old-private' } };
-        const inference = sourceKind === 'legacy-inference';
-        let raw: Record<string, unknown> = { ...(inference ? { inferenceOpenAIKey: 'old-private', preferredLanguage: 'fr' } : { secrets: [secret] }), actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-            approvalWaivedSurfaces: { 'secrets.shared.promote': ['ui'] } }) };
-        let version = 4;
-        let retained: AccountSettingsStoredContentEnvelope | null = { t: 'plain', v: raw };
-        const resources: unknown[] = [];
-        const promotions: unknown[] = [];
-        const historyWrites: unknown[] = [];
-        let historyAttempts = 0;
-        connection = await restoreServerAccountForTest({ serverUrl: 'https://saved-secret-history.test',
-            serverIdentityId: 'srv_saved_secret_history', accountId,
-            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
-            request: async (rawUrl, init) => {
-                const path = new URL(String(rawUrl)).pathname;
-                if (path === '/health') return Response.json({});
-                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
-                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }));
-                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: raw }, version });
-                if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], nextCursor: null,
-                    complete: true, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] });
-                if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
-                if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-                // This Account has no rows in the other reference domains. Model
-                // explicit wire absence, not an unsupported HTTP boundary.
-                if ((init?.method ?? 'GET') === 'GET' && [REMOTE_HOST_ROWS_ROUTE_V1,
-                    NOTIFICATION_CHANNELS_ROUTE_V1,
-                    MCP_SERVER_CATALOG_ROWS_ROUTE_V1, ACP_CATALOG_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
-                    `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`,
-                    `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`,
-                    `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`].includes(path)) {
-                    return Response.json({ status: 'absent' });
-                }
-                if (path === '/v1/artifacts') return Response.json([]);
-                if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources });
-                if (path === '/v2/account/settings/history') return Response.json({ snapshots: [{ version: 4,
-                    createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: JSON.stringify(retained).length }] });
-                if (path === '/v2/account/settings/history/4') return Response.json({ version: 4, createdAt: '2026-01-01T00:00:00.000Z', content: retained });
-                if (path === '/v2/account/settings/history/4/mutate') {
-                    historyAttempts++;
-                    if (historyAttempts === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
-                    const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse(JSON.parse(String(init?.body)));
-                    historyWrites.push(mutation);
-                    if (mutation.operation.kind !== 'normalize') throw new Error('Expected canonical history normalization');
-                    retained = mutation.operation.content;
-                    return Response.json({ status: 'applied' });
-                }
-                if (path === '/v1/account/saved-secrets/resources/promote') {
-                    const mutation = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
-                    promotions.push(mutation);
-                    if (mutation.nextSettings?.t !== 'plain') throw new Error('Expected Plain source mutation');
-                    raw = mutation.nextSettings.v;
-                    resources.push({ resourceId: mutation.resourceId, encryptionMode: 'plain', storedContent: mutation.storedContent,
-                        recipientEnvelope: null, entry: { ref: `happier:shared-secret:v1:${mutation.resourceId}`, source: 'shared_resource',
-                            relationship: 'owner', ownerAccountId: accountId, name: mutation.displayName, kind: mutation.kind, revision: 1,
-                            materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
-                    return Response.json({ resourceId: mutation.resourceId, settingsVersion: ++version });
-                }
-                return Response.json({ error: 'not_found' }, { status: 404 });
-            } });
-        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
-        await refreshSavedSecretCatalog(scope);
-        await vi.waitFor(() => {
-            expect(promotions).toHaveLength(1);
-            expect(historyAttempts).toBe(1);
-            expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).toMatchObject({ status: 'pending' });
-        });
-        expect(promotions).toHaveLength(1);
-        const promotion = SharedSavedSecretPromoteInputV1Schema.parse(promotions[0]);
-        expect(promotion.referenceCensus).toMatchObject({
-            remoteHosts: { revision: 'absent', resourceRefs: [] },
-            notificationChannels: { revision: 'absent', resourceRefs: [] },
-            catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 'absent',
-                connectedConfigurations: 'absent', connectedPurposes: 'absent', registrySources: 'absent' },
-        });
-        const ref = `happier:shared-secret:v1:${promotion.resourceId}`;
-        expect(resolveSavedSecretReference(scope, [], ref)).toMatchObject({ status: 'ready',
-            secret: { encryptedValue: { _isSecretValue: true, value: 'old-private' } } });
-        if (inference) {
-            expect(raw).not.toHaveProperty('inferenceOpenAIKey');
-            expect(raw).toHaveProperty('preferredLanguage', 'fr');
-            expect(raw).not.toHaveProperty('secretBindingsByProfileId');
-            expect(promotion.profileMutations).toEqual([]);
-        }
-        expect(historyAttempts).toBe(1);
-        expect(historyWrites).toHaveLength(0);
-        // Drop process-local demand custody; retry must derive only canonical source/resource facts.
-        resetSavedSecretCatalogEngineForTests();
-        await refreshSavedSecretCatalog(scope);
-        // Current material demand stays independent of retained history once the
-        // source was transferred. Explicit migration still owes its cleanup.
-        expect(historyAttempts).toBe(1);
-        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-        const account = await captureLazyActionAccountContext(scope.serverId);
-        try { await importLegacySavedSecretsInContext(account, await account.resolveAccountMode(), scope); }
-        finally { account.dispose(); }
-        await vi.waitFor(() => expect(historyWrites).toHaveLength(1));
-        expect(promotions).toHaveLength(1);
-        if (inference) {
-            expect(retained).toMatchObject({ t: 'plain', v: { preferredLanguage: 'fr' } });
-            if (retained.t !== 'plain') throw new Error('Expected Plain retained source');
-            expect(retained.v).not.toHaveProperty('inferenceOpenAIKey');
-            expect(historyWrites[0]).toMatchObject({ operation: { savedSecretTransfers: [{
-                source: { kind: 'legacy-inference-openai-key' }, resourceId: promotion.resourceId, expectedRevision: 1,
-            }] } });
-        } else expect(retained).toMatchObject({ t: 'plain', v: { secrets: [] } });
-    });
     });
 });

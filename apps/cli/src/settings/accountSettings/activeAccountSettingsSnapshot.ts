@@ -26,7 +26,6 @@ import { readPromptLibraryCatalogRecordV1, readRetainedPromptLibraryInventoryV1,
 import type {
   SavedSecretCatalogResourceInputV1,
   SavedSecretCatalogState,
-  SavedSecretLegacyImportResultV1,
 } from '@/settings/secrets/savedSecretCatalog';
 
 export type ActiveAccountSettingsSnapshot = Readonly<{
@@ -39,8 +38,6 @@ export type ActiveAccountSettingsSnapshot = Readonly<{
   settingsCurrentContentFingerprint?: string;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretCatalogState?: SavedSecretCatalogState;
-  /** Value-free operation diagnostics; not persisted Account preferences or material readiness. */
-  savedSecretLegacyImport?: SavedSecretLegacyImportResultV1;
   profileCatalog?: ProfileCatalogSnapshotV1;
   approvalProfileCatalog?: readonly import('@happier-dev/protocol/actions/approvalProfiles').ReadableApprovalProfileV1[];
   providerConnectionsCatalog?: ProviderConnectionsCatalogSnapshotV1;
@@ -877,29 +874,6 @@ export function beginActiveConnectedAcknowledgementsCatalogRefresh(input: Accoun
 
 export function readActiveConnectedAcknowledgementsCatalog(): ConnectedAcknowledgementsCatalogSnapshotV1 {
   return currentSlot().active?.connectedAcknowledgementsCatalog ?? { status: 'loading' };
-}
-
-/** Only the transient import outcome changes; raw preferences, version and keys retain identity. */
-export function replaceSavedSecretLegacyImportInSnapshot(snapshot: ActiveAccountSettingsSnapshot,
-  result: SavedSecretLegacyImportResultV1): ActiveAccountSettingsSnapshot {
-  if (JSON.stringify(snapshot.savedSecretLegacyImport) === JSON.stringify(result)) return snapshot;
-  return { ...snapshot, savedSecretLegacyImport: result };
-}
-
-export function commitActiveSavedSecretLegacyImport(input: Readonly<{
-  scopeKey: string; lifetimeToken: number; expectedSettingsVersion: number; result: SavedSecretLegacyImportResultV1;
-}>): boolean {
-  const slot = slotFor(input.scopeKey);
-  const { active } = slot;
-  if (!active || active.scopeKey !== input.scopeKey || slot.lifetimeToken !== input.lifetimeToken
-    || active.settingsVersion !== input.expectedSettingsVersion) return false;
-  const previous = active;
-  const next = replaceSavedSecretLegacyImportInSnapshot(active, input.result);
-  slot.active = next;
-  // Operation callers read the diagnostic from the returned/current snapshot.
-  // A cleanup result is not a material change and must not restart Sessions.
-  if (slot.published === previous) slot.published = next;
-  return true;
 }
 
 /** Publishes a resource-catalog refresh without pretending Settings advanced. */

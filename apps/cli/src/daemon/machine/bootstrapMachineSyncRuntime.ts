@@ -134,7 +134,6 @@ import {
 } from '@/providers/runtimeServices';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
-import { triggerLegacyProfileMigration as triggerLegacyProfileMigrationRuntime } from '@/providers/migrations/runtime';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readManagedMachines } from '@/machines/managed/readManagedMachine';
 import { PeerLoopbackEndpointCandidateV1Schema } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
@@ -741,7 +740,6 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   ) => ReturnType<typeof createAgentProviderCatalogObservationService>;
   connectedAccountUsage?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['connectedAccountUsage'];
   connectedAccountProviderRequestAuth?: import('@/agent/runtime/bridges/executionRun/runtime/providerLaunch').ExecutionRunConnectedAccountProviderLaunch['connectedAccountRequestAuth'];
-  triggerLegacyProfileMigration?: typeof triggerLegacyProfileMigrationRuntime;
   persistedTakeoverAdmissionWaiter?: PersistedTakeoverAdmissionWaiter;
   attachPersistedTakeoverAdmissionOwner?: (
     owner: ExternalSessionPersistedTakeoverAdmissionOwner,
@@ -1171,28 +1169,6 @@ export async function bootstrapMachineSyncRuntime(
         }).state === 'enabled';
       },
     };
-    const triggerProviderLegacyProfileMigration = async (): Promise<void> => {
-      if (!params.credentials) return;
-      const triggerMigration = params.triggerLegacyProfileMigration ?? triggerLegacyProfileMigrationRuntime;
-      try {
-        const admitted = await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger, notificationChannels: 'skip' });
-        if (!admitted) {
-          logger.warn('[providers] Legacy profile migration deferred', { reason: 'account-settings-unavailable' });
-          return;
-        }
-        const result = await triggerMigration({
-          credentials: params.credentials,
-          providersEnabled: providerFeatureGate.isEnabled('providers'),
-          machineId: params.machineId,
-        });
-        if (result.status === 'deferred') {
-          logger.warn('[providers] Legacy profile migration deferred', { reason: result.reason });
-        }
-      } catch (error) {
-        logger.warn('[providers] Legacy profile migration failed without blocking daemon lifecycle', error);
-      }
-    };
-    void triggerProviderLegacyProfileMigration();
     const providerLocalToolContext = {
       ...createDaemonSpawnToolResolutionContext({ processEnv: process.env }),
       runSystemTool: ({ signal, ...request }: Parameters<ProviderLocalCommandRunner['runSystemTool']>[0]) =>
@@ -2547,20 +2523,14 @@ export async function bootstrapMachineSyncRuntime(
       if (online) {
         params.wakeRuntimeAuthRecoveryPresentation?.();
         onlinePreparation = (async () => {
-          try {
-            await usageLimitRecoveryMutationCustody?.bindRecoveredJournals([]);
-            if (params.isShuttingDown()) return;
-            await params.onMachineConnectionOnline?.();
-            void archivedManagedCheckoutCleanup?.reconcile().then(cleanup => {
-              if (cleanup.failedSessionIds.length) logger.warn('[DAEMON RUN] Archived managed checkout cleanup deferred', {
-                sessionIds: cleanup.failedSessionIds,
-              });
-            }).catch(error => logger.warn('[DAEMON RUN] Archived managed checkout reconciliation deferred', error));
-          } finally {
-            if (!params.isShuttingDown()) {
-              await triggerProviderLegacyProfileMigration();
-            }
-          }
+          await usageLimitRecoveryMutationCustody?.bindRecoveredJournals([]);
+          if (params.isShuttingDown()) return;
+          await params.onMachineConnectionOnline?.();
+          void archivedManagedCheckoutCleanup?.reconcile().then(cleanup => {
+            if (cleanup.failedSessionIds.length) logger.warn('[DAEMON RUN] Archived managed checkout cleanup deferred', {
+              sessionIds: cleanup.failedSessionIds,
+            });
+          }).catch(error => logger.warn('[DAEMON RUN] Archived managed checkout reconciliation deferred', error));
         })().catch((error) => {
           logger.warn('[DAEMON RUN] Failed to refresh reconnect-owned daemon work', error);
         });

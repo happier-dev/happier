@@ -71,8 +71,7 @@ import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protoco
 import type { SharedSavedSecretCreateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealAccountScopedBlobCiphertext, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -82,8 +81,6 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -140,7 +137,7 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { StoredCredentials } from '@/persistence';
-import { createManagedPresetHydrator, openManagedPresetCarrier, withManagedOpaquePresetReview } from './presetHydration';
+import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
 
 // Only the filesystem removal boundary is mutable; every protection, codec,
 // SavedSecret and invocation owner still runs against the actual implementation.
@@ -6687,7 +6684,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         machineKey.fill(0);
     });
 
-    it.each(['plain', 'e2ee'] as const)('retains one canonical %s SavedSecret before spend and reopens its same reference after its own Settings import advances the Account sequence on retry', async (mode) => {
+    it.each(['plain', 'e2ee'] as const)('reopens the same %s bootstrap credential after an App Settings upgrade advances Account sequence', async (mode) => {
         const nativeHomeId = 'srv_12345678901234567890123456789012';
         const nativeInput = { ...input, selection: { ...input.selection, homeId: nativeHomeId } };
         const nativeCalls: string[] = [];
@@ -6761,7 +6758,6 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         let changeIdentityOnMaterialRead = false;
         let publishIdentityChange: (() => void) | undefined;
         let settingsRaw: Readonly<Record<string, unknown>> | null = null;
-        const imported: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
         let currentMode: 'plain' | 'e2ee' = mode;
         const currentnessFixture = () => ({ mode: currentMode, version: accountSequence, settingsVersion,
             signingKeyFingerprint: null, contentKeyFingerprint: currentMode === 'plain' ? null
@@ -6815,12 +6811,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     entry: { ref: formatSharedSavedSecretRefV1(credential.resourceId), source: 'shared_resource', relationship: 'owner',
                         name: disclosedContent.name, kind: disclosedContent.kind, ownerAccountId: 'owner', revision: materialRevision, materialStatus: 'ready',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                }, ...imported.map(resource => ({ resourceId: resource.resourceId, encryptionMode: mode, storedContent: resource.storedContent,
-                    recipientEnvelope: resource.keyEnvelopes?.[0] ? { encryptedDataKey: resource.keyEnvelopes[0].encryptedDataKey,
-                        recipientContentPublicKeyFingerprint: resource.keyEnvelopes[0].recipientContentPublicKeyFingerprint } : null,
-                    entry: { ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner', ownerAccountId: 'owner',
-                        name: resource.displayName, kind: resource.kind, revision: 1, materialStatus: 'ready',
-                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }))] : [] } };
+                }] : [] } };
             }
             throw new Error(`Unexpected managed credential GET ${new URL(path).pathname}`);
         });
@@ -6830,19 +6821,6 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             const path = String(url);
             paths.push(path);
             if (new URL(path).pathname === '/v1/account/private-labels/recipient-census') return { status: 200, data: census };
-            if (path.endsWith('/v1/account/saved-secrets/resources/promote')) {
-                const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
-                expect(mutation.expectedSettingsVersion).toBe(settingsVersion);
-                if (mutation.nextSettings?.t === 'plain') settingsRaw = mutation.nextSettings.v;
-                else if (mutation.nextSettings?.t === 'encrypted' && encryption) settingsRaw = AccountSettingsPersistedObjectSchema.parse(
-                    openAccountScopedBlobCiphertext({ kind: 'account_settings', material: encryption, ciphertext: mutation.nextSettings.c })?.value);
-                else throw new Error('Missing captured Settings import content');
-                imported.push(mutation);
-                // The Home projects Account.seq, not an encryption generation.
-                // A successful SavedSecret import publishes an Account change.
-                accountSequence += 1;
-                return { status: 200, data: { resourceId: mutation.resourceId, settingsVersion: ++settingsVersion } };
-            }
             if (path.endsWith('/create-bootstrap-credential')) {
                 const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                 created.push(request.credential);
@@ -6922,18 +6900,10 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(nativeCalls).toEqual([]);
         disclosedContent = content;
         catalogReady = true;
-        settingsRaw = { inferenceOpenAIKey: 'legacy-bootstrap-adjacent', preferredLanguage: 'fr' };
-        // Settings import is a separate owner operation. Bootstrap reads only
-        // its exact retained Resource, so exercise the import before reopening it.
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
-        setActiveAccountSettingsSnapshot({ ...readAccountSettingsSecretReadCustody({ token, encryption }), source: 'network', settings: AccountSettingsSchema.parse(settingsRaw),
-            rawSettings: settingsRaw, settingsVersion, loadedAtMs: Date.now(), scopeKey });
-        const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-        const importContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption },
-            serverHttpBaseUrl: 'https://home.example', snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true });
-        await importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey,
-            refreshCatalog: true, operationContext: importContext });
+        // The Home has committed the App upgrade. Account sequence changes; encryption identity does not.
+        settingsRaw = { preferredLanguage: 'fr' };
+        settingsVersion++;
+        accountSequence++;
         bootstrapProfileReads = 0;
         let privateLeaseWork: Promise<JsonValue | null> | undefined;
         await operations.observeExecution({ actionId: 'machines.managed.bootstrap.retry', input: retry, actionRequestId: 'private-lease', execute: async context => {
@@ -6944,11 +6914,9 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // The admitted operation retains this key across roles; the fixture's
         // bootstrap handler then stops before executing any guest command.
         await expect(privateLeaseWork).rejects.toMatchObject({ code: 'plugin_action_execution_failed' });
-        console.info('MANAGED_BOOTSTRAP_PROFILE_READS', JSON.stringify({ mode, requests: bootstrapProfileReads, material: 'imported' }));
+        console.info('MANAGED_BOOTSTRAP_PROFILE_READS', JSON.stringify({ mode, requests: bootstrapProfileReads, material: 'ready' }));
         expect(bootstrapProfileReads).toBe(0);
-        expect(imported).toHaveLength(1);
-        expect(settingsVersion).toBe(2);
-        expect(settingsRaw).toEqual({ preferredLanguage: 'fr' });
+        expect(paths.some(path => path.endsWith('/v1/account/saved-secrets/resources/promote'))).toBe(false);
         expect(nativeCalls).toEqual(['acquire']);
         expect(retained).toMatchObject({ allocation: 'bound', bootstrapCredentialRef: { resourceId: credential.resourceId } });
         expect(sshLeaseFiles).toHaveLength(1);

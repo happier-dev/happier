@@ -3331,7 +3331,6 @@ describe('VoiceProviderSection', () => {
         await refreshSavedSecretCatalog(accountFixture.scope);
         expect(accountFixture.resources, JSON.stringify({
             catalogStatus: getSavedSecretCatalogSnapshot(accountFixture.scope)?.status,
-            legacyImportStatus: getSavedSecretCatalogSnapshot(accountFixture.scope)?.legacyImport?.status,
             routes: accountFixture.request.mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : String(input)).pathname),
         })).toHaveLength(2);
         const screen = await renderScreen(render(ready.voice));

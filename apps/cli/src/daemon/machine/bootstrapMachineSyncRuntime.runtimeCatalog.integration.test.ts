@@ -1218,11 +1218,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             })),
         };
         const connectedApiMachine = fakeConnectedApiMachine as unknown as ConnectedApiMachineForBootstrap;
-        const triggerLegacyProfileMigration = vi.fn(async () => ({
-            status: 'complete' as const,
-            version: 1,
-            outcomes: [],
-        }));
         const startAutomationWorkerForMachine = vi.fn(() => automationWorker);
         const startMemoryWorkerForMachine = vi.fn(async (): Promise<MemoryWorkerHandle | null> => null);
         const startVoiceInferenceWorkerForMachine = vi.fn(async (): Promise<VoiceInferenceWorkerHandle | null> => null);
@@ -1246,7 +1241,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             machine,
             credentials: { token, encryption: null },
             deviceLocalSecretStorage,
-            triggerLegacyProfileMigration,
             preferredHost: 'host.local',
             happyHomeDir: '/tmp/happy-home',
             happyLibDir: '/tmp/happy-lib',
@@ -1291,7 +1285,6 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(usageLimitRecoveryMutationCustodyMocks.create).toHaveBeenCalledWith({
             credentials: { token, encryption: null },
         });
-        expect(triggerLegacyProfileMigration).not.toHaveBeenCalled();
         expect(fakeConnectedApiMachine.onAccountSettingsVersionHint).toHaveBeenCalledOnce();
         expect(
             fakeConnectedApiMachine.onPendingSessionActivationHint,
@@ -2361,7 +2354,6 @@ describe('bootstrapMachineSyncRuntime', () => {
         };
         const connectedApiMachine = fakeConnectedApiMachine as unknown as ConnectedApiMachineForBootstrap;
         const spawnSession = vi.fn(async (): Promise<SpawnSessionResult> => ({ type: 'success', sessionId: 'sess-ready' }));
-        const triggerLegacyProfileMigration = vi.fn(async () => ({ status: 'complete' as const, version: 1, outcomes: [] }));
         const cancelConnectedServiceRuntimeAuthRecovery = vi.fn(async () => ({ ok: true }));
         const awaitAgentSessionOpen = vi.fn();
         const onMachineConnectionOnline = vi.fn(async () => {
@@ -2386,7 +2378,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             machineId: 'machine-1',
             machine,
             credentials,
-            triggerLegacyProfileMigration,
             preferredHost: 'host.local',
             happyHomeDir: '/tmp/happy-home',
             happyLibDir: '/tmp/happy-lib',
@@ -2475,18 +2466,10 @@ describe('bootstrapMachineSyncRuntime', () => {
             },
             featureGate: { isEnabled: expect.any(Function) },
         });
-        await vi.waitFor(() => expect(triggerLegacyProfileMigration).toHaveBeenCalledWith(expect.objectContaining({
-            providersEnabled: false,
-            machineId: 'machine-1',
-        })));
         expect(rpcDeps.providerRpc?.featureGate.isEnabled('providers')).toBe(false);
 
         requireManagedConnectionStateListener(machineConnectionStateListener)(createManagedConnectionState('online'));
-        await vi.waitFor(() => expect(triggerLegacyProfileMigration).toHaveBeenLastCalledWith(expect.objectContaining({
-            providersEnabled: true,
-            machineId: 'machine-1',
-        })));
-        expect(onMachineConnectionOnline).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(onMachineConnectionOnline).toHaveBeenCalledOnce());
         expect(rpcDeps.providerRpc?.featureGate.isEnabled('providers')).toBe(true);
 
         providerServerFeaturesSnapshot = {

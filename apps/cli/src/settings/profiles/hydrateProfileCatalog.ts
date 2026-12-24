@@ -8,21 +8,15 @@ import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accou
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
-import { configuration } from '@/configuration';
 import { createCliProfileStore, createCliProfileStoreForOperation } from './profileStore';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
-import { cleanupTransferredProfileSourcesV1, transferLegacyProfilesV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { isDeepStrictEqual } from 'node:util';
-import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
-import { hasProfileTransferSourceV1, loadAiLaunchProfileArtifacts } from '@happier-dev/protocol/profiles/read';
-import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, loadReadableApprovalProfilesV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { commitActiveApprovalProfileCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { beginActiveProfileCatalogRefresh, commitActiveAccountSettingsSnapshot, commitActiveProfileCatalog, getActiveAccountSettingsSnapshot,
+import { beginActiveProfileCatalogRefresh, commitActiveProfileCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 export { readActiveProfileCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -34,10 +28,9 @@ export function refreshActiveProfileCatalog(input: Readonly<{ credentials: Store
   return refreshProfileCatalogInHome(input, false);
 }
 
-/** Current launch reads reobserve active rows without resuming optional source/history cleanup. */
+/** Current launch reads reobserve the Profile rows. */
 export function reobserveActiveProfileCatalog(input: Parameters<typeof refreshActiveProfileCatalog>[0]): Promise<ProfileCatalogSnapshotV1> {
-  const catalog = (input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.profileCatalog;
-  return refreshProfileCatalogInHome(input, catalog?.status === 'ready' && catalog.source === 'destination' && catalog.authority === 'active');
+  return refreshProfileCatalogInHome(input, true);
 }
 
 function refreshProfileCatalogInHome(input: Parameters<typeof refreshActiveProfileCatalog>[0], reobserve: boolean): Promise<ProfileCatalogSnapshotV1> {
@@ -51,7 +44,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const key = `${scopeKey}:${lifetimeToken}`;
   const readSnapshot = () => context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  let expectedSettingsVersion = readSnapshot()?.settingsVersion;
+  const expectedSettingsVersion = readSnapshot()?.settingsVersion;
   const current = () => !input.signal?.aborted && readSnapshot()?.scopeKey === scopeKey
     && (context ? context.credentials.token === input.credentials.token : getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
   if (!current()) return Promise.resolve({ status: 'unavailable', reason: 'scope-retired' });
@@ -65,8 +58,6 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
   }
   if (!context) beginActiveProfileCatalogRefresh({ scopeKey, lifetimeToken });
   const store = context ? createCliProfileStoreForOperation({ operationContext: context, signal: input.signal }) : createCliProfileStore(input);
-  const serverUrl = resolveServerHttpBaseUrl();
-  const homeServerId = input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   const publishCatalog = async (catalog: ProfileCatalogSnapshotV1) => {
     if (!current() || context && !await context.isCurrent()) return false;
     return context ? expectedSettingsVersion !== undefined
@@ -74,94 +65,13 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
       : commitActiveProfileCatalog({ scopeKey, lifetimeToken, catalog });
   };
   let work!: Promise<ProfileCatalogSnapshotV1>;
-  let maintainSource = !reobserve;
   work = (async (): Promise<ProfileCatalogSnapshotV1> => {
     while (true) {
-      if (!context && reloadAfterPending.delete(key)) maintainSource = false;
+      if (!context) reloadAfterPending.delete(key);
       let catalog: ProfileCatalogSnapshotV1;
       try {
         if (context && !await context.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' };
         catalog = await store.readProfileCatalog({ migrateSkills: true });
-        if (catalog.status === 'ready' && catalog.source === 'legacy') {
-          const source = await store.readSourceSnapshot();
-          const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-          const artifacts = createCredentialedAccountArtifactStore(input.credentials);
-          const artifactsById = await runWithServerHttpBaseUrl(serverUrl, () => loadAiLaunchProfileArtifacts(source.raw.profiles, artifacts, input.signal));
-          const { tryAcquireAuthoritativePluginRuntimeRegistryLease } = await import('@/plugins/runtime/reload/runtimeLease');
-          const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
-          try {
-            const result = await transferLegacyProfilesV1({ source, catalog, artifactsById, homeServerId,
-              attachmentConversion: await store.prepareAttachmentConversion(),
-              providerContributions: lease?.registry.contributes.providersByContributionKey
-                ? [...lease.registry.contributes.providersByContributionKey.values()].map((entry) => entry.definition) : null,
-              mode: source.mode, material: source.material, writePolicy: source.writePolicy, assertCurrent: store.assertCurrent, signal: input.signal,
-              mutateTransfer: store.mutateTransfer, reloadCatalog: store.readProfileCatalog,
-              readSavedSecretRevisions: async (refs) => {
-                const { refreshSavedSecretCatalogForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-                const { readSavedSecretRevisionsFromSnapshotV1 } = await import('@/settings/secrets/savedSecretCatalog');
-                try {
-                  await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references: refs.map((ref) => ({ ref })), signal: input.signal,
-                    ...(context ? { operationContext: context } : {}) });
-                  store.assertCurrent();
-                  return readSavedSecretRevisionsFromSnapshotV1(readSnapshot(), refs);
-                } catch {
-                  store.assertCurrent();
-                  return { status: 'unavailable' as const };
-                }
-              },
-              readArtifactRevisions: async (ids) => {
-                const resourcesByRef = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
-                const uniqueIds = [...new Set(ids)];
-                if (uniqueIds.length === 0) return { status: 'ready' as const, resourcesByRef };
-                const settled = await runWithServerHttpBaseUrl(serverUrl, () => artifacts.readMany(uniqueIds, { signal: input.signal }));
-                store.assertCurrent();
-                if (settled.length !== uniqueIds.length) {
-                  throw Object.assign(new Error('artifact_read_batch_invalid'), { code: 'artifact_read_batch_invalid' });
-                }
-                for (let index = 0; index < uniqueIds.length; index += 1) {
-                  const id = uniqueIds[index]!;
-                  const entry = settled[index]!;
-                  if (entry.status === 'rejected') throw entry.reason;
-                  const artifact = entry.value;
-                  if (!artifact || artifact.artifactId !== id) return { status: 'partial' as const };
-                  resourcesByRef.set(id, artifact.revision);
-                }
-                return { status: 'ready' as const, resourcesByRef };
-              },
-            });
-            if (result.status === 'active' || result.status === 'not-required') catalog = await store.readProfileCatalog({ migrateSkills: true });
-          } finally {
-            await lease?.release();
-          }
-        }
-        if (!context && reloadAfterPending.has(key)) continue;
-        if (maintainSource && catalog.status === 'ready' && catalog.control?.record.phase === 'active') {
-          // Cleanup does not own destination admission. Publish the complete current
-          // catalog first, then let the existing transfer owner resume source/history work.
-          if (!await publishCatalog(catalog)) return { status: 'unavailable', reason: 'scope-retired' };
-          await cleanupTransferredProfileSourcesV1({ control: catalog.control, assertCurrent: store.assertCurrent,
-            signal: input.signal, reloadCatalog: store.readProfileCatalog, readSource: store.readSourceSnapshot,
-            replaceSource: async value => {
-              const result = await store.replaceSource(value);
-              if (result.status !== 'applied') return result;
-              const observed = await store.readSourceSnapshot();
-              const previous = readSnapshot();
-              if (!previous || !current() || observed.version !== result.settingsVersion
-                || !isDeepStrictEqual(observed.raw, value.raw)) return { status: 'rejected' };
-              const next = { ...previous, source: 'network' as const, settings: accountSettingsParse(observed.raw),
-                rawSettings: observed.raw, settingsVersion: observed.version };
-              if (context) {
-                if (!await context.replaceAccountSettings(next)) return { status: 'rejected' };
-              } else commitActiveAccountSettingsSnapshot(next);
-              expectedSettingsVersion = readSnapshot()?.settingsVersion;
-              return result;
-            },
-            normalizeHistory: value => normalizeCliAccountSettingsHistoryAfterTransfer({ credentials: input.credentials,
-              serverBaseUrl: serverUrl, signal: input.signal, isCurrent: async () => current() && (!context || await context.isCurrent()),
-              expectedProfileTransferRevision: value.expectedProfileTransferRevision,
-              destinationAuthority: { activeTransferredRoots: value.activeTransferredRoots } }),
-          });
-        }
       } catch (error) {
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
         catalog = { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled'
@@ -183,18 +93,6 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
   });
   if (!context) pending.set(key, work);
   return work;
-}
-
-/** Receives notification that the daemon's Provider registry is applied. */
-export async function refreshRetainedProfileCatalogAfterRegistryApplied(
-  input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>,
-): Promise<void> {
-  const snapshot = getActiveAccountSettingsSnapshot();
-  if (snapshot?.rawSettings === undefined || !hasProfileTransferSourceV1(snapshot.rawSettings)) return;
-  const catalog = snapshot.profileCatalog;
-  if (catalog?.status === 'ready' && catalog.source === 'destination' && catalog.authority === 'active') return;
-  // A transfer in flight can have observed the previous registry, including no lease.
-  await refreshCapturedProfileCatalog(input, true);
 }
 
 /** Existing Account observer refreshes only an already-demanded domain. */

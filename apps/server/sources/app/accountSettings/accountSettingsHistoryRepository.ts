@@ -17,7 +17,7 @@ import type { AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { areAccountScopedWritesAllowedForFence } from "@/app/encryption/accountScopedWritePolicy";
 import { profileTransferDomain } from "@/app/account/profiles/profileTransferControl";
-import { validateSavedSecretHistoryTransferProofsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { createSavedSecretHistoryProofReads, validateSavedSecretHistoryTransferProofsInTx, type SavedSecretHistoryProofReads } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { promptLibraryRowDomain } from "@/app/account/prompts/promptLibraryRows";
 import { PROMPT_LIBRARY_RETAINED_ROOTS_V1 } from "@happier-dev/protocol/prompts/library/promptLibraryCatalogV1";
 import { buildPromptLibraryPhysicalKeyV1, type PromptLibraryContentV1 } from "@happier-dev/protocol/prompts/library/promptLibraryRowsV1";
@@ -109,7 +109,6 @@ type PendingBatchRewrite = Readonly<{
         contentKind: AccountSettingsSnapshotContentKind;
     }>;
 }>;
-type SavedSecretHistoryTransferProofResult = Awaited<ReturnType<typeof validateSavedSecretHistoryTransferProofsInTx>>;
 type ReadySettingsHistoryFence = ReadyAccountEncryptionTransitionFence & Readonly<{
     account: ReadyAccountEncryptionTransitionFence["account"] & Readonly<{ settingsVersion: number }>;
 }>;
@@ -191,32 +190,6 @@ async function readRoleArtifactsByIdInTx(
         for (const row of rows) artifactsById.set(row.id, row);
     }
     return artifactsById;
-}
-
-function buildSavedSecretProofMemoKey(
-    transfers: readonly AccountSettingsHistorySavedSecretTransferV1[],
-    current: AccountSettingsStoredContentEnvelope | null,
-    snapshot: Pick<HistorySnapshotRow, "settingsDbValue" | "settingsDbValueBytes">,
-): string {
-    const serializedTransfers = JSON.stringify(transfers);
-    const inspectsPlainRecordedContent = transfers.some((transfer) =>
-        "source" in transfer
-        && (transfer.source.kind === "remote-host-ssh-credential"
-            || transfer.source.kind === "notification-channel-signing-secret"),
-    );
-    if (!inspectsPlainRecordedContent) {
-        return `any\0${serializedTransfers}`;
-    }
-    if (current === null) {
-        return `null\0${serializedTransfers}`;
-    }
-    if (current.t === "encrypted") {
-        return `encrypted\0${serializedTransfers}`;
-    }
-    const plainKey = snapshot.settingsDbValueBytes == null
-        ? (snapshot.settingsDbValue ?? "")
-        : JSON.stringify(current.v);
-    return `plain\0${serializedTransfers}\0${plainKey}`;
 }
 
 function bytesEqual(
@@ -370,7 +343,7 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     artifactsById: ReadonlyMap<string, RoleArtifactRow>;
     deferPurge?: Readonly<{ resultIndex: number; pendingPurges: PendingBatchPurge[] }>;
     deferRewrite?: Readonly<{ resultIndex: number; pendingRewrites: PendingBatchRewrite[] }>;
-    savedSecretProofMemo?: Map<string, SavedSecretHistoryTransferProofResult>;
+    savedSecretProofReads?: SavedSecretHistoryProofReads;
 }>): Promise<AccountSettingsV2HistoryMutationResponse | null> {
     const { tx, accountId, version, mutation, fence, kvRows, snapshotsByVersion, artifactsById } = input;
     if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
@@ -576,25 +549,9 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     }
     if (!sameStrictJsonValue(current, mutation.expectedContent)) return { status: "conflict" };
     const savedSecretTransfers = operation.savedSecretTransfers ?? [];
-    let secretProof: SavedSecretHistoryTransferProofResult;
-    if (savedSecretTransfers.length === 0) {
-        secretProof = { status: "ready" };
-    } else if (input.savedSecretProofMemo) {
-        const memoKey = buildSavedSecretProofMemoKey(savedSecretTransfers, current, snapshot);
-        const memoized = input.savedSecretProofMemo.get(memoKey);
-        if (memoized) {
-            secretProof = memoized;
-        } else {
-            secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
-                accountId, transfers: savedSecretTransfers, recordedContent: current,
-            });
-            input.savedSecretProofMemo.set(memoKey, secretProof);
-        }
-    } else {
-        secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
-            accountId, transfers: savedSecretTransfers, recordedContent: current,
-        });
-    }
+    const secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
+        accountId, transfers: savedSecretTransfers, recordedContent: current, reads: input.savedSecretProofReads,
+    });
     if (secretProof.status !== "ready") return { status: secretProof.status === "conflict" ? "conflict" : "invalid_content" };
     const next = mutation.operation.content;
     if (current?.t !== next?.t) return { status: "invalid_content" };
@@ -825,7 +782,7 @@ export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Read
 
     const pendingPurges: PendingBatchPurge[] = [];
     const pendingRewrites: PendingBatchRewrite[] = [];
-    const savedSecretProofMemo = new Map<string, SavedSecretHistoryTransferProofResult>();
+    const savedSecretProofReads = createSavedSecretHistoryProofReads();
     for (const entry of activeEntries) {
         const isSingleOccurrence = (versionCounts.get(entry.version) ?? 0) === 1;
         const canDeferPurge = entry.mutation.operation.kind === "purge" && isSingleOccurrence;
@@ -839,7 +796,7 @@ export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Read
             kvRows,
             snapshotsByVersion,
             artifactsById,
-            savedSecretProofMemo,
+            savedSecretProofReads,
             ...(canDeferPurge ? { deferPurge: { resultIndex: entry.index, pendingPurges } } : {}),
             ...(canDeferRewrite ? { deferRewrite: { resultIndex: entry.index, pendingRewrites } } : {}),
         });

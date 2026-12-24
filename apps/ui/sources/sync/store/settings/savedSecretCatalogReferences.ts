@@ -1,6 +1,6 @@
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecretCatalogSnapshot } from './savedSecretCatalogSnapshot';
 
@@ -24,7 +24,7 @@ const NO_SCOPE_NAME: SavedSecretCatalogNameReading = Object.freeze({ status: 'un
     reason: Object.freeze({ kind: 'scope_unavailable', retryable: false }) });
 
 /** Snapshot-owned indexes, rebuilt only at publication; exact readers never traverse the inventory. */
-export function createSavedSecretCatalogReferences() {
+export function createSavedSecretCatalogReferences(scopeKey: (scope: ServerAccountScope) => string) {
     type Indexed = Readonly<{
         snapshot: SavedSecretCatalogSnapshot;
         entries: ReadonlyMap<string, SavedSecretCatalogEntryV1>;
@@ -35,7 +35,7 @@ export function createSavedSecretCatalogReferences() {
     const scopes = new Map<string, Indexed>();
     const listeners = new Map<string, Map<string, Set<Readonly<{ listener: () => void; includeResolution: boolean }>>>>();
     const indexed = (scope: ServerAccountScope | null | undefined) => scope
-        ? scopes.get(serverAccountScopeKeySuffix(scope)) : undefined;
+        ? scopes.get(scopeKey(scope)) : undefined;
 
     return {
         readEntry(scope: ServerAccountScope | null | undefined, ref: string): SavedSecretCatalogEntryV1 | null {
@@ -51,7 +51,7 @@ export function createSavedSecretCatalogReferences() {
         },
         subscribe(selection: SavedSecretCatalogReferenceSelection, listener: () => void): () => void {
             if (!selection.scope || selection.refs.length === 0) return () => {};
-            const key = serverAccountScopeKeySuffix(selection.scope);
+            const key = scopeKey(selection.scope);
             const byRef = listeners.get(key) ?? new Map<string, Set<Readonly<{ listener: () => void; includeResolution: boolean }>>>();
             listeners.set(key, byRef);
             const refs = [...new Set(selection.refs)];
@@ -71,7 +71,7 @@ export function createSavedSecretCatalogReferences() {
             };
         },
         publish(snapshot: SavedSecretCatalogSnapshot, facts?: Readonly<{ withdrawnRef?: string; settled?: boolean }>): void {
-            const key = serverAccountScopeKeySuffix(snapshot.scope);
+            const key = scopeKey(snapshot.scope);
             const previous = scopes.get(key);
             const changed = new Set<string>();
             let entries = previous?.entries ?? new Map<string, SavedSecretCatalogEntryV1>();
@@ -141,7 +141,7 @@ export function createSavedSecretCatalogReferences() {
             for (const listener of notify) listener();
         },
         clearScope(scope: ServerAccountScope): void {
-            const key = serverAccountScopeKeySuffix(scope);
+            const key = scopeKey(scope);
             if (!scopes.delete(key)) return;
             const byRef = listeners.get(key);
             if (!byRef) return;

@@ -316,9 +316,8 @@ function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
         cleanupPending: sourceCleanupPending,
       }),
       readSourceSnapshot: async purpose => {
-        // The row and retained source share one read admission. Activation
-        // and personal promotion still admit fresh authority.
-        let source: ProviderCatalogObservedSourceSnapshot = canReuseInitialSource(reusableSource)
+        // The row and retained source share one read admission.
+        const source: ProviderCatalogObservedSourceSnapshot = canReuseInitialSource(reusableSource)
           ? { ...reusableSource, mode: context.mode, material: context.material, writePolicy: context.admittedWritePolicy }
           : await readSourceSnapshot(context);
         reusableSource = null;
@@ -330,16 +329,7 @@ function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
               .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
           const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
           if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
-            sourceMutated = true;
-            reportObservedSource(null);
-            const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-            await (() => runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: input.scopeKey,
-              refreshCatalog: true, operationContext: input.operationContext, signal: input.signal })))();
-            source = await readSourceSnapshot();
-            const normalized = readRetainedProviderConnectionsCatalogV1(source.raw);
-            if (normalized.status === 'ready' && hasPersonalReferences(normalized.catalog)) {
-              throw Object.assign(new Error('Provider SavedSecret import is pending'), { code: 'saved-secret-import-pending' });
-            }
+            throw Object.assign(new Error('Provider SavedSecret import is pending'), { code: 'saved-secret-import-pending' });
           }
         }
         return source;

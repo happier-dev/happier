@@ -14,7 +14,7 @@ installConnectedServicesCommonModuleMocks();
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { withConnectedAccountCatalogAccount, createUiConnectedServiceConfigurationCatalogHost, readConnectedAccountCatalogInContext,
-    readConnectedAccountCatalog } = await import('./apiConnectedAccountCatalog');
+    readConnectedAccountCatalog, writeConnectedAccountCatalogRecord } = await import('./apiConnectedAccountCatalog');
 beforeEach(async () => {
     await home.reset();
     installHomeGovernanceBoundaries(home);
@@ -23,7 +23,7 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); resetRuntimeFetch(); });
 
 describe('Connected configuration Account transport', () => {
-    it('publishes the retained configuration and purpose inventories before their activation requests', async () => {
+    it('publishes the absent purpose row while configuration initialization waits for launch', async () => {
         const accountId = 'connected-catalog-launch';
         const serverId = await home.addHome({ name: 'Connected catalog launch', serverUrl: 'https://connected-catalog-launch.test',
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -56,15 +56,16 @@ describe('Connected configuration Account transport', () => {
         try {
             const projections = await Promise.all(reads.map(read => read.projection));
             expect(activationWrites()).toBe(0);
-            expect(projections).toEqual(reads.map(({ key }) => expect.objectContaining({
-                status: 'partial', authority: 'inactive', revision: 'absent', record: expect.objectContaining({ key }),
-            })));
+            expect(projections).toEqual([
+                expect.objectContaining({ status: 'partial', authority: 'inactive', revision: 'absent' }),
+                expect.objectContaining({ status: 'ready', revision: 'absent', record: expect.objectContaining({ key: 'purposes' }) }),
+            ]);
         } finally {
             finishLaunchCurtain();
             vi.unstubAllGlobals();
             await Promise.all(reads.map(read => read.result));
         }
-        expect(activationWrites()).toBe(2);
+        expect(activationWrites()).toBe(1);
     });
 
     it.each(['plain', 'e2ee'] as const)('links, replaces and clears existing Secret references in a %s Account without material reads', async accountMode => {
@@ -240,7 +241,7 @@ describe('Connected configuration Account transport', () => {
         expect(disclosed).toBe(false);
     });
 
-    it.each([0, 2])('initializes purposes from version %i of the current Settings document', async version => {
+    it.each([0, 2])('fences the first explicit purpose edit against Settings version %i', async version => {
         const accountId = `purpose-initialization-${version}`;
         const serverId = await home.addHome({ name: 'Purpose initialization', serverUrl: `https://${accountId}.test`,
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -264,12 +265,19 @@ describe('Connected configuration Account transport', () => {
         } });
 
         await expect(readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {}))
-            .resolves.toMatchObject({ status: 'ready', revision: 1 });
+            .resolves.toMatchObject({ status: 'ready', revision: 'absent' });
+        expect(home.requests.filter(request => request.path === '/v2/account/settings')).toHaveLength(0);
+        const record = { key: 'purposes' as const, value: { v: 1 as const, bindings: [{
+            purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+            target: { kind: 'group' as const, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'work' },
+        }] } };
+        await expect(writeConnectedAccountCatalogRecord(scope, { record, expectedRevision: 'absent' }))
+            .resolves.toMatchObject({ status: 'updated', revision: 1 });
         expect(home.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings'))
-            .toHaveLength(version === 0 ? 0 : 1);
+            .toHaveLength(1);
     });
 
-    it('moves the default account of each Agent without a selected Machine', async () => {
+    it('reads an absent Agent default catalog without converting the retained Settings', async () => {
         const accountId = 'purpose-0-2-defaults';
         const serverId = await home.addHome({ name: 'Purpose 0.2 defaults', serverUrl: `https://${accountId}.test`,
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -279,6 +287,7 @@ describe('Connected configuration Account transport', () => {
             codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'group', groupId: 'work-pool' } } },
             claude: { v: 1, bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'home' } } },
         } } };
+        const before = raw;
         const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
         retainAccountSettingsRawSnapshot(scope, version, raw);
         home.answer(serverId, 'GET /v1/account/encryption/currentness', { select: () => ({
@@ -301,16 +310,13 @@ describe('Connected configuration Account transport', () => {
         } });
 
         const catalog = await readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {});
-        expect(catalog).toMatchObject({ status: 'ready', revision: 1, record: { key: 'purposes' } });
-        if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') throw new Error('Expected default accounts');
-        expect(catalog.record.value.bindings.map(binding => binding.target)).toEqual(expect.arrayContaining([
-            { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'work-pool' },
-            { kind: 'account', account: { service: expect.objectContaining({ localId: 'claude-subscription' }), accountId: 'home' } },
-        ]));
-        expect(raw).toEqual({});
+        expect(catalog).toMatchObject({ status: 'ready', revision: 'absent', record: { key: 'purposes', value: { bindings: [] } } });
+        expect(row).toEqual({ status: 'absent' });
+        expect(raw).toEqual(before);
+        expect(version).toBe(8);
     });
 
-    it.each(['current-settings', 'history-only'] as const)('publishes an existing purpose catalog and transfers obsolete Agent maps from %s', async source => {
+    it.each(['current-settings', 'history-only'] as const)('publishes an existing purpose catalog without reading old Agent defaults from %s', async source => {
         const accountId = 'purpose-cutover-owner';
         const agentMaps = {
             connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
@@ -323,6 +329,7 @@ describe('Connected configuration Account transport', () => {
         };
         const createdAt = '2026-01-01T00:00:00.000Z';
         let historical = { t: 'plain' as const, v: { ...agentMaps, ...retainedSetting } as Record<string, unknown> };
+        const before = { raw, historical };
         let version = 8;
         const serverId = await home.addHome({ name: 'Purpose cutover', serverUrl: 'https://purpose-cutover.test',
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -365,10 +372,10 @@ describe('Connected configuration Account transport', () => {
             sourceCleanupPending: source === 'history-only',
         });
         expect(delivered).toMatchObject({ status: 'ready', revision: 3, record });
-        expect(result).toMatchObject({ status: 'ready', revision: 3, record, cleanup: { status: 'complete' } });
-        expect(version).toBe(source === 'current-settings' ? 9 : 8);
-        expect(raw).toEqual(retainedSetting);
-        expect(historical).toEqual({ t: 'plain', v: retainedSetting });
+        expect(result).toMatchObject({ status: 'ready', revision: 3, record });
+        expect(version).toBe(8);
+        expect({ raw, historical }).toEqual(before);
+        expect(home.requests.filter(request => request.path.startsWith('/v2/account/settings'))).toEqual([]);
     });
 
     it.each(['absent', 'absent_lost_receipt', 'deleted'] as const)('prepares a direct no-machine configuration Action through captured %s Account authority', async initial => {

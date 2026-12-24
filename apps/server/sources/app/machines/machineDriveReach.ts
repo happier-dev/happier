@@ -62,6 +62,14 @@ export function resolveStoredMachineDriveReach(override: unknown, accountDefault
     return parsed.success ? parsed.data : denied;
 }
 
+/** Caller holds the Account write fence. A rule already set deliberately is authoritative. */
+export async function initializeAccountMachineDriveReachInTx(tx: Tx, accountId: string, rule: MachineReachV1): Promise<MachineReachV1> {
+    const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { machineDriveReach: true } });
+    if (account.machineDriveReach != null) return resolveStoredMachineDriveReach(account.machineDriveReach, null);
+    await tx.account.update({ where: { id: accountId }, data: { machineDriveReach: rule }, select: { id: true } });
+    return rule;
+}
+
 export const machineDriveReachFields = {
     driveReach: true,
     accessClass: true,

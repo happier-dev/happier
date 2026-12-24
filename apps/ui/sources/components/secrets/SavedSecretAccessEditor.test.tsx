@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretGrantsSetInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -23,7 +23,7 @@ installSettingsViewCommonModuleMocks({
 // Native UUID generation is an OS boundary; all Action and Saved Secret owners remain real.
 vi.mock('expo-crypto', async importOriginal => ({ ...await importOriginal<typeof import('expo-crypto')>(),
     randomUUID: (await import('node:crypto')).randomUUID }));
-const { serveSavedSecretEditorHomes, savedSecretGrantsPath, savedSecretPromotePath } = await import('@/dev/testkit/harness/savedSecretEditorHttpHarness');
+const { serveSavedSecretEditorHomes, savedSecretGrantsPath } = await import('@/dev/testkit/harness/savedSecretEditorHttpHarness');
 // Collect the real executor before the per-test Home fixture's setup budget starts.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
@@ -79,21 +79,11 @@ afterEach(async () => {
     confirmDisclosure.mockResolvedValue(true);
 });
 
-const personalSecret = {
-    id: 'personal-1',
-    name: 'Personal key',
-    kind: 'apiKey',
-    encryptedValue: { _isSecretValue: true, value: 'sealed' },
-    createdAt: 1,
-    updatedAt: 2,
-} as const;
-
 async function startAdding(screen: Awaited<ReturnType<typeof renderScreen>>) {
     await act(async () => { invokeTestInstanceHandler(screen.findByTestId('saved-secret-access-search'), 'onFocus'); });
 }
 
 const grantWrites = () => home!.mutations.filter(request => request.path === savedSecretGrantsPath);
-const promotionWrites = () => home!.mutations.filter(request => request.path === savedSecretPromotePath);
 
 describe('SavedSecretAccessEditor', () => {
     it.each(['owner', 'Team admin'] as const)('updates automation consent for an existing share as %s without opening the secret', async (actor) => {
@@ -235,67 +225,18 @@ describe('SavedSecretAccessEditor', () => {
         expect(grantWrites()).toHaveLength(0);
     });
 
-    it('promotes a personal secret once, with the chosen grants, only when the person saves', async () => {
-        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
-        const onClose = vi.fn();
-        const onSaved = vi.fn(async () => {});
-        const screen = await renderScreen(
-            <SavedSecretAccessEditor
-                target={{ kind: 'personal', secret: personalSecret, expectedSettingsVersion: 9 }}
-                scope={testScope}
-                onClose={onClose}
-                onSaved={onSaved}
-            />,
-        );
-
-        // Opening the picker converts nothing: the secret is still personal
-        // until the person has chosen who receives it and confirmed.
-        home!.replaceSettings('home-a', { secrets: [personalSecret] }, 9);
-        await startAdding(screen);
-        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-account:account-new')).toBeTruthy());
-        expect(promotionWrites()).toHaveLength(0);
-        await screen.pressByTestIdAsync('saved-secret-access-candidate-account:account-new');
-        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-team:team-new')).toBeTruthy());
-        await screen.pressByTestIdAsync('saved-secret-access-candidate-team:team-new');
-        expect(promotionWrites()).toHaveLength(0);
-
-        await screen.pressByTestIdAsync('saved-secret-access-save');
-
-        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-        expect(confirmDisclosure).toHaveBeenCalledOnce();
-        expect(promotionWrites()).toHaveLength(1);
-        expect(SharedSavedSecretPromoteInputV1Schema.parse(promotionWrites()[0]!.body)).toMatchObject({
-            expectedSettingsVersion: 9,
-            accountGrants: ['account-new'],
-            teamGrants: ['team-new'],
-            groupGrants: [],
-            personalSecretPromotions: [{ personalSecretId: personalSecret.id }],
-            storedContent: { t: 'plain', v: { name: personalSecret.name, value: 'sealed' } },
-        });
-        expect(home!.settings('home-a')?.secrets).toEqual([]);
-        expect(grantWrites()).toHaveLength(0);
-        expect(onSaved).toHaveBeenCalledOnce();
-        expect(onClose).toHaveBeenCalledOnce();
-    });
-
-    it('keeps a personal secret personal when the first-grant disclosure is declined', async () => {
+    it('writes nothing when the person declines the first disclosure', async () => {
         confirmDisclosure.mockResolvedValueOnce(false);
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
-        const screen = await renderScreen(
-            <SavedSecretAccessEditor
-                target={{ kind: 'personal', secret: personalSecret, expectedSettingsVersion: 9 }}
-                scope={testScope}
-                onClose={vi.fn()}
-                onSaved={vi.fn(async () => {})}
-            />,
-        );
-
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry }} scope={testScope}
+            onClose={vi.fn()} onSaved={vi.fn(async () => {})} />);
         await startAdding(screen);
         await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-account:account-new')).toBeTruthy());
         await screen.pressByTestIdAsync('saved-secret-access-candidate-account:account-new');
         await screen.pressByTestIdAsync('saved-secret-access-save');
 
-        expect(promotionWrites()).toHaveLength(0);
+        expect(confirmDisclosure).toHaveBeenCalledOnce();
+        expect(grantWrites()).toHaveLength(0);
         expect(screen.findByTestId('saved-secret-access-save')).toBeTruthy();
     });
 

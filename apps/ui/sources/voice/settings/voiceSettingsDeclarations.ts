@@ -135,7 +135,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 testTts: {   operation: voiceSettingsOperation('tts_test') },
                 readiness: {  operation: voiceSettingsOperation('readiness_inspect') },
                 agentSource: { storage: voiceLocalConversationBinding('agent.agentSource') },
-                agent: { storage: voiceAgentSelectionBinding, operation: voiceSettingsOperation('legacy_chat_import') },
+                agent: { storage: voiceAgentSelectionBinding },
                 connectedServices: { storage: voiceAgentConnectedServicesBinding },
                 effort: { storage: voiceAgentEffortBinding },
                 customAgent: { storage: voiceCustomAgentBinding },

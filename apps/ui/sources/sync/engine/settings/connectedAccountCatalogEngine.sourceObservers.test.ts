@@ -169,18 +169,16 @@ describe('Connected catalog observers', () => {
   });
 
   it.each([
-    { scenario: 'moves the retained defaults without any Machine', id: 'cold', publication: 'ready' },
-    { scenario: 'moves the retained defaults from the Settings a wake brought', id: 'wake', publication: 'ready' },
-    { scenario: 'keeps defaults for an Agent this app does not know in Settings', id: 'unknown-agent', publication: 'unavailable' },
-  ])('$scenario', async ({ id, publication }) => {
+    { scenario: 'observes the absent row without starting a conversion', id: 'cold' },
+    { scenario: 'leaves defaults untouched when Settings delivery races a row read', id: 'wake' },
+    { scenario: 'leaves defaults for an unknown Agent in Settings', id: 'unknown-agent' },
+  ])('$scenario', async ({ id }) => {
       const accountId = `catalog-source-observers-absent-${id}`;
       const settingsWake = id === 'wake';
-      const sourceAgentId = publication === 'unavailable' ? 'retired-agent' : 'codex';
+      const sourceAgentId = id === 'unknown-agent' ? 'retired-agent' : 'codex';
       const http = createHomeHubArtifactHttpBoundary(accountId);
       const firstRead = createDeferred<void>();
       const releaseFirstRead = createDeferred<void>();
-      const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-      const identity = { pluginId: service.pluginId, localId: 'codex' };
       let raw: Record<string, unknown> = { connectedServicesDefaultAuthByAgentIdV1: { v: 1,
         bindingsByAgentId: { [sourceAgentId]: { v: 1, bindingsByServiceId: {
           'openai-codex': { source: 'connected', profileId: 'work' },
@@ -242,17 +240,15 @@ describe('Connected catalog observers', () => {
         }
         releaseFirstRead.resolve();
         await vi.waitFor(() => {
-          expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject(publication === 'ready' ? {
+          expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({
             status: 'ready',
-            revision: 1,
-            value: { bindings: [{ purpose: { consumer: identity, purpose: 'primary' },
-              target: { kind: 'account', account: { service, accountId: 'work' } } }] },
-          } : { status: 'unavailable', reason: 'authority-not-confirmed' });
+            revision: 'absent',
+            value: { bindings: [] },
+          });
         });
         await settle();
-        expect(mutations).toEqual(publication === 'ready'
-          ? [expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: settingsWake ? 8 : 7 })]
-          : []);
+        expect(mutations).toEqual([]);
+        expect(raw).toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
       } finally {
         releaseFirstRead.resolve();
         for (const release of releases.reverse()) release();

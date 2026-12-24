@@ -386,6 +386,27 @@ describe('updateAccountSettingsV2WithRetry', () => {
       deriveSettingsSecretsReadKeysForCredentials(credentials))).toBe('private-fixture');
     expect(() => prepare({ credentials: createTokenOnlyCredentialsStub(), raw, envelopeKind: 'encrypted', writePolicy })).toThrow();
   });
+  it('preserves an unreadable stored secret on a Settings write and refuses a replacement', () => {
+    const material = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(81) };
+    const credentials: Credentials = { token: 'rotated-terminal',
+      encryption: { type: 'rotatedContent', contentRoot: material.contentRoot, recoveryLocator: new Uint8Array(32).fill(66) } };
+    const otherOwner = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(91) };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+    const older = (value: string) => ({ _isSecretValue: true as const,
+      encryptedValue: encryptSecretStringForAccount(value, { material: otherOwner, writePolicy, randomBytes }) });
+    const stored = { customSecret: older('first-fixture'), opaque: { kept: false } };
+    const input = { credentials, raw: { ...stored, opaque: { kept: true } }, stored, envelopeKind: 'encrypted' as const,
+      writePolicy, randomBytes };
+    const content = settingsContentOwner.prepareAccountSettingsV2Content(input);
+    const opened = content.t === 'encrypted' ? openAccountScopedBlobCiphertext({ kind: 'account_settings',
+      material, ciphertext: content.c }) : null;
+    expect(opened?.value).toEqual(input.raw);
+    expect(() => settingsContentOwner.prepareAccountSettingsV2Content({
+      ...input, raw: { ...input.raw, customSecret: older('replacement-fixture') },
+    })).toThrow();
+  });
+
   it('settles the submitted sparse mutation without replaying preparation after a lost response', async () => {
     let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: {} };
     let version = 1;

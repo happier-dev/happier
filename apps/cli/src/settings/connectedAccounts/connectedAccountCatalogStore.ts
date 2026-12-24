@@ -6,10 +6,10 @@ import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSche
 import { loadConnectedAccountCatalogV1, type ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowMutationResponseV1Schema,
-  sealConnectedAccountCatalogContentV1, readRetainedConnectedAccountCatalogRecordV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
+  sealConnectedAccountCatalogContentV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
   type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
   type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -21,8 +21,6 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
@@ -115,6 +113,8 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   };
   const writeRecord = async (value: CatalogWrite) => {
     const storage = await readStorageContext();
+    const sourceSettingsVersion = value.sourceSettingsVersion
+      ?? (value.record.key === 'purposes' && value.expectedRevision === 'absent' ? storage.settingsVersion : undefined);
     const references = value.record.key === 'configurations'
       ? [...new Set(listConnectedConfigurationCatalogSavedSecretRefsV1(value.record.value).map(reference => reference.secretId))] : [];
     const captured = references.length === 0 ? { referencedSavedSecretIds: [], savedSecretRevisions: [] }
@@ -128,7 +128,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     assertCurrent();
     const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       content: sealConnectedAccountCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: value.record }),
-      ...captured, ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
+      ...captured, ...(sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion }),
       ...(value.settingsMutation ? { settingsMutation: value.settingsMutation } : {}) });
     const result = ConnectedAccountCatalogRowMutationResponseV1Schema.parse(await request(
       `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${value.record.key}`, mutation));
@@ -144,6 +144,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readCatalog = async (key: ConnectedAccountCatalogKeyV1,
     onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>,
     options?: Readonly<{ maintainSource?: false }>) => {
+    if (key === 'purposes') return readAdmittedCatalog(key);
     const storage = await readStorageContext('identity');
     const previous = context ? readConnectedAccountCatalogFromSnapshot(context.readSnapshot(), key)
       : readPublishedConnectedAccountCatalog({ key, scopeKey });
@@ -154,34 +155,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
         await onReadyBeforeCleanup?.(ready);
       }, transfer: {
         sourceCleanupPending: previous.status === 'ready' && previous.cleanup?.status === 'cleanup-pending',
-        readSourceSnapshot: async phase => {
-          let source = await readSourceSnapshot();
-          const retained = phase.purpose === 'initialization' && key === 'configurations'
-            ? readRetainedConnectedAccountCatalogRecordV1(source.raw, key) : null;
-          // Only this complete source's actual personal references require S2.
-          // Partial admission remains Protocol-owned; unrelated personal secrets
-          // cannot turn an empty/non-secret configuration read into a full import.
-          if (retained?.status === 'ready' && retained.record.key === 'configurations'
-            && listConnectedConfigurationCatalogSavedSecretRefsV1(retained.record.value)
-              .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal')) {
-            const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-            const imported = await runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey,
-              signal: input.signal, ...(context ? { operationContext: context } : {}) }));
-            await verifyCurrent();
-            if (imported.status !== 'complete') throw new Error('Connected Account personal source transfer unavailable');
-            source = await readSourceSnapshot();
-          }
-          if (key !== 'purposes' || phase.purpose !== 'initialization') return source;
-          const contributions = readCurrentContributionRegistry();
-          return { ...source, purposeDefaultAgents: Array.from(contributions.agentDefinitionsById.keys(), agentId => {
-            // Legacy Agent defaults predate tool-qualified purposes. Migrate only
-            // their original consumer, never turn an Agent choice into a CLI default.
-            const declaration = resolveAgentSpawnPurposeDeclarations({ agentId, contributions });
-            return { agentId, identity: declaration?.consumer ?? null,
-              connectedAccounts: declaration?.snapshot.authorizedPurposes.flatMap(scope => scope.serviceRefs[0]
-                ? [{ purpose: scope.purpose.purpose, service: scope.serviceRefs[0] }] : []) ?? [] };
-          }) };
-        }, initializeRecord: writeRecord,
+        readSourceSnapshot, initializeRecord: writeRecord,
         replaceSource: async value => {
           const current = await readStorageContext();
           if (current.mode !== storage.mode) return { status: 'rejected' };

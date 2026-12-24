@@ -27,7 +27,6 @@ import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext }
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { captureSavedSecretReferenceRevisionsInContext, SavedSecretReferenceCaptureError } from './apiSavedSecretCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
@@ -194,14 +193,10 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
                     .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
             const prepareSource = async (source: Awaited<ReturnType<typeof readSource>>) => {
                 const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
-                if (retained.status !== 'ready' || !hasPersonalReferences(retained.catalog)) return source;
-                await importLegacySavedSecretsInContext(context, mode, scope);
-                const normalized = await readSource();
-                const catalog = readRetainedProviderConnectionsCatalogV1(normalized.raw);
-                if (catalog.status === 'ready' && hasPersonalReferences(catalog.catalog)) {
+                if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
                     throw new ProviderCatalogOperationError('saved-secret-import-pending');
                 }
-                return normalized;
+                return source;
             };
             const sourceCleanupPending = publication?.sourceCleanupPending === true;
             const loadInput: Omit<ProviderConnectionsCatalogImportInputV1, 'importConnection'> = { mode, material, readPredecessorHistory, signal,

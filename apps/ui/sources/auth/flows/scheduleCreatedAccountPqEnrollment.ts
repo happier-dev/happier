@@ -20,14 +20,15 @@ function readEnrollmentFailureCode(error: unknown): string | undefined {
     return undefined;
 }
 
+/** The returned promise settles once this run is over, whatever came of it. */
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
-): void {
+): Promise<void> {
     // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
     publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
-    fireAndForget(whenLaunchUsable().then(async () => {
+    const run = whenLaunchUsable().then(async () => {
         if (home.isCurrent?.() === false) {
             publishAccountPqSelfEnrollment(home.serverId, null);
             return;
@@ -57,7 +58,8 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    }), {
+    });
+    fireAndForget(run, {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
             const code = readEnrollmentFailureCode(error) ?? 'account_pq_enrollment_failed';
@@ -67,4 +69,5 @@ export function scheduleCreatedAccountPqEnrollment(
             });
         },
     });
+    return run.catch(() => {});
 }

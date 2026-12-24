@@ -1,4 +1,5 @@
 import { materializeCapturedAgentProviderBinding } from '@/plugins/runtime/providerBindings/adapter';
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -505,15 +506,16 @@ describe('runner daemon PluginServices host', () => {
             return { ok: true, value: 'external-material' };
         } } });
         const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'external-field' });
+        const ownRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'own-key' });
         let snapshot: ActiveAccountSettingsSnapshot = {
             source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-token'), settingsVersion: 1, loadedAtMs: 1,
             settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
-            settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({ secrets: [{
-                id: 'personal-secret', name: 'Personal', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-                encryptedValue: { _isSecretValue: true, value: 'personal-material' },
-            }] }, { kind: 'replacePluginSecret', target: { pluginId: 'fixture.plugin', localId: 'token' },
+            settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({}, { kind: 'replacePluginSecret', target: { pluginId: 'fixture.plugin', localId: 'token' },
                 expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings),
-            savedSecretResources: [{ resourceId: 'external-field', ownerAccountId: 'owner', relationship: 'owner',
+            savedSecretResources: [{ resourceId: 'own-key', ownerAccountId: 'owner', relationship: 'owner',
+                displayName: 'Own key', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Own key', kind: 'apiKey', value: 'own-material' } } },
+            { resourceId: 'external-field', ownerAccountId: 'owner', relationship: 'owner',
                 displayName: 'External field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
                 storedContent: { t: 'plain', v: { v: 2, name: 'External field', kind: 'password', source: {
                     kind: 'external', contribution: source.contribution, account: 'owner', reference: 'op://vault/item/field',
@@ -551,11 +553,13 @@ describe('runner daemon PluginServices host', () => {
                     return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
                 },
             });
-            await expect(services.secrets.readSavedSecret('personal-secret')).resolves.toBe('personal-material');
-            expect(redacted).toContain('personal-material');
-            // A resource revision cannot silently turn into an unversioned personal read.
-            await expect(services.secrets.readSavedSecret('personal-secret', { resourceRevision: 7 }))
-                .rejects.toMatchObject({ code: 'secret_missing' });
+            vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: [{ resourceId: 'own-key', encryptionMode: 'plain',
+                recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'Own key', kind: 'apiKey', value: 'own-material' } },
+                entry: { ref: ownRef, source: 'shared_resource', relationship: 'owner', name: 'Own key', kind: 'apiKey', ownerAccountId: 'owner',
+                    revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
+            await expect(services.secrets.readSavedSecret(ownRef)).resolves.toBe('own-material');
+            expect(redacted).toContain('own-material');
             await expect(services.secrets.get('token', { sourceKind: 'inline' }))
                 .rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
             expect(nativeReads).toBe(0);
@@ -568,9 +572,9 @@ describe('runner daemon PluginServices host', () => {
             expect(bytes).toEqual(new Uint8Array([0, 255, 195, 169]));
             await expect(services.secrets.readSavedSecret('missing-secret')).rejects.toMatchObject({ code: 'secret_missing' });
             snapshot = { ...snapshot, scopeKey: 'account:other' };
-            await expect(services.secrets.readSavedSecret('personal-secret'))
+            await expect(services.secrets.readSavedSecret(ownRef))
                 .rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
-        } finally { await host.dispose(); await source.dispose(); }
+        } finally { vi.restoreAllMocks(); await host.dispose(); await source.dispose(); }
     });
     it.each(['acp', 'terminal', 'exec'] as const)('keeps the daemon isolation authority on a forwarded %s launch', async agentLaunchKind => withTempDir('runner-other-workspace-', async otherWorkspace => {
         const unavailable = createUnavailablePluginServices();

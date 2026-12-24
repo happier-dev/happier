@@ -12,7 +12,7 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema,
   splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -28,7 +28,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } f
 import { buildLegacyProfileMigrationContext } from './buildContext';
 import { authorizeLegacyProfileMigrationContext } from './authorizeContext';
 import { createProviderOperationLifetime } from '../operationLifetime';
-import { confirmLegacyProfileMigrationConflict, triggerLegacyProfileMigration } from './runtime';
+import { confirmLegacyProfileMigrationConflict } from './runtime';
 
 const dnsLookup = vi.hoisted(() => vi.fn(async () => [{ address: '8.8.8.8', family: 4 }]));
 
@@ -73,17 +73,19 @@ describe('public legacy Profile conflict confirmation', () => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'conflict-review-account' })).toString('base64url')}.signature`, encryption: null };
     const sourceReference = formatSharedSavedSecretRefV1('review-source-key');
     const winnerReference = formatSharedSavedSecretRefV1('review-winner-key');
-    let raw: Record<string, unknown> = {
-      profiles: [AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Reviewed DeepSeek',
+    let raw: Record<string, unknown> = { unrelatedPreference: { keep: true } };
+    // The Profile lives in its own row; Settings no longer hold a copy.
+    let profileRow = { id: 'deepseek', revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: 'deepseek', enabled: true, promptStack: [],
+      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Reviewed DeepSeek',
         environmentVariables: [...descriptor.migratedEnvironmentVariables, ...descriptor.retainedEnvironmentVariables],
-        createdAt: 1, updatedAt: 1 })],
-      profileEnabledById: { deepseek: true },
-      secretBindingsByProfileId: { deepseek: { [descriptor.credentialBinding.legacyEnvVarName]: sourceReference } },
-      unrelatedPreference: { keep: true },
-    };
+        createdAt: 1, updatedAt: 1 }) },
+      secretBindings: { [descriptor.credentialBinding.legacyEnvVarName]: sourceReference } }) };
+    if (profileRow.record.definition.kind !== 'legacy') throw new Error('Expected the reviewed Profile');
+    const reviewedSource = { ...raw, profiles: [profileRow.record.definition.profile], profileEnabledById: { deepseek: true },
+      secretBindingsByProfileId: { deepseek: profileRow.record.secretBindings } };
     const providersByContributionKey = registry.contributes.providersByContributionKey;
     if (!providersByContributionKey) throw new Error('Expected the canonical typed Provider contribution map');
-    const baseContext = buildLegacyProfileMigrationContext({ rawSettings: raw,
+    const baseContext = buildLegacyProfileMigrationContext({ rawSettings: reviewedSource,
       providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
       providersByContributionKey, allocatedConnectionIdsBySourceProfileId: { deepseek: 'pc-review-candidate' },
       migratedAt: 20, processEnv: process.env });
@@ -94,7 +96,7 @@ describe('public legacy Profile conflict confirmation', () => {
       connections: [{ ...candidate.connection, id: winnerId, revision: 1 }],
       secretBindingsByConnectionId: { [winnerId]: { account: { [descriptor.credentialBinding.credentialSlotId]: winnerReference } } },
     });
-    const authorizationInput = { rawSettings: raw, context: baseContext, providersByContributionKey, machineId: 'machine-review' };
+    const authorizationInput = { rawSettings: reviewedSource, context: baseContext, providersByContributionKey, machineId: 'machine-review' };
     const conflict = (await authorizeLegacyProfileMigrationContext({ ...authorizationInput,
       providerSettings: initialSettings,
       lifetime: createProviderOperationLifetime({}),
@@ -113,9 +115,8 @@ describe('public legacy Profile conflict confirmation', () => {
     if (staleReview) {
       // Ordinary credential conflict kinds now disappear, but unresolved review
       // intent remains. The public owner must freshly capture these source facts.
-      raw = { ...raw, secretBindingsByProfileId: {
-        deepseek: { [descriptor.credentialBinding.legacyEnvVarName]: winnerReference },
-      } };
+      profileRow = { ...profileRow, revision: 2, record: { ...profileRow.record,
+        secretBindings: { [descriptor.credentialBinding.legacyEnvVarName]: winnerReference } } };
     }
     if (changedWinnerEndpoint) {
       const endpoint = provider.definition.endpointTemplates.find(template => template.baseUrl);
@@ -160,10 +161,11 @@ describe('public legacy Profile conflict confirmation', () => {
         || path === REMOTE_HOST_ROWS_ROUTE_V1 || path === NOTIFICATION_CHANNELS_ROUTE_V1
         || path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1
         || path.endsWith('/authoring-memory/lastUsedProfile')) return { status: 200, data: { status: 'absent' } };
-      if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
+      if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 1 } };
       if (path.endsWith('/profiles/transfer')) return { status: 200, data: { status: 'absent' } };
-      if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [], complete: true,
-        nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
+      if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', complete: true,
+        rows: [{ id: profileRow.id, revision: profileRow.revision, content: { t: 'plain', v: profileRow.record } }],
+        nextCursor: null, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
       if (path.endsWith('/saved-secrets/resources') || path.endsWith('/saved-secrets/resources/materials')) {
         const resources = ['review-source-key', 'review-winner-key'].map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
           storedContent: { t: 'plain', v: { v: 1, name: 'Review credential', kind: 'apiKey', value: 'fixture-private-value' } },
@@ -193,7 +195,7 @@ describe('public legacy Profile conflict confirmation', () => {
         commits.push(mutation);
         return { status: 200, data: { status: 'updated', settingsVersion: version, providerRevision,
           rows: mutation.mutations.map(row => ({ id: row.id, revision: Number(row.expectedRevision) + 1, content: row.content })),
-          referenceGuardRevision: 'absent' } };
+          referenceGuardRevision: 2 } };
       } catch (error) {
         // Preserve transport-fixture errors rather than mislabeling their mapped
         // migration_outcome_unknown result as a behavioral RED.
@@ -209,7 +211,7 @@ describe('public legacy Profile conflict confirmation', () => {
           if (boundaryFailure) throw boundaryFailure;
           throw error;
         });
-    let confirmation = confirmReview(currentConflict.candidateFingerprint);
+    const confirmation = confirmReview(currentConflict.candidateFingerprint);
 
     if (staleReview || changedWinnerEndpoint) {
       await expect(confirmation).rejects.toMatchObject({ name: 'ProviderSettingsMigrationError', reason: 'migration_conflict_changed' });
@@ -219,30 +221,13 @@ describe('public legacy Profile conflict confirmation', () => {
       expect(catalog.accountGrants).toEqual([]);
       expect(version).toBe(7);
       expect(providerRevision).toBe(initialProviderRevision);
-      if (staleReview) return;
-
-      // Reopening the ordinary migration producer must publish the review that
-      // a caller can actually select; deriving a test-only fresh hash is insufficient.
-      expect(await triggerLegacyProfileMigration({ credentials, providersEnabled: true, machineId: 'machine-review' }))
-        .toMatchObject({ status: 'complete', version: 8 });
-      const refreshedConflict = catalog.migration?.pendingConflicts.find(entry => entry.sourceProfileId === 'deepseek');
-      if (!refreshedConflict) throw new Error('Expected a freshly authorized destination review');
-      expect(refreshedConflict.kinds).toEqual(expect.arrayContaining(['credential_binding', 'edited_default_connection']));
-      expect(refreshedConflict.candidateFingerprint).not.toBe(currentConflict.candidateFingerprint);
-      expect(catalog.connections).toEqual(untouchedCatalog.connections);
-      expect(catalog.accountGrants).toEqual([]);
-      confirmation = confirmReview(refreshedConflict.candidateFingerprint);
+      return;
     }
     const result = await confirmation;
     expect(result.outcomes).toContainEqual(expect.objectContaining({ sourceProfileId: 'deepseek', kind: 'connection', connectionId: winnerId,
       modelSelection: { ...candidate.selectedModel, providerConnectionId: winnerId } }));
-    expect(commits).toHaveLength(changedWinnerEndpoint ? 2 : 1);
+    expect(commits).toHaveLength(1);
     expect(catalog.connections.map(connection => connection.id)).toEqual([winnerId]);
-    if (changedWinnerEndpoint) {
-      expect(catalog.connections[0]).toMatchObject({ endpointOverrides: untouchedCatalog.connections[0]!.endpointOverrides });
-      expect(version).toBe(9);
-      expect(providerRevision).toBe(6);
-    }
     expect(catalog.secretBindingsByConnectionId).toEqual({ [winnerId]: { account: { [descriptor.credentialBinding.credentialSlotId]: winnerReference } } });
     expect(catalog.manualModelsByConnectionId[winnerId]).toContainEqual(expect.objectContaining({ id: candidate.selectedModel.modelId }));
     expect(catalog.migration?.pendingConflicts ?? []).toEqual([]);
@@ -253,7 +238,7 @@ describe('public legacy Profile conflict confirmation', () => {
     // Enabling this Profile is not an intent to select a global default model.
     expect(raw.providerDefaultModelSelectionsByAgentTargetKeyV1).toEqual({});
     expect(raw).toMatchObject({ unrelatedPreference: { keep: true } });
-    expect(raw.secretBindingsByProfileId).not.toHaveProperty('deepseek');
+    expect(commits[0]?.mutations).toMatchObject([{ id: 'deepseek', expectedRevision: 1, content: { t: 'plain', v: { secretBindings: {} } } }]);
     expect(JSON.stringify(result)).not.toContain('fixture-private-value');
   });
 });

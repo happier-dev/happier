@@ -4,9 +4,8 @@ import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/prot
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { hasLegacySavedSecretSourceV1, listAccountSettingsSavedSecretReferences, listRemainingLegacySavedSecretsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceListResultV1, type PluginSecretSourceStoreResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { StoredCredentials } from '@/persistence';
@@ -323,16 +322,6 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 }
             },
             sources: () => params.operationContext?.secretSources?.list() ?? [],
-            settleOlder: async () => {
-                await assertCurrent();
-                const readSettings = () => (params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.rawSettings ?? {};
-                if (!hasLegacySavedSecretSourceV1(readSettings())) return [];
-                if (!isPresentUserHostInvocation(context)) return listRemainingLegacySavedSecretsV1(readSettings());
-                const { importLegacySavedSecretsForOperation } = await import('./hydrateSavedSecretCatalog');
-                const imported = await importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
-                    operationContext: params.operationContext, signal: context.signal });
-                return listRemainingLegacySavedSecretsV1(readSettings(), imported.status === 'complete' ? imported.unreadable : undefined);
-            },
             list: async () => {
                 const resources = await read();
                 const reader = materializer();

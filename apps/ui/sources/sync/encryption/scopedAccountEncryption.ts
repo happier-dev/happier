@@ -65,7 +65,7 @@ const owners = new Map<string, AccountEncryptionOwner>();
  * mode and every key. This device keeps the keys it already opened, so the App keeps its open screens, what is
  * being typed and what is being sent. Every write reads the current rule itself.
  */
-function onlyAdvancedEncryptionSetup(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
+export function onlyAdvancedEncryptionSetup(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
     const finished = previous.pqEnrollmentAvailable !== true && next.pqEnrollmentAvailable === true;
     const switchedWriteRule = (previous.accountScopedWriteV2At ?? null) === null && (next.accountScopedWriteV2At ?? null) !== null;
     return (finished || switchedWriteRule) && next.mode === 'e2ee' && !next.rotatedContentKeyFingerprint

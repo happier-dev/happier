@@ -18,7 +18,7 @@ import {
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { NO_UNREADABLE_OLDER_SECRETS, OlderSecretsNotice, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
+import { NO_UNREADABLE_OLDER_SECRETS } from '@/components/secrets/unreadableOlderSecrets';
 import { savedSecretAudienceSummary, savedSecretEntryKindLabel, savedSecretLinkedStorageLabel, savedSecretOwnedRowSummary, savedSecretUsedByCopy, sharedSecretProvenanceSegments, sharedSecretRowStatus,
     sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretUsedBy, useSavedSecretUsedBySourcesDemand } from '@/components/secrets/useSavedSecretUsedBy';
@@ -91,18 +91,15 @@ export type SecretsSettingsPageProps = Readonly<{
     /** The shared catalog is showing last-known rows because a refresh failed. */
     sharedCatalogStale: boolean;
     sharedCatalogError?: import('@/sync/domains/scope/scopedSnapshotFacts').ScopedSnapshotError | null;
-    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
-    olderSecrets?: OlderSecretsState | null;
     /** Older secrets this Account can't open; listed by name, with their old copy untouched. */
     unreadableOlderSecrets?: readonly SavedSecretUnreadableImportV1[];
+    onDeleteUnreadableOlder?: (secret: SavedSecretUnreadableImportV1) => void | Promise<void>;
     sharedCatalogStatus: ScopedSnapshotStatus;
     onRetrySharedCatalog?: () => void;
 
     onRenamePersonal: (secret: SavedSecret, name: string) => Promise<boolean>;
     onRotatePersonal: (secret: SavedSecret, value: string) => Promise<boolean>;
     onDeletePersonal: (secret: SavedSecret) => Promise<boolean>;
-    /** Opens the access editor for a still-personal secret; absent where sharing is unavailable. */
-    onSharePersonal?: (secret: SavedSecret) => void;
     /** Retires the screen's clean create/access editor before a name or value editor opens. */
     onBeginEdit?: () => void;
 
@@ -255,7 +252,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
     // Beside the rail the page leaves your secrets to it ('land'); where no rail stands beside it, the page is their list.
     const indexView = useHappierCollectionIndexView();
     const listsOwned = indexView === 'list';
-    const yoursHasRows = adding || Boolean(props.olderSecrets) || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
+    const yoursHasRows = adding || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
         || ownerCorrupt.length > 0 || unreadableOlder.length > 0 || (listsOwned && ownerShared.length > 0) || (yoursEmpty && props.sharedCatalogStatus === 'ready');
     // How Happier keeps them is what every one of your secrets shares: said once, for the section.
     const yoursStorage = storageLabel(personalStorageMode);
@@ -376,12 +373,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                         />
                     </SectionContentRow>
                 ) : null}
-                {props.olderSecrets && props.sharedCatalogStatus !== 'loading' ? (
-                    <SectionContentRow>
-                        <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} />
-                    </SectionContentRow>
-                ) : null}
-                {yoursEmpty && !adding && !props.olderSecrets && props.sharedCatalogStatus === 'ready' ? (
+                {yoursEmpty && !adding && props.sharedCatalogStatus === 'ready' ? (
                     <EmptyState
                         testID="saved-secret:empty"
                         layout="line"
@@ -396,13 +388,10 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                         storageMode={personalStorageMode}
                         expanded={isExpanded(secret.id)}
                         onExpandedChange={(next) => toggle(secret.id, next)}
-                        accessEditor={accessKey === secret.id ? props.accessEditor?.element ?? null : null}
                         onRename={props.onRenamePersonal}
                         onRotate={props.onRotatePersonal}
                         onDelete={props.onDeletePersonal}
-                        onShare={props.onSharePersonal}
                         onBeginEdit={props.onBeginEdit}
-                        shareDisabled={accessKey !== null}
                     />
                 ))}
                 {listsOwned ? ownerShared.map((entry) => (
@@ -425,7 +414,8 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                 ))}
                 {unreadableOlder.map(secret => (
                     <CorruptSecretRow key={`older:${secret.secretId}`} testID={`saved-secret-older-unreadable:${secret.secretId}`}
-                        relationship="owner" name={secret.name} />
+                        relationship="owner" name={secret.name} disabled={props.sharedMutationsDisabled}
+                        onDelete={props.onDeleteUnreadableOlder ? () => props.onDeleteUnreadableOlder?.(secret) : undefined} />
                 ))}
             </ItemGroup>
             ) : null}
@@ -540,39 +530,6 @@ function SecretFieldEditor(props: Readonly<{
     </>;
 }
 
-/** The access row: who can use the secret, then the access editor in place when it is open. */
-function SecretAccessRow(props: Readonly<{
-    summary: string;
-    actionTitle: string;
-    actionTestID: string;
-    onAction: () => void;
-    disabled?: boolean;
-    editor: React.ReactNode | null;
-}>) {
-    return (
-        <>
-            <Item
-                title={t('secretsSettings.accessTitle')}
-                subtitle={props.summary}
-                subtitleLines={0}
-                showChevron={false}
-                showDivider={false}
-                rightElement={props.editor ? undefined : (
-                    <RoundButton
-                        testID={props.actionTestID}
-                        size="small"
-                        display="secondary"
-                        title={props.actionTitle}
-                        disabled={props.disabled}
-                        onPress={props.onAction}
-                    />
-                )}
-            />
-            {props.editor}
-        </>
-    );
-}
-
 /** Rare operations close the expanded row: quiet ones first, the irreversible delete at the end. */
 function SecretActionsRow(props: Readonly<{ children: React.ReactNode; destructive?: React.ReactNode }>) {
     const styles = stylesheet;
@@ -615,17 +572,14 @@ const PersonalSecretRow = React.memo(function PersonalSecretRow(props: Readonly<
     storageMode: SavedSecretCatalogEntryV1['encryptionMode'];
     expanded: boolean;
     onExpandedChange: (next: boolean) => void;
-    accessEditor: React.ReactNode | null;
     onRename: (secret: SavedSecret, name: string) => Promise<boolean>;
     onRotate: (secret: SavedSecret, value: string) => Promise<boolean>;
     onDelete: (secret: SavedSecret) => Promise<boolean>;
-    onShare?: (secret: SavedSecret) => void;
     onBeginEdit?: () => void;
-    shareDisabled: boolean;
 }>) {
     const { secret } = props;
     const [editing, setEditing] = React.useState<'rename' | 'rotate' | null>(null);
-    React.useEffect(() => { if (!props.expanded || props.accessEditor) setEditing(null); }, [props.expanded, props.accessEditor]);
+    React.useEffect(() => { if (!props.expanded) setEditing(null); }, [props.expanded]);
     const beginEdit = (mode: 'rename' | 'rotate') => { void runGuardedNavigation(() => { props.onBeginEdit?.(); setEditing(mode); }); };
     return (
         <ExpandableItem
@@ -648,16 +602,6 @@ const PersonalSecretRow = React.memo(function PersonalSecretRow(props: Readonly<
                 onSave={(value) => editing === 'rename' ? props.onRename(secret, value) : props.onRotate(secret, value)}
                 onCancel={() => setEditing(null)} /> : null}
             <SecretStorageRow mode={props.storageMode} />
-            {props.onShare ? (
-                <SecretAccessRow
-                    summary={`${t('secretsSettings.accessOnlyYou')}. ${t('secretsSettings.sharePersonalDescription')}`}
-                    actionTitle={t('secretsSettings.share')}
-                    actionTestID={`saved-secret:${secret.id}:share`}
-                    onAction={() => props.onShare?.(secret)}
-                    disabled={props.shareDisabled}
-                    editor={props.accessEditor}
-                />
-            ) : null}
             <SecretActionsRow
                 destructive={<DeleteButton testID={`saved-secret:${secret.id}:delete`} onDelete={() => props.onDelete(secret)} />}
             >

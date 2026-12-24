@@ -49,6 +49,7 @@ import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voice
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SharedSavedSecretPromoteInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { AccountSettingsUpgradeInputV1Schema, AccountSettingsUpgradeOutputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -288,19 +289,45 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             return Response.json(catalogRows.get(path) ?? { status: 'absent' });
         }
         if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
-            const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
-            if (input.encryptionMode !== mode || input.nextSettings?.t !== (mode === 'plain' ? 'plain' : 'encrypted')) {
-                throw new Error('The saved document and its secret must match the Account mode');
+            const request: unknown = JSON.parse(String(init?.body));
+            const parsedUpgrade = AccountSettingsUpgradeInputV1Schema.safeParse(request);
+            const upgrade = parsedUpgrade.success ? parsedUpgrade.data : null;
+            const promotion = !upgrade ? SharedSavedSecretPromoteInputV1Schema.parse(request) : null;
+            const expectedSettingsVersion = upgrade?.expectedSettingsVersion ?? promotion?.expectedSettingsVersion;
+            const nextSettings = upgrade?.nextSettings ?? promotion?.nextSettings;
+            const newResources = upgrade?.savedSecrets ?? (promotion ? [promotion, ...(promotion.additionalSavedSecretResources ?? [])] : []);
+            if (nextSettings?.t !== (mode === 'plain' ? 'plain' : 'encrypted')
+                || newResources.some(resource => resource.encryptionMode !== mode)) {
+                throw new Error('The saved document and its secrets must match the Account mode');
             }
-            if (rejectSettingsWrites || input.expectedSettingsVersion !== settingsVersion) {
+            if (rejectSettingsWrites || expectedSettingsVersion !== settingsVersion) {
                 return Response.json({ error: 'settings_conflict' }, { status: 409 });
             }
-            for (const resource of [input, ...(input.additionalSavedSecretResources ?? [])]) {
-                // The Home stores encrypted content and its owner envelope unopened; only Plain content is readable here.
+            const stagedRows = new Map<string, unknown>();
+            const stageCatalog = (rowPath: string, mutation: Readonly<{ content: unknown; expectedRevision: number | 'absent' }>) => {
+                const previous = catalogRows.get(rowPath);
+                const revision = previous && typeof previous === 'object' && 'revision' in previous ? previous.revision : 'absent';
+                if (revision !== mutation.expectedRevision) return false;
+                stagedRows.set(rowPath, { status: 'present', content: mutation.content,
+                    revision: mutation.expectedRevision === 'absent' ? 0 : mutation.expectedRevision + 1 });
+                return true;
+            };
+            if (upgrade?.profileMutations.length || upgrade?.machineDriveReach
+                || Object.keys(upgrade?.catalogMutations ?? {}).some(key => key !== 'providerConnections')) {
+                throw new Error('Settings fixture has no seeded upgrade owner for those rows');
+            }
+            const notification = upgrade?.notificationChannelMutation;
+            const providers = upgrade?.catalogMutations?.providerConnections;
+            if ((notification && !stageCatalog(NOTIFICATION_CHANNELS_ROUTE_V1, notification))
+                || (providers && !stageCatalog('/v1/account/entity-rows/provider-connections', providers))) {
+                return Response.json({ error: 'settings_conflict' }, { status: 409 });
+            }
+            const stagedResources = newResources.map(resource => {
+                // The Home stores encrypted content and its owner envelope unopened.
                 if (mode === 'plain' && !openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId,
                     mode: 'plain', storedContent: resource.storedContent })) throw new Error('Expected canonical resource content');
                 const envelope = resource.keyEnvelopes?.find(candidate => candidate.recipientAccountId === accountId);
-                resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId: resource.resourceId,
+                return SavedSecretResourceMaterialV1Schema.parse({ resourceId: resource.resourceId,
                     encryptionMode: mode, storedContent: resource.storedContent,
                     recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
@@ -309,14 +336,19 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                         encryptionMode: mode, revision: 1, materialStatus: 'ready',
                         audience: { accounts: [], teams: [], groups: [] },
                         capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                }));
-            }
-            promotions.push(input);
-            settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(input.nextSettings);
+                });
+            });
+            settingsContent = nextSettings;
             settingsVersion += 1;
-            referenceGuardRevision += 1;
+            if (promotion) {
+                promotions.push(promotion);
+                referenceGuardRevision += 1;
+            }
+            for (const [rowPath, row] of stagedRows) catalogRows.set(rowPath, row);
+            resources.push(...stagedResources);
             if (losePromotionResponse) throw new TypeError('Response lost after accepting the full transaction');
-            return Response.json({ resourceId: input.resourceId, settingsVersion });
+            return upgrade ? Response.json(AccountSettingsUpgradeOutputV1Schema.parse({ settingsVersion }))
+                : Response.json({ resourceId: promotion?.resourceId, settingsVersion });
         }
         if (path === '/v1/account/saved-secrets/resources/envelope-census') {
             const resource = resources.find((row) => 'resourceId' in row && row.resourceId === url.searchParams.get('resourceId'));
@@ -393,7 +425,10 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const localSettings = (source: Settings) => normalizeAccountSettingsForLocalStorage({ raw: source, mode,
         settingsSecretsKey: keys.writeKey, settingsSecretsReadKeys: keys.readKeys,
         normalizeServerRaw: normalizeVoiceSettingsServerDelta });
-    storage.setState({ settings: localSettings(settings), settingsScope: scope, settingsVersion });
+    // Opening converts an older document, so the App continues from what the Home holds now.
+    const openedSettings = settingsVersion === (options.settingsVersion ?? 1) ? settings
+        : settingsParse(openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw);
+    storage.setState({ settings: localSettings(openedSettings), settingsScope: scope, settingsVersion });
     return {
         credentials, encryption, scope, request, resources, recipients, updates, creations, deletes, repairs, settingsWrites, promotions, catalogRows, artifacts, purposes,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },

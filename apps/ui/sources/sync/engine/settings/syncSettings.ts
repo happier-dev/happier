@@ -62,12 +62,8 @@ import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountScopedWritePolicyChangedResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import {
-    ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
-    SessionAgentSpawnPolicyV1Schema,
-} from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
     readAccountSettingsBaseline,
@@ -98,6 +94,10 @@ import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, accountSettingsDocumentRefused, isAcco
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
+import { isExplicitlyRetryableError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { AccountSettingsUpgradeRefused, AccountSettingsUpgradeUnreachable, publishAccountSettingsUpgradeFailure,
+    type AccountSettingsUpgradeOpening } from './accountSettingsUpgradeOpening';
 
 function readAdmittedVoiceProviderSettings(scope: AccountSettingsScope | null | undefined) {
     const snapshot = getProviderCatalogSnapshot(scope);
@@ -198,6 +198,7 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
     encryption: Encryption | null;
     settingsScope?: AccountSettingsScope | null;
     withThemeProfileLibrary?: WithThemeProfileLibrary;
+    upgradeReleasedSettings?: AccountSettingsUpgradeOpening;
     pendingSettings: Partial<Settings>;
     /** Latest intents for this captured scope, including those awaiting the quiet disk flush. */
     getPendingSettings?: () => Partial<Settings>;
@@ -625,7 +626,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         };
     }
 
-    function createSettingsContentForWrite(raw: Record<string, unknown>): {
+    function createSettingsContentForWrite(raw: Record<string, unknown>, stored: Record<string, unknown> | null): {
         content: AccountSettingsStoredContentEnvelope;
         v1Settings: string | null;
         sealedRaw: Record<string, unknown>;
@@ -644,10 +645,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         const sealMaterial = { material: writeMaterial.material, writePolicy: writeMaterial.writePolicy, randomBytes: getRandomBytes };
         let sealedRaw = raw;
         if (writeMaterial.writePolicy.writeRule === 'current') {
-            const sealed = resealAccountSettingsSecrets(raw, { ...sealMaterial, localReadKeys: settingsSecretsReadKeys });
-            if (!sealed.complete) throw new AccountSettingsStoredContentUnavailableError(
+            const sealed = resealAccountSettingsSecretsForWrite(raw, stored, { ...sealMaterial, localReadKeys: settingsSecretsReadKeys });
+            if (!sealed) throw new AccountSettingsStoredContentUnavailableError(
                 'account_settings_content_unreadable', 'Account settings contain an unreadable sealed secret');
-            sealedRaw = sealed.value;
+            sealedRaw = sealed;
         }
         const ciphertext = sealAccountScopedBlobCiphertext({
             ...sealMaterial, kind: 'account_settings', payload: sealedRaw,
@@ -820,23 +821,48 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
     }
 
-    async function maybeImportLegacyMachineDriveReach(raw: Record<string, unknown> | null): Promise<void> {
-        const rule = SessionAgentSpawnPolicyV1Schema.parse(raw?.sessionAgentSpawnPolicyV1).machineReach;
-        if (rule.kind !== 'own_machine') return;
-        const marker = settingsScope
-            ? `machine-drive-reach:legacy-import:v1:${accountSettingsScopeKeySuffix(settingsScope)}`
-            : null;
-        if (marker && getPersistenceStorage().getString(marker) === '1') return;
+    async function upgradeSettingsBaseline(baseline: AccountSettingsServerBaseline): Promise<AccountSettingsServerBaseline> {
+        const opening = params.upgradeReleasedSettings;
+        if (!opening || !settingsScope) return baseline;
+        if (opening.state === 'awaiting-sign-in' && !isLegacyHomeAccountToken(credentials.token)) opening.state = 'pending';
+        if (opening.state !== 'pending') return baseline;
+        const { keySetupSettled } = opening;
+        let result: Awaited<ReturnType<typeof import('./upgradeAccountSettings').upgradeAccountSettings>>;
         try {
-            const result = await request(ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1, {
-                method: 'PUT',
-                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ rule, ifUnset: true }),
-            });
-            if (result.ok && marker) getPersistenceStorage().set(marker, '1');
-        } catch {
-            // Settings stay usable while an older or temporarily unavailable Home cannot import the rule.
+            const { upgradeAccountSettings } = await import('./upgradeAccountSettings');
+            result = baseline.raw ? await upgradeAccountSettings({ scope: settingsScope, version: baseline.version,
+                raw: baseline.raw, mode: accountMode, material: writeMaterial.material,
+                encryption, signal: params.signal, settingsSecretsReadKeys,
+                admitWrite: async () => {
+                    await refreshWriteMaterial();
+                    return { material: writeMaterial.material, writePolicy: writeMaterial.writePolicy };
+                },
+                seal: async next => {
+                    await refreshWriteMaterial();
+                    return createSettingsContentForWrite(next, baseline.raw);
+                },
+            }) : { status: 'unchanged' };
+        } catch (error) {
+            params.signal?.throwIfAborted();
+            // The Account's key setup ran beside this attempt, so it decided nothing. The end of that setup starts the next one.
+            if (!keySetupSettled) return opening.keySetupSettled ? await upgradeSettingsBaseline(baseline) : baseline;
+            if (!(error instanceof AccountSettingsUpgradeUnreachable) && !isExplicitlyRetryableError(error) && !readServerUnreachableFetchCode(error)) opening.state = error instanceof AccountSettingsUpgradeRefused && error.code === 'present_user_required'
+                && isLegacyHomeAccountToken(credentials.token) ? 'awaiting-sign-in' : 'deferred';
+            publishAccountSettingsUpgradeFailure(settingsScope, error instanceof AccountSettingsUpgradeRefused ? 'refused' : 'unavailable');
+            return baseline;
         }
+        params.signal?.throwIfAborted();
+        if (result.status === 'conflict') {
+            publishAccountSettingsUpgradeFailure(settingsScope, 'changed');
+            return baseline;
+        }
+        opening.state = 'ready';
+        publishAccountSettingsUpgradeFailure(settingsScope, null);
+        if (result.status !== 'applied') return baseline;
+        // Pending preferences may need this newly admitted head on the same sync pass.
+        applyRawSettingsProjection({ raw: result.raw, version: result.version,
+            remainingPendingSettings: loadPendingSettingsForCapturedScope() });
+        return { ...baseline, raw: result.raw, version: result.version };
     }
 
     // A refresh with nothing to write only exists to catch up. When the Home's head is the version
@@ -851,11 +877,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         const admitted = readRetainedAccountSettingsRawSnapshot(settingsScope);
         if (admitted && admitted.version === loadSettingsForCapturedScope().version
             && writeMaterial.settingsVersion === admitted.version) {
-            confirmAccountSettingsHead(settingsScope, admitted.version);
-            await Promise.all([
-                maybeImportLegacySessionOrganization({ ...admitted.raw }),
-                maybeImportLegacyMachineDriveReach(admitted.raw),
-            ]);
+            const opened = await upgradeSettingsBaseline({ api: 'v2', version: admitted.version, raw: { ...admitted.raw }, serverIdentityKeysChanged: false,
+                remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined,
+                remoteAlertPolicyWriteSupported: admitted.remoteAlertPolicyWriteSupported });
+            confirmAccountSettingsHead(settingsScope, opened.version);
+            await maybeImportLegacySessionOrganization(opened.raw);
             return;
         }
     }
@@ -872,9 +898,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             remoteAlertPolicyWriteSupported: retainedAtWitnessHead.remoteAlertPolicyWriteSupported }
         : undefined;
     const prefetchedBaseline = coldBaseline ?? headBaseline;
-    const initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
+    let initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
         ?? (prefetchedBaseline ? { value: prefetchedBaseline } : undefined));
-    if (!params.oneShotServerSettingsMutation) await maybeImportLegacyMachineDriveReach(initialBaseline.raw);
+    initialBaseline = await upgradeSettingsBaseline(initialBaseline);
     let prefetchedFinalBaseline: AccountSettingsServerBaseline | null = initialBaseline;
 
     // Apply pending settings
@@ -1005,7 +1031,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     : undefined;
             }
 
-            const { content, v1Settings, sealedRaw } = createSettingsContentForWrite(merged.outgoingRaw);
+            const { content, v1Settings, sealedRaw } = createSettingsContentForWrite(merged.outgoingRaw, baseline.raw);
             dbgSettings('syncSettings: POST attempt', {
                 endpoint: settingsEndpointUrl,
                 attempt: retryCount + 1,

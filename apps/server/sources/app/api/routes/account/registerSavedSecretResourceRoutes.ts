@@ -2,6 +2,7 @@ import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { z } from "zod/mini";
 
 import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { AccountSettingsUpgradeInputV1Schema, AccountSettingsUpgradeOutputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { savedSecretMaterialsPredecessorReadV1, SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -13,7 +14,7 @@ import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeA
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
-import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requireOwnSignIn, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requireOwnSignIn, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
     createSavedSecretResourceInTx,
@@ -30,6 +31,7 @@ import {
     setSavedSecretGrantAutomationScopeInTx,
     setSavedSecretResourceGrantsInTx,
     updateSavedSecretResourceInTx,
+    upgradeAccountSettingsInTx,
     type SavedSecretResourceServiceError,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
@@ -371,19 +373,45 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     const requirePromotionAuthority = requireRouteActionAuthority("secrets.shared.promote", "account");
     routes.post(homeDomainActionPathForMethod("secrets.shared.promote", "POST"), {
         preHandler: [app.authenticate, async (request, reply) => {
+            if (request.body && typeof request.body === 'object' && 'operation' in request.body) return requireNonMachinePresentUserSignIn(request, reply);
             if (request.externalActionOwnedPrivateCredentialPromotionAdmitted === true) return;
             return requirePromotionAuthority(request, reply);
         }],
         schema: {
-            body: SharedSavedSecretPromoteInputV1Schema,
+            body: z.union([AccountSettingsUpgradeInputV1Schema, SharedSavedSecretPromoteInputV1Schema]),
             response: {
-                200: SharedSavedSecretPromoteOutputV1Schema,
+                200: z.union([SharedSavedSecretPromoteOutputV1Schema, AccountSettingsUpgradeOutputV1Schema]),
                 400: SavedSecretResourceActionErrorV1Schema,
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema]),
                 409: SavedSecretResourceActionErrorV1Schema,
             },
         },
     }, async (request, reply) => {
+        if ('operation' in request.body) {
+            const upgrade = request.body;
+            const resources = upgrade.savedSecrets.map(resource => {
+                const keyEnvelopes = decodeEnvelopes(resource.keyEnvelopes);
+                return keyEnvelopes && { ...resource, accountId: request.userId, keyEnvelopes };
+            });
+            if (resources.some(resource => resource === null)) return reply.code(400).send({ error: 'invalid_resource' });
+            try {
+                const result = await inTx(tx => upgradeAccountSettingsInTx(tx, { accountId: request.userId,
+                    authentication: readTeamOperationAuthenticationFromRequest(request), upgrade,
+                    resources: resources.filter(resource => resource !== null) }), { isolationLevel: 'Serializable' });
+                if (!result.ok) return reply.code(savedSecretResourceErrorHttpStatus(result.error, 400)).send({ error: result.error });
+                return reply.send(result.value);
+            } catch (error) {
+                if (error instanceof AccountSettingsPublicationConflict) {
+                    const failure = error.result.status === 'version_mismatch' ? 'settings_conflict' : 'settings_invalid';
+                    return reply.code(savedSecretResourceErrorHttpStatus(failure, 400)).send({ error: failure });
+                }
+                if (await readUserKvMutationConflict(error)) return reply.code(409).send({ error: 'references_conflict' });
+                if (error instanceof SavedSecretResourceTransactionAbort) {
+                    return reply.code(savedSecretResourceErrorHttpStatus(error.error, 400)).send({ error: error.error });
+                }
+                throw error;
+            }
+        }
         const parsed = SharedSavedSecretPromoteInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;

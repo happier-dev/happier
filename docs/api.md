@@ -358,7 +358,42 @@ at the same transaction owner. A refusal does not commit partial source cleanup.
 `GET /v1/account/saved-secrets/resources/materials` supplies the admitted catalog
 and mode-specific resource material through the existing resource access owner.
 
-The legacy importer also recognizes the predecessor's bare `inferenceOpenAIKey`
+### Opening a 0.2 Account in 0.3
+
+0.2 kept Saved Secrets, Profiles, MCP servers, custom ACP Agents, webhooks, Agent
+account defaults and Voice keys inside Account Settings. The App turns them into
+their 0.3 rows once, when it opens the Account
+(`apps/ui/sources/sync/engine/settings/upgradeAccountSettings.ts`). Every other
+reader, including the CLI and the daemon, knows only the rows. A computer sees
+these items after the person has opened the 0.3 App.
+
+The App sends one `{operation:'settings-upgrade'}` body to the promote route. The
+Home creates the rows, rewrites retained Settings versions through the history
+owner and removes the converted source in one transaction with a compare-and-swap
+on the captured Settings version, so an interrupted attempt leaves the source
+as it was.
+
+- A row of the Account that already exists in 0.3 is kept, and its older copy is
+  removed. When the id belongs to another person's secret, or a different 0.3
+  custom ACP Agent has the name, the older item stays and is named.
+- One unreadable entry holds back only itself. An MCP server with an unreadable rule
+  stays with that rule.
+- A converted secret also leaves the retained Settings versions, including the
+  copies in Voice settings and keys typed into a Profile. A version that signed a
+  webhook with another secret keeps that webhook.
+- A Profile or MCP server whose secret was deleted in 0.2 moves with that
+  requirement unfilled. A custom ACP Agent with such a secret stays behind.
+- What cannot be opened stays in Settings. The App names it and offers deletion.
+- Without an answer (also 408, 429, 502, 503 and 504), or when another device wrote
+  first, the next Settings sync tries again. After any other refusal the attempt is
+  over until the App opens again. A computer waits for its encryption key only while
+  the attempt is undecided.
+- An encrypted 0.2 Account first gets its post-quantum key from the App, beside this
+  opening. An attempt that began before that setup ended decides nothing; the end of
+  the setup starts the next one. If the setup fails, the computers get their key and
+  the App says that the older settings stay until it opens again.
+
+The App also recognizes the predecessor's bare `inferenceOpenAIKey`
 string. It preserves the exact opened key in an `apiKey` resource under the
 canonical `legacy-inference-openai-key` source identity and removes only that raw
 Settings root. It does not create a personal SavedSecret wrapper or a replacement
@@ -385,9 +420,8 @@ Both require the source's deterministic owned, usable destination at the capture
 resource revision. A whole-root removal claim does not authorize credential loss.
 Plain normalization checks the actual recorded document; an authorized client
 opens and reseals E2EE history without server decryption. Unknown credential shapes
-remain cleanup-pending. Fresh invocations can resume cleanup after source removal
-through the same admitted-resource proof, without replaying promotion or retaining
-an import ledger. Explicit purge addresses only the requested retained version.
+remain in that version. The upgrade above sends the same mutations in its own
+transaction. Explicit purge addresses only the requested retained version.
 
 Restoring a snapshot uses the ordinary current Settings CAS writer after the
 classification-aware merge. Historical preferences first pass through their

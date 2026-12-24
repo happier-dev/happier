@@ -6,7 +6,6 @@ import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatal
   AcpCatalogRowMutationV1Schema, AcpCatalogRowMutationResponseV1Schema, readFreshAcpCatalogSourceV1,
   openAcpCatalogContentV1, sealAcpCatalogContentV1, listAcpCatalogSavedSecretRefsV1,
   type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -109,13 +108,8 @@ export function createCliAcpCatalogStore(input: Readonly<{
     else if (row.status === 'absent') {
       const source = await readSourceSnapshot(storage);
       const fresh = readFreshAcpCatalogSourceV1(source.raw);
-      if (fresh.status === 'ready') catalog = { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
-        sourceSettingsVersion: source.version };
-      else {
-        const transferred = prepareAcpCatalogTransferV2({ rawSettings: source.raw, sourceSettingsVersion: source.version });
-        catalog = transferred.status === 'ready' ? { status: 'ready', record: transferred.record, revision: 'absent', source: 'predecessor',
-          sourceSettingsVersion: source.version } : transferred.status === 'not-required' ? fresh : transferred;
-      }
+      catalog = fresh.status === 'ready' ? { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
+        sourceSettingsVersion: source.version } : fresh;
     } else catalog = { status: 'unavailable', reason: row.status };
     const admitted = await readStorageContext('identity');
     return admitted.mode === storage.mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
@@ -128,7 +122,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
     return catalog;
   };
   const writeRecord = async (value: Readonly<{
-    record: AcpCatalogRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number; source?: 'fresh' | 'predecessor';
+    record: AcpCatalogRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number;
   }>): Promise<ReturnType<typeof AcpCatalogRowMutationResponseV1Schema.parse> & Readonly<{ cleanup?: AcpCatalogCleanupV1 }>> => {
     const record = AcpCatalogRecordV1Schema.parse(value.record);
     const refs = [...new Set(listAcpCatalogSavedSecretRefsV1(record).map(reference => reference.secretId))];
@@ -151,7 +145,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
     const mutation = AcpCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       content: sealAcpCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record }), ...proofs,
       ...(settingsCleanup ? { settingsCleanup } : {}),
-      ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion: value.sourceSettingsVersion, source: value.source } : {}) });
+      ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion: value.sourceSettingsVersion, source: 'fresh' } : {}) });
     const result = AcpCatalogRowMutationResponseV1Schema.safeParse(await request(ACP_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('ACP mutation outcome is unknown'), { code: 'outcome_unknown' });
     if (result.data.status === 'updated' && settingsCleanup) {
@@ -177,59 +171,12 @@ export function createCliAcpCatalogStore(input: Readonly<{
     updateCatalog: async (mutate: (current: unknown) => unknown, expectation?: Readonly<{
       expectedRevision?: number | 'absent'; sourceSettingsVersion?: number;
     }>) => {
-      let sourceSettingsExpectation = expectation?.sourceSettingsVersion;
-      let observed = await readCatalog();
-      if (observed.status === 'unavailable' && observed.reason === 'saved-secret-unavailable' && capturedSource) {
-        const original = readAcpCatalogTransferSourceV2({ rawSettings: capturedSource.raw,
-          sourceSettingsVersion: capturedSource.version });
-        // Passive reads stay read-only. An explicit edit first promotes this
-        // complete source's personal bindings through the existing S2 owner.
-        if (original.status === 'ready' && original.references.length > 0) {
-          if (expectation?.expectedRevision !== undefined && expectation.expectedRevision !== 'absent') {
-            return { status: 'conflict' as const, revision: -1 };
-          }
-          if ((expectation?.expectedRevision === 'absent' || sourceSettingsExpectation !== undefined)
-            && sourceSettingsExpectation !== capturedSource.version) {
-            return { status: 'settings-conflict' as const, revision: capturedSource.version };
-          }
-          const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-          const sourceExpectation = expectation?.expectedRevision === 'absent' ? {
-            mode: capturedSource.mode, raw: capturedSource.raw, version: capturedSource.version,
-          } : undefined;
-          const imported = await runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({
-            expectedScopeKey: scopeKey, signal: input.signal, operationContext: operation,
-            ...(sourceExpectation ? { sourceExpectation } : {}),
-          }));
-          await admitCurrent();
-          if (imported.status !== 'complete') {
-            if (imported.reason === 'conflict' && expectation?.expectedRevision === 'absent') {
-              // A diagnostic read reports the conflicting source; it grants no
-              // authority to promote it or apply the originally captured draft.
-              const conflicting = await readCatalog();
-              if (conflicting.status === 'ready' && typeof conflicting.revision === 'number') {
-                return { status: 'conflict' as const, revision: conflicting.revision };
-              }
-              return { status: 'settings-conflict' as const, revision: capturedSource.version };
-            }
-            throw new AcpCatalogUnavailableError('saved-secret-unavailable');
-          }
-          // This operation's acknowledged promotion advances its admitted
-          // source expectation; a later foreign source change still conflicts.
-          if (sourceSettingsExpectation !== undefined) {
-            if (imported.sourceSettingsVersion === undefined) throw new AcpCatalogUnavailableError('source-stale');
-            sourceSettingsExpectation = imported.sourceSettingsVersion;
-          }
-          // Only the acknowledged original source may supply the next baseline.
-          // A concurrently admitted row wins this fresh read without overwrite.
-          observed = await readCatalog();
-        }
-      }
-      let catalog = requireReadyAcpCatalog(observed);
+      const catalog = requireReadyAcpCatalog(await readCatalog());
       if (expectation?.expectedRevision !== undefined) {
         if (catalog.revision !== expectation.expectedRevision) {
           return { status: 'conflict' as const, revision: catalog.revision === 'absent' ? -1 : catalog.revision };
         }
-        if (catalog.revision === 'absent' && catalog.sourceSettingsVersion !== sourceSettingsExpectation) {
+        if (catalog.revision === 'absent' && catalog.sourceSettingsVersion !== expectation.sourceSettingsVersion) {
           return { status: 'settings-conflict' as const, revision: catalog.sourceSettingsVersion };
         }
         if (catalog.revision !== 'absent' && expectation.sourceSettingsVersion !== undefined) {
@@ -241,23 +188,8 @@ export function createCliAcpCatalogStore(input: Readonly<{
       if (next === current) return { status: 'unchanged' as const };
       if (!next || typeof next !== 'object' || Array.isArray(next) || Reflect.get(next, 'v') !== 2) throw new AcpCatalogUnavailableError('invalid-stored-content');
       const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: Reflect.get(next, 'backends') });
-      if (catalog.revision === 'absent' && catalog.source === 'predecessor') {
-        const transfer = await writeRecord({ record: catalog.record, expectedRevision: 'absent', source: 'predecessor',
-          sourceSettingsVersion: catalog.sourceSettingsVersion });
-        if (transfer.status !== 'updated') return transfer;
-        // Acknowledged transfer is not permission to mutate a replacement Account.
-        try { await admitCurrent(); }
-        catch (error) {
-          if (error instanceof Error && 'code' in error && error.code === 'scope-retired') {
-            throw new AcpCatalogUnavailableError('scope-retired', transfer.revision);
-          }
-          throw error;
-        }
-        catalog = { status: 'ready', record: catalog.record, revision: transfer.revision };
-        await publish(catalog);
-      }
       const result = await writeRecord({ record, expectedRevision: catalog.revision,
-        ...(catalog.revision === 'absent' ? { sourceSettingsVersion: catalog.sourceSettingsVersion, source: catalog.source } : {}) });
+        ...(catalog.revision === 'absent' ? { sourceSettingsVersion: catalog.sourceSettingsVersion } : {}) });
       if (result.status === 'updated') {
         try {
           await admitCurrent();

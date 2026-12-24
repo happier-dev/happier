@@ -1,20 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import type { StoredCredentials } from '@/persistence';
-import type { AccountSettings, LegacyProfileMigrationConflictResolutionV1, LegacyProfileReviewedMappingV1 } from '@happier-dev/protocol';
+import type { AccountSettings, LegacyProfileMigrationConflictResolutionV1, LegacyProfileReviewedMappingV1, ProviderContributionV1 } from '@happier-dev/protocol';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readAuthoringMemoryLastUsedProfile } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 import {
   awaitWithinProviderOperation,
   createProviderOperationLifetime,
 } from '@/providers/operationLifetime';
 
-import {
-  allocateLegacyProfileMigrationConnectionIds,
-  createLegacyProfileMigrationCoordinator,
-  readLegacyProfileMigrationContributionMap,
-} from './coordinator';
 import { buildLegacyProfileMigrationContext } from './buildContext';
 import { authorizeReviewedLegacyProfileMigrationContext } from './authorizeContext';
 import {
@@ -22,38 +16,18 @@ import {
   migrateProviderSettings,
   previewLegacyProfileMigration as previewLegacyProfileMigrationOnce,
   ProviderSettingsMigrationError,
-  prepareLegacyProfileMigrationSource as prepareLegacyProfileMigrationSourceOnce,
 } from '../settings/migration';
 
-export function prepareLegacyProfileMigrationSource(input: Readonly<{
-  credentials: StoredCredentials;
-  expectedSettingsVersion: number;
-  signal?: AbortSignal;
-}>) {
-  return prepareLegacyProfileMigrationSourceOnce({ ...input,
-    acquireRegistryLease: acquireAuthoritativePluginRuntimeRegistryLease });
-}
-
-const coordinator = createLegacyProfileMigrationCoordinator({
-  acquireRegistryLease: acquireAuthoritativePluginRuntimeRegistryLease,
-  migrate: migrateProviderSettings,
-  processEnv: process.env,
-});
-
-export function triggerLegacyProfileMigration(input: Readonly<{
-  credentials: StoredCredentials;
-  providersEnabled: boolean;
-  machineId: string;
-  signal?: AbortSignal;
-}>) {
-  return coordinator.ensureMigrated({
-    accountKey: resolveAccountSettingsScopeKey(input.credentials),
-    credentials: input.credentials,
-    providersEnabled: input.providersEnabled,
-    machineId: input.machineId,
-    signal: input.signal,
-    readAuthoringMemory: async () => ({ lastUsedProfile: await readAuthoringMemoryLastUsedProfile(input.credentials, input.signal) }),
-  });
+function allocateLegacyProfileMigrationConnectionIds(
+  providersByContributionKey: ReadonlyMap<string, Readonly<{ definition: ProviderContributionV1 }>>,
+): Readonly<Record<string, string>> {
+  const allocated: Record<string, string> = Object.create(null);
+  for (const { definition } of providersByContributionKey.values()) {
+    for (const { sourceProfileId } of definition.legacyProfileMigrations ?? []) {
+      allocated[sourceProfileId] ??= `pc_migration_${randomUUID()}`;
+    }
+  }
+  return allocated;
 }
 
 export function confirmLegacyProfileMigration(input: Readonly<{
@@ -95,16 +69,12 @@ export async function confirmLegacyProfileMigrationConflict(input: Readonly<{
     throw error;
   }
   try {
-    const contributionMap = readLegacyProfileMigrationContributionMap(lease.registry);
-    const allocatedConnectionIdsBySourceProfileId = allocateLegacyProfileMigrationConnectionIds(
-      contributionMap,
-      () => `pc_migration_${randomUUID()}`,
-    );
+    const providersByContributionKey = lease.registry.contributes.providersByContributionKey;
+    const allocatedConnectionIdsBySourceProfileId = allocateLegacyProfileMigrationConnectionIds(providersByContributionKey);
     return await migrateProviderSettings({
       credentials: input.credentials,
       acquireRegistryLease: async () => ({ registry: lease.registry, release: async () => undefined }),
       deriveContext: async (latestRawSettings, _registry, providerSettings) => {
-        const providersByContributionKey = lease.registry.contributes.providersByContributionKey;
         const baseContext = buildLegacyProfileMigrationContext({
           rawSettings: latestRawSettings,
           providerSettings,

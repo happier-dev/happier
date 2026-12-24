@@ -8,7 +8,7 @@ import type { DaemonProviderProfileMigrationPrepareSourceRequestV1, DaemonProvid
 import type { DaemonProviderProfileMigrationConfirmRequestV1, DaemonProviderProfileMigrationConfirmResponseV1, DaemonProviderProfileMigrationPreviewRequestV1, DaemonProviderProfileMigrationPreviewResponseV1, DaemonProviderProfileMigrationConflictConfirmRequestV1, DaemonProviderProfileMigrationConflictConfirmResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import { ProviderSettingsMigrationError } from '../settings/migration';
-import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration, prepareLegacyProfileMigrationSource } from './runtime';
+import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration } from './runtime';
 
 export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId?: string): ProviderErrorV1 {
   if (error instanceof ProfileAccountTransportError) {
@@ -71,11 +71,8 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   ): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }> {
   return Object.freeze({
-    prepareProfileMigrationSource: async (request, signal) => {
-      try { return await prepareLegacyProfileMigrationSource({ credentials: input.credentials,
-        expectedSettingsVersion: request.expectedSettingsVersion, signal }); }
-      catch (error) { return { status: 'error', error: mapLegacyProfileMigrationFailure(error) }; }
-    },
+    prepareProfileMigrationSource: async () => ({ status: 'error' as const,
+      error: createProviderErrorV1('provider_profile_migration_source_not_found') }),
     previewProfileMigration: async (request) => {
       try {
         const result = await previewLegacyProfileMigration({

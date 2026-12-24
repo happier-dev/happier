@@ -11,10 +11,9 @@ import {
 } from '@/sync/api/httpConditionalCache';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, AcpCatalogRowMutationV1Schema,
     AcpCatalogRowMutationResponseV1Schema, AcpCatalogRecordV1Schema, openAcpCatalogContentV1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, sealAcpCatalogContentV1,
-    readFreshAcpCatalogSourceV1, listAcpCatalogSavedSecretRefsV1, rewriteAcpCatalogSavedSecretRefsV1,
+    readFreshAcpCatalogSourceV1, listAcpCatalogSavedSecretRefsV1,
     type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -25,7 +24,6 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerFetch } from '@/sync/http/client';
 import { captureSavedSecretReferenceRevisionsInContext, type SavedSecretReferenceRevisionProof } from './apiSavedSecretCatalog';
 import { sealAccountSettingsCleanup } from '@/sync/engine/settings/sealAccountSettingsCleanup';
-import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { applyAcknowledgedAcpCatalog, getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -159,7 +157,7 @@ export function readAcpCatalogRowInContext(context: AcpCatalogAccountContext, si
         endpointUrl: context.endpointUrl,
     });
 }
-/** Reads never write: characterized predecessor data is a captured projection, not destination authority. */
+/** Only destination rows supply custom Agent definitions. */
 export async function readAcpCatalogInContext(context: AcpCatalogAccountContext, signal?: AbortSignal,
     publication?: AcpCatalogReadPublication,
     inventoryReads?: Readonly<{
@@ -192,14 +190,9 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
                 const rawSettings = baseline.raw;
                 capturedSource = { raw: rawSettings, version: baseline.version, mode };
                 const source = readFreshAcpCatalogSourceV1(rawSettings);
-                if (source.status === 'ready') catalog = { status: 'ready', record: source.record, revision: 'absent', source: 'fresh', sourceSettingsVersion: baseline.version };
-                else {
-                    const transfer = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: baseline.version });
-                    catalog = transfer.status === 'ready' ? { status: 'ready', record: transfer.record, revision: 'absent', source: 'predecessor', sourceSettingsVersion: transfer.sourceSettingsVersion }
-                        : transfer.status === 'partial' ? { status: 'partial', record: transfer.record, reason: transfer.reason,
-                            diagnostics: transfer.diagnostics, revision: 'absent' }
-                        : transfer.status === 'unavailable' ? transfer : source;
-                }
+                catalog = source.status === 'ready'
+                    ? { status: 'ready', record: source.record, revision: 'absent', source: 'fresh', sourceSettingsVersion: baseline.version }
+                    : source;
             } else if (row.status === 'deleted') catalog = { status: 'ready', record: { v: 1, definitions: [] }, revision: row.revision };
             else catalog = { status: 'unavailable', reason: row.status };
             const { encryption } = await context.resolveAccountEncryption();
@@ -236,35 +229,6 @@ export type AcpCatalogRecordWriteInput = Readonly<{ record: AcpCatalogRecordV1; 
 export function requireUpdatedAcpCatalogMutation(result: AcpCatalogRowMutationResponseV1): asserts result is Extract<AcpCatalogRowMutationResponseV1, { status: 'updated' }> {
     if (result.status !== 'updated') throw new AcpCatalogOperationError(result.status, result);
 }
-/** Only explicit mutations demand personal material; the original source and exact S2 ACK retain CAS custody. */
-async function prepareAcpCatalogSourceForMutationInContext(context: AcpCatalogAccountContext,
-    projection: AcpCatalogProjection,
-    expectation: Readonly<{ expectedRevision?: number | 'absent'; sourceSettingsVersion?: number }>, signal?: AbortSignal,
-): Promise<Readonly<{ projection: AcpCatalogProjection; references?: ReadonlyMap<string, string>; sourceSettingsVersion?: number }>> {
-    const { catalog, source } = projection;
-    if (catalog.status !== 'unavailable' || catalog.reason !== 'saved-secret-unavailable' || !source) return { projection };
-    if (expectation.expectedRevision !== undefined && expectation.expectedRevision !== 'absent') throw new AcpCatalogOperationError('conflict');
-    if ((expectation.expectedRevision === 'absent' || expectation.sourceSettingsVersion !== undefined)
-        && expectation.sourceSettingsVersion !== source.version) {
-        throw new AcpCatalogOperationError('settings-conflict');
-    }
-    const original = readAcpCatalogTransferSourceV2({ rawSettings: source.raw, sourceSettingsVersion: source.version });
-    if (original.status !== 'ready' || original.references.length === 0) return { projection };
-    const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-    const imported = await importLegacySavedSecretsInContext(context, source.mode, context.accountLifetime.scope, undefined, source);
-    context.assertCurrent();
-    if (imported.status !== 'complete') throw new AcpCatalogOperationError(imported.reason === 'changed' ? 'settings-conflict' : 'saved-secret-unavailable', imported);
-    if (imported.sourceSettingsVersion === undefined) throw new AcpCatalogOperationError('source-stale');
-    const current = await readAcpCatalogInContext(context, signal);
-    context.assertCurrent();
-    if (current.catalog.status === 'ready' && current.catalog.revision !== 'absent') throw new AcpCatalogOperationError('conflict');
-    if (current.source?.version !== imported.sourceSettingsVersion) throw new AcpCatalogOperationError('settings-conflict');
-    const references = new Map<string, string>();
-    for (const reference of imported.verifiedReferences ?? []) {
-        if (reference.source.kind === 'personal-saved-secret') references.set(reference.source.secretId, reference.resourceRef);
-    }
-    return { projection: current, references, sourceSettingsVersion: imported.sourceSettingsVersion };
-}
 /** Pure preparation borrows the admitted Account and never activates or transfers a source. */
 export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountContext, input: AcpCatalogRecordWriteInput,
     signal?: AbortSignal): Promise<ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>> {
@@ -276,8 +240,6 @@ export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountCon
         if (input.expectedRevision === 'absent' && (catalog.revision !== 'absent'
             || catalog.sourceSettingsVersion !== input.sourceSettingsVersion || !source)) throw new AcpCatalogOperationError('settings-conflict');
         if (input.expectedRevision !== 'absent' && input.sourceSettingsVersion !== undefined) throw new AcpCatalogOperationError('invalid-stored-content');
-        if (catalog.revision === 'absent' && catalog.source === 'predecessor'
-            && !areAccountSettingsJsonValuesEqual(input.record, catalog.record)) throw new AcpCatalogOperationError('source-transfer-required');
         const references = listAcpCatalogSavedSecretRefsV1(input.record).map(reference => reference.secretId);
         const proofs = await captureSavedSecretReferenceRevisionsInContext(context, { references,
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds, signal });
@@ -334,34 +296,6 @@ async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext
 }
 export async function writeAcpCatalogRecordInContext(context: AcpCatalogAccountContext, input: AcpCatalogRecordWriteInput,
     signal?: AbortSignal): Promise<AcpCatalogRowMutationResponseV1> {
-    if (input.expectedRevision === 'absent') {
-        const prepared = await prepareAcpCatalogSourceForMutationInContext(context, await readAcpCatalogInContext(context, signal), input, signal);
-        const { catalog } = prepared.projection;
-        if (prepared.references) {
-            input = { ...input, record: rewriteAcpCatalogSavedSecretRefsV1(input.record, prepared.references),
-                sourceSettingsVersion: prepared.sourceSettingsVersion };
-        }
-        if (catalog.status === 'ready' && catalog.revision === 'absent' && catalog.source === 'predecessor') {
-            if (catalog.sourceSettingsVersion !== input.sourceSettingsVersion) throw new AcpCatalogOperationError('settings-conflict');
-            const exact = await prepareAcpCatalogMutationInContext(context, { record: catalog.record, expectedRevision: 'absent',
-                sourceSettingsVersion: catalog.sourceSettingsVersion }, signal);
-            const transferred = await postAcpCatalogMutationInContext(context, exact, catalog.record, signal);
-            if (transferred.status !== 'updated') return transferred;
-            if (areAccountSettingsJsonValuesEqual(input.record, catalog.record)) return transferred;
-            try {
-                context.assertCurrent();
-                const delta = await prepareAcpCatalogMutationInContext(context, { ...input, expectedRevision: transferred.revision,
-                    sourceSettingsVersion: undefined }, signal);
-                return await postAcpCatalogMutationInContext(context, delta, input.record, signal);
-            } catch (error) {
-                if ((error instanceof AcpCatalogOperationError && error.code === 'scope-retired')
-                    || (error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')) {
-                    throw new AcpCatalogOperationError('scope-retired', { revision: transferred.revision, reason: 'scope-retired' });
-                }
-                throw error;
-            }
-        }
-    }
     return postAcpCatalogMutationInContext(context, await prepareAcpCatalogMutationInContext(context, input, signal), input.record, signal);
 }
 export async function writeAcpCatalogRecordAndPublishInContext(context: AcpCatalogAccountContext, input: AcpCatalogRecordWriteInput,
@@ -396,14 +330,13 @@ export async function updateAcpCatalogInContext(context: AcpCatalogAccountContex
             revision: number; cleanup?: AcpCatalogCleanupV1;
         }> | undefined> {
     if (input.sourceSettingsVersion !== undefined && input.expectedRevision !== 'absent') throw new AcpCatalogOperationError('invalid-stored-content');
-    const prepared = await prepareAcpCatalogSourceForMutationInContext(context, await readAcpCatalogInContext(context, input.signal), input, input.signal);
-    const { catalog } = prepared.projection;
+    const { catalog } = await readAcpCatalogInContext(context, input.signal);
     if (catalog.status !== 'ready') throw new AcpCatalogOperationError(catalog.status === 'loading' ? 'loading' : catalog.reason);
     if (input.expectedRevision !== undefined && input.expectedRevision !== catalog.revision) {
         throw new AcpCatalogOperationError('conflict', { status: 'conflict', revision: catalog.revision });
     }
     if (input.expectedRevision === 'absent' && (catalog.revision !== 'absent'
-        || (prepared.references ? prepared.sourceSettingsVersion : input.sourceSettingsVersion) !== catalog.sourceSettingsVersion)) throw new AcpCatalogOperationError('settings-conflict');
+        || input.sourceSettingsVersion !== catalog.sourceSettingsVersion)) throw new AcpCatalogOperationError('settings-conflict');
     const current = { v: 2, backends: catalog.record.definitions };
     const next = input.mutate(current);
     if (next === current) return;

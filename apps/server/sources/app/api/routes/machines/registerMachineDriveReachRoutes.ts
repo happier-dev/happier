@@ -14,7 +14,7 @@ import {
 import { auth } from '@/app/auth/auth';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { initializeAccountMachineDriveReachInTx, machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
@@ -102,12 +102,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'exclusive');
             const credential = await auth.isSignedCredentialCurrent(tx, { accountId, signInId, tokenEpoch });
             if (credential?.signIn?.machineId !== null) return null;
-            if (request.body.ifUnset) {
-                const account = await tx.account.findUniqueOrThrow({
-                    where: { id: accountId }, select: { machineDriveReach: true },
-                });
-                if (account.machineDriveReach != null) return resolveStoredMachineDriveReach(account.machineDriveReach, null);
-            }
+            if (request.body.ifUnset) return initializeAccountMachineDriveReachInTx(tx, accountId, rule);
             await tx.account.update({ where: { id: accountId }, data: { machineDriveReach: rule }, select: { id: true } });
             return rule;
         });

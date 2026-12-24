@@ -5,9 +5,6 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { hasLegacySavedSecretSourceV1, readSavedSecretTransferSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
-import type { SavedSecretLegacyImportResult, SavedSecretLegacyImportState } from '@/sync/domains/settings/savedSecretTypes';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { sync } from '@/sync/sync';
@@ -28,7 +25,7 @@ import {
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
 type CatalogProjection =
     | Readonly<{ ok: true; materialized: Awaited<ReturnType<typeof materializeSavedSecretResources>>;
-        includesMaterial: boolean; legacyImport?: SavedSecretLegacyImportState; observedAt: number }>
+        includesMaterial: boolean; observedAt: number }>
     | Readonly<{ ok: false; error: ScopedSnapshotError }>;
 
 const targetFor = (scope: ServerAccountScope): Target => ({
@@ -50,25 +47,6 @@ function retainDemand(demand: Map<string, number>, scope: ServerAccountScope): (
     };
 }
 
-/**
- * Undefined until Sync has opened the document: the import owner then reads it before the list says anything. `settled`
- * is the last import's answer when only secrets it can't open are left, so they start no import of their own.
- */
-function readLegacySource(scope: ServerAccountScope): Readonly<{ due: boolean; settled?: SavedSecretLegacyImportResult }> | undefined {
-    const settings = readRetainedAccountSettingsRaw(scope);
-    if (settings === undefined) return undefined;
-    try {
-        const last = getSavedSecretCatalogSnapshot(scope)?.legacyImport;
-        const known = last?.status === 'complete' ? last.unreadable ?? [] : [];
-        if (hasLegacySavedSecretSourceV1(settings, known)) return { due: true };
-        const kept = new Set(readSavedSecretTransferSourceV1(settings).secrets.map(secret => secret.id));
-        const unreadable = known.filter(secret => kept.has(secret.secretId));
-        return { due: false, ...(unreadable.length > 0 ? { settled: { status: 'complete', unreadable } } : {}) };
-    }
-    // An ambiguous document is the import's to refuse with its typed reason.
-    catch { return { due: true }; }
-}
-
 function storageFailure(error: unknown): CatalogProjection {
     // The Demo's refusal is a settled answer, not an unreachable Home; it keeps its typed code to the presenter.
     if (isDemoUnavailable(error)) return { ok: false, error: { kind: 'unsupported', code: DEMO_UNAVAILABLE, retryable: false } };
@@ -80,13 +58,11 @@ function storageFailure(error: unknown): CatalogProjection {
 
 const loader = createScopedSnapshotLoader<Target>({
     load: async ({ scope }, context) => {
-        // Maintenance belongs to the foreground read that acquired this demand.
-        // A one-shot refresh may release its caller before maintenance settles.
         const includeMaterial = materialDemand.has(targetFor(scope).key);
         const includeReferenceCensus = referenceCensusDemand.has(targetFor(scope).key);
         beginSavedSecretCatalogLoad(scope);
         return context.readWithMaintenance<CatalogProjection>({
-            read: async publication => {
+            read: async () => {
                 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
                 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
                 try {
@@ -95,17 +71,13 @@ const loader = createScopedSnapshotLoader<Target>({
                     const captured = account;
                     await sync.awaitBootstrapForegroundAcquisition();
                     captured.assertCurrent();
-                    // A reader that shows no values still lists every secret the Account holds, so one that
-                    // still sits in Account Settings starts the same import. The document says whether any does.
-                    const legacy = readLegacySource(scope);
-                    const mode = includeMaterial || !legacy || legacy.due
-                        ? await captured.resolveAccountMode(context.signal) : null;
+                    const mode = includeMaterial ? await captured.resolveAccountMode(context.signal) : null;
                     const assertCurrentMode = async () => {
                         const { mode: currentMode } = await captured.readBorrowedAccountEncryptionCurrentness(context.signal);
                         captured.assertCurrent();
                         if (currentMode !== mode) throw new Error('account-mode-mismatch');
                     };
-                    const project = async (legacyImport?: SavedSecretLegacyImportState): Promise<CatalogProjection> => {
+                    const project = async (): Promise<CatalogProjection> => {
                         if (!includeMaterial) {
                             const outcome = await readSavedSecretCatalogMetadataInContext(captured, context.signal);
                             captured.assertCurrent();
@@ -114,7 +86,7 @@ const loader = createScopedSnapshotLoader<Target>({
                                     ? 'unknown' : outcome.failure.kind,
                                 retryable: outcome.failure.retryable, code: outcome.failure.code,
                             } };
-                            return { ok: true, includesMaterial: false, ...(legacyImport ? { legacyImport } : {}), materialized: {
+                            return { ok: true, includesMaterial: false, materialized: {
                                 entries: outcome.resources.filter(row => row.materialStatus !== 'resource_corrupt'),
                                 corruptEntries: outcome.resources.filter(row => row.materialStatus === 'resource_corrupt'),
                                 materializedSecrets: [],
@@ -140,41 +112,15 @@ const loader = createScopedSnapshotLoader<Target>({
                                     ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose }) : null,
                             });
                             await assertCurrentMode();
-                            return { ok: true, materialized, includesMaterial: true, ...(legacyImport ? { legacyImport } : {}), observedAt: Date.now() };
+                            return { ok: true, materialized, includesMaterial: true, observedAt: Date.now() };
                         } catch (error) {
                             return storageFailure(error);
                         }
                     };
-                    // Wakes may withdraw publication authority, but never prevent the
-                    // foreground read from reaching materials. The loader owns its reread.
-                    const foreground = await project(legacy?.due ? { status: 'running' } : legacy?.settled);
-                    if (!foreground.ok) return foreground;
-                    if (legacy || foreground.includesMaterial) publication.onReady(foreground, captured.accountLifetime.isCurrent);
-                    if (mode === null || legacy?.settled) return foreground;
-                    if (legacy && !legacy.due && publication.hasPendingCleanup()) return foreground;
-                    let result: SavedSecretLegacyImportResult;
-                    let materialChanged = false;
-                    try {
-                        const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                        result = await importLegacySavedSecretsInContext(captured, mode, scope, undefined, undefined, 'current-read',
-                            () => { materialChanged = true; });
-                    } catch {
-                        // Pending approval/import cannot withdraw valid foreground material.
-                        result = { status: 'pending', reason: 'source-unavailable' };
-                    }
-                    // Without an old secret there is nothing a person could be missing.
-                    const legacyImport = legacy && !legacy.due && result.status === 'pending' ? undefined : result;
-                    captured.assertCurrent();
-                    // Another reader's import may have brought them over while this one waited its turn.
-                    if (materialChanged || legacy?.due) return await project(legacyImport);
-                    // Import diagnostics do not change resource material. Keep the
-                    // same final mode proof without issuing another material read.
-                    await assertCurrentMode();
-                    return { ...foreground, legacyImport };
+                    return await project();
                 } catch (error) {
                     return storageFailure(error);
                 } finally {
-                    // Maintenance retains the same captured Account, including its watches.
                     account?.dispose();
                 }
             },
@@ -188,7 +134,6 @@ const loader = createScopedSnapshotLoader<Target>({
                 }
                 applySavedSecretCatalogPage({ scope, ...projection.materialized,
                     includesMaterial: projection.includesMaterial,
-                    ...(projection.legacyImport ? { legacyImport: projection.legacyImport } : {}),
                     observedAt: projection.observedAt, current });
             },
             getPublication: () => getSavedSecretCatalogSnapshot(scope),
@@ -200,7 +145,7 @@ const loader = createScopedSnapshotLoader<Target>({
     },
     // Like the other Account catalogs, a released observation keeps its Home wake and credential invalidation, so a
     // return to a page hidden through Activity reads nothing unless the material changed. Finite reads keep none:
-    // a 401 they receive still settles as the retired Home scope, and a legacy import they run still publishes.
+    // a 401 they receive still settles as the retired Home scope.
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     retainFiniteReads: false,
     invalidateServer: invalidateSavedSecretCatalogsForServer,

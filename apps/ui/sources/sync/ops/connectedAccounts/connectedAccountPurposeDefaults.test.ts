@@ -1,5 +1,4 @@
 import { expect, it, vi } from 'vitest';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { writeAgentDefaultChoice } from '@happier-dev/protocol/connect/agentDefaultChoices';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -8,75 +7,10 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createDeferred } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 installDisconnectedServerSocketBoundary();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { mutateConnectedAccountPurposeDefaultsInContext } = await import('./connectedAccountPurposeDefaults');
-const { readConnectedAccountCatalog } = await import('@/sync/api/account/apiConnectedAccountCatalog');
-
-it('activates released Agent defaults through the current reader and publishes before retained history settles', async () => {
-    const bridge = await loadSyncSingletonForTests();
-    const accountId = 'purpose-auxiliary';
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-    const identity = { pluginId: service.pluginId, localId: 'codex' };
-    const http = createHomeHubArtifactHttpBoundary(accountId);
-    const history = createDeferred<void>();
-    let historyReads = 0;
-    let readyBeforeHistory = false;
-    let catalog: ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>['content'] | undefined;
-    const rowPath = '/v1/account/entity-rows/connected-accounts/purposes';
-    let settingsVersion = 7;
-    let raw: Record<string, unknown> = { connectedServicesDefaultAuthByAgentIdV1: { v: 1,
-        bindingsByAgentId: { codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } } } } };
-    const connection = await restoreServerAccountForTest({ serverUrl: 'https://purpose-auxiliary.test', accountId,
-        configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            if (path === '/v2/account/settings') {
-                if (init?.method === 'POST') {
-                    const mutation = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
-                    expect(mutation.expectedVersion).toBe(settingsVersion);
-                    if (mutation.content?.t !== 'plain') throw new Error('Expected Plain settings cleanup');
-                    raw = mutation.content.v;
-                    return Response.json({ success: true, version: ++settingsVersion });
-                }
-                return Response.json({ version: settingsVersion, content: { t: 'plain', v: raw } });
-            }
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
-            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (path === '/v2/account/settings/history') {
-                historyReads++;
-                await history.promise;
-                return Response.json({ snapshots: [] });
-            }
-            if (path !== rowPath) return http.request(input, init);
-            if (init?.method !== 'POST') return Response.json(catalog ? { status: 'present', revision: 1, content: catalog } : { status: 'absent' });
-            const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-            expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
-            catalog = mutation.content;
-            return Response.json({ status: 'updated', revision: 1, cursor: 1 });
-        } });
-    let pending: ReturnType<typeof readConnectedAccountCatalog> | undefined;
-    try {
-        const scope = { serverId: connection.home.id, accountId };
-        pending = readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {
-            onReady: snapshot => {
-                expect(snapshot).toMatchObject({ status: 'ready', record: { key: 'purposes', value: { bindings: [{
-                    purpose: { consumer: identity, purpose: 'primary' }, target: { kind: 'account', account: { service, accountId: 'work' } },
-                }] } } });
-                readyBeforeHistory = historyReads === 0;
-            },
-        });
-        await waitForHomeGovernance(() => expect(historyReads).toBeGreaterThan(0));
-        expect(readyBeforeHistory).toBe(true);
-        history.resolve();
-        expect(await pending).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
-        expect(raw).toEqual({});
-    } finally {
-        history.resolve(); await pending?.catch(() => {});
-        await connection.dispose(); bridge.dispose();
-    }
-});
 
 it('acknowledges a choice in an active purpose catalog without waiting for settings-history maintenance', async () => {
     const bridge = await loadSyncSingletonForTests();

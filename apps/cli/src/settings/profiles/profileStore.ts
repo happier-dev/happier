@@ -55,7 +55,6 @@ export interface CliProfileStore {
   prepareAttachmentConversion(): Promise<RetainedProfileAttachmentConversionV1 | undefined>;
   readStorageContext(usage?: 'identity' | 'fresh-authority'): Promise<ProfileStorageContext>;
   readProfileCatalog(options?: Readonly<{ migrateSkills: true }>): Promise<ProfileCatalogSnapshotV1>;
-  readProfileCatalogCapture(migrateSkills?: boolean): Promise<{ catalog: ProfileCatalogSnapshotV1; source: ProfileSourceSnapshot | null }>;
   readSourceSnapshot(admitted?: ProfileStorageContext): Promise<ProfileSourceSnapshot>;
   replaceSource(value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
     expectedProfileTransferRevision: number }>): Promise<
@@ -99,13 +98,13 @@ export function createCliProfileStoreForOperation(input: Readonly<{
   };
   return createCapturedCliProfileStore({ credentials: context.credentials, serverHttpBaseUrl: context.serverHttpBaseUrl,
     operationContext: context,
-    signal: input.signal, assertCurrent, readSettingsVersion: () => context.readSnapshot()?.settingsVersion });
+    signal: input.signal, assertCurrent });
 }
 
 function createCapturedCliProfileStore(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
-  assertCurrent(): void; readSettingsVersion?(): number | undefined;
+  assertCurrent(): void;
 }>): CliProfileStore {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const assertCurrent = input.assertCurrent;
@@ -181,12 +180,10 @@ function createCapturedCliProfileStore(input: Readonly<{
       return headers;
     })) };
   };
-  const prepareProfileCatalogCapture = async (migrateAttachments = false) => {
+  const readProfileCatalogCapture = async (migrateAttachments = false) => {
     const context = await readStorageContext('identity');
-    const settingsVersion = input.readSettingsVersion?.();
-    const captured: { source: Awaited<ReturnType<typeof readSourceSnapshot>> | null } = { source: null };
     const attachmentConversion = migrateAttachments ? await prepareAttachmentConversion() : undefined;
-    const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer,
+    const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer, rowsAuthoritative: true,
       ...(attachmentConversion ? { attachmentMigration: {
         ...attachmentConversion,
         writeRecord: async (record, expectedRevision) => (async () => {
@@ -195,29 +192,15 @@ function createCapturedCliProfileStore(input: Readonly<{
             : { status: written.status === 'conflict' ? 'conflict' as const : 'unavailable' as const };
         })(),
       } } : {}),
-      readSource: async () => {
-        // The catalog's final Account and inventory checks fence this read.
-        // Explicit source baselines used for writes still admit fresh authority.
-        captured.source = await readSourceSnapshot(context);
-        return captured.source.raw;
-      } });
+    });
     const admitted = await readStorageContext('identity');
     await verifyCurrent();
     const result: ProfileCatalogSnapshotV1 = admitted.mode !== context.mode
       ? { status: 'unavailable', reason: 'account-mode-mismatch' }
-      : captured.source && input.readSettingsVersion && (captured.source.version !== settingsVersion
-        || input.readSettingsVersion() !== settingsVersion)
-        ? { status: 'unavailable', reason: 'reference-conflict' } : catalog;
-    return { catalog: result, source: captured.source };
+      : catalog;
+    return result;
   };
-  const readProfileCatalogCapture = async (migrateSkills = false) => {
-    // Loading and migration retain this captured Account lifetime; each HTTP
-    // request is authorized by Home and source writes retain their exact CAS.
-    const captured = await prepareProfileCatalogCapture(migrateSkills);
-    await verifyCurrent();
-    return captured;
-  };
-  const readProfileCatalog = async (options?: Readonly<{ migrateSkills: true }>) => (await readProfileCatalogCapture(options?.migrateSkills)).catalog;
+  const readProfileCatalog = async (options?: Readonly<{ migrateSkills: true }>) => readProfileCatalogCapture(options?.migrateSkills);
   const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
@@ -234,20 +217,13 @@ function createCapturedCliProfileStore(input: Readonly<{
         randomBytes: (length) => new Uint8Array(randomBytes(length)) }) },
   });
   const readCatalog = async (admittedCatalog?: ProfileCatalogSnapshotV1) => {
-    const { catalog, source } = admittedCatalog?.status === 'ready' && admittedCatalog.source === 'destination'
-      ? { catalog: admittedCatalog, source: undefined }
-      : await readProfileCatalogCapture(true);
+    const catalog = admittedCatalog?.status === 'ready' ? admittedCatalog : await readProfileCatalogCapture(true);
     if (catalog.status !== 'ready') return { catalog, artifactsById: new Map<string, ArtifactSharingResourceV1>() };
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-    const references = [...catalog.records.map(({ record }) => record),
-      ...(catalog.source === 'legacy' && Array.isArray(source?.raw.profiles) ? source.raw.profiles : [])];
+    const references = catalog.records.map(({ record }) => record);
     const artifactsById = await runWithServerHttpBaseUrl(base, () => loadAiLaunchProfileArtifacts(references,
       createCredentialedAccountArtifactStore(input.credentials), input.signal));
     await verifyCurrent();
-    if (source && input.readSettingsVersion && input.readSettingsVersion() !== source.version) {
-      return { catalog: { status: 'unavailable' as const, reason: 'reference-conflict' as const },
-        artifactsById: new Map<string, ArtifactSharingResourceV1>() };
-    }
     return { catalog, artifactsById };
   };
   const readProfileRecord = async (id: string) => {
@@ -283,7 +259,6 @@ function createCapturedCliProfileStore(input: Readonly<{
     prepareAttachmentConversion,
     readStorageContext,
     readProfileCatalog,
-    readProfileCatalogCapture,
     readSourceSnapshot,
     replaceSource: async value => {
       const context = await readStorageContext();

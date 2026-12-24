@@ -12,7 +12,6 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { loadConnectedAccountCatalogV1, type ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 
 type HomeCredentialMutationListener = (event: Readonly<{
     kind: 'credentials_set' | 'credentials_removed';
@@ -495,73 +494,6 @@ describe('createScopedSnapshotLoader', () => {
             vi.useRealTimers();
             releaseInitial(); releaseSecondReady(); releaseFinalProofs();
             release();
-            loader.resetForTests();
-        }
-    });
-    it.each([false, true])('settles finite Connected Account maintenance after first observation (wake during reread: %s)', async wakeDuringReread => {
-        const target = { key: 'connected-account:finite-maintenance', serverId: 'finite-home' };
-        let revision = 4;
-        let reads = 0;
-        let publication: ConnectedAccountCatalogSnapshotV1 = { status: 'loading' };
-        let releaseInitialCleanup!: () => void;
-        const initialCleanup = new Promise<void>(resolve => { releaseInitialCleanup = resolve; });
-        let releaseReread!: () => void;
-        const reread = new Promise<void>(resolve => { releaseReread = resolve; });
-        let sourceReads = 0;
-        const expectedReads = wakeDuringReread ? 3 : 2;
-        const loader = createScopedSnapshotLoader({
-            load: async (_target, context) => context.readWithMaintenance<ConnectedAccountCatalogSnapshotV1>({
-                read: ({ onReady }) => loadConnectedAccountCatalogV1({ key: 'purposes', mode: 'plain', material: null,
-                    readRow: async () => {
-                        reads += 1;
-                        // Stop an unexpected self-trigger at the HTTP boundary so RED
-                        // reports the extra read rather than starving the test runner.
-                        if (reads > expectedReads) throw new Error('Unrequested catalog reread');
-                        const capturedRevision = revision;
-                        if (reads === 2) await reread;
-                        return { status: 'deleted', revision: capturedRevision };
-                    },
-                    onReadyBeforeCleanup: async value => { onReady(value, () => true); },
-                    transfer: {
-                        readSourceSnapshot: async () => {
-                            if (++sourceReads === 1) await initialCleanup;
-                            return { raw: {}, version: 1 };
-                        },
-                        initializeRecords: async () => { throw new Error('Deleted row already owns authority'); },
-                        replaceSource: async () => { throw new Error('No source to replace'); },
-                        normalizeHistory: async () => ({ status: 'complete' }),
-                    },
-                }),
-                publish: (value, current) => { if (current) publication = value; },
-                getPublication: () => publication,
-            }),
-            shouldLoadOnObserve: () => publication.status !== 'ready',
-            invalidateServer: () => {},
-            invalidateTarget: () => {},
-        });
-        let release: (() => void) | undefined;
-        try {
-            await loader.refresh(target);
-            expect(publication).toMatchObject({ status: 'ready', revision: 4 });
-            revision = 5;
-            release = loader.observe(target);
-            await vi.waitFor(() => expect(reads).toBe(2));
-            if (wakeDuringReread) {
-                revision = 6;
-                publishHomeAccountChange(target.serverId);
-            }
-            const finishedRead = loader.refresh(target);
-            releaseInitialCleanup();
-            releaseReread();
-            await finishedRead;
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(reads).toBe(expectedReads);
-            expect(publication).toMatchObject({ status: 'ready', revision: wakeDuringReread ? 6 : 5,
-                cleanup: { status: 'complete' } });
-        } finally {
-            releaseInitialCleanup();
-            releaseReread();
-            release?.();
             loader.resetForTests();
         }
     });

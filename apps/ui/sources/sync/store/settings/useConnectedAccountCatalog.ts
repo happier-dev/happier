@@ -8,7 +8,7 @@ import { getConnectedAccountCatalogValue, subscribeConnectedAccountCatalogSnapsh
 
 const noSubscription = () => () => {};
 
-type CatalogOptions = Readonly<{ sourceMachineId?: string | null; enabled?: boolean }>;
+type CatalogOptions = Readonly<{ enabled?: boolean }>;
 
 export function useConnectedAccountCatalog<K extends ConnectedAccountCatalogKeyV1>(key: K, requestedScope?: ServerAccountScope | null,
     options?: CatalogOptions): ConnectedAccountCatalogValueSnapshot<K>;
@@ -20,10 +20,9 @@ export function useConnectedAccountCatalog<K extends ConnectedAccountCatalogKeyV
     const scope = requestedScope === undefined ? activeScope : requestedScope;
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
-    const sourceMachineId = key === 'purposes' ? options?.sourceMachineId?.trim() || undefined : undefined;
     const enabled = options?.enabled !== false;
-    useEffect(() => enabled && serverId && accountId ? observeConnectedAccountCatalog({ serverId, accountId }, key, { sourceMachineId }) : undefined,
-        [serverId, accountId, key, sourceMachineId, enabled]);
+    useEffect(() => enabled && serverId && accountId ? observeConnectedAccountCatalog({ serverId, accountId }, key) : undefined,
+        [serverId, accountId, key, enabled]);
     const read = useCallback(() => {
         const snapshot = getConnectedAccountCatalogValue(serverId && accountId ? { serverId, accountId } : null, key);
         return selector ? selector(snapshot) : snapshot;

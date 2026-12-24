@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
-import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from './transferAcpCatalogV2.js';
+import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2, removeTransferredAcpCatalogSourceV2 } from './transferAcpCatalogV2.js';
 
 // 0.2 apps/cli/src/backends/kiro/acp/transport.ts hid only this notification complaint.
 const predecessorKiroRules = { suppress: [{ includes: ['error handling notification', '_kiro.dev/', 'method not found'] }] };
@@ -96,9 +96,16 @@ describe('prepareAcpCatalogTransferV2', () => {
     expect(prepared.record.definitions[2]).not.toHaveProperty('runtime');
   });
 
-  it('refuses an incomplete secret inventory', () => {
-    expect(prepareAcpCatalogTransferV2({ rawSettings: predecessorSource(), sourceSettingsVersion: 17 }))
-      .toMatchObject({ status: 'unavailable', reason: 'saved-secret-unavailable' });
+  it('leaves behind only the Agent whose secret has no destination', () => {
+    const source = predecessorSource();
+    const prepared = prepareAcpCatalogTransferV2({ rawSettings: source, sourceSettingsVersion: 17 });
+    expect(prepared).toMatchObject({ status: 'partial', record: { definitions: [expect.objectContaining({ id: 'generic' })] } });
+    if (prepared.status !== 'partial') return;
+    const moved = new Set(prepared.record.definitions.map(definition => definition.id));
+    expect(removeTransferredAcpCatalogSourceV2({ acpCatalogSettingsV1: source.acpCatalogSettingsV1, theme: 'dark' }, moved)).toEqual({ theme: 'dark',
+      acpCatalogSettingsV1: { ...source.acpCatalogSettingsV1,
+        backends: source.acpCatalogSettingsV1.backends.filter(backend => !moved.has(backend.id)) } });
+    expect(removeTransferredAcpCatalogSourceV2({ acpCatalogSettingsV1: source.acpCatalogSettingsV1, theme: 'dark' }, new Set([...moved, 'configured-kiro']))).toEqual({ theme: 'dark' });
     const sharedSource = predecessorSource();
     sharedSource.acpCatalogSettingsV1.backends[0]!.env!.TOKEN!.secretId = formatSharedSavedSecretRefV1('resource-token');
     expect(prepareAcpCatalogTransferV2({ rawSettings: sharedSource, sourceSettingsVersion: 17 }))
@@ -190,7 +197,8 @@ describe('readAcpCatalogTransferSourceV2', () => {
     const malformed = predecessorSource();
     malformed.acpCatalogSettingsV1.backends[0]!.env!.TOKEN!.secretId = 'happier:shared-secret:v1:';
     expect(readAcpCatalogTransferSourceV2({ rawSettings: malformed, sourceSettingsVersion: 17 }))
-      .toEqual({ status: 'unavailable', reason: 'saved-secret-unavailable' });
+      .toMatchObject({ status: 'partial', definitions: [expect.objectContaining({ id: 'generic' })],
+        diagnostics: [{ path: 'backends[0]', reason: 'unclassified_reference' }] });
     expect(readAcpCatalogTransferSourceV2({ rawSettings: {}, sourceSettingsVersion: 17 })).toEqual({ status: 'not-required' });
     expect(readAcpCatalogTransferSourceV2({ rawSettings: { acpCatalogSettingsV1: {} }, sourceSettingsVersion: 17 }))
       .toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });

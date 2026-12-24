@@ -21,16 +21,8 @@ import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshot
 import { encodeScmDiffSummaryModelOverride } from '@/settings/scmDiffSummary/settings';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { SharedSavedSecretPromoteInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
-import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import sodium from '@/encryption/libsodium.lib';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -237,7 +229,7 @@ describe('ACP captured Account row snapshots', () => {
         await expect(writeAcpCatalogRecord(scope, { record: { v: 1, definitions: [definition] }, expectedRevision: 3 }))
             .rejects.toMatchObject({ code });
     });
-    it('loads and edits every custom agent a 0.2 app saved, including Kiro, beside an entry with a profile no version saves', async () => {
+    it('keeps the custom agents saved by 0.2 for the Account upgrade to open', async () => {
         // The exact entries 0.2's AcpBackendEditorScreen saves; it set `kiro` on its own for any `kiro-cli` command.
         // The third is not one 0.2 could save: it stands for a profile this version does not know, which must not hide the others.
         const saved = (id: string, command: string, transportProfile: string) => ({ id, name: id, title: id, command, args: ['acp'], env: {},
@@ -260,14 +252,11 @@ describe('ACP captured Account row snapshots', () => {
             return new Response(null, { status: 404 });
         });
         const { catalog } = await readAcpCatalog(scope);
-        expect(catalog).toMatchObject({ status: 'ready', source: 'predecessor', record: { definitions: [
-            { id: 'my-kiro', launch: { kind: 'command', command: 'kiro-cli', args: ['acp'] }, runtime: { stderrRules: KIRO_ACP_STDERR_RULES } },
-            { id: 'my-agent' }, { id: 'later-agent' }] } });
-        if (catalog.status !== 'ready') return;
-        await expect(writeAcpCatalogRecord(scope, { record: { v: 1, definitions: catalog.record.definitions.map(entry => ({ ...entry, title: `${entry.title} edited` })) },
-            expectedRevision: 'absent', sourceSettingsVersion: 4 })).resolves.toMatchObject({ status: 'updated', revision: 2 });
-        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'ready', revision: 2, record: { definitions: [
-            { title: 'my-kiro edited' }, { title: 'my-agent edited' }, { title: 'later-agent edited' }] } } });
+        expect(catalog).toMatchObject({ status: 'unavailable', reason: 'source-transfer-required' });
+        await expect(writeAcpCatalogRecord(scope, { record: { v: 1, definitions: [definition] },
+            expectedRevision: 'absent', sourceSettingsVersion: 4 })).rejects.toMatchObject({ code: 'source-transfer-required' });
+        expect(row).toEqual({ status: 'absent' });
+        expect(raw.acpCatalogSettingsV1).toMatchObject({ backends: [{ id: 'my-kiro' }, { id: 'my-agent' }, { id: 'later-agent' }] });
     });
     it('projects an absent row from the Settings document Sync already admitted instead of reading it again', async () => {
         row = { status: 'absent' };
@@ -397,7 +386,7 @@ describe('ACP captured Account row snapshots', () => {
         await vi.waitFor(() => expect(hook.getCurrent().snapshot).toMatchObject(source !== 'personal-source'
             ? { scope, stale: false, catalog: { status: 'ready', revision: 'absent', source: 'fresh', sourceSettingsVersion: settingsVersion,
                 record: { v: 1, definitions: [] } } }
-            : { scope, stale: true, data: null, catalog: { status: 'unavailable', reason: 'saved-secret-unavailable' } }));
+            : { scope, stale: true, data: null, catalog: { status: 'unavailable', reason: 'source-transfer-required' } }));
         expect(mutations).toEqual([]);
         expect(raw).toBe(retained);
         expect(row).toEqual({ status: 'absent' });
@@ -412,151 +401,6 @@ describe('ACP captured Account row snapshots', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().resumeCapabilityOptions.acpCatalogSnapshot).toMatchObject({ status: 'ready', revision: 3,
             record: { definitions: [expect.objectContaining({ id: 'row-review' })] } }));
     });
-    it.each(['record', 'action', 'foreign-source'] as const)('promotes the captured personal bindings before atomically transferring the original ACP row and cleanup, then its numeric user delta (%s)', async (entry) => {
-        scope = await activateHome('promotion', 'srv_acp_promotion_home');
-        const { launch: _launch, ...predecessorDefinition } = definition;
-        const source = { ...predecessorDefinition, id: 'kiro', name: 'kiro', title: 'Source Kiro', command: 'kiro-cli', args: ['acp'],
-            transportProfile: 'kiro', env: { TOKEN: { t: 'savedSecret' as const, secretId: 'old-token' } } };
-        raw = { acpCatalogSettingsV1: { v: 2, backends: [source] }, neighboringUnknown: { preserve: true },
-            actionsSettingsV1: promotionActionsSettings,
-            secrets: [{ id: 'old-token', name: 'Existing token', kind: 'token',
-                encryptedValue: { _isSecretValue: true, value: 'old-token' }, createdAt: 1, updatedAt: 1 }] };
-        row = { status: 'absent' };
-        let settingsVersion = 4;
-        let profileGuardRevision = 3;
-        let sourceReads = 0;
-        const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
-        const deltas: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>[] = [];
-        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } });
-        expect(tryWriteServerEnabledBitInPlace(features, 'teams', true)).toBe(true);
-        expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
-            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') {
-                expect(init?.method).not.toBe('POST');
-                if (++sourceReads === 2 && entry === 'foreign-source') {
-                    raw = { ...raw, acpCatalogSettingsV1: { v: 2, backends: [{ ...source, command: 'foreign-command' }] } };
-                    settingsVersion += 1;
-                }
-                return Response.json({ version: settingsVersion, content: { t: 'plain', v: raw } });
-            }
-            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], nextCursor: null,
-                complete: true, referenceGuardRevision: profileGuardRevision, transferControl: { status: 'absent' }, diagnostics: [] });
-            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: profileGuardRevision });
-            if (path === PROFILE_TRANSFER_ROUTE_V1 || path === REMOTE_HOST_ROWS_ROUTE_V1 || path === NOTIFICATION_CHANNELS_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`) return Response.json({ status: 'absent' });
-            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
-            if (path === '/v1/artifacts') return Response.json([]);
-            if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
-            if (path === '/v1/account/saved-secrets/resources' || path === '/v1/account/saved-secrets/resources/materials') {
-                const resources = promotions.map(input => ({
-                    resourceId: input.resourceId, encryptionMode: 'plain', recipientEnvelope: null, storedContent: input.storedContent,
-                    entry: { ref: formatSharedSavedSecretRefV1(input.resourceId), source: 'shared_resource', relationship: 'owner',
-                        name: input.displayName, kind: input.kind, revision: 1, materialStatus: 'ready',
-                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                }));
-                return Response.json({ resources: path.endsWith('/materials') ? resources : resources.map(resource => resource.entry) });
-            }
-            // Promotion inventories the Account's Machine Presets before it rewrites a reference; this Home has none.
-            if (path === machinePresetActionEndpointPathV1('machines.presets.list')) return Response.json({ kind: 'listed', presets: [] });
-            if (path === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [] });
-            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
-                const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
-                promotions.push(input);
-                expect(input.catalogMutations?.acp).toBeUndefined();
-                expect(input.expectedSettingsVersion).toBe(4);
-                expect(input.storedContent).toMatchObject({ t: 'plain', v: { value: 'old-token' } });
-                expect(input.nextSettings).toMatchObject({ t: 'plain', v: { neighboringUnknown: { preserve: true } } });
-                if (input.nextSettings?.t !== 'plain') throw new Error('Expected Plain source transaction');
-                expect(input.nextSettings.v).toMatchObject({ acpCatalogSettingsV1: { v: 2, backends: [
-                    expect.objectContaining({ title: 'Source Kiro', env: { TOKEN: { t: 'savedSecret',
-                        secretId: formatSharedSavedSecretRefV1(input.resourceId) } } }),
-                ] } });
-                raw = input.nextSettings.v;
-                settingsVersion += 1;
-                profileGuardRevision += 1;
-                return Response.json({ resourceId: input.resourceId, settingsVersion });
-            }
-            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
-                if (init?.method === 'POST') {
-                    expect(promotions).toHaveLength(1);
-                    const mutation = AcpCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                    deltas.push(mutation);
-                    if (mutation.expectedRevision === 'absent') {
-                        expect(mutation).toMatchObject({ source: 'predecessor', sourceSettingsVersion: 5,
-                            content: { t: 'plain', v: { definitions: [{ title: 'Source Kiro', runtime: { stderrRules: KIRO_ACP_STDERR_RULES },
-                                env: { TOKEN: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(promotions[0]!.resourceId) } } }] } },
-                            settingsCleanup: { expectedSettingsVersion: 5 } });
-                        if (mutation.settingsCleanup?.nextSettings?.t !== 'plain') throw new Error('Expected atomic Plain ACP cleanup');
-                        expect(mutation.settingsCleanup.nextSettings.v).not.toHaveProperty('acpCatalogSettingsV1');
-                        raw = mutation.settingsCleanup.nextSettings.v;
-                        settingsVersion += 1;
-                    } else {
-                        expect(mutation.expectedRevision).toBe(0);
-                        expect(mutation).not.toHaveProperty('settingsCleanup');
-                    }
-                    const revision = deltas.length - 1;
-                    row = { status: 'present', revision, content: mutation.content };
-                    return Response.json({ status: 'updated', revision, cursor: deltas.length });
-                }
-                return Response.json(row);
-            }
-            if (['/v1/account/entity-rows/mcp', '/v1/account/entity-rows/provider-connections',
-                '/v1/account/entity-rows/connected-accounts/configurations', '/v1/account/entity-rows/connected-accounts/purposes'].includes(path)) {
-                return Response.json({ status: 'absent' });
-            }
-            return new Response(null, { status: 404 });
-        });
-        const { transportProfile: _sourceTransport, command, args, ...sourceFields } = source;
-        getStorage().getState().applySettingsForScope(scope, {
-            ...getStorage().getState().settings, actionsSettingsV1: promotionActionsSettings,
-        }, 4);
-        const candidate = { ...sourceFields, launch: { kind: 'command' as const, command, args } };
-        const record = { v: 1 as const, definitions: [{ ...candidate, title: 'User delta', runtime: { stderrRules: KIRO_ACP_STDERR_RULES } }] };
-        if (entry === 'record') {
-            await expect(writeAcpCatalogRecord(scope, { record, expectedRevision: 'absent' }))
-                .rejects.toMatchObject({ code: 'settings-conflict' });
-            expect(promotions).toEqual([]);
-            expect(deltas).toEqual([]);
-        }
-        if (entry === 'foreign-source') {
-            await expect(writeAcpCatalogRecord(scope, { record, expectedRevision: 'absent', sourceSettingsVersion: 4 }))
-                .rejects.toMatchObject({ code: 'settings-conflict' });
-            expect(promotions).toEqual([]);
-            expect(deltas).toEqual([]);
-            expect(row).toEqual({ status: 'absent' });
-            expect(raw).toMatchObject({ acpCatalogSettingsV1: { backends: [expect.objectContaining({ command: 'foreign-command' })] },
-                secrets: [expect.objectContaining({ id: 'old-token' })] });
-            return;
-        }
-        if (entry === 'action') {
-            const context = await captureLazyActionAccountContext(scope.serverId);
-            try {
-                await expect(updateAcpCatalogInContext(context, { expectedRevision: 'absent', sourceSettingsVersion: 4,
-                    mutate: current => {
-                        if (!current || typeof current !== 'object') throw new Error('Expected original rebound ACP source');
-                        // The real Action callback receives the promoted original definitions, never the user's draft as baseline.
-                        expect(Reflect.get(current, 'backends')).toEqual([expect.objectContaining({ title: 'Source Kiro',
-                            env: { TOKEN: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(promotions[0]!.resourceId) } } })]);
-                        return { v: 2, backends: [{ ...candidate, title: 'User delta', runtime: { stderrRules: KIRO_ACP_STDERR_RULES },
-                            env: { TOKEN: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(promotions[0]!.resourceId) } } }] };
-                    } })).resolves.toMatchObject({ revision: 1 });
-            } finally { context.dispose(); }
-        } else {
-            await expect(writeAcpCatalogRecord(scope, { record, expectedRevision: 'absent', sourceSettingsVersion: 4 }))
-                .resolves.toMatchObject({ status: 'updated', revision: 1 });
-        }
-        expect(promotions).toHaveLength(1);
-        expect(deltas).toHaveLength(2);
-        expect(deltas[1]).toEqual(expect.objectContaining({ expectedRevision: 0, content: { t: 'plain', v: { v: 1,
-            definitions: [expect.objectContaining({ title: 'User delta', env: { TOKEN: { t: 'savedSecret',
-                secretId: formatSharedSavedSecretRefV1(promotions[0]!.resourceId) } } })] } } }));
-        expect(raw).not.toHaveProperty('acpCatalogSettingsV1');
-    });
     it('reads Voice Settings choices on the invoked nonfocused Home without borrowing the active Account', async () => {
         const invoked = scope;
         scope = await activateHome('b');
@@ -567,83 +411,6 @@ describe('ACP captured Account row snapshots', () => {
             expect(await createVoiceAgentSettingsCatalogReader(account)(settings))
                 .toMatchObject({ entries: expect.arrayContaining([expect.objectContaining({ backendTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:row-review' })]) });
         } finally { account.dispose(); }
-    });
-    it('transfers the exact complete predecessor before applying the user delta with the returned destination revision', async () => {
-        raw = { acpCatalogSettingsV1: { v: 2, backends: [definition] }, neighboringUnknown: { preserve: true } };
-        row = { status: 'absent' };
-        const mutations: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>[] = [];
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') {
-                expect(init?.method).not.toBe('POST');
-                return Response.json({ version: 4, content: { t: 'plain', v: raw } });
-            }
-            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
-                if (init?.method === 'POST') {
-                    const mutation = AcpCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                    mutations.push(mutation);
-                    row = { status: 'present', revision: mutations.length, content: mutation.content };
-                    return Response.json({ status: 'updated', revision: mutations.length, cursor: mutations.length });
-                }
-                return Response.json(row);
-            }
-            return new Response(null, { status: 404 });
-        });
-        await expect(writeAcpCatalogRecord(scope, { record: { v: 1, definitions: [{ ...definition, title: 'User edit' }] },
-            expectedRevision: 'absent', sourceSettingsVersion: 4 })).resolves.toMatchObject({ status: 'updated', revision: 2 });
-        expect(mutations).toHaveLength(2);
-        expect(mutations[0]).toMatchObject({ expectedRevision: 'absent', source: 'predecessor', sourceSettingsVersion: 4,
-            content: { t: 'plain', v: { definitions: [definition] } }, settingsCleanup: { expectedSettingsVersion: 4,
-                nextSettings: { t: 'plain', v: { neighboringUnknown: { preserve: true } } } } });
-        expect(mutations[1]).toMatchObject({ expectedRevision: 1, content: { t: 'plain', v: { definitions: [{ title: 'User edit' }] } } });
-        expect(mutations[1]).not.toHaveProperty('source');
-        expect(mutations[1]).not.toHaveProperty('settingsCleanup');
-    });
-    it.each(['exact-original', 'user-delta'] as const)('retains the original predecessor ACK when its captured Account retires before the next step (%s)', async (requested) => {
-        raw = { acpCatalogSettingsV1: { v: 2, backends: [definition] }, neighboringUnknown: { preserve: true } };
-        row = { status: 'absent' };
-        let sourceVersion = 4;
-        const mutations: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>[] = [];
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: sourceVersion }));
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') {
-                expect(init?.method).not.toBe('POST');
-                return Response.json({ version: sourceVersion, content: { t: 'plain', v: raw } });
-            }
-            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
-                if (init?.method === 'POST') {
-                    const mutation = AcpCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                    mutations.push(mutation);
-                    if (mutation.settingsCleanup?.nextSettings?.t !== 'plain') throw new Error('Expected original-source Plain cleanup');
-                    raw = mutation.settingsCleanup.nextSettings.v;
-                    sourceVersion += 1;
-                    row = { status: 'present', revision: 1, content: mutation.content };
-                    // The server committed the original source; retirement must not erase that ACK.
-                    await TokenStorage.removeCredentialsForServerUrl('https://acp-home-a.example.test', { serverId: scope.serverId });
-                    return Response.json({ status: 'updated', revision: 1, cursor: 1 });
-                }
-                return Response.json(row);
-            }
-            return new Response(null, { status: 404 });
-        });
-        const write = writeAcpCatalogRecord(scope, { record: { v: 1, definitions: [requested === 'exact-original'
-            ? definition : { ...definition, title: 'Unacknowledged user delta' }] }, expectedRevision: 'absent', sourceSettingsVersion: 4 });
-        if (requested === 'exact-original') {
-            await expect(write).resolves.toMatchObject({ status: 'updated', revision: 1, cursor: 1,
-                cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } });
-        } else {
-            await expect(write).rejects.toMatchObject({ code: 'scope-retired', cause: { revision: 1, reason: 'scope-retired' } });
-        }
-        expect(mutations).toHaveLength(1);
-        expect(mutations[0]).toMatchObject({ expectedRevision: 'absent', source: 'predecessor', sourceSettingsVersion: 4,
-            content: { t: 'plain', v: { definitions: [definition] } } });
-        expect(row).toMatchObject({ status: 'present', revision: 1, content: { t: 'plain', v: { definitions: [definition] } } });
-        expect(raw).toEqual({ neighboringUnknown: { preserve: true } });
-        expect(getAcpCatalogSnapshot(scope)?.catalog).not.toMatchObject({ status: 'ready', revision: 1 });
     });
     it('atomically removes an empty retained source on the first explicit save while preserving neighboring raw Settings', async () => {
         raw = { acpCatalogSettingsV1: { v: 2, backends: [] }, neighboringUnknown: { preserve: true } };
@@ -946,10 +713,10 @@ describe('ACP captured Account row snapshots', () => {
         row = { status: 'absent' };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'ready', revision: 'absent', sourceSettingsVersion: 4, record: { v: 1, definitions: [] } } });
         raw = { acpCatalogSettingsV1: { v: 2, backends: [{ ...definition, launch: undefined, auth: { support: 'status_only', statusCommand: ['check'] } }] } };
-        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'partial', reason: 'incomplete-inventory' } });
+        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
         expect(raw.acpCatalogSettingsV1).toMatchObject({ backends: [{ id: 'row-review', auth: { statusCommand: ['check'] } }] });
         raw = { acpCatalogSettingsV1: { v: 9, backends: [] } };
-        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'unsupported-source-version' } });
+        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
         row = { status: 'deleted', revision: 9 };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'ready', revision: 9, record: { definitions: [] } } });
     });

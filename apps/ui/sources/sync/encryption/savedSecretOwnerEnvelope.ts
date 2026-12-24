@@ -13,12 +13,25 @@ import type { Encryption } from '@/sync/encryption/encryption';
  * migration reseal each submit exactly this one envelope with their write; every
  * other recipient is prepared afterwards by the census repair.
  */
+type OwnerEnvelopeContext = Pick<ProfileAccountContext, 'accountId' | 'assertCurrent'>
+    & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>;
+type OwnerEnvelopeEncryption = Pick<Encryption, 'contentDataKey' | 'readOwnAccountXWingPublicKey'>;
+
 export async function sealOwnerSavedSecretResourceEnvelope(
-    context: Pick<ProfileAccountContext, 'accountId' | 'assertCurrent'> & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>,
+    context: OwnerEnvelopeContext,
     resourceDataKey: Uint8Array,
-    encryption: Pick<Encryption, 'contentDataKey' | 'readOwnAccountXWingPublicKey'>,
-): Promise<Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>> {
-    if (!context.request || !context.serverIdentityId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    encryption: OwnerEnvelopeEncryption,
+) {
+    return (await captureOwnerSavedSecretResourceSealer(context, encryption))(resourceDataKey);
+}
+
+/** All resources of one write use the same admitted owner recipient. */
+export async function captureOwnerSavedSecretResourceSealer(
+    context: OwnerEnvelopeContext,
+    encryption: OwnerEnvelopeEncryption,
+) {
+    const homeId = context.serverIdentityId;
+    if (!context.request || !homeId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     context.assertCurrent();
     const response = await context.request(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -33,13 +46,16 @@ export async function sealOwnerSavedSecretResourceEnvelope(
         || census.data.recipients.length !== 1 || census.data.recipients[0]?.account.accountId !== context.accountId) {
         throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
-    const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({
-        recipients: census.data.recipients, resourceDataKey, purpose: 'saved-secret',
-        randomBytes: getRandomBytes, homeId: context.serverIdentityId, freshKey: true,
-        actor: { accountId: context.accountId, readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey() },
-        admits: () => false,
-    });
-    context.assertCurrent();
-    if (!prepared) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
-    return prepared;
+    return async (resourceDataKey: Uint8Array) => {
+        context.assertCurrent();
+        const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({
+            recipients: census.data.recipients, resourceDataKey, purpose: 'saved-secret',
+            randomBytes: getRandomBytes, homeId, freshKey: true,
+            actor: { accountId: context.accountId, readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey() },
+            admits: () => false,
+        });
+        context.assertCurrent();
+        if (!prepared) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+        return prepared;
+    };
 }

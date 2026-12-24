@@ -2,12 +2,14 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import * as persistence from '@/persistence';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { listActivityNotificationChannels } from '@/notifications/activity/dispatchActivityNotification';
 import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
@@ -33,14 +35,16 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-notification-requester-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-notification-requester-plugin-'));
     const secretId = notificationChannelSettingFieldId('external', 'token');
-    const savedSecretId = 'notification-token';
+    const resourceId = 'notification-token';
+    const savedSecretId = formatSharedSavedSecretRefV1(resourceId);
     const snapshotFor = (value: string, scopeKey: string) => ({
         source: 'network' as const, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey,
+        savedSecretCatalogState: 'ready' as const,
+        savedSecretResources: [{ resourceId, ownerAccountId: 'owner', displayName: 'Test channel token', kind: 'other' as const,
+            encryptionMode: 'plain' as const, revision: 1, materialStatus: 'ready' as const, relationship: 'owner' as const,
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+                content: { v: 1, name: 'Test channel token', kind: 'other', value } }) }],
         settings: accountSettingsParse({
-            secrets: [{
-                id: savedSecretId, name: 'Test channel token', kind: 'other', createdAt: 1, updatedAt: 1,
-                encryptedValue: { _isSecretValue: true, value },
-            }],
             pluginSecretBindingsV1: {
                 [JSON.stringify([PLUGIN_ID, 'account', secretId])]: {
                     pluginId: PLUGIN_ID, custody: 'account', localId: secretId, savedSecretId, createdForBinding: true,
@@ -53,10 +57,19 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
     const serverHttpBaseUrl = 'http://notification.test';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
+    const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: 'installed-account' })).toString('base64url')}.signature`;
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: installedToken, encryption: null });
     const isCurrent = async () => true;
     const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
     const app = fastify();
     app.get('/v1/account/encryption/currentness', async () => currentness);
+    app.get('/v1/account/saved-secrets/resources/materials', async request => ({ resources: [{ resourceId, encryptionMode: 'plain',
+        recipientEnvelope: null, storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+            content: { v: 1, name: 'Test channel token', kind: 'other',
+                value: request.headers.authorization === `Bearer ${token}` ? 'requester-credential' : 'installed-credential' } }),
+        entry: { ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'Test channel token', kind: 'other',
+            ownerAccountId: accountId, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }));
     const restoreTransport = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
     let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
     try {
@@ -93,7 +106,7 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
         const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external', existingAgentIds: new Set(),
         }));
-        setActiveAccountSettingsSnapshot(snapshotFor('installed-credential', 'notification-installed'));
+        setActiveAccountSettingsSnapshot(snapshotFor('installed-credential', resolveAccountSettingsScopeKeyForToken(installedToken)));
         runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
         const owner = runtime.pluginNotifications;
         if (!owner) throw new Error('Expected the real notification owner');
@@ -123,7 +136,8 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
             subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
         });
         const request = { channelId: CHANNEL_ID, title: 'Notification custody' };
-        await expect(owner.sendHostNotification({ ...request, destination: 'installed-credential' })).resolves.toBe(true);
+        await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            owner.sendHostNotification({ ...request, destination: 'installed-credential' }))).resolves.toBe(true);
         await expect.soft(owner.sendHostNotification({
             ...request, destination: 'requester-credential',
             actionContext: { surface: 'cli', externalActionExecutionAuthorization: requesterAuthorization },
@@ -133,6 +147,7 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
             actionContext: { surface: 'cli', externalActionExecutionAuthorization: authorization },
         })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
     } finally {
+        vi.restoreAllMocks();
         await runtime?.dispose();
         restoreTransport();
         await app.close();

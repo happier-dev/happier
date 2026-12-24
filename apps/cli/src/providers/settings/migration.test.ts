@@ -11,20 +11,15 @@ import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSetti
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
-import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import type { StoredCredentials } from '@/persistence';
 import * as persistenceBoundary from '@/persistence';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { buildLegacyProfileMigrationContext } from '../migrations/buildContext';
-import { readLegacyProfileMigrationContributionMap } from '../migrations/coordinator';
 import { mapLegacyProfileMigrationFailure } from '../migrations/rpc';
-import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema,
-  SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LegacyProfileReviewedMappingV1Schema } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -38,8 +33,8 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
+import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
   createLegacyProfileMigrationSourceFingerprintV1,
@@ -52,7 +47,6 @@ import {
   confirmLegacyProfileMigration,
   migrateProviderSettings,
   previewLegacyProfileMigration,
-  prepareLegacyProfileMigrationSource,
 } from './migration';
 
 function migrationParams(connectionId: string) {
@@ -120,6 +114,12 @@ function guidedRawProfile() {
   return {
     profiles: [{ id: 'company', name: 'Company', environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://company.example/v1' }], createdAt: 1, updatedAt: 1 }],
   };
+}
+
+/** The converted profile as it waits for its guided review. */
+function guidedRecord() {
+  return ProfileRecordV1Schema.parse({ v: 1, id: 'company', enabled: true, promptStack: [], secretBindings: {},
+    definition: { kind: 'legacy', profile: guidedRawProfile().profiles[0] } });
 }
 
 function credentialSourceContribution() {
@@ -240,128 +240,6 @@ describe('migrateProviderSettings', () => {
     installMigrationAccount({ raw: { profiles: [] }, version: 1 });
   });
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
-  it('prepares only the exact captured legacy source with accepted credential descriptors and retains private attachments', async () => {
-    const raw = { ...guidedRawProfile(), profiles: [{ ...guidedRawProfile().profiles[0],
-      environmentVariables: [{ name: 'TEAM_FLAG', value: 'public' }, { name: 'ANTHROPIC_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' }] }],
-      secretBindingsByProfileId: { company: { DEEPSEEK_AUTH_TOKEN: sharedSecretRef } },
-      profileEnabledById: { company: false },
-      promptStacksV1: { v: 1, surfaces: { profilesById: { company: [{ id: 'private-stack',
-        ref: { kind: 'doc', artifactId: 'private-document' }, enabled: true, placement: 'system_append' }] } } },
-    };
-    const baselineGet = vi.mocked(axios.get).getMockImplementation()!;
-    vi.spyOn(axios, 'get').mockImplementation(async (url, options) => String(url).endsWith('/v2/account/settings')
-      ? { status: 200, data: { version: 7, content: { t: 'plain', v: raw } } }
-      : baselineGet(url, options));
-    const definition = credentialSourceContribution();
-    let released = 0;
-    const acquireRegistryLease = async () => ({ registry: { contributes: {
-      providersByContributionKey: new Map([['happier.provider.deepseek/deepseek', { definition }]]) } },
-      release: async () => { released += 1; } });
-    const result = await prepareLegacyProfileMigrationSource({ credentials: credentials(), expectedSettingsVersion: 7, acquireRegistryLease });
-    expect(result).toMatchObject({ status: 'ready', settingsVersion: 7, records: [{ id: 'company', enabled: false,
-      promptStack: raw.promptStacksV1.surfaces.profilesById.company, secretBindings: { DEEPSEEK_AUTH_TOKEN: sharedSecretRef },
-      definition: { kind: 'legacy', profile: { environmentVariables: raw.profiles[0]?.environmentVariables } } }] });
-    expect(result).not.toHaveProperty('raw');
-    await expect(prepareLegacyProfileMigrationSource({ credentials: credentials(), expectedSettingsVersion: 6, acquireRegistryLease }))
-      .rejects.toMatchObject({ reason: 'legacy_profile_source_changed' });
-    expect(released).toBe(2);
-  });
-  it.each([true, false])('promotes a descriptor-classified literal before preparing transferable records (retained material available: %s)', async retainedMaterialAvailable => {
-    const capturedCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`, encryption: null };
-    const profileOnlyReference = formatSharedSavedSecretRefV1('secret-profile-only');
-    const retainedProfile = ProfileRecordV1Schema.parse({ v: 1, id: 'retained-mask', enabled: false,
-      definition: { kind: 'legacy', profile: { id: 'retained-mask', name: 'Retained private attachments',
-        environmentVariables: [], createdAt: 1, updatedAt: 1 } }, promptStack: [],
-      secretBindings: { MASKED_TOKEN: null, OTHER_TOKEN: profileOnlyReference } });
-    const remoteHostCatalog = RemoteHostCatalogRecordV1Schema.parse({ v: 1, hosts: [{ id: 'host', name: 'Private host',
-      createdAt: 1, updatedAt: 1, lastUsedAt: null,
-      ssh: { target: 'user@host.example', authMode: 'password', passwordSecretRef: sharedSecretRef } }] });
-    const notificationCatalog = NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [{ v: 1, id: 'webhook',
-      kind: 'webhook', url: 'https://notification.example/hook', signingSecretRef: retainedPrivateSecretRef, topics: {} }] });
-    let raw: Record<string, unknown> = { profiles: [{ id: 'company', name: 'Company', environmentVariables: [
-      { name: 'DEEPSEEK_AUTH_TOKEN', value: 'private-literal' }, { name: 'TEAM_FLAG', value: 'public' }], createdAt: 1, updatedAt: 1 }], unknown: { keep: true } };
-    let version = 7;
-    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(raw), settingsVersion: version,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(capturedCredentials) });
-    // Credential persistence and HTTP are genuine boundaries; admission, crypto and migration stay real.
-    vi.spyOn(persistenceBoundary, 'readStoredCredentials').mockResolvedValue(capturedCredentials);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
-      features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {},
-    }), { status: 200 }));
-    const baselineGet = vi.mocked(axios.get).getMockImplementation()!;
-    vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-      const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', complete: true,
-        nextCursor: null, diagnostics: [], referenceGuardRevision: 9, transferControl: { status: 'absent' },
-        rows: [{ id: retainedProfile.id, revision: 2, content: { t: 'plain', v: retainedProfile } }] } };
-      if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 9 } };
-      if (path === REMOTE_HOST_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 8,
-        content: { t: 'plain', v: remoteHostCatalog } } };
-      if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 9,
-        content: { t: 'plain', v: notificationCatalog } } };
-      if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { version, content: { t: 'plain', v: raw } } };
-      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-        mode: 'plain', version: 1, settingsVersion: version, signingKeyFingerprint: null, contentKeyFingerprint: null,
-        updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
-      } };
-      if (path.endsWith('/saved-secrets/resources') || path.endsWith('/saved-secrets/resources/materials')) {
-        const resources = ['secret-a', 'secret-private', ...(retainedMaterialAvailable ? ['secret-profile-only'] : [])].map(resourceId => ({
-          resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-          storedContent: { t: 'plain', v: { v: 1, name: 'Retained credential', kind: 'apiKey', value: 'retained-private' } },
-          entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
-            ownerAccountId: 'account-a', name: 'Retained credential', kind: 'apiKey', encryptionMode: 'plain',
-            revision: resourceId === 'secret-a' ? 3 : 6, materialStatus: 'ready',
-            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-        }));
-        // Listing returns no stored content; only the materials read does.
-        return { status: 200, data: { resources: path.endsWith('/materials') ? resources : resources.map(resource => resource.entry) } };
-      }
-      return baselineGet(url, options);
-    });
-    const mutations: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
-    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
-      const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
-      mutations.push(mutation);
-      if (mutation.nextSettings?.t !== 'plain') throw new Error('plain Account requires plain Settings');
-      raw = mutation.nextSettings.v;
-      version += 1;
-      return { status: 200, data: { resourceId: mutation.resourceId, settingsVersion: version } };
-    });
-    // The admitted runtime keeps this Account's Home connection open, so reads follow what it reports.
-    const channel = await createRequesterCurrentnessSocketHarness();
-    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
-      manifest: createPluginManifestV2Fixture({ id: 'example.provider-migration',
-        contributes: { providers: [credentialSourceContribution()] } }),
-      files: { 'daemon.mjs': 'export function activate() {}' },
-    }],
-    // The fixture's plugins come from this computer; the Account's own plugin list is not part of this case.
-    runtimeOptions: { accountStorageDependencies: { readCredentials: async () => null, resolveBaseUrl: () => 'https://account.example.test' } } });
-    try {
-      const preparation = prepareLegacyProfileMigrationSource({ credentials: capturedCredentials, expectedSettingsVersion: 7,
-        acquireRegistryLease: () => runtime.controller.acquireRuntimeRegistry() });
-      if (!retainedMaterialAvailable) {
-        await expect(preparation).rejects.toMatchObject({ name: 'SavedSecretOperationAdmissionError',
-          reason: 'reference_unavailable', reference: profileOnlyReference });
-        expect(mutations).toEqual([]);
-        expect(version).toBe(7);
-        expect(retainedProfile.secretBindings).toEqual({ MASKED_TOKEN: null, OTHER_TOKEN: profileOnlyReference });
-        return;
-      }
-      const result = await preparation;
-      expect(result).toMatchObject({ status: 'ready', settingsVersion: 8, records: [{ id: 'company', definition: { kind: 'legacy',
-        profile: { environmentVariables: [{ name: 'DEEPSEEK_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' }, { name: 'TEAM_FLAG', value: 'public' }] } } }] });
-      expect(mutations).toHaveLength(1);
-      expect(mutations[0]).toMatchObject({ expectedSettingsVersion: 7, encryptionMode: 'plain', storedContent: { t: 'plain', v: { value: 'private-literal' } },
-        referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 9, rows: [{ id: retainedProfile.id, revision: 2 }] },
-          catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 1, connectedConfigurations: 'absent', connectedPurposes: 'absent' },
-          remoteHosts: { revision: 8, resourceRefs: [sharedSecretRef] },
-          notificationChannels: { revision: 9, resourceRefs: [retainedPrivateSecretRef] } },
-        profileMutations: [] });
-      expect(JSON.stringify(result)).not.toContain('private-literal');
-      expect(raw.unknown).toEqual({ keep: true });
-      expect(retainedProfile.secretBindings).toEqual({ MASKED_TOKEN: null, OTHER_TOKEN: profileOnlyReference });
-    } finally { await runtime.dispose(); await channel.close(); }
-  });
   it('preserves disabled ordinary builtin preferences while converting a different private Provider profile', async () => {
     const providerRow = ProfileRecordV1Schema.parse({ v: 1, id: 'deepseek', enabled: true,
       definition: { kind: 'legacy', profile: { id: 'deepseek', name: 'My Provider profile', environmentVariables: [
@@ -397,11 +275,11 @@ describe('migrateProviderSettings', () => {
     const definition = ProviderContributionV1Schema.parse({ ...baseDefinition, legacyProfileMigrations: [{
       ...baseDefinition.legacyProfileMigrations?.[0], retainedEnvironmentVariables: [{ name: 'API_TIMEOUT_MS', value: '600000' }],
     }] });
+    const providersByContributionKey = new Map([['happier.provider.deepseek/deepseek', { definition }]]);
     const result = await migrateProviderSettings({ credentials: credentials(),
-      acquireRegistryLease: async () => ({ registry: { contributes: { providersByContributionKey: new Map([
-        ['happier.provider.deepseek/deepseek', { definition }]]) } }, release: async () => undefined }),
-      deriveContext: (latestRawSettings, acceptedRegistry, providerSettings) => buildLegacyProfileMigrationContext({ rawSettings: latestRawSettings, providerSettings,
-        authoringMemory: { lastUsedProfile: null }, providersByContributionKey: readLegacyProfileMigrationContributionMap(acceptedRegistry),
+      acquireRegistryLease: async () => ({ registry: { contributes: { providersByContributionKey } }, release: async () => undefined }),
+      deriveContext: (latestRawSettings, _acceptedRegistry, providerSettings) => buildLegacyProfileMigrationContext({ rawSettings: latestRawSettings, providerSettings,
+        authoringMemory: { lastUsedProfile: null }, providersByContributionKey,
         allocatedConnectionIdsBySourceProfileId: { deepseek: 'pc-deepseek' }, migratedAt: 20, processEnv: {} }),
       deps: { resolveCachePath: () => '/unused/builtin-preference-migration-cache', writeCache: async () => undefined } });
     expect(result.outcomes).toEqual([{ sourceProfileId: 'deepseek', kind: 'connection', connectionId: 'pc-deepseek' }]);
@@ -580,18 +458,11 @@ describe('migrateProviderSettings', () => {
 
   it('previews the latest captured HTTP source without writing or returning private settings', async () => {
     const reviewedMapping = guidedReviewedMapping();
-    const raw = { ...guidedRawProfile(), providerDefaultModelSelectionsByAgentTargetKeyV1: {
-      codex: { v: 1, updatedAt: 1, retiredSelection: true,
-        ref: { agentTargetKey: 'codex', providerConnectionId: null, modelId: 'model', retiredRef: true } },
-    } };
-    const { state } = installMigrationAccount({ raw });
+    const { state } = installMigrationAccount({ raw: {}, rows: [guidedRecord()], transferActive: true });
     const result = await previewLegacyProfileMigration({
       credentials: credentials(), sourceProfileId: 'company', reviewedMapping, deps: cacheBoundary,
     });
-    expect(result).toEqual({ version: 7,
-      sourceFingerprint: createLegacyProfileMigrationSourceFingerprintV1({ authoringMemory: { lastUsedProfile: null },
-        rawSettings: raw, sourceProfileId: 'company', reviewedMapping }),
-    });
+    expect(result).toEqual({ version: 7, sourceFingerprint: expect.any(String) });
     expect(state.writes).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('OPENAI_BASE_URL');
   });
@@ -642,8 +513,7 @@ describe('migrateProviderSettings', () => {
 
   it('returns a concurrent guided-confirmation conflict after one captured transaction', async () => {
     const reviewedMapping = guidedReviewedMapping();
-    const raw = guidedRawProfile();
-    const { state } = installMigrationAccount({ raw, version: 1 });
+    const { state } = installMigrationAccount({ raw: {}, rows: [guidedRecord()], transferActive: true, version: 1 });
     const preview = await previewLegacyProfileMigration({ credentials: credentials(), sourceProfileId: 'company', reviewedMapping, deps: cacheBoundary });
     state.conversion = async () => ({ status: 'settings-conflict', revision: 2 });
     await expect(confirmLegacyProfileMigration({ credentials: credentials(), sourceProfileId: 'company', reviewedMapping,
@@ -978,7 +848,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
     resetAllSettingsState();
   });
 
-  it('reads /v2/account/settings once across boot migrateProviderSettings and satisfies the post-commit version hint with 0 GETs', async () => {
+  it('reads /v2/account/settings twice in migrateProviderSettings and satisfies the post-commit version hint with 0 GETs', async () => {
     const accountCreds = makePlainCredentials('boot-plain-account');
     const account: LoopbackAccountState = {
       credentials: accountCreds,
@@ -1016,8 +886,8 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
         expect(account.providerInitCount).toBe(1);
         expect(account.conversionWrites).toHaveLength(1);
         expect(account.conversionWrites[0]?.expectedSettingsVersion).toBe(0);
-        // Consolidated from 3 GETs (profile catalog + provider catalog + final source snapshot) to 1 GET.
-        expect(account.settingsGetCount).toBe(1);
+        // One GET starts the absent provider catalog, one reads the Settings this write replaces.
+        expect(account.settingsGetCount).toBe(2);
 
         // Live server account-settings-changed hint for version 1 is satisfied by the published active snapshot (0 GETs).
         const afterHint = await refreshAccountSettingsForMinimumVersion({
@@ -1026,7 +896,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
           mode: 'blocking',
         });
         expect(afterHint.settingsVersion).toBe(1);
-        expect(account.settingsGetCount).toBe(1);
+        expect(account.settingsGetCount).toBe(2);
         expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
 
         // Freshness preserved: a later remote write to version 2 still fetches from Home.
@@ -1038,7 +908,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
           mode: 'blocking',
         });
         expect(afterRemoteWrite.settingsVersion).toBe(2);
-        expect(account.settingsGetCount).toBe(2);
+        expect(account.settingsGetCount).toBe(3);
       });
     } finally {
       await home.close();
@@ -1106,7 +976,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
     }
   });
 
-  it('preserves E2EE decryption, sealing, version-change re-read, and fail-closed mode verification', async () => {
+  it('preserves E2EE decryption, sealing, and fail-closed mode verification', async () => {
     const { credentials: e2eeCreds, secret } = makeE2eeCredentials('boot-e2ee-account', 9);
     const account: LoopbackAccountState = {
       credentials: e2eeCreds,
@@ -1136,7 +1006,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
           deriveContext: () => context('pc-boot'),
         });
         expect(migrated.version).toBe(1);
-        expect(account.settingsGetCount).toBe(1);
+        expect(account.settingsGetCount).toBe(2);
         expect(account.conversionWrites[0]?.expectedAccountMode).toBe('e2ee');
         expect(account.conversionWrites[0]?.nextSettings?.t).toBe('encrypted');
 
@@ -1147,37 +1017,19 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
           mode: 'blocking',
         });
         expect(afterHint.settingsVersion).toBe(1);
-        expect(account.settingsGetCount).toBe(1);
-
-        // Concurrent remote settings version advance between profile read and fresh storage check forces a re-read.
-        account.settingsGetCount = 0;
-        let bumped = false;
-        account.onAfterSettingsGet = () => {
-          if (bumped) return;
-          bumped = true;
-          account.version = 2;
-          account.raw = { ...account.raw, analyticsOptOut: true };
-        };
-        const afterConcurrent = await migrateProviderSettings({
-          credentials: e2eeCreds,
-          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
-          deriveContext: (raw) => {
-            expect(raw.analyticsOptOut).toBe(true);
-            return { migratedAt: 21, pendingCustomProfileIds: [], candidates: [] };
-          },
-        });
-        expect(afterConcurrent.version).toBe(2);
         expect(account.settingsGetCount).toBe(2);
 
         // Fail-closed mode verification: an unverified e2ee -> plain mode flip refuses conversion with zero writes.
         account.onAfterSettingsGet = () => {
           account.mode = 'plain';
         };
+        // Without the row the conversion has something to write again.
+        account.providerRow = { status: 'absent' };
         const writesBeforeFlip = account.conversionWrites.length;
         await expect(migrateProviderSettings({
           credentials: e2eeCreds,
           acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
-          deriveContext: () => ({ migratedAt: 22, pendingCustomProfileIds: [], candidates: [] }),
+          deriveContext: () => context('pc-flip'),
         })).rejects.toThrow();
         expect(account.conversionWrites).toHaveLength(writesBeforeFlip);
       });
@@ -1242,7 +1094,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
         });
         // Alpha's committed server transaction remains truthful.
         expect(alphaResult.version).toBe(1);
-        expect(alpha.settingsGetCount).toBe(1);
+        expect(alpha.settingsGetCount).toBe(2);
         // Beta's active snapshot must NOT be overwritten by alpha's commit.
         const activeAfter = getActiveAccountSettingsSnapshot();
         expect(activeAfter?.scopeKey).toBe(resolveAccountSettingsScopeKey(betaCreds));

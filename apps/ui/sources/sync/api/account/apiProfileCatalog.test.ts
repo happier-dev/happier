@@ -13,7 +13,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
-import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerAccountScope, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { pushRuntimeFetchOverlay, resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readProfileCatalog, readProfileCatalogInContext, readProfileCatalogProjection, readProfileCatalogProjectionInContext, withProfileAccount, prepareProfileRecordMutationsInContext, writeProfileRecord } from './apiProfileCatalog';
@@ -23,6 +23,7 @@ import { readStoredRoleBodyV1 } from '@happier-dev/protocol/prompts/roles/roleAr
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import * as savedSecretCatalogApi from './apiSavedSecretCatalog';
+import { readMcpServerCatalog } from './apiMcpServerCatalog';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema, type ProfileTransferRowReadResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import type { ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -34,24 +35,35 @@ import { getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from 
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { planSyncActionsFromChanges, plannedArtifactKinds, plannedChangesAffectProfileCatalog } from '@/sync/runtime/orchestration/changesPlanner';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { deleteSavedSecretResource, promotePersonalSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { deleteSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { refreshSavedSecretCatalog, resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { AccountSettingsUpgradeInputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { createOwnerRecipientCensusBoundary } from '@/dev/testkit/harness/ownerRecipientCensusBoundary';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { DEFAULT_NOTIFICATIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/legacyNotifications';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { useAiLaunchProfilesWithReadState } from '@/sync/store/useAiLaunchProfiles';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
@@ -60,6 +72,7 @@ import { apiSocket } from '@/sync/api/session/apiSocket';
 import { refreshProfileCatalog, invalidateProfileCatalogProjection } from '@/sync/engine/settings/profileCatalogEngine';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { readUiProfileCatalogSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readAccountSettingsUpgradeFailure } from '@/sync/engine/settings/accountSettingsUpgradeOpening';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -95,6 +108,13 @@ function emptyArtifactListFixture(url: string): Response {
 function readAbsentReferenceCatalogFixture(path: string, init?: RequestInit): Response | undefined {
     // These Accounts store no rows in the other reference domains. Explicit wire
     // absence lets the real census readers distinguish that fact from unsupported HTTP.
+    // Machine templates and managed Machines can name a Saved Secret too; their reads are POST Actions.
+    if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+        return Response.json(ManagedMachinePresetListResultV1Schema.parse({ kind: 'listed', presets: [] }));
+    }
+    if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+        return Response.json(ManagedListOutputV1Schema.parse({ machines: [] }));
+    }
     if ((init?.method ?? 'GET') !== 'GET') return;
     if ([REMOTE_HOST_ROWS_ROUTE_V1, NOTIFICATION_CHANNELS_ROUTE_V1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, ACP_CATALOG_ROWS_ROUTE_V1,
         PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`,
@@ -119,6 +139,14 @@ async function activateHome(name: string) {
     await restoreConnectionToActiveServer(credentials);
     getStorage().setState({ profileScope: next, settingsScope: next });
     return next;
+}
+/** A Home is known by its identity before a Saved Secret is sealed or imported for it. */
+async function reconnectIdentifiedHomeA(credentials: AuthCredentials = credentialsFor('a')) {
+    await disconnectActiveServerConnection();
+    await setServerProfileIdentityForUrl('https://profile-home-a.example.test', 'srv_profile_home_a');
+    await TokenStorage.setCredentialsForServerUrl('https://profile-home-a.example.test', { serverId: scope.serverId }, credentials);
+    await restoreConnectionToActiveServer(credentials);
+    getStorage().setState({ profileScope: scope, settingsScope: scope });
 }
 const page = { status: 'listed', rows: [{ id: 'p', revision: 2, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
     v: 1, id: 'p', definition: { kind: 'artifact', artifactId: 'a' }, enabled: true, promptStack: [], secretBindings: {},
@@ -145,6 +173,7 @@ beforeEach(async () => {
         if (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')) artifactRequests.push(path);
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/account/profile') return Response.json({ id: 'account-a' });
         if (path === '/v1/account/encryption/currentness') {
             currentnessGets++;
             return Response.json(createPlainAccountEncryptionCurrentnessFixture(settingsHeadVersion === undefined ? {} : { settingsVersion: settingsHeadVersion }));
@@ -192,6 +221,11 @@ beforeEach(async () => {
         }
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: guardRevision });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
+        if (path === '/v1/machines/presets/list' && init?.method === 'POST') return Response.json({ kind: 'listed', presets: [] });
+        if (path === '/v1/machines/managed/actions/list' && init?.method === 'POST') return Response.json({ machines: [] });
+        if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete'] && init?.method === 'POST') {
+            return Response.json({ error: 'resource_in_use' }, { status: 400 });
+        }
         if (path === '/v1/account/saved-secrets/resources') return readSecretMetadataFixture();
         if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: secretResources });
         const referenceCatalog = readAbsentReferenceCatalogFixture(path, init);
@@ -426,70 +460,7 @@ describe('Profile catalog captured Account transport', () => {
             expect(mutations).toHaveLength(1);
         }
     });
-    it('publishes active destination Profiles before history cleanup without borrowing retired maintenance', async () => {
-        const history = createDeferred<Response>();
-        const replacementHistory = createDeferred<Response>();
-        let historyPending = false;
-        let historyReads = 0;
-        let revision = 2;
-        const active: ProfileTransferRowReadResponseV1 = { status: 'present', revision: 1, content: { t: 'plain', v: {
-            v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
-        } } };
-        const profile = AIBackendProfileSchema.parse({ id: 'p', name: 'Current Profile', createdAt: 1, updatedAt: 2 });
-        setRuntimeFetch(async url => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }));
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') return Response.json({ version: 4, content: { t: 'plain', v: {} } });
-            if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
-            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
-            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(active);
-            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ ...page, transferControl: active,
-                rows: [{ id: 'p', revision, content: { t: 'plain', v: { ...page.rows[0].content.v,
-                    definition: { kind: 'legacy', profile: { ...profile, name: `Revision ${revision}` } } } } }] });
-            if (path === '/v2/account/settings/history') {
-                historyPending = true;
-                historyReads += 1;
-                if (historyReads === 1) return history.promise;
-                if (historyReads === 2) return replacementHistory.promise;
-                return Response.json({ snapshots: [] });
-            }
-            return new Response(null, { status: 404 });
-        });
-        const pending = refreshProfileCatalog(scope);
-        try {
-            await vi.waitFor(() => expect(historyPending).toBe(true));
-            expect(getProfileCatalogSnapshot(scope)).toMatchObject({ stale: false, source: 'destination',
-                catalog: { status: 'ready', records: [{ revision: 2, record: { definition: { profile: { name: 'Revision 2' } } } }] } });
-            revision = 3;
-            const refreshed = invalidateProfileCatalogProjection(scope);
-            expect(getProfileCatalogSnapshot(scope)?.stale).toBe(true);
-            await refreshed;
-            expect(getProfileCatalogSnapshot(scope)).toMatchObject({ stale: false,
-                catalog: { status: 'ready', records: [{ revision: 3 }] } });
-            expect(historyReads).toBe(1);
-            // Retire the captured Account through credential removal before
-            // reactivation; reconnecting with unchanged credentials retains it.
-            // The replacement must not borrow the retired request's maintenance.
-            await TokenStorage.removeCredentialsForServerUrl('https://profile-home-a.example.test', { serverId: scope.serverId });
-            scope = await activateHome('a');
-            revision = 4;
-            await refreshProfileCatalog(scope);
-            await vi.waitFor(() => expect(historyReads).toBe(2));
-            expect(getProfileCatalogSnapshot(scope)).toMatchObject({ stale: false,
-                catalog: { status: 'ready', records: [{ revision: 4 }] } });
-            history.resolve(Response.json({ snapshots: [] }));
-            replacementHistory.resolve(Response.json({ snapshots: [] }));
-            await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)).toMatchObject({ stale: false,
-                cleanup: { status: 'complete' }, catalog: { status: 'ready', records: [{ revision: 4 }] } }));
-        } finally {
-            history.resolve(Response.json({ snapshots: [] }));
-            replacementHistory.resolve(Response.json({ snapshots: [] }));
-            await pending;
-        }
-    });
-    it('keeps already-valid shared material available when an uncharacterized legacy material source remains pending', async () => {
+    it('keeps current shared material available while older material stays unreadable', async () => {
         sourceRaw = { secrets: [{ id: 'future-material', name: 'Future', kind: 'token', createdAt: 1, updatedAt: 1,
             encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'future-secret-envelope', c: 'opaque' } } }] };
         const source = sourceRaw;
@@ -499,13 +470,12 @@ describe('Profile catalog captured Account transport', () => {
             entry: { ref: 'happier:shared-secret:v1:already-ready', source: 'shared_resource', relationship: 'owner',
                 name: 'Current', kind: 'token', revision: 1, materialStatus: 'ready',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }];
+        await reconnectIdentifiedHomeA();
         await refreshSavedSecretCatalog(scope);
         expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready',
             materializedSecrets: [{ id: 'happier:shared-secret:v1:already-ready', encryptedValue: { value: 'current-private' } }] });
-        // The material-demand owner publishes foreground resources before its
-        // retained legacy import settles; observe that maintenance separately.
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport)
-            .toMatchObject({ status: 'pending', reason: 'source-uncharacterized' }));
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.unreadableOlderSecrets)
+            .toMatchObject([{ secretId: 'future-material' }]));
         expect(sourceRaw).toBe(source);
     });
     it('seals a composite Profile update with the admitted Account write policy', async () => {
@@ -554,50 +524,10 @@ describe('Profile catalog captured Account transport', () => {
         sourceRaw = {};
         await expect(prepare()).resolves.toMatchObject([{ operation: 'update', expectedRevision: 2 }]);
     });
-    it('retains an unknown promotion outcome when only the deterministic resource is visible and the source rewrite is not proven', async () => {
-        const secret = { id: 'legacy-token', name: 'Legacy token', kind: 'token' as const,
-            encryptedValue: { _isSecretValue: true as const, value: 'fixture-private' }, createdAt: 1, updatedAt: 2 };
-        sourceRaw = { secrets: [secret], secretBindingsByProfileId: { p: { TOKEN: secret.id } },
-            actionsSettingsV1: promotionActionsSettings };
-        const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
-            source: { kind: 'personal-saved-secret', secretId: secret.id } });
-        let dispatched = false;
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }));
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-            if (path === '/v2/account/settings') return Response.json({ version: 4, content: { t: 'plain', v: sourceRaw } });
-            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
-            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ ...page, rows: [] });
-            if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
-            if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: dispatched ? [{
-                resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: secret.name, kind: secret.kind, value: 'fixture-private' } },
-                entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner',
-                    name: secret.name, kind: secret.kind, revision: 1, materialStatus: 'ready',
-                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-            }] : [] });
-            if (path === '/v1/account/saved-secrets/resources/promote' && init?.method === 'POST') {
-                dispatched = true;
-                throw new Error('fixture_response_lost');
-            }
-            const referenceCatalog = readAbsentReferenceCatalogFixture(path, init);
-            if (referenceCatalog) return referenceCatalog;
-            return Response.json({ error: 'not_found' }, { status: 404 });
-        });
-        getStorage().getState().applySettingsForScope(scope, {
-            ...getStorage().getState().settings, actionsSettingsV1: promotionActionsSettings,
-        }, 4);
-        await expect(promotePersonalSavedSecretResource({ scope, expectedSettingsVersion: 4, secret,
-            accountGrants: [], teamGrants: [], groupGrants: [] })).resolves.toEqual({ ok: false, reason: 'outcome_unknown' });
-        expect(dispatched).toBe(true);
-        expect(sourceRaw.secrets).toEqual([secret]);
-        expect(sourceRaw.secretBindingsByProfileId).toEqual({ p: { TOKEN: secret.id } });
-    });
-    it.each(['plain', 'e2ee'] as const)('imports a legacy SavedSecret at the actual material demand owner in %s without replaying an already committed source', async mode => {
+    /** One 0.2 Account whose Settings document still holds its Saved Secret; nothing has been imported yet. */
+    async function openLegacySecretHome(mode: 'plain' | 'e2ee', retained: Readonly<Record<string, unknown>> = {}, movedServers?: McpServerCatalogV1,
+        observePendingMachineRead?: () => void, competingSettingsWrite?: () => boolean, refuseUpgrade?: () => boolean,
+        startsWithReleasedBearer = false, loseCommitResponse = false, existingRows: readonly ProfileRowV1[] = []) {
         const material = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(4) } : null;
         const secret = { id: 'legacy-token', name: 'Legacy token', kind: 'token',
             encryptedValue: material ? { _isSecretValue: true,
@@ -605,38 +535,112 @@ describe('Profile catalog captured Account transport', () => {
                     length => new Uint8Array(length).fill(12)) }
                 : { _isSecretValue: true, value: 'fixture-private' }, createdAt: 1, updatedAt: 2 };
         sourceRaw = { secrets: [secret], secretBindingsByProfileId: { 'builtin-default': { TOKEN: secret.id } },
-            futureSibling: { preserve: true }, actionsSettingsV1: promotionActionsSettings };
+            futureSibling: { preserve: true }, actionsSettingsV1: promotionActionsSettings, ...retained };
         let version = 4;
+        let rows: ProfileRowV1[] = [...existingRows];
+        let transfer: ProfileTransferRowReadResponseV1 = { status: 'absent' };
+        const seal = { writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), randomBytes: (length: number) => new Uint8Array(length).fill(11) };
+        let mcpRow: unknown = movedServers ? { status: 'present', revision: 0,
+            content: sealMcpServerCatalogContentV1({ ...seal, mode, material, catalog: movedServers }) } : { status: 'absent' };
         const contentKeyFingerprint = material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
             createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null;
         const rawEnvelope = () => !material ? { t: 'plain', v: sourceRaw } : { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: sourceRaw,
                 randomBytes: length => new Uint8Array(length).fill(11) }) };
-        const committed: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
+        const committed: (ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse> | ReturnType<typeof AccountSettingsUpgradeInputV1Schema.parse>)[] = [];
+        const upgradeRequests: string[] = [];
+        const serverIdentityId = 'srv_profile_home_a';
+        const ownerRecipientCensus = material ? createOwnerRecipientCensusBoundary({
+            homeId: serverIdentityId, accountId: scope.accountId, recoverySecret: material.secret }) : null;
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if ([NOTIFICATION_CHANNELS_ROUTE_V1, ACP_CATALOG_ROWS_ROUTE_V1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
+                PROFILE_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
+                '/v1/account/saved-secrets/resources/promote'].some(route => path === route || path.startsWith(`${route}/`))) {
+                upgradeRequests.push(path);
+            }
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: scope.accountId,
+                ...(observePendingMachineRead ? { pendingMachineContentRootIds: ['upgrade-machine'] } : {}) });
+            if (path === buildMachineContentRootUpgradePathV1('upgrade-machine') && observePendingMachineRead) {
+                observePendingMachineRead();
+                return Response.json({}, { status: 409 });
+            }
             if (path === '/v1/account/encryption/currentness') return Response.json({
                 ...createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }), mode, contentKeyFingerprint,
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' },
             });
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId } } }));
+            if (`${path}${new URL(String(url)).search}` === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && ownerRecipientCensus) return ownerRecipientCensus(init);
+            if (path === '/v2/account/settings' && init?.method === 'POST') {
+                const update = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
+                if (update.expectedVersion !== version) return Response.json({ success: false, error: 'version-mismatch', currentVersion: version, currentContent: rawEnvelope() });
+                sourceRaw = update.content?.t === 'plain' ? AccountSettingsPersistedObjectSchema.parse(update.content.v)
+                    : AccountSettingsPersistedObjectSchema.parse(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: material!, ciphertext: update.content!.c })?.value);
+                return Response.json({ success: true, version: ++version });
+            }
             if (path === '/v2/account/settings') return Response.json({ version, content: rawEnvelope() });
             if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
             if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
-            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ ...page, rows: [] });
+            if (path === PROFILE_TRANSFER_ROUTE_V1 && init?.method === 'POST') {
+                const mutation = ProfileTransferMutationV1Schema.parse(JSON.parse(String(init.body)));
+                if (mutation.operation === 'prepare') rows = mutation.imports.map(row => ({ id: row.id, revision: 0, content: row.content }));
+                const revision = transfer.status === 'present' ? transfer.revision + 1 : 0;
+                transfer = { status: 'present', revision, content: mutation.content };
+                return Response.json({ status: 'updated', revision, cursor: revision });
+            }
+            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transfer);
+            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ ...page, rows, transferControl: transfer });
             if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
             if (path === '/v1/account/saved-secrets/resources') return readSecretMetadataFixture();
             if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: secretResources });
             if (path === '/v1/account/saved-secrets/resources/promote' && init?.method === 'POST') {
-                const mutation = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init.body)));
+                const request: unknown = JSON.parse(String(init.body));
+                const upgrade = AccountSettingsUpgradeInputV1Schema.safeParse(request);
+                if (upgrade.success) {
+                    if (startsWithReleasedBearer && new Headers(init.headers).get('Authorization') === `Bearer ${credentialsFor('a').token}`) {
+                        return Response.json({ error: 'present_user_required' }, { status: 403 });
+                    }
+                    if (refuseUpgrade?.()) return Response.json({ error: 'settings_invalid' }, { status: 400 });
+                    const mutation = upgrade.data;
+                    if (competingSettingsWrite?.()) {
+                        sourceRaw = { ...sourceRaw, futureSibling: { competingEdit: true } };
+                        version++;
+                        return Response.json({ error: 'settings_conflict' }, { status: 409 });
+                    }
+                    if (mutation.expectedSettingsVersion !== version) return Response.json({ error: 'settings_conflict' }, { status: 409 });
+                    if (mutation.catalogMutations?.mcp) mcpRow = { status: 'present', revision: 0, content: mutation.catalogMutations.mcp.content };
+                    rows = [...rows, ...mutation.profileMutations.map(row => ({ id: row.id, revision: 0, content: row.content }))];
+                    sourceRaw = mutation.nextSettings.t === 'plain' ? mutation.nextSettings.v
+                        : AccountSettingsPersistedObjectSchema.parse(openAccountScopedBlobCiphertext({
+                            kind: 'account_settings', material: material!, ciphertext: mutation.nextSettings.c,
+                        })?.value);
+                    for (const resource of mutation.savedSecrets) {
+                        const envelope = resource.keyEnvelopes?.[0];
+                        secretResources.push({ resourceId: resource.resourceId, encryptionMode: mode,
+                            storedContent: resource.storedContent, recipientEnvelope: envelope ? {
+                                encryptedDataKey: envelope.encryptedDataKey,
+                                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+                            } : null,
+                            entry: { ref: `happier:shared-secret:v1:${resource.resourceId}`, source: 'shared_resource', relationship: 'owner',
+                                ownerAccountId: scope.accountId, name: resource.displayName, kind: resource.kind, revision: 1, materialStatus: 'ready',
+                                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
+                    }
+                    committed.push(mutation);
+                    version++;
+                    if (loseCommitResponse) throw new Error('fixture_response_lost_after_commit');
+                    return Response.json({ settingsVersion: version });
+                }
+                const mutation = SharedSavedSecretPromoteInputV1Schema.parse(request);
                 expect(mutation.expectedSettingsVersion).toBe(version);
                 expect(mutation.referenceCensus).toMatchObject({ accountMode: mode, profileTransferRevision: 'absent',
                     profiles: { referenceGuardRevision: 3, rows: [] }, remoteHosts: { revision: 'absent', resourceRefs: [] },
-                    catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 'absent',
+                    catalogs: { mcp: movedServers ? 0 : 'absent', acp: 'absent', providerConnections: 'absent',
                         connectedConfigurations: 'absent', connectedPurposes: 'absent' } });
+                if (mutation.catalogMutations?.mcp) mcpRow = { status: 'present', revision: 1, content: mutation.catalogMutations.mcp.content };
                 expect(mutation.profileMutations).toEqual([]);
                 if (mutation.nextSettings?.t === 'plain') sourceRaw = mutation.nextSettings.v;
                 else if (mutation.nextSettings?.t === 'encrypted') {
@@ -657,34 +661,516 @@ describe('Profile catalog captured Account transport', () => {
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
                 return Response.json({ resourceId: mutation.resourceId, settingsVersion: ++version });
             }
+            if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+                if (init?.method !== 'POST') return Response.json(mcpRow);
+                mcpRow = { status: 'present', revision: 0, content: McpServerCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body))).content };
+                return Response.json({ status: 'updated', revision: 0, cursor: 1 });
+            }
             const referenceCatalog = readAbsentReferenceCatalogFixture(path, init);
             if (referenceCatalog) return referenceCatalog;
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        if (material) {
-            await disconnectActiveServerConnection();
-            const credentials: AuthCredentials = { ...credentialsFor('a'), secret: Buffer.from(material.secret).toString('base64url') };
-            await TokenStorage.setCredentialsForServerUrl('https://profile-home-a.example.test', { serverId: scope.serverId }, credentials);
-            await restoreConnectionToActiveServer(credentials);
-            getStorage().setState({ profileScope: scope, settingsScope: scope });
-        }
+        const signedCredentials = observePendingMachineRead ? { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId,
+            sid: 'fixture-sign-in', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` }
+            : credentialsFor('a');
+        const credentials = startsWithReleasedBearer ? credentialsFor('a') : signedCredentials;
+        const secretForSignIn = material ? Buffer.from(material.secret).toString('base64url') : null;
+        await reconnectIdentifiedHomeA(secretForSignIn ? { ...credentials, secret: secretForSignIn } : credentials);
         getStorage().getState().applySettingsForScope(scope, {
             ...getStorage().getState().settings, actionsSettingsV1: promotionActionsSettings,
         }, 4);
-        await refreshSavedSecretCatalog(scope);
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
             source: { kind: 'personal-saved-secret', secretId: secret.id } });
         const resourceRef = `happier:shared-secret:v1:${resourceId}`;
-        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready',
-            legacyImport: { status: 'complete' },
-            materializedSecrets: [{ id: resourceRef, encryptedValue: { value: 'fixture-private' } }] }));
+        async function replaceReleasedSignIn() {
+            if (!secretForSignIn) throw new Error('Expected released Account key in the fixture');
+            expect(await TokenStorage.commitHomeKeyChallengeRenewal('https://profile-home-a.example.test',
+                { serverId: scope.serverId }, { token: credentials.token, secret: secretForSignIn }, signedCredentials.token)).toBe(true);
+        }
+        return { committed, resourceRef, upgradeRequests, replaceReleasedSignIn, reopen: () => reconnectIdentifiedHomeA(material
+            ? { ...credentials, secret: Buffer.from(material.secret).toString('base64url') } : credentials) };
+    }
+    it('opens an Account with only empty and default sources without reading any upgrade rows', async () => {
+        const { upgradeRequests } = await openLegacySecretHome('plain', {
+            secrets: [], profiles: [], secretBindingsByProfileId: {}, notificationsSettingsV1: DEFAULT_NOTIFICATIONS_SETTINGS_V1,
+            mcpServersSettingsV1: { v: 1, strictMode: false, bindings: [], servers: [] },
+            acpCatalogSettingsV1: { v: 2, backends: [] },
+            connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(upgradeRequests).toEqual([]);
+    });
+    it('opens the Account when the Home refuses conversion and tries its preserved Settings at the next opening', async () => {
+        let refuse = true;
+        const { committed, upgradeRequests, reopen } = await openLegacySecretHome('plain', {}, undefined, undefined, undefined, () => refuse);
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        await vi.waitFor(() => expect(getStorage().getState().accountSettingsSyncStatus.state).toBe('synced'));
+        expect(readAccountSettingsUpgradeFailure(scope)).toBe('refused');
+        expect(sourceRaw.secrets).toHaveLength(1);
+        expect(upgradeRequests.filter(path => path.endsWith('/promote'))).toHaveLength(1);
+        refuse = false;
+        await reopen();
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(readAccountSettingsUpgradeFailure(scope)).toBeNull();
+        expect(sourceRaw).not.toHaveProperty('secrets');
+    });
+    it.each(['before', 'after'] as const)('opens despite transport interruption %s the commit and recovers on reopening', async interrupted => {
+        let transportAvailable = interrupted === 'after';
+        const { committed, upgradeRequests, reopen, resourceRef } = await openLegacySecretHome('plain', {}, undefined, undefined,
+            undefined, () => {
+                if (!transportAvailable) throw new Error('fixture_connection_closed_before_commit');
+                return false;
+            }, false, interrupted === 'after');
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(readAccountSettingsUpgradeFailure(scope)).toBe('unavailable');
+        expect(committed).toHaveLength(interrupted === 'before' ? 0 : 1);
+        expect(Object.hasOwn(sourceRaw, 'secrets')).toBe(interrupted === 'before');
+        transportAvailable = true;
+        await reopen();
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(readAccountSettingsUpgradeFailure(scope)).toBeNull();
         expect(committed).toHaveLength(1);
-        expect(sourceRaw).toMatchObject({ secrets: [], secretBindingsByProfileId: { 'builtin-default': { TOKEN: resourceRef } },
-            futureSibling: { preserve: true } });
-        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready',
-            materializedSecrets: [{ id: resourceRef, encryptedValue: { value: 'fixture-private' } }] });
-        await refreshSavedSecretCatalog(scope);
+        expect(upgradeRequests.filter(path => path.endsWith('/promote'))).toHaveLength(interrupted === 'before' ? 2 : 1);
+        const { readSavedSecretReferenceInContext } = await import('./apiSavedSecretCatalog');
+        await expect(withProfileAccount(scope, undefined, context => readSavedSecretReferenceInContext(context, resourceRef)))
+            .resolves.toEqual({ ok: true, revision: 1, value: 'fixture-private' });
+    });
+    it.each(['plain', 'e2ee'] as const)('opens a released Profile and MCP server with their Saved Secret without opening Secrets (%s)', async mode => {
+        const retainedProfilesAtMachineRead: unknown[] = [];
+        const { committed, resourceRef } = await openLegacySecretHome(mode, {
+            profiles: [{ id: 'work', name: 'Work', environmentVariables: [], compatibility: { claude: true, codex: true, gemini: true },
+                envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0' }],
+            secretBindingsByProfileId: { work: { TOKEN: 'legacy-token' } },
+            mcpServersSettingsV1: { v: 1, strictMode: false, bindings: [], servers: [{ id: 'server', name: 'server', transport: 'stdio',
+                stdio: { command: 'echo', args: [] }, env: { TOKEN: { t: 'savedSecret', secretId: 'legacy-token' } }, createdAt: 1, updatedAt: 1 }] },
+        }, undefined, mode === 'e2ee' ? () => { retainedProfilesAtMachineRead.push(sourceRaw.profiles); } : undefined);
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        await vi.waitFor(() => {
+            const status = getStorage().getState().accountSettingsSyncStatus;
+            expect(status.state, 'message' in status ? status.message : undefined).toBe('synced');
+            expect(committed).toHaveLength(1);
+        });
+        const profile = await readProfileCatalogProjection(scope);
+        expect(profile).toMatchObject({ source: 'destination', catalog: { status: 'ready',
+            records: [{ record: { id: 'work', secretBindings: { TOKEN: resourceRef } } }] } });
+        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'ready', authority: 'active',
+            catalog: { servers: [{ env: { TOKEN: { t: 'savedSecret', secretId: resourceRef } } }] } });
         expect(committed).toHaveLength(1);
+        expect(committed[0]).toMatchObject({ profileMutations: [{ id: 'work' }], catalogMutations: { mcp: {} } });
+        expect(sourceRaw).not.toHaveProperty('profiles');
+        expect(sourceRaw).not.toHaveProperty('mcpServersSettingsV1');
+        expect(sourceRaw.secrets ?? []).toEqual([]);
+        if (mode === 'e2ee') await vi.waitFor(() => expect(retainedProfilesAtMachineRead).toEqual([undefined]));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const context = await captureLazyActionAccountContext(scope.serverId);
+        try {
+            expect(await savedSecretCatalogApi.readSavedSecretReferenceInContext(context, resourceRef)).toMatchObject({
+                ok: true, value: 'fixture-private',
+            });
+        } finally { context.dispose(); }
+    });
+    it('converts when the released bearer is exchanged during the first App opening, before Machine delivery', async () => {
+        const observed: unknown[] = [];
+        const { committed, replaceReleasedSignIn } = await openLegacySecretHome('e2ee', {}, undefined,
+            () => observed.push(sourceRaw.secrets ?? []), undefined, undefined, true);
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        expect(committed).toHaveLength(0);
+        expect(observed).toEqual([]);
+        await replaceReleasedSignIn();
+        await vi.waitFor(() => {
+            expect(committed).toHaveLength(1);
+            expect(observed).toEqual([[]]);
+        });
+    });
+    it('keeps a computer waiting for its key only until the sync after a competing Settings write', async () => {
+        const observed: unknown[] = [];
+        let allowConversion = false;
+        const { committed } = await openLegacySecretHome('e2ee', {}, undefined,
+            () => observed.push(sourceRaw.secrets ?? []), () => !allowConversion);
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(readAccountSettingsUpgradeFailure(scope)).toBe('changed'));
+        expect(observed).toEqual([]);
+        allowConversion = true;
+        // The other device's write wakes this App; the person does not open anything again.
+        const settingsSync: unknown = Reflect.get(getSyncSingleton(), 'settingsSync');
+        Reflect.apply(Reflect.get(Object(settingsSync), 'invalidate'), settingsSync, []);
+        await vi.waitFor(() => {
+            expect(observed).toEqual([[]]);
+            expect(committed).toHaveLength(1);
+        });
+        expect(readAccountSettingsUpgradeFailure(scope)).toBeNull();
+        expect(sourceRaw.futureSibling).toEqual({ competingEdit: true });
+    });
+    it('gives a computer its key when the Home refuses the conversion for good', async () => {
+        const observed: unknown[] = [];
+        const { committed } = await openLegacySecretHome('e2ee', {}, undefined,
+            () => observed.push('key requested'), undefined, () => true);
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(readAccountSettingsUpgradeFailure(scope)).toBe('refused'));
+        await vi.waitFor(() => expect(observed).toEqual(['key requested']));
+        expect(committed).toHaveLength(0);
+        expect(sourceRaw.secrets).toHaveLength(1);
+    });
+    it('converts the first readable of two secrets with one id and names the other', async () => {
+        const entry = (name: string, value: Record<string, unknown>, updatedAt: number) => ({ id: 'twice', name, kind: 'token',
+            createdAt: 1, updatedAt, encryptedValue: { _isSecretValue: true, ...value } });
+        const closed = entry('Cannot open', { encryptedValue: { t: 'unrecognized', c: 'opaque' } }, 1);
+        const second = entry('Second', { value: 'second-value' }, 2);
+        const third = entry('Third', { value: 'third-value' }, 3);
+        const { committed } = await openLegacySecretHome('plain', { secrets: [closed, second, third], secretBindingsByProfileId: {} });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ savedSecrets: [{ displayName: 'Second' }] });
+        expect(sourceRaw.secrets).toEqual([closed, third]);
+        expect(getSavedSecretCatalogSnapshot(getActiveServerAccountScope()!)?.unreadableOlderSecrets).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Cannot open' }), expect.objectContaining({ name: 'Third' })]));
+    });
+    it('keeps the 0.3 secret and Profile a person already has and only retires the older copies', async () => {
+        const profile = AIBackendProfileSchema.parse({ id: 'work', name: 'Older name', createdAt: 1, updatedAt: 1 });
+        const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
+            source: { kind: 'personal-saved-secret', secretId: 'legacy-token' } });
+        const content = { v: 1 as const, name: 'Rotated in 0.3', kind: 'token' as const, value: 'rotated-value' };
+        secretResources.push({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+            entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
+                ownerAccountId: scope.accountId, name: content.name, kind: 'token', revision: 3, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
+        const current = { id: 'work', revision: 4, content: { t: 'plain' as const, v: { v: 1 as const, id: 'work', enabled: true, promptStack: [], skillSeeds: [],
+            secretBindings: {}, definition: { kind: 'legacy' as const, profile: { ...profile, name: 'Newer name' } } } } };
+        const { committed } = await openLegacySecretHome('plain', { profiles: [profile, { ...profile, id: 'second' }],
+            secretBindingsByProfileId: { second: { TOKEN: 'legacy-token' } } }, undefined, undefined, undefined, undefined, false, false, [current]);
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ savedSecrets: [], profileMutations: [{ id: 'second',
+            savedSecretRevisions: [{ resourceId, expectedRevision: 3 }] }] });
+        expect(sourceRaw.secrets ?? []).toEqual([]);
+        expect(sourceRaw.profiles ?? []).toEqual([]);
+        expect(await readProfileCatalogProjection(scope)).toMatchObject({ catalog: { records: expect.arrayContaining([
+            expect.objectContaining({ record: expect.objectContaining({ id: 'work',
+                definition: expect.objectContaining({ profile: expect.objectContaining({ name: 'Newer name' }) }) }) })]) } });
+    });
+    it('moves a custom-endpoint Profile and a built-in Azure one as rows the guided review finds', async () => {
+        const company = AIBackendProfileSchema.parse({ id: 'company', name: 'Company', createdAt: 1, updatedAt: 1, environmentVariables: [
+            { name: 'ANTHROPIC_BASE_URL', value: 'https://company.example', isSecret: false },
+            { name: 'ANTHROPIC_MODEL', value: 'company-model', isSecret: false }],
+            envVarRequirements: [{ name: 'ANTHROPIC_AUTH_TOKEN', kind: 'secret', required: true }] });
+        const { committed, resourceRef } = await openLegacySecretHome('plain', { profiles: [company], favoriteProfiles: ['company'],
+            secretBindingsByProfileId: { company: { ANTHROPIC_AUTH_TOKEN: 'legacy-token' }, 'azure-openai': { AZURE_OPENAI_API_KEY: 'legacy-token' } } });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(sourceRaw.profiles ?? []).toEqual([]);
+        expect(sourceRaw.secretBindingsByProfileId ?? {}).toEqual({});
+        expect(await readProfileCatalogProjection(scope)).toMatchObject({ catalog: { records: expect.arrayContaining([
+            expect.objectContaining({ record: expect.objectContaining({ id: 'company', secretBindings: { ANTHROPIC_AUTH_TOKEN: resourceRef },
+                definition: { kind: 'legacy', profile: expect.objectContaining({ environmentVariables: company.environmentVariables }) } }) }),
+            expect.objectContaining({ record: expect.objectContaining({ id: 'azure-openai', secretBindings: { AZURE_OPENAI_API_KEY: resourceRef } }) }),
+        ]) } });
+        expect(committed[0]).toMatchObject({ catalogMutations: { providerConnections: { content: { t: 'plain',
+            v: { migration: { pendingCustomProfileIds: ['company'] } } } } } });
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        expect(readRetainedAccountSettingsUpgradeItems(getActiveServerAccountScope())).toEqual([]);
+    });
+    it.each(['plain', 'e2ee'] as const)('removes the converted secret from the earlier Settings the Home keeps (%s)', async mode => {
+        const { committed } = await openLegacySecretHome(mode);
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        const [upgrade] = committed;
+        if (!upgrade || !('settingsHistory' in upgrade) || !upgrade.settingsHistory) throw new Error('Expected history rewrites');
+        expect(upgrade.settingsHistory.mutations.map(entry => entry.version)).toEqual([4]);
+        const { operation } = upgrade.settingsHistory.mutations[0]!.mutation;
+        if (operation.kind !== 'normalize' || !operation.content) throw new Error('Expected a rewritten version');
+        const rewritten = operation.content.t === 'plain' ? operation.content.v : openAccountScopedBlobCiphertext({ kind: 'account_settings',
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(4) }, ciphertext: operation.content.c })?.value;
+        expect(rewritten).toMatchObject({ secrets: [], futureSibling: { preserve: true } });
+    });
+    it('moves the custom Agents beside one whose secret cannot be opened, and names that one', async () => {
+        const backend = (id: string, secretId?: string) => ({ id, name: id, title: id, command: id, args: [],
+            env: secretId ? { TOKEN: { t: 'savedSecret', secretId } } : {}, createdAt: 1, updatedAt: 1 });
+        const lost = { id: 'lost', name: 'Lost', kind: 'token', createdAt: 1, updatedAt: 1,
+                encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'unrecognized', c: 'opaque' } } };
+        const { committed } = await openLegacySecretHome('plain', { secrets: [lost], secretBindingsByProfileId: {},
+            acpCatalogSettingsV1: { v: 2, backends: [backend('broken', 'lost'), backend('good'), backend('forgotten', 'deleted-in-0.2')] } });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ catalogMutations: { acp: { content: { t: 'plain', v: { definitions: [{ id: 'good' }] } } } } });
+        expect(sourceRaw.acpCatalogSettingsV1).toEqual({ v: 2, backends: [backend('broken', 'lost'), backend('forgotten', 'deleted-in-0.2')] });
+        const signedInScope = getActiveServerAccountScope()!;
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        const items = readRetainedAccountSettingsUpgradeItems(signedInScope);
+        expect(items).toMatchObject([{ kind: 'acp', id: 'broken', reason: 'secret-unavailable' }, { kind: 'acp', id: 'forgotten', reason: 'secret-unavailable' }]);
+        const { deleteRetainedAccountSettingsUpgradeItem } = await import('@/sync/engine/settings/upgradeAccountSettings');
+        await expect(deleteRetainedAccountSettingsUpgradeItem(signedInScope, items[0]!)).resolves.toBe(true);
+        expect(sourceRaw.acpCatalogSettingsV1).toEqual({ v: 2, backends: [backend('forgotten', 'deleted-in-0.2')] });
+    });
+    it('names a Voice key it cannot open and deletes it when asked', async () => {
+        const { committed } = await openLegacySecretHome('plain', { secretBindingsByProfileId: {}, voice: { providerId: 'realtime_elevenlabs',
+            adapters: { realtime_elevenlabs: { billingMode: 'byo', byo: { agentId: 'kept-agent',
+                apiKey: { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: 'b3BhcXVl' } } } } } } });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        const signedInScope = getActiveServerAccountScope()!;
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        const items = readRetainedAccountSettingsUpgradeItems(signedInScope);
+        expect(items).toMatchObject([{ kind: 'voice', id: 'voice:realtime_elevenlabs:api_key', reason: 'secret-unavailable' }]);
+        const { deleteRetainedAccountSettingsUpgradeItem } = await import('@/sync/engine/settings/upgradeAccountSettings');
+        await expect(deleteRetainedAccountSettingsUpgradeItem(signedInScope, items[0]!)).resolves.toBe(true);
+        expect(JSON.stringify(sourceRaw)).not.toContain('b3BhcXVl');
+        expect(JSON.stringify(sourceRaw)).toContain('kept-agent');
+    });
+    it.each(['lost key', 'unreadable format'] as const)('shows a retained unreadable secret (%s) after Account open without making Secrets import', async failure => {
+        const name = 'Unreadable older secret';
+        const unreadable = { id: 'unreadable-token', name, kind: 'token', createdAt: 1, updatedAt: 2,
+            encryptedValue: { _isSecretValue: true, encryptedValue: failure === 'unreadable format'
+                ? { t: 'unrecognized', c: 'opaque' }
+                : encryptSecretStringV1('synthetic-value',
+                deriveSettingsSecretsKeySetV1({ type: 'legacy', secret: new Uint8Array(32).fill(41) }).writeKey,
+                length => new Uint8Array(length).fill(12)) } };
+        const { committed } = await openLegacySecretHome('e2ee', { secrets: [
+            { id: 'ready-token', name: 'Ready', kind: 'token', createdAt: 1, updatedAt: 2,
+                encryptedValue: { _isSecretValue: true, value: 'ready-value' } },
+            unreadable,
+        ], secretBindingsByProfileId: {} });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(sourceRaw.secrets).toEqual([unreadable]);
+        const signedInScope = getActiveServerAccountScope()!;
+        await vi.waitFor(() => {
+            expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([{ secretId: unreadable.id, updatedAt: 2, name }]);
+        });
+        await refreshSavedSecretCatalog(signedInScope);
+        expect(committed).toHaveLength(1);
+        expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([{ secretId: unreadable.id }]);
+        const { deleteUnreadableOlderSecret } = await import('@/sync/ops/settings/savedSecretDeletion');
+        await deleteUnreadableOlderSecret(signedInScope, { secretId: unreadable.id, updatedAt: 1, name });
+        expect(sourceRaw.secrets).toEqual([unreadable]);
+        expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([{ secretId: unreadable.id }]);
+        await deleteUnreadableOlderSecret(signedInScope, { secretId: unreadable.id, updatedAt: 2, name });
+        expect(sourceRaw.secrets ?? []).toEqual([]);
+        expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([]);
+    });
+    it('uses the bundled Provider declaration to open a released DeepSeek Profile with its Saved Secret', async () => {
+        const { committed } = await openLegacySecretHome('plain', {
+            secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'legacy-token' } },
+            favoriteProfiles: ['deepseek'],
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
+            source: { kind: 'personal-saved-secret', secretId: 'legacy-token' } });
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }],
+            catalogMutations: { providerConnections: { content: { t: 'plain', v: {
+                connections: [expect.objectContaining({ id: 'legacy-profile-deepseek',
+                    source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+                })],
+            } }, savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] } } });
+        expect(sourceRaw.secretBindingsByProfileId).toBeUndefined();
+    });
+    it('converts the released Machine reach rule at Account open without reading any catalogs', async () => {
+        const retainedPolicy = { v: 1, allowEnvironmentVariables: false };
+        const { committed, upgradeRequests } = await openLegacySecretHome('plain', {
+            secrets: [], secretBindingsByProfileId: {},
+            sessionAgentSpawnPolicyV1: { ...retainedPolicy, allowCrossMachine: false },
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(committed).toHaveLength(1);
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', machineDriveReach: { kind: 'own_machine' },
+            savedSecrets: [], profileMutations: [] });
+        expect(sourceRaw.sessionAgentSpawnPolicyV1).toEqual(retainedPolicy);
+        expect(upgradeRequests).toEqual(['/v1/account/saved-secrets/resources/promote']);
+    });
+    it('converts an Agent default and a signed webhook during the same Account open', async () => {
+        const { committed } = await openLegacySecretHome('plain', {
+            connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
+                codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'group', groupId: 'work-pool' } } },
+            } },
+            notificationChannelsV1: [{ kind: 'webhook', id: 'legacy-webhook', url: 'https://fixture.example.test/webhook',
+                signingSecret: { _isSecretValue: true, value: 'synthetic-signing-secret' } }],
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: expect.arrayContaining([
+            expect.objectContaining({ displayName: 'Webhook signing secret' }),
+        ]), catalogMutations: { connectedPurposes: { content: { t: 'plain', v: { key: 'purposes', value: {
+            bindings: [{ target: { kind: 'group', groupId: 'work-pool' } }],
+        } } } } }, notificationChannelMutation: { content: { t: 'plain', v: { channels: [
+            { id: 'legacy-webhook', signingSecretRef: expect.stringMatching(/^happier:shared-secret:v1:/) },
+        ] } } } });
+        expect(sourceRaw).not.toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
+        expect(sourceRaw).not.toHaveProperty('notificationChannelsV1');
+    });
+    it('keeps an unreadable webhook visible and deletable while its working neighbor converts', async () => {
+        const lost = { kind: 'webhook', id: 'lost-signing-key', url: 'https://fixture.example.test/lost',
+            signingSecret: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('synthetic-value',
+                deriveSettingsSecretsKeySetV1({ type: 'legacy', secret: new Uint8Array(32).fill(41) }).writeKey,
+                length => new Uint8Array(length).fill(12)) } };
+        const malformed = { kind: 'webhook', id: 'invalid-webhook', url: 'invalid' };
+        const good = { kind: 'webhook', id: 'working-webhook', url: 'https://fixture.example.test/good' };
+        const { committed } = await openLegacySecretHome('e2ee', {
+            secrets: [], secretBindingsByProfileId: {}, notificationChannelsV1: [lost, good, malformed],
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(committed).toHaveLength(1);
+        expect(committed[0]).toMatchObject({ notificationChannelMutation: { content: { t: 'encrypted' } } });
+        expect(sourceRaw.notificationChannelsV1).toEqual([lost, malformed]);
+        const signedInScope = getActiveServerAccountScope()!;
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        const items = readRetainedAccountSettingsUpgradeItems(signedInScope);
+        expect(items).toMatchObject([
+            { kind: 'notification', id: lost.id, reason: 'secret-unavailable' },
+            { kind: 'notification', id: malformed.id, reason: 'unreadable' },
+        ]);
+        const { deleteRetainedAccountSettingsUpgradeItem } = await import('@/sync/engine/settings/upgradeAccountSettings');
+        await expect(deleteRetainedAccountSettingsUpgradeItem(signedInScope, items[0]!)).resolves.toBe(true);
+        expect(sourceRaw.notificationChannelsV1).toEqual([malformed]);
+        expect(readRetainedAccountSettingsUpgradeItems(signedInScope)).toMatchObject([{ id: malformed.id }]);
+        expect(committed).toHaveLength(1);
+    });
+    it('moves a released custom ACP backend with its Saved Secret on Account open', async () => {
+        const { committed, resourceRef } = await openLegacySecretHome('plain', {
+            secretBindingsByProfileId: {},
+            acpCatalogSettingsV1: { v: 2, backends: [{ id: 'my-acp', name: 'my-acp', title: 'My ACP', command: 'my-acp', args: [],
+                env: { TOKEN: { t: 'savedSecret', secretId: 'legacy-token' } }, createdAt: 1, updatedAt: 1 }] },
+        });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', catalogMutations: { acp: { content: { t: 'plain',
+            v: { definitions: [{ id: 'my-acp', env: { TOKEN: { t: 'savedSecret', secretId: resourceRef } } }] } } } } });
+        expect(sourceRaw).not.toHaveProperty('acpCatalogSettingsV1');
+    });
+    it.each(['inline', 'saved'] as const)('moves the released OpenAI-compatible Voice provider and its %s key during Account open', async origin => {
+        const key = { _isSecretValue: true as const, value: 'synthetic-key' };
+        const secretId = 'voice:openai_compat:chat_api_key';
+        const { committed } = await openLegacySecretHome('plain', {
+            secrets: origin === 'saved' ? [{ id: secretId, name: 'Voice key', kind: 'apiKey', encryptedValue: key,
+                createdAt: 1, updatedAt: 2 }] : [],
+            secretBindingsByProfileId: {},
+            voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+                agent: { backend: 'openai_compat', openaiCompat: { chatBaseUrl: 'https://voice-test.example.test/v1',
+                    chatModel: 'voice-main', commitModel: 'voice-commit', chatApiKey: key } },
+            } } },
+        });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
+            source: { kind: 'personal-saved-secret', secretId } });
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }],
+            catalogMutations: { providerConnections: { referencedSavedSecretIds: [`happier:shared-secret:v1:${resourceId}`] } } });
+        const [{ settingsParse }, { readLocalConversationVoiceSettings }] = await Promise.all([
+            import('@/sync/domains/settings/settings'), import('@/sync/domains/settings/voiceSettings'),
+        ]);
+        expect(readLocalConversationVoiceSettings(settingsParse(sourceRaw).voice).agent.providerChat).toMatchObject({
+            status: 'needs_selection', chatModelId: 'voice-main', commitModelId: 'voice-commit',
+        });
+        expect(sourceRaw).not.toHaveProperty('voice.adapters.local_conversation.agent.openaiCompat');
+    });
+    it('moves released inline Voice and inference keys in the same Account opening', async () => {
+        const inlineKey = { _isSecretValue: true as const, value: 'synthetic-voice-key' };
+        const { committed } = await openLegacySecretHome('plain', {
+            inferenceOpenAIKey: 'synthetic-inference-key',
+            voice: { providerId: 'realtime_elevenlabs', adapters: {
+                realtime_elevenlabs: { billingMode: 'byo', byo: { apiKey: inlineKey, agentId: 'kept-agent' } },
+            } },
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        expect(committed).toHaveLength(1);
+        const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
+            source: { kind: 'personal-saved-secret', secretId: 'voice:realtime_elevenlabs:api_key' } });
+        const inferenceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
+            source: { kind: 'legacy-inference-openai-key' } });
+        const secretRef = formatSharedSavedSecretRefV1(resourceId);
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: expect.arrayContaining([
+            expect.objectContaining({ resourceId }), expect.objectContaining({ resourceId: inferenceId }),
+        ]) });
+        expect(sourceRaw).not.toHaveProperty('inferenceOpenAIKey');
+        expect(sourceRaw).not.toHaveProperty('voice.adapters.realtime_elevenlabs.byo.apiKey');
+        expect(sourceRaw).toHaveProperty('voice.adapters.realtime_elevenlabs.byo.agentId', 'kept-agent');
+        expect(sourceRaw).toHaveProperty('voiceSettingsV1.credentialBindings', expect.arrayContaining([
+            expect.objectContaining({ credentialSlotId: 'api_key', credentialBindings: { account: { api_key: secretRef } } }),
+        ]));
+    });
+    it('converts an inline Profile credential, moves a Profile whose secret was deleted and keeps one whose secret cannot be opened', async () => {
+        const profile = { name: 'Work', compatibility: { claude: true, codex: true, gemini: true },
+            envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0' };
+        const missing = { ...profile, id: 'missing', environmentVariables: [] };
+        const forgotten = { ...missing, id: 'forgotten' };
+        const { committed } = await openLegacySecretHome('plain', {
+            secrets: [{ id: 'lost', name: 'Lost', kind: 'token', createdAt: 1, updatedAt: 1,
+                encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'unrecognized', c: 'opaque' } } }],
+            profiles: [missing, forgotten, { ...profile, id: 'inline', environmentVariables: [{ name: 'TOKEN', value: 'synthetic-inline-value', isSecret: true }] }],
+            secretBindingsByProfileId: { missing: { TOKEN: 'lost' }, forgotten: { TOKEN: 'deleted-secret' } },
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', profileMutations: [{ id: 'forgotten' }, { id: 'inline' }],
+            savedSecrets: expect.arrayContaining([expect.objectContaining({ displayName: 'Work' })]) });
+        expect(sourceRaw.profiles).toEqual([missing]);
+        expect(sourceRaw.secretBindingsByProfileId).toEqual({ missing: { TOKEN: 'lost' } });
+        const repair = await import('@/sync/engine/settings/upgradeAccountSettings');
+        const signedInScope = getActiveServerAccountScope()!;
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        expect(readRetainedAccountSettingsUpgradeItems(signedInScope)).toMatchObject([{ kind: 'profile', id: 'missing', reason: 'secret-unavailable' }]);
+        await expect(repair.deleteRetainedAccountSettingsUpgradeItem(signedInScope, readRetainedAccountSettingsUpgradeItems(signedInScope)[0]!)).resolves.toBe(true);
+        expect(sourceRaw.profiles).toEqual([]);
+        expect(sourceRaw.secretBindingsByProfileId).toEqual({});
+        expect(readRetainedAccountSettingsUpgradeItems(signedInScope)).toEqual([]);
+        const context = await (await import('@/sync/ops/actions/actionAccountContext')).captureLazyActionAccountContext(scope.serverId);
+        try {
+            const result = await readProfileCatalogInContext(context);
+            // The requirement keeps its name, so the person sees which secret is missing and a start refuses it by name.
+            expect(result).toMatchObject({ status: 'ready', records: [{ record: { id: 'forgotten', secretBindings: {},
+                definition: { profile: { envVarRequirements: [{ name: 'TOKEN', required: true }] } } } }, { record: { id: 'inline' } }] });
+            if (result.status !== 'ready') throw new Error('Expected the converted Profile');
+            const ref = result.records[1]?.record.secretBindings.TOKEN;
+            if (!ref) throw new Error('Expected a Saved Secret reference');
+            expect(await savedSecretCatalogApi.readSavedSecretReferenceInContext(context, ref)).toMatchObject({ ok: true, value: 'synthetic-inline-value' });
+        } finally { context.dispose(); }
+    });
+    it.each(['plain', 'e2ee'] as const)('imports a Saved Secret once for secrets, Profiles and MCP servers opened together (%s)', async mode => {
+        const { committed, resourceRef } = await openLegacySecretHome(mode, {
+            profiles: [{ id: 'work', name: 'Work', environmentVariables: [], compatibility: { claude: true, codex: true, gemini: true },
+                envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0' }],
+            secretBindingsByProfileId: { work: { TOKEN: 'legacy-token' } },
+            mcpServersSettingsV1: { v: 1, strictMode: false, bindings: [], servers: [{ id: 'server', name: 'server', transport: 'stdio',
+                stdio: { command: 'echo', args: [] }, env: { TOKEN: { t: 'savedSecret', secretId: 'legacy-token' } }, createdAt: 1, updatedAt: 1 }] },
+        });
+        await Promise.all([refreshSavedSecretCatalog(scope), readProfileCatalogProjection(scope), readMcpServerCatalog(scope)]);
+        expect(committed).toHaveLength(1);
+        // A list that lost a race against another list's write settles on its next read.
+        await vi.waitFor(async () => {
+            expect(await readProfileCatalogProjection(scope)).toMatchObject({ source: 'destination',
+                catalog: { records: [{ record: { secretBindings: { TOKEN: resourceRef } } }] } });
+            expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'ready', authority: 'active',
+                catalog: { servers: [{ env: { TOKEN: { t: 'savedSecret', secretId: resourceRef } } }] } });
+        });
+        expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready' });
+        expect(committed).toHaveLength(1);
+    });
+    it.each(['plain', 'e2ee'] as const)('moves an MCP server whose secret was deleted and keeps the one whose secret cannot be opened (%s)', async mode => {
+        const server = (id: string, env: Record<string, unknown>) => ({ id, name: id, transport: 'stdio' as const,
+            stdio: { command: 'echo', args: [] }, env, createdAt: 1, updatedAt: 1 });
+        const broken = server('broken', { TOKEN: { t: 'savedSecret', secretId: 'lost' } });
+        const lost = { id: 'lost', name: 'Lost', kind: 'token', createdAt: 1, updatedAt: 1,
+                encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'unrecognized', c: 'opaque' } } };
+        const { committed, resourceRef } = await openLegacySecretHome(mode, { secrets: [lost, { id: 'legacy-token', name: 'Legacy token', kind: 'token',
+            createdAt: 1, updatedAt: 2, encryptedValue: { _isSecretValue: true, value: 'fixture-private' } }],
+            mcpServersSettingsV1: { v: 1, strictMode: false, bindings: [], servers: [
+            broken, server('forgotten', { TOKEN: { t: 'savedSecret', secretId: 'deleted-in-0.2' } }), server('uses-secret', { TOKEN: { t: 'savedSecret', secretId: 'legacy-token' } }), server('plain-server', {})] } });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        const first = await readMcpServerCatalog(scope);
+        expect(first).toMatchObject({ status: 'ready', authority: 'active', revision: 0, catalog: { servers: [
+            { id: 'forgotten', env: { TOKEN: { t: 'savedSecret', secretId: 'deleted-in-0.2' } } },
+            { id: 'uses-secret', env: { TOKEN: { t: 'savedSecret', secretId: resourceRef } } }, { id: 'plain-server' }] } });
+        expect(await readMcpServerCatalog(scope)).toEqual(first);
+        expect(sourceRaw.mcpServersSettingsV1).toMatchObject({ servers: [broken] });
+        expect(committed).toHaveLength(1);
+        const repair = await import('@/sync/engine/settings/upgradeAccountSettings');
+        const signedInScope = getActiveServerAccountScope()!;
+        const { readRetainedAccountSettingsUpgradeItems } = await import('@/sync/engine/settings/accountSettingsUpgradeOpening');
+        expect(readRetainedAccountSettingsUpgradeItems(signedInScope)).toMatchObject([{ kind: 'mcp', id: 'broken', reason: 'secret-unavailable' }]);
+        await expect(repair.deleteRetainedAccountSettingsUpgradeItem(signedInScope, readRetainedAccountSettingsUpgradeItems(signedInScope)[0]!)).resolves.toBe(true);
+        expect(sourceRaw.mcpServersSettingsV1).toMatchObject({ servers: [] });
+        expect(await readMcpServerCatalog(scope)).toEqual(first);
     });
     it('requires promotion before sealing explicit credential literals while allowing public values and resource-bound templates', async () => {
         const writes: ProfileRowMutationV1[] = [];
@@ -886,7 +1372,8 @@ describe('Profile catalog captured Account transport', () => {
         });
         const conversionScope = { serverId: account.serverId, accountId };
         try {
-            const initialBinding = apiSocket.getAccountEncryptionObservationBinding(activeCredentials);
+            await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(account.credentials)).not.toBeNull());
+            const initialBinding = apiSocket.getAccountEncryptionObservationBinding(account.credentials);
             expect(await initialBinding?.read()).toMatchObject({ mode: 'e2ee' });
             const applySettingsForScope = vi.fn();
             const getLocalSettings = vi.fn(() => ({ analyticsOptOut: false }));
@@ -903,7 +1390,7 @@ describe('Profile catalog captured Account transport', () => {
                 log: { log },
             };
             const beforeRejected = [currentnessReads, settingsReads];
-            await handleUpdateAccountSocketUpdate({ ...plain, credentials: activeCredentials, encryption: null });
+            await handleUpdateAccountSocketUpdate({ ...plain, credentials: account.credentials, encryption: null });
             expect(log).toHaveBeenCalledWith(expect.stringContaining('account_settings_content_invalid'));
             expect(applySettingsForScope).not.toHaveBeenCalled();
             expect(getLocalSettings).not.toHaveBeenCalled();
@@ -911,12 +1398,12 @@ describe('Profile catalog captured Account transport', () => {
 
             // Model the Home's committed migration, then run the converting
             // device's real custody write and replacement connection.
-            const captured = await captureAccountSettingsRequest({ credentials: activeCredentials, settingsScope: conversionScope });
+            const captured = await captureAccountSettingsRequest({ credentials: account.credentials, settingsScope: conversionScope });
             if (!captured) throw new Error('Expected the active Account Settings scope');
             try {
                 currentness = createPlainAccountEncryptionCurrentnessFixture({ version: 2, settingsVersion: 2 });
                 expect(await persistAccountE2eeMaterialCustody({
-                    credentials: activeCredentials,
+                    credentials: account.credentials,
                     custody: 'historical',
                     captured,
                     persistCredentials: async (next, options) => {
@@ -933,6 +1420,7 @@ describe('Profile catalog captured Account transport', () => {
             const converted = await TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.serverId });
             expect(converted).toMatchObject({ ...activeCredentials, custody: 'historical' });
             if (!converted) throw new Error('Expected the converted Account credential');
+            await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(converted)).not.toBeNull());
             const replacement = apiSocket.getAccountEncryptionObservationBinding(converted);
             expect(await replacement?.read()).toMatchObject({ mode: 'plain' });
 
@@ -1000,14 +1488,26 @@ describe('Profile catalog captured Account transport', () => {
             restore();
         }
     });
-    it('projects genuine inactive predecessor rows for repair without dropping inline credentials', async () => {
+    it('leaves released Profile sources outside the ordinary row reader', async () => {
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        settingsReadCounter.count = 0;
         sourceRaw = { profiles: [{ id: 'legacy', name: 'Legacy', environmentVariables: [
             { name: 'TOKEN', value: 'fixture-inline', isSecret: true }], defaultEnabled: false, createdAt: 1, updatedAt: 2 }] };
         http.mockResolvedValue(Response.json({ ...page, rows: [] }));
-        const projection = await readProfileCatalogProjection(scope);
-        expect(projection.catalog.status).toBe('ready');
-        expect(projection).toMatchObject({ source: 'legacy', legacyProfiles: [{ id: 'legacy', enabled: false,
-            environmentVariables: [{ name: 'TOKEN', value: 'fixture-inline', isSecret: true }] }] });
+        const upgradeRequests: string[] = [];
+        const restore = pushRuntimeFetchOverlay(next => async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) upgradeRequests.push(path);
+            return next(url, init);
+        });
+        try {
+            const projection = await readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
+            expect(projection).toMatchObject({ source: 'destination', catalog: { status: 'ready', records: [] } });
+            expect(projection).not.toHaveProperty('legacyProfiles');
+            expect(settingsReadCounter.count).toBe(0);
+            expect(upgradeRequests).toEqual([]);
+            expect(sourceRaw).toMatchObject({ profiles: [{ id: 'legacy', environmentVariables: [{ name: 'TOKEN', isSecret: true }] }] });
+        } finally { restore(); }
     });
     it('refuses an old empty row census when activation and source cleanup overtake the captured baseline read', async () => {
         let activated = false;
@@ -1028,78 +1528,6 @@ describe('Profile catalog captured Account transport', () => {
         });
         await expect(readProfileCatalogProjection(scope)).resolves.toMatchObject({ source: null,
             catalog: { status: 'unavailable', reason: 'reference-conflict' } });
-    });
-    it.each(['explicit read', 'initial destination'] as const)(
-        'activates a genuine eligible predecessor through the captured transfer carrier (%s)',
-        async (consumer) => {
-        sourceRaw = { futureSibling: { keep: true }, profiles: [{ id: 'legacy', name: 'Legacy', environmentVariables: [],
-            defaultEnabled: false, createdAt: 1, updatedAt: 2 }] };
-        let transfer: ProfileTransferRowReadResponseV1 = { status: 'absent' };
-        let rows: ProfileRowV1[] = [];
-        const posted: string[] = [];
-        let allowCleanup = false;
-        let sourceVersion = 4;
-        let historyRead = false;
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/account/encryption/currentness') return Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), settingsVersion: sourceVersion });
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') {
-                if (init?.method === 'POST' && allowCleanup) {
-                    const mutation = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
-                    expect(mutation.expectedProfileTransferRevision).toBe(transfer.status === 'present' ? transfer.revision : 'absent');
-                    expect(mutation.expectedVersion).toBe(sourceVersion);
-                    if (mutation.content?.t !== 'plain') throw new Error('fixture_requires_plain');
-                    sourceRaw = mutation.content.v;
-                    return Response.json({ success: true, version: ++sourceVersion });
-                }
-                return Response.json({ version: sourceVersion, content: { t: 'plain', v: sourceRaw } });
-            }
-            if (path === '/v2/account/settings/history') { historyRead = true; return Response.json({ snapshots: [] }); }
-            if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
-            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
-            if (path === PROFILE_TRANSFER_ROUTE_V1) {
-                if (init?.method !== 'POST') return Response.json(transfer);
-                const mutation = ProfileTransferMutationV1Schema.parse(JSON.parse(String(init.body)));
-                posted.push(mutation.operation);
-                if (mutation.operation === 'prepare') rows = mutation.imports.map(row => ({ id: row.id, revision: 0, content: row.content }));
-                const revision = transfer.status === 'present' ? transfer.revision + 1 : 0;
-                transfer = { status: 'present', revision, content: mutation.content };
-                return Response.json({ status: 'updated', revision, cursor: revision });
-            }
-            if (path === '/v1/account/entity-rows/profiles') return Response.json({ ...page, rows, transferControl: transfer });
-            return Response.json({ error: 'not_found' }, { status: 404 });
-        });
-        let projection: Awaited<ReturnType<typeof readProfileCatalogProjection>>;
-        if (consumer === 'initial destination') {
-            vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
-            const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
-            const foreground = createDeferred<Awaited<ReturnType<typeof readProfileCatalogProjection>>>();
-            const read = readProfileCatalogProjection(scope, undefined, {
-                migrateSkills: false, onReady: ready => foreground.resolve(ready),
-            });
-            try {
-                const ready = await Promise.race([foreground.promise, read]);
-                expect(posted).toEqual([]);
-                expect(ready).toMatchObject({ source: 'legacy', legacyProfiles: [{ id: 'legacy' }] });
-            } finally {
-                finishLaunchCurtain();
-                vi.unstubAllGlobals();
-                projection = await read;
-            }
-        } else {
-            projection = await readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
-        }
-        expect(projection).toMatchObject({ source: 'destination', catalog: { status: 'ready', source: 'destination',
-            authority: 'active', records: [{ record: { id: 'legacy', enabled: false } }] } });
-        expect(posted).toEqual(['prepare', 'activate']);
-        expect(projection).toMatchObject({ cleanup: { status: 'cleanup-pending' } });
-        allowCleanup = true;
-        const resumed = await readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
-        expect(resumed).toMatchObject({ source: 'destination', cleanup: { status: 'complete' } });
-        expect(sourceRaw).toEqual({ futureSibling: { keep: true } });
-        expect(historyRead).toBe(true);
-        expect(posted).toEqual(['prepare', 'activate']);
     });
     it('merges a composite newly created Resource proof with fresh current revisions of other bindings', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
@@ -1171,6 +1599,7 @@ describe('Profile catalog captured Account transport', () => {
             .resolves.toEqual({ ok: true, resources: [] });
     });
     it('refuses shared-secret deletion when the real opened Profile inventory contains the reference', async () => {
+        await reconnectIdentifiedHomeA();
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
             profile: { v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
         profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
@@ -1182,10 +1611,9 @@ describe('Profile catalog captured Account transport', () => {
             ...page.rows[0].content.v, secretBindings: { TOKEN: 'happier:shared-secret:v1:shared-a' },
         } } }] }));
         expect((await readProfileCatalog(scope)).status).toBe('ready');
-        await expect(getSyncSingleton().mutateAccountSettingsOnce({ expectedSettingsScope: scope, expectedSettingsVersion: 4,
-            mutate: raw => ({ settings: { ...raw }, value: undefined }) })).resolves.toMatchObject({ status: 'applied' });
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
         await expect(deleteSavedSecretResource({ scope, resourceId: 'shared-a', expectedRevision: 1,
-            expectedSettingsVersion: 4 })).resolves.toMatchObject({ ok: false, reason: 'in_use',
+            expectedSettingsVersion: 4, confirmedByPresentUser: true })).resolves.toMatchObject({ ok: false, reason: 'in_use',
             references: [{ owner: 'profile', path: 'profileRows.p.secretBindings.TOKEN' }] });
     });
     it('refuses shared-secret deletion before dispatch when Profile inventory is incomplete', async () => {

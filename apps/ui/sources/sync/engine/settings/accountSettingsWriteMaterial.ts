@@ -6,6 +6,7 @@ import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurren
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { AccountSettingsStoredContentUnavailableError } from '@/sync/domains/settings/accountSettingsNormalization';
 import { captureEncryptionGenerationCurrentness, type Encryption } from '@/sync/encryption/encryption';
+import { onlyAdvancedEncryptionSetup } from '@/sync/encryption/scopedAccountEncryption';
 import type { ServerFetch } from '@/sync/http/client';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
@@ -79,7 +80,8 @@ async function readAccountSettingsMaterial(
     const expectedIdentity = expected && expected.accountScopedWriteV2At == null && writePolicy.writeRule === 'current'
         ? { ...expected, accountScopedWriteV2At: currentness.accountScopedWriteV2At }
         : expected;
-    if ((expectedIdentity && !sameAccountEncryptionIdentity(identity, expectedIdentity))
+    if ((expectedIdentity && !sameAccountEncryptionIdentity(identity, expectedIdentity)
+        && !(expected && onlyAdvancedEncryptionSetup(expected, identity)))
         || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
     if (identity.mode === 'plain') return { identity, writePolicy, settingsVersion, material: null, assertCurrent };
     if (identity.rotatedContentKeyFingerprint) {

@@ -82,8 +82,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
     const needsDefaults = !('connectedServices' in params) && params.agentCatalogEntry.connectedAccounts.length > 0;
     const { binding } = useServerCredentialAccountScopeBinding(needsDefaults ? params.capabilityServerId : null);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    const purposes = useConnectedAccountCatalog('purposes', needsDefaults ? scope : null,
-        { sourceMachineId: params.selectedMachineId });
+    const purposes = useConnectedAccountCatalog('purposes', needsDefaults ? scope : null);
     const connectedAccountPurposeBindings = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
     const consumer = params.agentCatalogEntry.identity
         ?? parseQualifiedPluginContributionKey(params.agentCatalogEntry.qualifiedId);

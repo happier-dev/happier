@@ -37,6 +37,15 @@ async function pressTtsSample(screen: Awaited<ReturnType<typeof renderScreen>>) 
 }
 
 describe('Voice declarations through the default Settings Action and Account persistence', () => {
+    it.each(['plain', 'e2ee'] as const)('opens released Settings and publishes their Saved Secret through the shared Home harness (%s)', async mode => {
+        const rawSettings = { secrets: [{ id: 'release-voice-account-key', name: 'Previous account key', kind: 'apiKey',
+            encryptedValue: { _isSecretValue: true, value: 'synthetic-upgrade-value' }, createdAt: 1, updatedAt: 1 }] };
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse(rawSettings), { mode, rawSettings });
+        onTestFinished(account.dispose);
+        expect(account.persistedRawSettings.secrets).toBeUndefined();
+        expect(account.resources).toMatchObject([{ entry: { name: 'Previous account key', materialStatus: 'ready' } }]);
+    });
+
     it('keeps an unacknowledged hosted mode out of Account settings even with agent approval waived', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({
             voice: { providerId: 'local_conversation' },

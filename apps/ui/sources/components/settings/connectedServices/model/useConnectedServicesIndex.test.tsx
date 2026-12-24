@@ -768,34 +768,6 @@ describe('Connected Services index purpose source admission', () => {
             expect(hook.getCurrent().gatewayUnavailable).toBeNull();
         } finally { releaseRead(); await hook.unmount(); }
     });
-    it('admits the selected Machine when its consumer joins a pending generic purpose read', async () => {
-        let releaseRead!: () => void;
-        let markReadStarted!: () => void;
-        const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
-        const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
-        beforeNextPurposeRead = async () => { markReadStarted(); await readGate; };
-        const mountAgentUses = (mode: 'load' | 'cached', machineId: string | null) =>
-            renderHook(() => useConnectedServicesAgentUses({ agents: mode }), { wrapper: createIndexWrapper(machineId) });
-        const generic = await mountAgentUses('cached', null);
-        let selected: Awaited<ReturnType<typeof mountAgentUses>> | undefined;
-        try {
-            await readStarted;
-            selected = await mountAgentUses('load', 'm1');
-            releaseRead();
-            const expectedDefault = purposeValue.bindings[0]!.target;
-            await vi.waitFor(() => expect(selected!.getCurrent().agentUses).toContainEqual(expect.objectContaining({
-                title: 'Codex', defaults: [expectedDefault],
-            })));
-            expect(mutations).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7 })]);
-            await vi.waitFor(() => expect(generic.getCurrent().agentUses).toContainEqual(expect.objectContaining({
-                title: 'Codex', defaults: [expectedDefault],
-            })));
-        } finally {
-            releaseRead();
-            await selected?.unmount();
-            await generic.unmount();
-        }
-    });
     it('loads the selected Machine catalog for a cold Connect sheet and lists its daemon-only fixture', async () => {
         qualifiedAccountsAvailable = true;
         await refreshAuthenticatedServerFeaturesSnapshot({ serverId: runtime.serverId, credentials: runtime.credentials, force: true });
@@ -969,19 +941,6 @@ describe('Connected Services index purpose source admission', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each([
-        { mode: 'load' as const, machineId: 'm1' },
-        { mode: 'cached' as const, machineId: 'm1' },
-        { mode: 'load' as const, machineId: null },
-    ])('moves retained defaults with or without a Machine: %j', async ({ mode, machineId }) => {
-        const hook = await mount(mode, machineId);
-        try {
-            await vi.waitFor(() => expect(readPurposeCatalog().status).toBe('ready'));
-            expect(readPurposeCatalog().value).toEqual(purposeValue);
-            expect(mutations).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7 })]);
-            if (mode === 'cached' || !machineId) expect(machineRpc).not.toHaveBeenCalled();
-        } finally { await hook.unmount(); }
-    });
     it.each(['present', 'deleted'] as const)('treats an admitted %s row as authority without requesting a Machine', async (status) => {
         rowStatus = status;
         content = { t: 'plain', v: { key: 'purposes', value: purposeValue } };
