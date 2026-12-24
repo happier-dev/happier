@@ -8,6 +8,7 @@ import {
   buildTrackedSessionRespawnEnvironmentVariables,
   buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
   buildSpawnSessionOptionsFromRespawnDescriptorV1,
+  replaceSessionRunnerRespawnModelBinding,
   SessionRunnerRespawnDescriptorV1Schema,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './sessionRunnerRespawnDescriptor';
@@ -696,6 +697,42 @@ describe('sessionRunnerRespawnDescriptor', () => {
 
     expect(SessionRunnerRespawnDescriptorV1Schema.safeParse(raw).success).toBe(false);
     expect(buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(raw)).toBeNull();
+  });
+
+  it('leaves a gateway choice to the Session record while a shared Team account paid for the start', () => {
+    const started: SpawnSessionOptions = { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' },
+      modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'shared' } } };
+    const paidByTeam: SpawnSessionOptions = { ...started, teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
+      resourceId: 'resource', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered' }] };
+    const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(paidByTeam);
+    expect(descriptor).toMatchObject({ directory: '/tmp/project' });
+    expect(descriptor).not.toHaveProperty('modelSelection');
+    // A surviving runner still holds the shared account's old address after a daemon restart.
+    expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!).teamCredentialBindings).toEqual([
+      { ...paidByTeam.teamCredentialBindings![0], providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'shared' } }]);
+    // The second restart rebuilds the record from the restored options, which hold no model choice.
+    const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!);
+    expect(buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(restored)?.teamCredentialBindings).toEqual(restored.teamCredentialBindings);
+    // Without that account the gateway itself must have been opened.
+    expect(buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(started)).toBeNull();
+  });
+
+  it('remembers across a daemon restart that a shared account of the chosen pool pays, until the model changes', () => {
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const binding = { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 2, deliveryMode: 'brokered' } as const;
+    const started: SpawnSessionOptions = { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' },
+      teamCredentialBindings: [binding],
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', agentTargetKey, modelId: 'shared', endpointTemplateId: 'api',
+        purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } } } };
+    const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(started)!;
+    const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(SessionRunnerRespawnDescriptorV1Schema.parse(
+      writeSessionRunnerRespawnDescriptorForPersistence(descriptor)));
+    expect(restored.teamCredentialBindings).toEqual([binding]);
+    const moved = replaceSessionRunnerRespawnModelBinding(descriptor, { ...started, teamCredentialBindings: undefined,
+      modelSelection: { v: 1, updatedAt: 2, ref: { agentTargetKey, providerConnectionId: null, modelId: 'own' } } })!;
+    expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(moved)).not.toHaveProperty('teamCredentialBindings');
   });
 
   it('refuses stale Provider binding continuity when the respawn selection is explicitly native', () => {

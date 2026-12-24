@@ -4,7 +4,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import type { AgentProviderRequirementsV1, ProviderSettingsV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import type { AgentProviderRequirementsV1, ProviderBrokerApplicationBindingV1, ProviderSettingsV1, TeamCredentialResourceCatalogEntryV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
@@ -32,6 +32,12 @@ import { ProviderOperationAbandonedError } from '@/providers/operationLifetime';
 
 export type ResolveManagedProviderPurposeBindingIntentSelection = ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
 export type ReadConnectedPoolBrokerSelection = ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
+/** What the shared account active in one of the person's own pools offers these applications; null while an own account is active. */
+export type ReadPoolTeamModels = (input: Readonly<{
+  target: Extract<NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>, { kind: 'group' }>;
+  applications: readonly ProviderBrokerApplicationBindingV1[];
+  signal: AbortSignal;
+}>) => Promise<TeamCredentialResourceCatalogEntryV1['providerModels'] | null>;
 
 /** Project the effective Session choice through the shared purpose-binding writer. */
 export function readProviderConnectedAccountSessionBindings(input: Readonly<{
@@ -136,6 +142,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   observeModels?: ObserveConnectedAccountModels;
   readBrokerSelection?: ReadConnectedPoolBrokerSelection;
+  readPoolTeamModels?: (target: Parameters<ReadPoolTeamModels>[0]['target'], signal: AbortSignal) => ReturnType<ReadPoolTeamModels>;
   catalogCustodianMachineId?: string;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
   provider?: ResolvedProviderContribution;
@@ -194,10 +201,15 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   // A borrowed slot can advertise only the pool's declared application. The
   // worker's later R1 open decides its entitlement and actual model support.
   const borrowed = active && 'borrowedMemberKey' in active ? active : null;
-  const sources = borrowed
+  const ownSources = borrowed ? []
+    : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection, signal });
+  // The person's own list: with a shared account active, the pool offers what that share offers.
+  const poolTeamModels = !borrowed && !ownSources.length && target.kind === 'group'
+    ? await input.readPoolTeamModels?.(target, signal) : null;
+  const sources = borrowed || poolTeamModels
     ? readConnectedAccountCatalogDeclarations(declarations).flatMap(({ endpoints, ...source }) =>
         endpoints.map(endpoint => ({ ...source, endpoint, selection: null })))
-    : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection, signal });
+    : ownSources;
   for (const source of sources) {
       const { provider, endpoint, family, selection } = source;
       const protocol = endpoint.protocol;
@@ -249,7 +261,12 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           isCurrent: async () => !signal.aborted };
         observations.set(selection, observed);
       }
-      const observed = selection ? observations.get(selection) ?? null : null;
+      const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
+        descriptors: poolTeamModels.filter(model => model.availability === 'available'
+          && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
+        stale: false,
+      } : null;
+      if (poolTeamModels && !observed?.descriptors.length) continue;
       // The registry has already admitted these Provider declarations.
       const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
         id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
@@ -265,7 +282,8 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           return {
             descriptor,
             application, sourceFacts, confirmationSource,
-            ...(selection ? { gatewaySlots: [selection.binding] } : {}),
+            ...(selection ? { gatewaySlots: [selection.binding] } : poolTeamModels
+              ? { gatewaySlots: [{ purpose: { consumer: provider.identity, purpose: family.purpose }, target }] } : {}),
             sources: { manual: false, static: !observed, probe: Boolean(observed) },
             confidence: observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
             compatibility: { ...compatibility, confirmed: false },

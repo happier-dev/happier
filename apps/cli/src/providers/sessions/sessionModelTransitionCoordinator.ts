@@ -191,8 +191,9 @@ function readTeamRoute(target: AuthorizedSessionModelTransitionTarget) {
 }
 
 function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget): SessionModelRef {
-  // A pool stays the choice while a shared account of it pays.
+  // A pool, or a gateway that spends one, stays the choice while a shared account of it pays.
   if (target.connectedAccountSelection) return target.connectedAccountSelection;
+  if (target.selection.providerConnectionId !== null) return target.selection;
   const team = readTeamRoute(target);
   if (!team) return target.selection;
   const { kind: _kind, ...route } = team;
@@ -468,7 +469,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
     }
     // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
-    return activeTeam == null && activeTarget.connectedAccountSelection === undefined
+    return (activeTeam == null || activeTarget.selection.providerConnectionId !== null) && activeTarget.connectedAccountSelection === undefined
       && activeTarget.providerBinding?.source?.kind !== 'connected_account';
   };
   let runtimeReplacement: {
@@ -1247,11 +1248,17 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection)
       && (proposal.connectedAccountBinding === undefined
         || isDeepStrictEqual(activeTarget.connectedAccountBinding, proposal.connectedAccountBinding));
-    const requiresConnectedAccountRestart = connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection;
+    // A gateway whose pool runs on a shared Team account opened that account, not itself.
+    const activeTeam = readTeamRoute(activeTarget);
+    const sharedGatewayId = activeTeam != null ? activeTarget.selection.providerConnectionId : null;
+    const staysOnSharedGateway = sharedGatewayId !== null && proposal.selection.providerConnectionId === sharedGatewayId;
+    const carriesSharedGateway = staysOnSharedGateway && sameSelection(activeTarget.selection, proposal.selection);
+    const requiresConnectedAccountRestart = (connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection)
+      || (staysOnSharedGateway && !carriesSharedGateway);
     // Reopening in place keeps the account endpoint and model of the launch, so
     // the Agent's own model needs the same full start as another account's model.
     const leavesConnectedAccountForNative = (activeTarget.providerBinding?.source?.kind === 'connected_account'
-        || activeTarget.connectedAccountSelection !== undefined)
+        || activeTarget.connectedAccountSelection !== undefined || sharedGatewayId !== null)
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
       && !sameSelection(activeTarget.selection, proposal.selection);
@@ -1260,7 +1267,6 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         proposal.selection, 'provider_binding_changed'));
       return;
     }
-    const activeTeam = readTeamRoute(activeTarget);
     const requiresTeamReopen = explicitModel?.ref.source === 'team_resource'
       && !sameTeamResourceBinding(explicitModel.ref, activeTeam);
     let carriesActiveTeamSelection = false;
@@ -1327,7 +1333,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => false,
         };
       } else {
-        target = promptEchoesActiveTarget
+        target = promptEchoesActiveTarget || carriesSharedGateway
           || (proposal.source !== 'prompt' && carriesActiveConnectedAccountSelection)
           || carriesOpenedSelection ? activeTarget
           : await params.authorize(proposal.selection, proposal.callerInputConstraints);

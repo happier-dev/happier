@@ -866,6 +866,27 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
+  it('keeps a saved gateway open on its pool\'s shared account and leaves it only through a full start', async () => {
+    const selection = provider('pc_gateway', 'shared');
+    const team: TeamCredentialProviderModelSelectionV1 = { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 2, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId };
+    const harness = createHarness({ initialTarget: { ...authorized(selection), readAppliedTeamCredentialModel: () => team },
+      authorize: async () => { throw new Error('The person\'s own accounts of this gateway were asked'); } });
+    const dispatch = vi.fn(async () => {});
+    const context = { source: 'prompt' as const, runWithActiveSelection: async (
+      ...[transfer]: Parameters<NonNullable<Parameters<typeof harness.coordinator.submit>[1]['runWithActiveSelection']>>) => {
+      await transfer({ abortSignal: new AbortController().signal, dispatch }); } };
+    const fullStart = { ok: false, status: 'restart_required', reason: 'provider_binding_changed' };
+    try {
+      await expect(harness.coordinator.submit(selection, context)).resolves.toMatchObject({ ok: true, status: 'already_active' });
+      expect(dispatch).toHaveBeenCalledOnce();
+      await expect(harness.coordinator.submit(provider('pc_gateway', 'another'), context)).resolves.toMatchObject(fullStart);
+      await expect(harness.coordinator.submit(native('shared'), context)).resolves.toMatchObject(fullStart);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it.each(['metadata', 'prompt'] as const)('retains an admitted Connected Account source when %s echoes its native model intent', async source => {
     const selection = native('meta/muse-spark-1.3-contributor');
     const descriptor = runtimeBinding(ProviderConnectionIdSchema.parse('pc_fixture'), 'muse-spark-1.3-contributor');

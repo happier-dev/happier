@@ -209,6 +209,7 @@ import {
   resolveSecretReferenceOverlayEnvironment,
 } from '@/settings/secrets/secretReferenceOverlay';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -1898,7 +1899,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? metadata
         : undefined;
     })();
-    const poolRef = opts.modelSelection && 'source' in opts.modelSelection ? opts.modelSelection : undefined;
+    const poolRef = opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection) ? opts.modelSelection : undefined;
     const contributes = opts.engineRegistry?.contributions;
     const runtime = createExecutionRunBridgeRuntime({
       launchAuthority,
@@ -1964,13 +1965,25 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // Only the pool's owner decides which of its accounts pays for a Run.
       ...(poolRef && contributes && opts.runId && canUseInstalledAccount && (launchAuthority === 'installed_account' || isUnnamedOwnerExecutionRun(run)) ? {
         resolvePoolTeamAccount: async (signal: AbortSignal) => {
-          const [{ resolvePoolRunTeamAccount }, { createAccountServerActionDeps }] = await Promise.all([
+          const [{ resolvePoolRunTeamAccount, readOfferingPoolTarget }, { createAccountServerActionDeps }] = await Promise.all([
             import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
-          const credentials = accountSnapshotResolver?.readOperationContext?.()?.credentials ?? await readStoredCredentials();
-          if (!credentials) throw new SessionTeamCredentialLaunchUnavailableError();
-          const decided = await resolvePoolRunTeamAccount({ token: credentials.token, contributes, ref: poolRef,
-            connectedServices: opts.connectedServices ?? null, signal,
-            homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction });
+          const { readModelProjection, machineId } = this;
+          const connectedServices = opts.connectedServices ?? null;
+          const decided = await resolvePoolRunTeamAccount({ contributes, ref: poolRef, connectedServices, signal,
+            ...(readModelProjection && machineId ? { readOfferingTarget: async () => await readOfferingPoolTarget({
+              ref: poolRef, connectedServices, machineId, readModelProjection, signal }) } : {}),
+            readProviderSettings: async () => {
+              const settings = await accountSnapshotResolver?.({ signal }) ?? null;
+              return await prepareProviderSettingsForCli({ readSnapshot: () => settings, signal,
+                operationContext: accountSnapshotResolver?.readOperationContext?.() ?? undefined });
+            },
+            openHome: async () => {
+              const credentials = accountSnapshotResolver?.readOperationContext?.()?.credentials ?? await readStoredCredentials();
+              if (!credentials) throw new SessionTeamCredentialLaunchUnavailableError();
+              return { token: credentials.token,
+                homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction };
+            } });
+          if (!decided.teamCredentialModel && !this.runs.get(opts.runId!)?.launch?.teamCredentialModel) return decided;
           // The Home asks this owner to attest the account while the broker opens.
           const current = this.runs.get(opts.runId!);
           if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');

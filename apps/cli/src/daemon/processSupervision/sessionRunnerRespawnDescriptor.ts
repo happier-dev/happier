@@ -23,7 +23,8 @@ import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionV1Schema } 
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionManagedTargetPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, AgentExecutionTargetV1 } from '@happier-dev/protocol';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -372,6 +373,8 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     agentModeId: z.optional(z.string()),
     agentModeUpdatedAt: z.optional(z.number().check(z.int())),
     modelSelection: z.optional(SessionModelSelectionSchema),
+    // Only while a shared Team account of the chosen pool or gateway pays: the choice itself doesn't name it.
+    teamCredentialBindings: z.optional(z.array(SessionTeamCredentialBindingIntentV1Schema)),
     modelId: z.optional(z.string()),
     modelUpdatedAt: z.optional(z.number().check(z.int())),
     providerBindingMetadataV1: z.optional(SessionProviderBindingMetadataV1Schema),
@@ -559,9 +562,9 @@ export function replaceSessionRunnerRespawnModelBinding(
 ): SessionRunnerRespawnDescriptorV1 | null {
   const selected = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...spawnOptions, environmentVariables: undefined });
   if (!selected) return null;
-  const { backendTarget, backendTargetV2, modelSelection, modelId, modelUpdatedAt, providerBindingMetadataV1 } = selected;
+  const { backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt, providerBindingMetadataV1 } = selected;
   return { ...descriptor, version: selected.version,
-    backendTarget, backendTargetV2, modelSelection, modelId, modelUpdatedAt, providerBindingMetadataV1 };
+    backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt, providerBindingMetadataV1 };
 }
 
 export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
@@ -588,7 +591,17 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   const safeEnvironmentVariables = pickSafeRespawnEnvironmentVariables(spawnOptions.environmentVariables);
   const persistedEnvironmentVariables = pickPersistedEnvironmentVariables(spawnOptions.environmentVariables);
   const runtimeDescriptorV1 = readSpawnRuntimeDescriptorV1(spawnOptions);
-  const selectedProviderConnectionId = spawnOptions.modelSelection ? readSessionModelSelectionProviderConnectionId(spawnOptions.modelSelection) : null;
+  const chosenProviderConnectionId = spawnOptions.modelSelection ? readSessionModelSelectionProviderConnectionId(spawnOptions.modelSelection) : null;
+  // Started on the shared account active in this gateway's pool: the gateway itself was not opened. The
+  // Session keeps the choice, and a restart decides the account again from it.
+  const chosenRef = spawnOptions.modelSelection?.ref;
+  const paidBinding = spawnOptions.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
+  // Options restored from such a record hold no choice, only the binding that names the model.
+  const sharedAccount = (chosenRef ? isSessionModelRefSourceBound(chosenRef) && !('source' in chosenRef && chosenRef.source === 'team_resource')
+    : paidBinding?.resourceId && paidBinding.deliveryMode === 'brokered' && paidBinding.providerModelSelection) ? paidBinding : undefined;
+  const startedOnSharedAccount = chosenProviderConnectionId !== null && !spawnOptions.providerBindingMetadataV1 && Boolean(sharedAccount?.resourceId);
+  const modelSelection = startedOnSharedAccount ? undefined : spawnOptions.modelSelection;
+  const selectedProviderConnectionId = startedOnSharedAccount ? null : chosenProviderConnectionId;
   const backendTarget = selectedProviderConnectionId
     ? backendTargetRefs?.backendTargetV2
     : backendTargetRefs?.backendTarget;
@@ -604,7 +617,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
         || !spawnOptions.providerBindingMetadataV1.model
         || (
           spawnOptions.providerBindingMetadataV1.model.id
-            !== spawnOptions.modelSelection?.ref.modelId
+            !== modelSelection?.ref.modelId
         )
       ))) {
     return null;
@@ -638,12 +651,16 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(typeof spawnOptions.permissionModeUpdatedAt === 'number' ? { permissionModeUpdatedAt: spawnOptions.permissionModeUpdatedAt } : {}),
     ...(typeof spawnOptions.agentModeId === 'string' ? { agentModeId: spawnOptions.agentModeId } : {}),
     ...(typeof spawnOptions.agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt: spawnOptions.agentModeUpdatedAt } : {}),
-    ...(spawnOptions.modelSelection ? { modelSelection: spawnOptions.modelSelection } : {}),
-    ...(spawnOptions.modelSelection && (spawnOptions.modelSelection.v === 1
-      ? spawnOptions.modelSelection.ref.providerConnectionId === null : spawnOptions.modelSelection.ref.source === 'native')
+    ...(modelSelection ? { modelSelection } : {}),
+    // The gateway choice is left out above, so the binding names the model the surviving runner reopens with.
+    ...(sharedAccount?.resourceId && !spawnOptions.providerBindingMetadataV1 ? { teamCredentialBindings: [startedOnSharedAccount && chosenRef
+      ? { ...sharedAccount, providerModelSelection: sharedAccount.providerModelSelection ?? { agentTargetKey: chosenRef.agentTargetKey, modelId: chosenRef.modelId } }
+      : sharedAccount] } : {}),
+    ...(modelSelection && (modelSelection.v === 1
+      ? modelSelection.ref.providerConnectionId === null : modelSelection.ref.source === 'native')
       ? {
-          modelId: spawnOptions.modelSelection.ref.modelId,
-          modelUpdatedAt: spawnOptions.modelSelection.updatedAt,
+          modelId: modelSelection.ref.modelId,
+          modelUpdatedAt: modelSelection.updatedAt,
         }
       : {}),
     ...(spawnOptions.providerBindingMetadataV1
@@ -746,6 +763,7 @@ function buildSpawnSessionOptions(
     ...(typeof descriptor.agentModeId === 'string' ? { agentModeId: descriptor.agentModeId } : {}),
     ...(typeof descriptor.agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt: descriptor.agentModeUpdatedAt } : {}),
     ...(descriptor.modelSelection ? { modelSelection: descriptor.modelSelection } : {}),
+    ...(descriptor.teamCredentialBindings ? { teamCredentialBindings: descriptor.teamCredentialBindings } : {}),
     ...(descriptor.providerBindingMetadataV1
       ? { providerBindingMetadataV1: descriptor.providerBindingMetadataV1 }
       : {}),

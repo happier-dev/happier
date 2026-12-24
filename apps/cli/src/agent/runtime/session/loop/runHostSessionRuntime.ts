@@ -73,7 +73,7 @@ import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunSt
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
 import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readSessionReasoningEffortChoice } from '@/agent/runtime/sessionConfigOptionOverrideSync';
-import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
+import { projectAppliedChildConnectedServices } from './appliedChildConnectedServices';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -1166,8 +1166,8 @@ async function runHostedSessionRuntime(
   const teamModelIntentCandidate = (() => {
     const binding = opts.teamCredentialBindings?.find((candidate) => candidate.slot.kind === 'provider_model');
     const selection = opts.modelSelection;
-    // A pool stays the person's choice while a shared account of it pays.
-    return !(selection?.v === 2 && selection.ref.source === 'connected_account')
+    // A pool, or a gateway that spends one, stays the person's choice while a shared account of it pays.
+    return !(selection && isSessionModelRefSourceBound(selection.ref) && !('source' in selection.ref && selection.ref.source === 'team_resource'))
       && binding?.slot.kind === 'provider_model'
       && binding.resourceId !== null
       && typeof opts.primaryTeamId === 'string'
@@ -1257,11 +1257,11 @@ async function runHostedSessionRuntime(
       connectedAccountSelection: launchConnectedAccountSelection,
       handoff: providerBindingHandoff,
     });
-  } else if ((selectedProviderConnectionId || (launchConnectedAccountSelection && !launchTeamBinding)) && !hasLateEnvironmentAdmission) {
+  } else if ((selectedProviderConnectionId || launchConnectedAccountSelection) && !launchTeamBinding && !hasLateEnvironmentAdmission) {
     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
   const providerBindingMetadataUpdate = providerBindingHandoff?.sessionBindingMetadata
-    ?? (launchModelRef?.providerConnectionId === null ? null : undefined);
+    ?? (launchModelRef?.providerConnectionId === null || launchTeamBinding ? null : undefined);
   let disposeAgentSessionRealtimeVoiceRpc: (() => void) | null = null;
   let disposeSessionFollowWake: (() => void) | null = null;
   try {
@@ -3761,8 +3761,8 @@ async function runHostedSessionRuntime(
       connectedAccountSelection: initialConnectedAccountSelection,
       handoff: activeProviderBindingHandoff,
     });
-  } else if (initialActiveSelection.providerConnectionId !== null
-    || (initialConnectedAccountSelection && !hookRuntime.readAppliedTeamCredentialModel?.())) {
+  } else if ((initialActiveSelection.providerConnectionId !== null || initialConnectedAccountSelection)
+    && !hookRuntime.readAppliedTeamCredentialModel?.()) {
     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
   const initialActiveTargetBasis: AuthorizedSessionModelTransitionTarget = {
@@ -3799,6 +3799,7 @@ async function runHostedSessionRuntime(
           source,
           runner: runnerProcessIdentity,
           teamCredentialModel: hookRuntime.readAppliedTeamCredentialModel && !target.connectedAccountSelection
+            && target.selection.providerConnectionId === null
             ? hookRuntime.readAppliedTeamCredentialModel() : null,
           connectedAccountSelection: target.connectedAccountSelection,
         })
@@ -4379,7 +4380,7 @@ async function runHostedSessionRuntime(
   ): Promise<ExecutionRunAppliedParentSelection> {
     const unavailable = (
       reason: 'model_coordinator_unavailable' | 'model_transition_unavailable'
-        | 'native_applied_selection_unavailable' | 'team_model_mismatch' | 'team_route_mismatch'
+        | 'native_applied_selection_unavailable' | 'team_model_mismatch'
         | 'connected_services_read_failed' | 'connected_services_unavailable' | 'session_retired'
         | 'applied_target_changed' | 'native_applied_selection_changed',
       transition?: Readonly<{
@@ -4407,7 +4408,6 @@ async function runHostedSessionRuntime(
     if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;
-    if (teamCredentialModel && !appliedTarget.connectedAccountSelection && isSessionModelRefSourceBound(modelSelection)) return unavailable('team_route_mismatch');
     const connected = await readAppliedParentConnectedServices({
       sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
     }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
@@ -4434,12 +4434,13 @@ async function runHostedSessionRuntime(
       status: 'applied',
       backendTarget: runtimeOpts.backendTarget ?? { kind: 'backend', backendId: policyAgentId },
       modelId: unknownNativeModel ? null : modelSelection.modelId,
-      // A child Run gets the pool and decides at its own start which account pays.
-      ...(teamCredentialModel && !appliedTarget.connectedAccountSelection ? { teamCredentialModel } : unknownNativeModel ? {} : { modelSelection }),
-      connectedServices: filterSuppressedConnectedServiceBindings({
-        bindings: connected.connectedServices,
+      // A child Run gets the pool or gateway and decides at its own start which account pays.
+      ...(teamCredentialModel && !isSessionModelRefSourceBound(modelSelection) ? { teamCredentialModel } : unknownNativeModel ? {} : { modelSelection }),
+      connectedServices: projectAppliedChildConnectedServices({
+        applied: connected.connectedServices,
         suppressConnectedServiceIds: appliedTarget.runtimeBindingBasis?.agentSupport.authIsolation.suppressConnectedServiceIds ?? [],
-      }).bindings,
+        modelSelection, modelAccount: appliedTarget.connectedAccountBinding?.target, metadata: currentLifecycleSession.getMetadataSnapshot(),
+      }),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     };
   }

@@ -2441,6 +2441,12 @@ share has ended, the start is refused with that reason and no other account is u
 names another person as its requester neither reads the owner's pool nor changes the record. A
 guest's message that wakes the owner's closed Session names nobody and counts as the owner's own
 start: it records the account the owner made active.
+The same start rule covers a saved managed gateway whose slot holds such a pool. The gateway itself is not
+opened: the start runs through the Team's broker, and the saved choice stays the gateway. A gateway with several
+slots uses the borrowed account only for models that account offers. The Machine's model list asks the
+Team's catalog for the active borrowed account's models, for its owner only. The runner's restart
+record keeps the Team binding, without a secret, so a restarted daemon knows that its broker address is no
+longer current. When a share is gone, the Home makes the next enabled account of the pool active.
 Renewal, the usage pause and the pool move belong to the Account that owns the binding, not to
 the Session: a guest's account uses the guest's own runtime or none, and a shared account
 stays with the Account that shares it (`resolveBindingAccountRuntime`).

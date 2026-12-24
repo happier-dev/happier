@@ -15188,7 +15188,10 @@ export async function startDaemonSessionControlRuntime(
                       && teamBinding.deliveryMode === 'brokered'
                       && operation.expectedResourceRevision < teamBinding.expectedResourceRevision;
                     if (teamBinding.expectedResourceRevision !== operation.expectedResourceRevision && !canRefreshRevision) return null;
-                    const selection = teamBinding.providerModelSelection ?? tracked.spawnOptions?.modelSelection?.ref;
+                    const launched = tracked.spawnOptions?.teamCredentialBindings?.find(candidate =>
+                      candidate.slot.kind === 'provider_model' && candidate.resourceId === operation.resourceId);
+                    const selection = teamBinding.providerModelSelection ?? tracked.spawnOptions?.modelSelection?.ref
+                      ?? (launched?.resourceId ? launched.providerModelSelection : undefined);
                     const teamId = teamBinding.teamId ?? tracked.spawnOptions?.primaryTeamId;
                     if (typeof teamId !== 'string'
                       || selection?.agentTargetKey !== operation.agentTargetKey

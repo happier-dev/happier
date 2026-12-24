@@ -91,7 +91,7 @@ import {
   ProviderOperationAbandonedError,
 } from '@/providers/operationLifetime';
 import { selectCurrentProviderEndpointHealthByTemplateId } from '@/providers/connections/runtimeSummary';
-import { projectProviderBrokerApplication, resolveTeamCredentialPurposeProvider } from '@/providers/broker/applicationProjection';
+import { projectAgentProviderBrokerApplications, projectProviderBrokerApplication, resolveTeamCredentialPurposeProvider } from '@/providers/broker/applicationProjection';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { projectProviderModelLoadCapability, resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { projectProviderModelReasoningForAgent, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -364,6 +364,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   invokeConnectedAccountNativeModels?: InvokeConnectedAccountNativeModels;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   readConnectedPoolBrokerSelection?: import('./connectedAccountCatalog').ReadConnectedPoolBrokerSelection;
+  readPoolTeamModels?: import('./connectedAccountCatalog').ReadPoolTeamModels;
   listProviderConnectedAccountProfiles?: RuntimeProviderAccountModelProjectionContext['listProviderConnectedAccountProfiles'];
   observeConnectedAccountTargetAvailability?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['observeTargetAvailability'];
   readConnectedAccountCatalogCustodianMachineId?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>;
@@ -773,7 +774,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           const invokeNative = accountContext ? accountContext.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels;
           // The Account that keeps this computer reads its own accounts, also when a request names it.
           const admission = accountContext?.savedSecretOperationContext?.machineAdmission;
-          const observe = !accountContext || (admission && isCustodianMachineAdmission(admission))
+          const ownsComputer = !accountContext || Boolean(admission && isCustodianMachineAdmission(admission));
+          const observe = ownsComputer
             ? input.observeConnectedAccountSourceModels : accountContext.observeConnectedAccountSourceModels;
           const sources: {
             target: NonNullable<typeof request.connectedAccountTarget>;
@@ -872,6 +874,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               providerSettings, resolveSelection, signal: operationLifetime.signal, observeModels,
               ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
                 ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
+              ...(source.sessionPurpose && ownsComputer && input.readPoolTeamModels ? { readPoolTeamModels: (target, signal) =>
+                input.readPoolTeamModels!({ target, applications: projectAgentProviderBrokerApplications({ registry,
+                  agentTargetKey: request.agentTargetKey, acceptedProtocols: adapter?.support.acceptsProtocols ?? [] }), signal }) } : {}),
               ...(catalogCustodianMachineId ? { catalogCustodianMachineId, readModelProjection: input.readModelProjection } : {}),
             });
             return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
@@ -1031,11 +1036,65 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       };
       const initialRuntimeState = await sharedRuntime.runtimeStore.read();
       const initialRuntimeStateForConnection = indexRuntimeState(initialRuntimeState);
-      const placedProjections = new Map<string, Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>>();
+      type ResponseGroup = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>['groups'][number];
+      // Rows another owner observed; this Machine decides their compatibility.
+      const placedProjections = new Map<string, Readonly<{ groups: readonly (Omit<ResponseGroup, 'rows'> & Readonly<{
+        rows: readonly Pick<ResponseGroup['rows'][number], 'ref' | 'descriptor' | 'gatewaySlots' | 'sources' | 'confidence' | 'catalog' | 'loadState'>[];
+      }>)[]; refreshFailures?: DaemonProviderModelProjectionRefreshFailureV1[] }>>();
+      const resolveConnectionRecord = (connectionId: ProviderConnectionId) => resolveProviderConnectionForMachine({ connectionId,
+        machineId: request.machineId, providerSettings: settingsRead.settings, registry,
+        dnsEvidenceByEndpointUrl: dnsEvidenceByConnectionId.get(connectionId)!,
+        ...(input.localCandidateUrlsByConnectionId ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId } : {}),
+      });
+      const machineAdmission = accountContext?.savedSecretOperationContext?.machineAdmission;
+      const readPoolTeamModels = !accountContext || (machineAdmission && isCustodianMachineAdmission(machineAdmission))
+        ? input.readPoolTeamModels : undefined;
+      /** With shared accounts active in a gateway's pools, a start runs on those accounts, so the gateway lists what they offer. */
+      const readGatewayPoolTeamModels = async (connection: (typeof settingsRead.settings.connections)[number]) => {
+        const pools = Object.entries(connection.purposeBindingDefaults ?? {}).flatMap(([purpose, target]) =>
+          target.kind === 'group' ? [{ purpose, target }] : []);
+        const resolved = readPoolTeamModels && pools.length ? resolveConnectionRecord(connection.id) : null;
+        if (!readPoolTeamModels || resolved?.status !== 'resolved' || resolved.record.source.kind !== 'contribution') return;
+        const { record } = resolved;
+        const { pluginId, definition } = resolved.record.source;
+        const consumer = { pluginId, localId: definition.id };
+        const applications = projectAgentProviderBrokerApplications({ registry, agentTargetKey: request.agentTargetKey,
+          acceptedProtocols: adapter.support.acceptsProtocols });
+        const offered = await awaitWithinProviderOperation(Promise.all(pools.map(async ({ purpose, target }) => {
+          const models = await readPoolTeamModels({ target, applications, signal: operationLifetime.signal }).catch(error => {
+            operationLifetime.signal.throwIfAborted();
+            logProviderUnexpectedFailure('model_projection', error);
+            return null;
+          });
+          return (models ?? []).filter(model => model.availability === 'available'
+            && buildQualifiedPluginContributionKey(model.application.implementationIdentity) === buildQualifiedPluginContributionKey(consumer))
+            .map(({ descriptor }) => ({ descriptor, slot: { purpose: { consumer, purpose }, target } }));
+        })), operationLifetime);
+        const models = offered.flat();
+        if (!models.length) return;
+        resolutionFailures.delete(connection.id);
+        placedProjections.set(connection.id, { groups: [{
+          connectionId: connection.id, catalogObserved: true, providerName: definition.name, connectionName: record.displayName,
+          connectionRole: record.connection.role, connectionDisplayNameMode: record.connection.displayNameMode,
+          connectionRevision: connection.revision, modelLoadAction: 'descriptor_absent', authorization: { authorized: true },
+          manualModelPolicy: 'catalog-only', supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
+          rows: models.map(({ descriptor, slot }) => ({
+            ref: { agentTargetKey: request.agentTargetKey, providerConnectionId: connection.id, modelId: descriptor.id },
+            descriptor, gatewaySlots: [slot], sources: { manual: false, static: false, probe: true }, confidence: 'probe' as const,
+            catalog: { stale: false }, loadState: 'unknown' as const,
+          })),
+        }] });
+      };
       // Resolve the immutable Account/registry basis once per source. A slow
       // source spends the existing operation budget, and only that source is
       // refused; successful admissions survive the later observation refresh.
       const resolvePresentationContext = async (connection: (typeof settingsRead.settings.connections)[number]) => {
+        const resolved = await resolveOwnPresentationContext(connection);
+        if (!resolutionFailures.has(connection.id)) return resolved;
+        await readGatewayPoolTeamModels(connection);
+        return placedProjections.has(connection.id) ? { connection, context: null } : resolved;
+      };
+      const resolveOwnPresentationContext = async (connection: (typeof settingsRead.settings.connections)[number]) => {
         const identity = { connectionId: connection.id, machineId: request.machineId };
         const failure = resolutionFailures.get(connection.id);
         if (failure) return { connection, context: { status: 'error' as const, error: failure } };
@@ -1189,11 +1248,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           if (!group) continue;
           if (group.managedSourceModelCatalogs) managedSourceCatalogsByConnectionId.set(group.connectionId, group.managedSourceModelCatalogs);
           const connection = connectionsById.get(group.connectionId)!;
-          const resolved = resolveProviderConnectionForMachine({ connectionId: group.connectionId,
-            machineId: request.machineId, providerSettings: settingsRead.settings, registry,
-            dnsEvidenceByEndpointUrl: dnsEvidenceByConnectionId.get(group.connectionId)!,
-            ...(input.localCandidateUrlsByConnectionId ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId } : {}),
-          });
+          const resolved = resolveConnectionRecord(group.connectionId);
           if (resolved.status !== 'resolved') continue;
           const record = resolved.record;
           resolvedConnectionById.set(group.connectionId, record);

@@ -31,7 +31,7 @@ import { projectAgentProviderBrokerApplications } from '@/providers/broker/appli
 import type { DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from '@/providers/broker/providerBrokerPrivateProtocol';
-import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { ApiClient } from '@/api/api';
@@ -54,7 +54,7 @@ import { createNativeSessionClientTestPort } from '@/agent/runtime/registry/engi
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
-import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
@@ -216,7 +216,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   afterAll(async () => { await pluginReloadController.shutdown(); });
 
   const runJourney = async (brokerOnly: boolean, onTestFailed: TestContext['onTestFailed'], resumeOnly = false, uiAuthoring: boolean | 'profile' = false,
-    startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false, ownPool = false) => withTempHappyCliEntrypoint(async entrypoint => {
+    startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false,
+    /** The person chose their pool itself, or a gateway that spends it. */
+    ownPool?: 'direct' | 'gateway') => withTempHappyCliEntrypoint(async entrypoint => {
     let phase = 'setup';
     let borrowedActive = false;
     let beforeSessionWrite: (() => Promise<unknown>) | undefined;
@@ -281,7 +283,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     const worker = await createManagedRunLaunchFixture({ directory: join(directory, 'agent'), happyHomeDir: configuration.happyHomeDir,
       controller: pluginReloadController, physicalGateway: true, signedOutAgentCli: true, readUpstreamAnswer: true,
       includeBundledDeclarations: true,
-      runtimeCredentialHeader: { name: 'x-api-key', format: 'raw' },
+      // The person's own gateway signs its Agents in with a bearer token.
+      ...(ownPool === 'gateway' ? {} : { runtimeCredentialHeader: { name: 'x-api-key', format: 'raw' as const } }),
       ...(ownPool ? { gatewayAccountService: service, connectedAccountModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna' }],
         sourceEnvelopeTransport: 'cpx-v1' as const,
         resolveAccountTarget: async (_target: unknown, signal: AbortSignal) => { signal.throwIfAborted();
@@ -385,6 +388,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
       const recipientSnapshot = { ...worker.snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
         settings: AccountSettingsSchema.parse({}), providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: empty } };
       setActiveAccountSettingsSnapshot(recipientSnapshot);
+      const ownGatewayCatalog = splitProviderSettingsV1({ ...worker.providerSettings,
+        manualModelsByConnectionId: { 'run-gateway': [{ id: 'gpt-5.6-luna', addedAt: 1 }] },
+        connections: worker.providerSettings.connections.map(connection => ({ ...connection,
+          purposeBindingDefaults: { upstream: { kind: 'group' as const, service, groupId: 'own-pool' } } })) }).catalog;
       const unavailable = async (): Promise<never> => { throw new Error('Unexpected private source mutation'); };
       const sourceAgentId = readAgentRoutingIdForContributionIdentity(
         indexAgentRoutingIdsByContributionIdentity([...sourceLease.registry.contributes.agentDefinitionsById.values()]),
@@ -597,7 +604,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         expect(qualified).toMatchObject({ compatibility: { result: { status: 'experimental' }, confirmed: true } });
         // D23: launch the Team route without creating a recipient confirmation.
         expect(recipientSnapshot.providerConnectionsCatalog.catalog.experimentalBindingConfirmations).toEqual([]);
-        setActiveAccountSettingsSnapshot(recipientSnapshot);
+        setActiveAccountSettingsSnapshot(ownPool !== 'gateway' ? recipientSnapshot : { ...recipientSnapshot, settingsVersion: recipientSnapshot.settingsVersion + 1,
+          providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: ownGatewayCatalog } });
         const api = await ApiClient.create(credentials);
         api.setLocalMachineId(worker.machineId);
         const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device-local-key.json') });
@@ -657,7 +665,12 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           } });
         let runner: Promise<void> | undefined;
         const ownPoolPurpose = { consumer: worker.gateway.identity, purpose: 'upstream' };
-        const ownPoolServices = { v: 2 as const, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
+        const ownPoolChosenRef = ownPool === 'gateway'
+          ? { providerConnectionId: 'run-gateway', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id }
+          : { source: 'connected_account' as const, purpose: ownPoolPurpose, endpointTemplateId: 'api',
+            agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id };
+        // A gateway names its pool itself; the Session binds no Account.
+        const ownPoolServices = ownPool === 'gateway' ? { v: 2 as const, bindingsByServiceId: {} } : { v: 2 as const, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
           source: 'connected' as const, selection: 'group' as const, groupId: 'own-pool' } } };
         const launchedOn: string[] = [];
         let ownPoolChoice = ownPool;
@@ -691,15 +704,15 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           const acceptedTeamBinding = attach.snapshot.acceptedTeamCredentialBinding;
           if (ownPoolChoice) {
             // Whatever pays for it, the person's choice stays the pool.
-            const choice = { source: 'connected_account', purpose: ownPoolPurpose };
+            const choice = ownPool === 'gateway' ? { providerConnectionId: 'run-gateway' } : { source: 'connected_account', purpose: ownPoolPurpose };
             expect(launch.modelSelection?.ref).toMatchObject(choice);
             const saved = attach.snapshot.ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
               sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
             }) : attach.snapshot.metadata;
-            expect(saved.modelSelectionIntentV2?.ref).toMatchObject(choice);
+            expect(saved.modelSelectionIntentV2?.ref ?? saved.modelSelectionIntentV1?.selection).toMatchObject(choice);
             expect(JSON.parse(environment.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null'), 'the pool stays the Session\'s Account')
               .toEqual(ownPoolServices);
-            launchedOn.push(environment.RUN_PROVIDER_URL ? 'own account' : 'no gateway');
+            launchedOn.push(environment.RUN_PROVIDER_URL || startup.spawnOptions?.providerBindingMetadataV1 ? 'own account' : 'no gateway');
           }
           if (ownPool && !acceptedTeamBinding?.resourceId) {
             const own = trackedForPid(os.pid);
@@ -948,6 +961,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               processEnv: { ...process.env, RUN_NATIVE_API_KEY: '', HAPPIER_HOME_DIR: worker.happyHomeDir },
               resolveProvidersFeatureEnabled: () => true,
               ...(ownPool ? {
+                projectProviderModelsForAccount: createRuntimeProviderModelManagementServices({ machineId: worker.machineId,
+                  happyHomeDir: worker.happyHomeDir, featureGate: { isEnabled: () => true }, modelSettingsMutation: unavailable,
+                  acquireRuntimeLease: async () => ({ ...worker.lease, release: async () => {} }),
+                  getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot }).projectModelsForAccount,
                 resolveManagedPurposeBindingIntent: worker.gateway!.purposeBindingOwner.resolveBindingIntent,
                 resolveManagedPurposeBindingIntentSelection: worker.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
                 managedProviderAccountAuthority: { readCredentials: async () => credentials,
@@ -1061,8 +1078,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 activeTeamCredentialMemberKey: member === 'own' ? null : borrowedMember.id } }); };
             const poolStart = { directory, machineId: worker.machineId, permissionMode: 'default' as const,
               agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-              connectedServices: ownPoolServices, modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'connected_account' as const,
-                purpose: ownPoolPurpose, endpointTemplateId: 'api', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id } } };
+              connectedServices: ownPoolServices,
+              modelSelection: createPersonalSessionModelSelection(ownPoolChosenRef, 1) };
             /** The Home's record of the shared account this Session runs on. */
             const savedAccount = async () => (await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } }))
               .map(row => ({ slotKind: row.slotKind, resourceId: row.resourceId }));
@@ -1503,7 +1520,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   it('settles pre-created brokered Team startup through the real control webhook',
     ({ onTestFailed }) => runJourney(false, onTestFailed, true, false, ['exited', 'acknowledged', 'misbound']));
   it('runs a person\'s own pool on the shared account active in it, at a start and at every reopen',
-    ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, true));
+    ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'direct'));
+  it('runs a person\'s own gateway on the shared account active in its pool, at a start and at every reopen',
+    ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'gateway'));
   it('opens the offered source catalog revision through the real Home broker route and source runtime',
     ({ onTestFailed }) => runJourney(true, onTestFailed));
   it('runs gpt-5.6-luna with an answer distinct from its prompt through recipient confirmation, CLI/RPC ingress and protected attach',

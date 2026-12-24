@@ -1,4 +1,4 @@
-import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
@@ -40,13 +40,13 @@ export type ExecutionRunResumeBackendOptions = Readonly<{
 }>;
 
 /**
- * The Team account the person picked. Beside a pool it only records which of the pool's accounts paid for the
- * last start: the pool stays the choice, and the next start decides anew.
+ * The Team account the person picked. Beside a pool, or a gateway that spends one, it only records which of the pool's accounts paid for the
+ * last start: that stays the choice, and the next start decides anew.
  */
 export function readChosenTeamCredentialModel(
   launch: ExecutionRunState['launch'] | null | undefined,
 ): Pick<NonNullable<ExecutionRunState['launch']>, 'teamCredentialModel'> {
-  const fromPool = launch?.modelSelection && 'source' in launch.modelSelection;
+  const fromPool = launch?.modelSelection && isSessionModelRefSourceBound(launch.modelSelection);
   return launch?.teamCredentialModel && !fromPool ? { teamCredentialModel: launch.teamCredentialModel } : {};
 }
 

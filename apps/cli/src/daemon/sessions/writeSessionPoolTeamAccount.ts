@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
-import type { SessionModelSelectionV2 } from '@happier-dev/protocol';
+import { SessionModelSelectionV2Schema, readSessionModelSelectionProviderConnectionId, type SessionModelSelection, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 
@@ -33,17 +33,20 @@ export function isSessionPoolTeamAccountCurrent(
 
 /**
  * Records at the Home which shared account a Session's pool runs on, or that it runs on none, through the
- * write a direct pick of that account makes. The person's saved choice stays the pool.
+ * write a direct pick of that account makes. The person's saved choice stays the pool or gateway.
  */
 export async function writeSessionPoolTeamAccount(input: Readonly<{
     credentials: StoredCredentials;
     sessionId: string;
-    choice: SessionModelSelectionV2;
+    choice: SessionModelSelection;
     binding: AccountBinding | null;
     attach: SessionAttachFilePayload;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ choice: SessionModelSelectionV2; attach: SessionAttachFilePayload }>> {
-    const { credentials, sessionId, choice, signal } = input;
+    const { credentials, sessionId, signal } = input;
+    // The Home takes the account beside the choice only in the epoch that names its source.
+    const choice = input.choice.v === 2 ? input.choice : SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: input.choice.updatedAt,
+        ref: { source: 'account_provider_connection', ...input.choice.ref } });
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId, signal });
     if (!rawSession) throw Object.assign(new Error('The Session is unavailable'), { code: 'session_not_found' });
     const candidate = createModelIntentV2MetadataCasCandidate({ selection: choice });

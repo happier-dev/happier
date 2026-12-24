@@ -2161,8 +2161,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let transformAgentChildLaunchEnvironment:
                 ((environment: Readonly<Record<string, string>>) =>
                     Readonly<Record<string, string>>) | null = null;
+            const teamCredentialBinding = sessionInput.teamCredentialBindings?.find((candidate) => (
+                candidate.slot.kind === 'provider_model'
+            )) ?? sessionInput.resume.sessionAttachSecret?.snapshot?.acceptedTeamCredentialBinding;
+            // While a shared account pays, its Team's broker is the binding, also behind the person's own gateway.
+            const paidByTeam = teamCredentialBinding?.slot.kind === 'provider_model' && teamCredentialBinding.resourceId !== null;
             const selectedProviderConnectionId =
-                modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
+                modelSelection && !paidByTeam ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
             let launchHandoff = hostRuntimeParams.providerBindingLaunchHandoff;
             let useRunnerManagedProviderBinding = false;
             const cleanupLateProviderBindingMaterialization = async () => {
@@ -2355,7 +2360,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hostRuntimeParams.getWorkspaceWrites,
                     { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
                         admittedModelSelection: replacementSelection,
-                        allowPendingProviderBinding: useRunnerManagedProviderBinding,
+                        allowPendingProviderBinding: useRunnerManagedProviderBinding || paidByTeam,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
                 );
             } catch (error) {
@@ -2875,9 +2880,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...publicBinding.additionalRedactionValues,
                 ]);
             }
-            const teamCredentialBinding = sessionInput.teamCredentialBindings?.find((candidate) => (
-                candidate.slot.kind === 'provider_model'
-            )) ?? sessionInput.resume.sessionAttachSecret?.snapshot?.acceptedTeamCredentialBinding;
             // The Team credential custody this runtime generation actually
             // opened. An inheriting Execution Run consumes exactly this
             // (`teams-lane-10/PLAN.md` §2.3), never a later re-derivation.

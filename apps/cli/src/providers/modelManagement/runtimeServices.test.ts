@@ -1124,6 +1124,71 @@ describe('runtime provider model-management composition', () => {
     }
   });
 
+  it('lists what the shared account active in the person\'s own pool offers, and keeps the pool as the choice', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    const service = { pluginId: 'acme.shared-registry', localId: 'accounts' };
+    const consumer = { pluginId: 'acme.shared-registry', localId: 'gateway' };
+    const target = { kind: 'group' as const, service, groupId: 'own-pool' };
+    const unexpected = async (): Promise<never> => { throw new Error('No credential or mutation while listing models'); };
+    const purposes = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+      selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+      // What the pool resolves to while its active account belongs to a Team.
+      resolveTarget: async () => null,
+    });
+    const reads: unknown[] = [];
+    let snapshot = fixture.snapshot;
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+      getAccountSettingsSnapshot: () => snapshot,
+      resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
+      resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+      readPoolTeamModels: async ({ target: pool, applications }) => {
+        reads.push(pool);
+        return applications.flatMap(application => [['shared-model', 'available'], ['refused-model', 'policy_denied']] .map(([id, availability]) =>
+          TeamCredentialProviderModelCatalogEntryV1Schema.parse({
+            selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 1,
+              deliveryMode: 'brokered', agentTargetKey: fixture.agentTargetKey, modelId: id },
+            descriptor: { id, name: id }, application, sourceRevision: 'source-v1', availability,
+          })));
+      },
+      modelSettingsMutation: unexpectedModelSettingsMutation });
+    const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+      connectedServices: { v: 2 as const, bindingsByServiceId: {
+        'acme.shared-registry/accounts': { source: 'connected' as const, selection: 'group' as const, groupId: 'own-pool' } } } };
+    try {
+      const listed = await services.projectModels(request);
+      expect(listed, JSON.stringify(listed)).toMatchObject({ status: 'success', groups: [{ connectedAccountTarget: target, rows: [{
+        ref: { source: 'connected_account', purpose: { consumer, purpose: 'upstream' }, endpointTemplateId: 'api', modelId: 'shared-model' },
+        gatewaySlots: [{ purpose: { consumer, purpose: 'upstream' }, target }], confidence: 'probe', compatibility: { confirmed: true },
+      }] }] });
+      expect(reads).toEqual([target]);
+      // A Run inside a Session asks the same list which of its Accounts the choice means.
+      await expect(services.projectModels({ ...request, connectedAccountSourcePurpose: { consumer, purpose: 'upstream' } }))
+        .resolves.toMatchObject({ status: 'success', groups: [{ connectedAccountTarget: target }] });
+
+      // The same pool behind the person's saved gateway, which an Agent without that service signs in through.
+      const catalog = fixture.snapshot.providerConnectionsCatalog;
+      if (catalog?.status !== 'ready') throw new Error('Expected the saved gateway');
+      snapshot = { ...fixture.snapshot, providerConnectionsCatalog: { ...catalog, catalog: { ...catalog.catalog,
+        connections: catalog.catalog.connections.map(connection => ({ ...connection, purposeBindingDefaults: { upstream: target } })) } } };
+      const gatewayRequest = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, sourceConnectionId: ProviderConnectionIdSchema.parse('run-gateway') };
+      const gateway = await services.projectModels(gatewayRequest);
+      expect(gateway, JSON.stringify(gateway)).toMatchObject({ status: 'success', groups: [{ connectionId: 'run-gateway', rows: [{
+        ref: { providerConnectionId: 'run-gateway', modelId: 'shared-model' },
+        gatewaySlots: [{ purpose: { consumer, purpose: 'upstream' }, target }] }] }] });
+      expect(gateway).not.toHaveProperty('refreshFailures');
+      // Another person asking this computer gets no list from the owner's pool.
+      reads.length = 0;
+      const foreign = await services.projectModelsForAccount(gatewayRequest, {
+        getAccountSettingsSnapshot: () => snapshot, resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
+        resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+        signal: new AbortController().signal, isCurrent: () => true });
+      expect(reads).toEqual([]);
+      expect(JSON.stringify(foreign)).not.toContain('shared-model');
+    } finally { await fixture.cleanup(); }
+  });
+
   it('starts independent Provider profile reads in one wave', async () => {
     const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
     const first = { pluginId: 'acme.shared-registry', localId: 'accounts' };

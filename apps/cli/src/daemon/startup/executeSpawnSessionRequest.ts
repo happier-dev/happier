@@ -38,6 +38,7 @@ import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import type {
     ConnectedServiceBindingsV2,
     QualifiedConnectedAccountPurposeBindingV1,
@@ -188,6 +189,7 @@ import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
 import { projectAdmittedSpawnProfileValues, refuseSpawnLaunchProfile, type ResolveSpawnLaunchProfileDefaultsResult } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
@@ -899,9 +901,10 @@ export async function executeSpawnSessionRequest(
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
-            // With a pool saved as the model source, the Home's record only says what paid for the last start.
+            // With a pool, or a gateway that spends pools, saved as the model source, the Home's record only says what paid for the last start.
             // The step below decides it anew; a record the person set by picking an account keeps the path here.
-            const poolIsModelSource = !scopedSession && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account';
+            const poolIsModelSource = !scopedSession && modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection.ref)
+                && !('source' in modelSelection.ref && modelSelection.ref.source === 'team_resource');
             if (poolIsModelSource && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
                 options = { ...options, teamCredentialBindings: options.teamCredentialBindings.filter(binding => binding.slot.kind !== 'provider_model') };
             }
@@ -982,17 +985,19 @@ export async function executeSpawnSessionRequest(
             const requesterOwnsPool = requesterAccountId === credentialAccountId;
             const poolConnectedServices = ConnectedServiceBindingsV2Schema.safeParse(options.connectedServices).data ?? null;
             let poolTeamLaunch: Awaited<ReturnType<typeof preparePoolTeamCredentialLaunch>> | null = null;
-            if (poolIsModelSource && !preparedProviderRestart && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account') {
+            if (poolIsModelSource && !preparedProviderRestart && modelSelection) {
                 const poolRef = modelSelection.ref;
+                const { homeDomainAction } = createAccountServerActionDeps({ token: params.credentials.token, credentials: params.credentials });
                 try {
-                    const active = requesterOwnsPool ? await readPoolActiveTeamCredential({ token: params.credentials.token,
+                    const active = requesterOwnsPool ? await readPoolActiveTeamCredential({
+                        openHome: async () => ({ token: params.credentials.token, homeDomainAction }),
+                        readProviderSettings: () => prepareProviderSettingsForCli({ readSnapshot: readLaunchSettings,
+                            operationContext: requesterRuntime?.bootstrap.savedSecretOperationContext, credentials: params.credentials, signal: params.signal }),
                         contributes: appliedPluginRuntimeLease.registry.contributes, ref: poolRef, connectedServices: poolConnectedServices, signal: params.signal })
                         : retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null && retainedTeamBinding.teamId
                             ? { teamId: retainedTeamBinding.teamId, resourceId: retainedTeamBinding.resourceId } : null;
                     if (active) poolTeamLaunch = await preparePoolTeamCredentialLaunch({ active, ref: poolRef,
-                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease,
-                        homeDomainAction: createAccountServerActionDeps({ token: params.credentials.token,
-                            credentials: params.credentials }).homeDomainAction,
+                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction,
                         directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
                         executionMachineId: options.machineId, signal: params.signal });
                 } catch (error) {
@@ -1474,7 +1479,7 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
-            if (poolIsModelSource && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection?.v === 2
+            if (poolIsModelSource && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection
                 && !isSessionPoolTeamAccountCurrent(launchSessionAttachPayload.snapshot?.acceptedTeamCredentialBinding, poolTeamLaunch?.binding ?? null)) {
                 const recorded = await writeSessionPoolTeamAccount({ credentials: params.credentials, sessionId: launchExistingSessionId,
                     choice: modelSelection, binding: poolTeamLaunch?.binding ?? null, attach: launchSessionAttachPayload, signal: params.signal });

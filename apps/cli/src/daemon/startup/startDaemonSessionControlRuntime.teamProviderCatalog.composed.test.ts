@@ -8,7 +8,7 @@ import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import { createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { afterAll, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { DEFAULT_PROVIDER_SETTINGS_V1, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -438,6 +438,47 @@ it('reopens a guest Session with the restored broker revision when the runner re
     providerBinding: { source: { resourceId: binding.resourceId, resourceRevision: 2 } } } });
   expect(openedRevisions).toEqual([0, 2]);
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
+});
+
+it.each(['gateway', 'pool'] as const)('lets a surviving runner reopen the shared account behind its %s after a daemon restart', async choice => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const opened = vi.fn();
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    reattachedFromDiskMarker: true,
+    openTeamCredentialProviderBinding: async input => {
+      opened(input.teamId, input.resourceId, input.modelId);
+      return { providerBinding: {
+        source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
+        model: { id: input.modelId, name: 'Shared model' }, materialization: { v: 1, kind: 'spawnEnv' },
+      }, environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined };
+    },
+  });
+  const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource',
+    teamId: 'team', deliveryMode: 'brokered' as const, expectedResourceRevision: 2 };
+  const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...h.tracked.spawnOptions!, teamCredentialBindings: [binding],
+    modelSelection: choice === 'gateway'
+      ? { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'shared' } }
+      : { v: 2, updatedAt: 1, ref: { source: 'connected_account', agentTargetKey, modelId: 'shared', endpointTemplateId: 'api',
+        purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } } } });
+  if (!respawn) throw new Error('Missing restart record');
+  const timestamp = Date.now();
+  const restored = await restoreMarkerSpawnOptions({ marker: { trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId,
+    pid: h.tracked.pid, happyHomeDir: configuration.happyHomeDir, createdAt: timestamp, updatedAt: timestamp, respawn } });
+  h.tracked.spawnOptions = restored!.spawnOptions;
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  // The Home names the accepted account, not the model: it does so only for native delivery.
+  vi.mocked(axios.get).mockImplementation(async (url, options) => String(url).endsWith(`/v2/sessions/${h.sessionId}`)
+    ? { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain', acceptedTeamCredentialBinding: binding }) } }
+    : get(url, options));
+  const turn = () => h.dispatch({ kind: 'turn.admission.authorize', requestId: 'turn-request',
+    witness: { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 1, userMessageSeqs: [1] } });
+  // The runner still dials the previous daemon's address.
+  expect(JSON.stringify(await turn())).toContain('team_credential_binding_not_current');
+  await expect(h.dispatch({ kind: 'provider_broker.binding.open', requestId: 'reopen', resourceId: 'resource', expectedResourceRevision: 2,
+    agentTargetKey, modelId: 'shared' })).resolves.toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  expect(opened).toHaveBeenCalledWith('team', 'resource', 'shared');
+  expect(JSON.stringify(await turn())).not.toContain('team_credential_binding_not_current');
 });
 
 it('projects a late Team Provider config into the admitted guest Session native home', async () => {

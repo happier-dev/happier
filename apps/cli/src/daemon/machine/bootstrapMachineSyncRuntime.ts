@@ -1267,6 +1267,12 @@ export async function bootstrapMachineSyncRuntime(
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
+      ...(storedCredentials ? { readPoolTeamModels: async request => {
+        const [{ readPoolTeamModels }, { createAccountServerActionDeps }] = await Promise.all([
+          import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
+        return await readPoolTeamModels({ ...request, token: storedCredentials.token, homeDomainAction: createAccountServerActionDeps({
+          token: storedCredentials.token, credentials: storedCredentials, serverHttpBaseUrl: readProviderHomeServerUrl() }).homeDomainAction! });
+      } } : {}),
       observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
       ...(params.connectedAccountUsage ? { connectedAccountUsage: params.connectedAccountUsage } : {}),
       ...(params.createAgentCatalogObservation ? { observeConnectedAccountSourceModels: request =>
