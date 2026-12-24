@@ -18,7 +18,7 @@ export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js'
 export { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveActionChildRequestIdV1, deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
-import { isSharedRequesterActionV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
+import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 
@@ -550,6 +550,16 @@ export async function assertControllerDominates(
   }
 
   await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
+}
+
+/** Text or a result written into a Run speaks for the person the Run was accepted for. Another person's is refused. */
+function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1): void {
+  const refusal = readAccountChangeRefusalV1(context);
+  if (!refusal) return;
+  const origin = 'origin' in accepted ? accepted.origin : undefined;
+  const person = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
+  if (person && person.accountId === context.actionRequestAttributionV1?.requester?.accountId) return;
+  throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
 }
 
 async function assertAcceptedAuthorizationCurrent(
@@ -3164,6 +3174,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     ingressContext: WorkflowIngressContextV1 | undefined,
   ) => {
     await assertControllerDominates(args, openedAccepted.accepted, ingressContext, deps.isAcceptedAuthorizationCurrent, deps);
+    if (args.input.input.kind === 'replacement') assertRunTextFromItsPerson(args.context, openedAccepted.accepted);
     const signal = args.context.signal;
     const resolvedEncryption = { accountId: openedAccepted.accountId, enc: openedAccepted.enc };
     const prior = await readPriorProgress(
@@ -3367,6 +3378,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (args.input.mode !== 'recover') throw workflowError('continuation_unavailable');
     if (args.input.invocations.some((choice) => choice.kind !== 'reattach')) {
       await assertControllerDominates(args, openedAccepted.accepted, ingressContext, deps.isAcceptedAuthorizationCurrent, deps);
+    }
+    if (args.input.invocations.some(choice => choice.kind === 'continue'
+      || choice.kind === 'restore_workspace' && 'kind' in choice.input && choice.input.kind === 'replacement')) {
+      assertRunTextFromItsPerson(args.context, openedAccepted.accepted);
     }
     const restoresWorkspace = args.input.invocations.some((choice) => choice.kind === 'restore_workspace');
     const restoreMachineTarget = args.context.externalActionTarget?.kind === 'machine'
@@ -3671,6 +3686,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (completing) await assertControllerDominates(args, opened.accepted, ingressContext, deps.isAcceptedAuthorizationCurrent, deps);
     else assertRunResourceRestriction(args.context, { machineId: opened.accepted.machineId,
       project: opened.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+    if (args.actionId === 'workflow.run.invocations.publish_draft'
+      || args.input.mode === 'use_result' && (args.input.value !== undefined || args.input.note !== undefined)) {
+      assertRunTextFromItsPerson(args.context, opened.accepted);
+    }
     const callerAccountId = await deps.resolveAccountId(signal);
     // Execution/approval authority does not identify the author of supplied bytes.
     const author = artifactSavedByFromActionContextV1({ ...args.context, runtimeAccountId: callerAccountId });

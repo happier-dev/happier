@@ -293,9 +293,11 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     sideEffectClass,
     // A saved Workflow and the history of its Runs lie in the executing Account. Starting or steering a Run changes
-    // neither, unless its inline steps make a start that does.
+    // neither, unless its inline steps make a start that does. Running a saved trigger early starts what the owner chose,
+    // in the owner's name.
     changesAccount: actionId === 'workflow.run.start' ? (input: unknown) => workflowChangesAccount(readRecord(readRecord(input).source).definition)
       : sideEffectClass !== 'read' && actionId.startsWith('workflow.definition.') || isTriggerWrite || actionId === 'workflow.trigger.remove'
+        || actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
         || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt
         || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
     inputSchema: WorkflowActionInputSchemasV1[actionId],

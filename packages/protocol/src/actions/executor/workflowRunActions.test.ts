@@ -36,6 +36,7 @@ import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../../workflows/workflowRunKeyV1.js';
 import { WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinitionV1.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
+import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
 import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
@@ -1137,6 +1138,91 @@ definition:
         .replace('blocks:', `blocks:
     - ${work('').split('    - ')[1]}`)]) {
         expect(await start(yaml, 'trusted', 'guest', source), yaml).toMatchObject({ outcome: 'started' });
+      }
+    });
+  });
+
+  describe('new text for a failed step of a Run the shared Session started', () => {
+    const recordId = '33333333-3333-4333-8333-333333333333';
+    const text = { document: { text: 'Other work', references: [], attachments: [] }, input: [] };
+    const requestedBy = (accountId: string) => ({ requestRef: 'turn', requester: { serverId: 'home', accountId },
+      persona: { serverId: 'home', sessionId: 'shared' }, origin: null });
+
+    /** One Agent step failed; `startedBy` is the person whose turn started the Run, or null when nobody was recorded. */
+    async function recover(startedBy: string | null, caller: string, args: object, approvedBy?: string) {
+      if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+      const accepted = acceptedSnapshotResult.snapshot;
+      const snapshot = runSnapshot();
+      snapshot.run = { ...snapshot.run, state: 'interrupted', revision: 2 };
+      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ ...accepted,
+          authorization: { ...accepted.authorization, principal: { kind: 'session', sessionId: 'shared' } },
+          origin: { ...accepted.origin, ...(startedBy ? { actionRequestAttributionV1: requestedBy(startedBy) } : {}) } }),
+      }));
+      const root = storedRootInvocation(snapshot);
+      const index = WorkflowRunInvocationIndexV1Schema.parse({ id: recordId, runId, sequence: '1', parentRecordId: root.index.id,
+        memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: 'failed', createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt });
+      const failed = { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId, sequence: '1',
+          parentRecordId: root.index.id, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0',
+          logicalInvocationRecordId: recordId, execution: { kind: 'session', sessionId: 'stopped', localInputId: 'original-input' },
+          input: { document: { text: 'Work', references: [], attachments: [] }, input: [], renderedText: 'Work' } },
+      })) };
+      const rows = [root, failed];
+      const stored = { ...snapshot, checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: 'account-1', runId },
+        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: root.index.id, nextSequence: '2', frontier: { nextBlockOrdinal: 0, paused: false } },
+      })) };
+      const recovered: string[] = [];
+      // Only storage and the live observation are substituted; authority, recovery and sealing are the real owners.
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') return stored;
+        if (operation.operation === 'invocations.get') return { invocation: { ...rows.find(row => row.index.id === operation.invocationId), parentRevision: 2 } };
+        if (operation.operation === 'invocations.list') return { invocations: rows.map(row => row.index), parentRevision: 2, keyCensus: snapshot.keyCensus,
+          progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.contentEnvelope])) };
+        if (operation.operation !== 'invocations.recover') throw new Error('unexpected_storage_operation');
+        const [recovery] = operation.recoveries as { newInvocationId: string; contentEnvelope: string }[];
+        recovered.push(recovery!.contentEnvelope);
+        return { disposition: 'accepted', run: { ...snapshot.run, state: 'queued', revision: 3 },
+          invocations: [{ ...index, id: recovery!.newInvocationId, attempt: '1', sequence: '2', lifecycle: 'pending' }] };
+      } }), observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }) });
+      const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo', serverId: 'home',
+        runtimeAccountId: 'account-1', defaultSessionId: 'shared', actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse(requestedBy(caller)),
+        ...(approvedBy ? { presentUserApproval: { decidingAccountId: approvedBy } as ActionExecutorContext['presentUserApproval'] } : {}) };
+      const outcome = await owner.execute({ ...args, context } as Parameters<typeof owner.execute>[0])
+        .then(() => 'accepted', (error: unknown) => readActionErrorCodeV1(error));
+      return { outcome, changed: recovered.map(envelope => envelope.includes('Other work')) };
+    }
+    const target = { runId, invocation: { recordId } };
+    const retry = (input: object) => ({ actionId: 'workflow.run.invocations.retry', input: { ...target, expectedRevision: 2,
+      causalInvocationIds: [recordId], conversation: 'fresh_agent', input } });
+    const replaced = retry({ kind: 'replacement', value: text });
+    const continued = { actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
+      invocations: [{ kind: 'continue', invocation: { recordId }, conversation: 'fresh_agent', input: text }] } };
+    const refused = { outcome: 'permission_denied', changed: [] };
+
+    it.each([['a retry', replaced], ['a resume', continued]])('takes it in %s only for the person the Run was started for', async (_name, args) => {
+      const accepted = { outcome: 'accepted', changed: [true] };
+      for (const startedBy of ['account-1', 'other-guest', null]) expect(await recover(startedBy, 'guest', args), String(startedBy)).toEqual(refused);
+      expect(await recover('guest', 'guest', args)).toEqual(accepted);
+      for (const startedBy of ['account-1', 'guest', null]) expect(await recover(startedBy, 'account-1', args), String(startedBy)).toEqual(accepted);
+      expect(await recover('account-1', 'guest', args, 'account-1')).toEqual(accepted);
+    });
+
+    it('lets another person retry with the original text', async () => {
+      expect(await recover('account-1', 'guest', retry({ kind: 'original' }))).toEqual({ outcome: 'accepted', changed: [false] });
+    });
+
+    it('takes no result or note of another person for a step either', async () => {
+      const step = { ...target, expectedContentRevision: '0' };
+      for (const args of [{ actionId: 'workflow.run.invocations.publish_draft', input: { ...step, value: 'Other result' } },
+        { actionId: 'workflow.run.invocations.complete_review', input: { ...step, mode: 'use_result', value: 'Other result' } },
+        { actionId: 'workflow.run.invocations.complete_review', input: { ...step, mode: 'use_result', note: 'Other note' } }]) {
+        expect(await recover('account-1', 'guest', args)).toEqual(refused);
+        expect((await recover('guest', 'guest', args)).outcome).not.toBe('permission_denied');
       }
     });
   });

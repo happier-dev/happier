@@ -66,6 +66,8 @@ describe('Actions that change what belongs to the executing Account', () => {
       'projects.sources.create', 'projects.sources.update', 'projects.workspace.forget', 'tasks.internal.create',
       'tasks.internal.edit', 'tasks.internal.delete', 'deployments.environments.delete', 'deployments.targets.unlink',
       'boards.apply', 'widgets.definition.update', 'discussion.create', 'template.draft', 'template.updates.skip', 'template.follow.stop',
+      // A saved trigger's Workflow, message or post belongs to the owner, also when it runs early.
+      'workflow.trigger.run_now',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
       'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
   });
