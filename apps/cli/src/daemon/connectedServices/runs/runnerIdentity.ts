@@ -8,7 +8,7 @@ import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/pro
 import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
-import { createSessionLentConnectedAccountsReader } from '../sessionGrants/lentConnectedAccounts';
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader } from '../sessionGrants/lentConnectedAccounts';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
@@ -66,6 +66,8 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           || !requester.isCurrent() || !await requester.bootstrap.isCurrent())) return null;
         return Object.freeze({ identity: params, parentSessionId: null,
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
+          ...(requester?.bootstrap.settingsWithheld && !requester.workflowRunId
+            ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });
       }
     }

@@ -6,7 +6,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -1177,6 +1177,10 @@ export function registerExternalActionRoutes(
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure?.effectiveAccessClass === 'full'
                     ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
+                // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
+                : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined && requesterMode?.mode === 'e2ee'
+                    && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1
+                    ? { kind: 'background_run' as const }
                     : undefined;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
@@ -1254,9 +1258,9 @@ export function registerExternalActionRoutes(
                     && principal.accountId !== admission.custodianAccountId
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
-                // An encrypted requester's Workflow brings only its Run key, sealed to this installation.
-                const workflowRunKeyStart = fullRequesterStart && requesterMode?.mode === 'e2ee';
-                const sealsStartKey = scopedStartCodec || workflowRunKeyStart;
+                // An encrypted requester's Workflow brings its Run key and their background Run its lent accounts, sealed to this installation.
+                const sealedRunStart = fullRequesterStart && requesterMode?.mode === 'e2ee';
+                const sealsStartKey = scopedStartCodec || sealedRunStart;
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
                 if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
@@ -1265,7 +1269,7 @@ export function registerExternalActionRoutes(
                         projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
                 }
                 // Ordinary Review starts use the existing requester dispatch without a Start recipient.
-                const startRecipient = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 || restrictedReviewStartCodec || workflowRunKeyStart;
+                const startRecipient = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 || restrictedReviewStartCodec || sealedRunStart;
                 const installationRecipient = machine && startRecipient
                     ? projectMachineInstallationRecipient(machine) : undefined;
                 const sessionSpawnInstallation = startRecipient && machine?.installationId && installationRecipient ? {
@@ -1286,7 +1290,7 @@ export function registerExternalActionRoutes(
                             machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId },
                         installation: { ...sessionSpawnInstallation, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
                     // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
-                    if (custodianRecipient && (scopedPersonStart || workflowRunKeyStart) && sessionSpawnInstallation?.installationBinding) {
+                    if (custodianRecipient && (scopedPersonStart || sealedRunStart) && sessionSpawnInstallation?.installationBinding) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                             undefined, undefined, undefined, undefined,
                             projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));

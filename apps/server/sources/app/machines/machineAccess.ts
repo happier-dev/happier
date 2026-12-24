@@ -22,7 +22,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -200,8 +200,8 @@ function readRequesterEncryptionDenial(actorAccountId: string, custodianAccountI
 }
 
 /**
- * Placement for the requester's direct Session Start or explicitly reviewed Workflow Start.
- * Direct Sessions retain the installed scoped codec. A reviewed Workflow can use signed Full placement.
+ * Placement for the requester's direct Session Start, explicitly reviewed Workflow Start or encrypted background Run.
+ * Direct Sessions retain the installed scoped codec. A reviewed Workflow and a background Run can use signed Full placement.
  * A Restricted installation in its custodian's own Account (a hosted guest, funded or Home-native) holds
  * no Account content keys and serves only its admitted Run: its custodian's direct start is `run_only`.
  */
@@ -211,7 +211,7 @@ export function readSessionStartOnMachine(input: Readonly<{
     effectiveAccessClass: MachineAccessClassV1 | null;
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
-    reviewedWorkflow?: boolean;
+    bringsSignIn?: boolean;
     startsWithoutSignIn?: boolean;
 }>): 'full' | 'scoped' | 'run_only' | undefined {
     if (input.requesterAccountId === input.custodianAccountId) {
@@ -219,8 +219,8 @@ export function readSessionStartOnMachine(input: Readonly<{
     }
     // The person's own API key, their Agent or their program isn't the person, so its start brings no sign-in to somebody else's Machine.
     if (input.startsWithoutSignIn) return 'scoped';
-    // A reviewed Workflow brings its requester's sign-in and, on an encrypted Account, only that Run's key.
-    if (input.reviewedWorkflow
+    // A reviewed Workflow and a background Run bring their requester's sign-in and, on an encrypted Account, only what that Run needs.
+    if (input.bringsSignIn
         && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
     return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
         || input.postQuantumRequester ? 'scoped' : undefined;
@@ -693,6 +693,8 @@ type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: Re
 
 type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
+    /** A background Run start whose sender seals what an encrypted Account's Run needs. */
+    | Readonly<{ kind: 'background_run' }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
 
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
@@ -1421,7 +1423,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             && custodyMethod === undefined;
         const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
             && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
-        if (directSessionStart || reviewedWorkflow) {
+        const backgroundRun = start?.kind === 'background_run' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && custodyMethod === undefined;
+        if (directSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,
             });
@@ -1429,7 +1432,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}), placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
-                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow, startsWithoutSignIn,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow || backgroundRun, startsWithoutSignIn,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
                 directSessionStart || requesterStart.placement === 'full');

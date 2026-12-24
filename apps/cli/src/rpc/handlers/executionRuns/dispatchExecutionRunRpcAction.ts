@@ -8,6 +8,7 @@ import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, Execution
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -1645,11 +1646,14 @@ export function createExecutionRunRpcActionExecutor(
       const { readProtectedRunSettings } = params.context;
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
-      if (!observesProtectedRun && readProtectedRunSettings
-        && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {
+      const signedStart = callerContext?.callerInputAuthorization?.binding;
+      const readsProtectedSettings = !observesProtectedRun && readProtectedRunSettings !== undefined
+        && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
+      const encryptedGuestRun = signedStart !== undefined && startsEncryptedForeignRunV1(signedStart);
+      if (readsProtectedSettings || encryptedGuestRun) {
         try {
-          protectedSettings = await readProtectedRunSettings(callerContext);
-          if (protectedSettings.settingsWithheld) {
+          if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
+          if (protectedSettings?.settingsWithheld || encryptedGuestRun) {
             const request = readRecord(input);
             const start = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? request
               : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId ? readRecord(request.start) : null;

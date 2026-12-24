@@ -163,7 +163,9 @@ persisted format changes, title lookup or additional compatibility path is added
 
 A person's own Session start by a PQ-enrolled or rotated Account runs on another
 person's Machine without their sign-in, as described in the next section.
-Handoff, Workflow and detached Run starts and Agent-started Sessions there are
+So does their background Run, which brings a sign-in for that Machine and the accounts it uses,
+sealed to its installation (`fullRequesterStart` on a Run start). Handoff, unconfirmed Workflow
+starts and an Agent's background Run from inside a Session there are
 refused with `pq_account_foreign_machine`. `Can use`, Team and Group grants do
 not permit lending the Account content root. The Action HTTP refusal and CLI
 bootstrap preserve that cause and tell the requester to use one of their own

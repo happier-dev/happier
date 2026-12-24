@@ -1,8 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { listWorkflowRunLentAccountsV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
@@ -17,9 +17,48 @@ it('names only the Agents and accounts the Workflows and their inputs choose', (
     savedSources: [{ artifactId: '00000001-0000-4000-8000-000000000000', revision: { headerVersion: 1, bodyVersion: 1 }, header: {},
       body: JSON.stringify({ definition: saved }), access: 'owner' }] });
   expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'other', 'picked'].map(id => buildBackendTargetKeyV2(agent(id))));
-  // A Pool names several accounts, so none of them goes along.
+  // A Pool names no account by itself. The one it uses now goes along, see below.
   expect(listWorkflowRunLentAccountsV1([...needs.connectedServices, ...needs.connectedServices]))
     .toEqual([{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }]);
+});
+
+it('looks up the default of a background Run only when it names no account, and refuses one it can\'t lend', () => {
+  const key = buildBackendTargetKeyV2(agent('claude'));
+  const start = { backendTarget: agent('claude') };
+  const named = { ...start, connectedServices: bindings(work.connected) };
+  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], agentTargets: new Map([[key, agent('claude')]]) });
+  expect(readBackgroundRunSignInNeedsV1(named)).toMatchObject({ connectedServices: [bindings(work.connected)], agentTargets: new Map() });
+  expect([...readBackgroundRunSignInNeedsV1({ ...start, runnerAgentTarget: agent('other') }).agentTargets.keys()]).toEqual([buildBackendTargetKeyV2(agent('other'))]);
+  // "No account" is a choice, so no default replaces it.
+  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: null })).toEqual({ connectedServices: [], agentTargets: new Map() });
+  const signIns = (content: Record<string, unknown>, defaults = {}) => WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: defaults,
+    accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }, content }] });
+  const lent = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };
+  expect(readBackgroundRunSignInRefusalV1(named, signIns(lent))).toBeNull();
+  expect(readBackgroundRunSignInRefusalV1(start, undefined)).toBeNull();
+  expect(readBackgroundRunSignInRefusalV1(named, signIns({ refusal: 'access_only_expired' }))).toBe('access_only_expired');
+  expect(readBackgroundRunSignInRefusalV1(start, signIns({ refusal: 'access_only_expired' }, { [key]: bindings(work.connected) }))).toBe('access_only_expired');
+  expect(readBackgroundRunSignInRefusalV1({ ...start, connectedServices: bindings(work.pool) }, undefined)).toBe('connected_account_not_lendable');
+});
+
+it('lends for a Pool the account it uses when the Run starts, once, and keeps to that account', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+  const choices = [work.pool, work.pool, { ...work.pool, groupId: 'empty' }, work.connected].map(binding => ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
+  const [pool, , empty] = choices;
+  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? 'spare' : null);
+  const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
+  expect(readPoolAccount.mock.calls).toEqual([[{ service, groupId: 'pool' }], [{ service, groupId: 'empty' }]]);
+  expect(pools).toEqual([{ service, groupId: 'pool', accountId: 'spare' }]);
+  expect(listWorkflowRunLentAccountsV1(choices, pools)).toEqual([{ service, accountId: 'spare' }, { service, accountId: 'work' }]);
+  const content = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, pools, accounts: [{ account: { service, accountId: 'spare' }, content }] });
+  expect(replaceWorkflowRunPoolsV1(pool!, signIns.pools)).toEqual(bindings({ ...work.connected, profileId: 'spare' }));
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, pool);
+  if (!lent.ok) throw new Error(lent.code);
+  expect(lent.selected.map(({ credential }) => credential)).toEqual([{ kind: 'connectedService', service, accountId: 'spare' }]);
+  expect(readBackgroundRunSignInRefusalV1({ connectedServices: bindings(work.pool) }, signIns)).toBeNull();
+  // A Pool without an account to use stops its own step only.
+  expect(selectWorkflowStepSignInGrantsV1(signIns, empty)).toEqual({ ok: false, code: 'connected_account_not_lendable' });
 });
 
 it('gives a step its account, or the reason that account could not be lent', async () => {
@@ -38,7 +77,7 @@ it('gives a step its account, or the reason that account could not be lent', asy
   // The Agent's own sign-in on that computer is a choice too, and lends nothing.
   const choose = (binding: Record<string, unknown>) => selectWorkflowStepSignInGrantsV1(signIns, ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
   expect(choose({ source: 'native' })).toEqual({ ok: true, selected: [] });
-  // A Pool and a Team's account don't go along, so their step stops instead of starting without the account it names.
+  // A Pool that wasn't read and a Team's account don't go along, so their step stops instead of starting without the account it names.
   for (const binding of [work.pool, { ...work.pool, profileId: 'work' }, { source: 'team_resource', resourceId: 'shared', deliveryMode: 'brokered' },
     { source: 'team_resource', resourceId: 'shared', deliveryMode: 'direct', disclosedMember: { service, accountId: 'work' } }]) {
     expect.soft(choose(binding), JSON.stringify(binding)).toEqual({ ok: false, code: 'connected_account_not_lendable' });

@@ -42,6 +42,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   /** The admitted Provider projection or Load root can consume this installation-sealed connection. */
   selectedProviderConnection?: SelectedProviderConnectionV1;
   serverHttpBaseUrl: string;
+  /** The person's own Settings can't be read on this installation; the snapshot holds stand-in rows. */
+  settingsWithheld?: true;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
   /** A service effect can demand Settings using the already-admitted Account. */
   prepareSettings?(signal?: AbortSignal): Promise<void>;
@@ -256,6 +258,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     credentials: input.credentials,
     ...(input.selectedProviderConnection ? { selectedProviderConnection: input.selectedProviderConnection } : {}),
     serverHttpBaseUrl: input.serverHttpBaseUrl,
+    ...(input.settingsWithheld ? { settingsWithheld: true as const } : {}),
     ...(prepareSettings ? { prepareSettings } : {}),
     readSnapshot: () => {
       if (input.snapshot || snapshot) return readSnapshot();

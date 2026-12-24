@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { createSessionLentConnectedAccountsReader, type LentConnectedAccounts } from './lentConnectedAccounts';
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, type LentConnectedAccounts } from './lentConnectedAccounts';
 
 const serviceId = 'happier.voice.openai/openai';
 const chosen = (binding: object) => ({ v: 2, bindingsByServiceId: { [serviceId]: binding } }) as Parameters<ReturnType<typeof createSessionLentConnectedAccountsReader>>[0];
@@ -44,4 +44,14 @@ it('does not call a Team credential unlent, which the Session itself may be work
 it.each(['plain', 'e2ee'] as const)('after a restart asks to continue the Session of a %s guest only when an account is needed', mode => {
   expect(guestSession({ mode })(profile('work'))).toMatchObject({ ok: false, code: 'lent_accounts_session_restart_required' });
   expect(guestSession({ mode })({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });
+});
+
+it('gives an encrypted person’s background Run the account its start lent, and none after a restart', () => {
+  const [{ account, content }] = [...work.values()] as [NonNullable<ReturnType<typeof work.get>>];
+  const lent = createRunLentConnectedAccountsReader({ defaultsByAgentTargetKey: {}, accounts: [{ account, content }] });
+  expect(lent(profile('work'))).toEqual({ ok: true, accounts: work });
+  expect(lent(profile('private'))).toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining('"private"') });
+  const restarted = createRunLentConnectedAccountsReader(undefined);
+  expect(restarted(profile('work'))).toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining('Start a new Run') });
+  expect(restarted({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });
 });

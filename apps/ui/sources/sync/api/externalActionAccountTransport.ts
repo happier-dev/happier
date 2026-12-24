@@ -42,7 +42,7 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResult
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
-    ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
+    ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, startsEncryptedForeignRunV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1126,17 +1126,29 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
         let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
+        let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
         let restrictedInstallationPublicKey: Uint8Array | undefined;
         let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
         // This device read its own Account mode; the signed start was already refused if the Home named another one.
-        const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && root.fullRequesterStart === true;
-        if (encryptedForeignReview || encryptedForeignWorkflow) {
+        const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
+        const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && root.fullRequesterStart === true && !encryptedForeignRun;
+        if (encryptedForeignReview || encryptedForeignWorkflow || encryptedForeignRun) {
             if (!sessionSpawnInstallation || encryptedForeignReview && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
             if (!verified) return failure('admission_unavailable');
             restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
             installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
-            try {
+            if (encryptedForeignRun) {
+                try {
+                    // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
+                    const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                    runSignIns = await readBackgroundRunSignInsInContext(account, params.input, root.machineId, params.signal);
+                    account.assertCurrent();
+                } catch (error) {
+                    if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                    return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+                }
+            } else try {
                 const { material: ownerMaterial } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority');
                 if (!ownerMaterial.contentRoot) return failure('requester_account_material_unavailable');
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
@@ -1339,7 +1351,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     : (await readActionAccountWriteAuthority(account, params.signal, 'identity')).identity;
                 const refusal = readSessionMachineEncryptionRefusal({ actorAccountId: account.accountId,
                     custodianAccountId: custody.custodian.accountId, accountEncryptionMode: custody.accountMode,
-                    enrolled: hasSessionMachineAccountEnrollment(identity), scopedStart: workflowRunBirth !== undefined });
+                    enrolled: hasSessionMachineAccountEnrollment(identity), scopedStart: workflowRunBirth !== undefined || encryptedForeignRun });
                 if (refusal) return refusal;
             }
             if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
@@ -1351,7 +1363,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
-                        ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(installationXWing ? { installationXWing } : {}),
+                        ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}), ...(installationXWing ? { installationXWing } : {}),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                         ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,

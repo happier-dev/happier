@@ -3,6 +3,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetK
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { ManagedAgentSandboxContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { replaceWorkflowRunPoolsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -43,6 +44,12 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const agentId = resolveExecutionRunRuntimeBackendId(selectionTarget);
   const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
   const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
+  // The person's own device names the account of a Run on another person's computer, which can't look up their default.
+  const chosenServices = params.connectedServices === undefined
+    ? requester?.runSignIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(agentTarget)] : params.connectedServices;
+  // For a Pool their device named the account it used at the start.
+  const connectedServices = chosenServices && requester?.runSignIns
+    ? replaceWorkflowRunPoolsV1(chosenServices, requester.runSignIns.pools) : chosenServices;
   const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
     ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
         isCurrent: () => bootstrap.isCurrent(params.signal) }
@@ -73,16 +80,17 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       ...(params.approvalProfileId === undefined ? {} : { approvalProfileId: params.approvalProfileId }),
       permissionMode: parseAgentPermissionIntentV1Alias(params.permissionMode) ?? undefined,
       ...(explicitModel ? { modelSelection: explicitModel } : {}),
-      ...(params.connectedServices !== undefined ? { connectedServices: params.connectedServices } : {}),
+      ...(connectedServices !== undefined ? { connectedServices } : {}),
       configuration: withSessionNativeSandbox(params.modelSelection === null || params.teamCredentialModel ? {
         mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'explicit' },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
       } : undefined, params.nativeSandbox),
     }, {
       agentId,
-      accountSettings: accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
+      // Another person's encrypted Settings and accounts stay closed here; their own device named what this Run uses.
+      accountSettings: operationContext?.settingsWithheld ? null : accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
       purposeCatalog: accountSettingsContext?.connectedPurposeCatalog,
-      ...(!(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
+      ...(!operationContext?.settingsWithheld && !(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
         ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })
         : withSessionSpawnConnectedServicesDefaultContext({ credentials, signal: params.signal }, context => context.purposeCatalog),
       } : {}),

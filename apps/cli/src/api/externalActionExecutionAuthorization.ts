@@ -83,7 +83,7 @@ import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1,
   encodeDeploymentChildExecutionV1, createDeploymentChildExecutionProofV1,
   readSessionSpawnNativeCredentialChildV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -99,7 +99,7 @@ import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Sch
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
-  projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
+  projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
   type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
@@ -107,7 +107,6 @@ import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareS
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1396,14 +1395,6 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   }, { personStopHeld: input.personStopHeld });
 }
 
-/** The authentication mode a stored account was established with, as this computer's plugins declare it. */
-async function readConnectedAccountAuthenticationMode(service: Readonly<{ pluginId: string; localId: string }>, modeId: string) {
-  const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
-  const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
-    candidate.pluginId === service.pluginId && candidate.definition.id === service.localId);
-  return descriptor?.definition.authentication.modes.find(mode => mode.id === modeId) ?? null;
-}
-
 function prepareOriginalAccountAction(
   input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
 ): Promise<OriginalAccountActionPreparation>;
@@ -2059,7 +2050,7 @@ async function prepareOriginalAccountAction(
   const access = machine?.access;
   // Both CLI sign-ins carry requester identity without Account encryption keys.
   // API tokens still use the separate scoped transport.
-  const foreignSealRefusal = async (custodianAccountId: string): Promise<ActionExecuteFailure | null> => {
+  const foreignSealRefusal = async (custodianAccountId: string, scopedStart = false): Promise<ActionExecuteFailure | null> => {
     if (input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
     if (mode.mode !== 'e2ee' || !readsAccountContentOnMachineV1(input.actionId)) return null;
     // Most calls already read currentness for their seal. A retained-work refusal only needs the public enrollment facts.
@@ -2068,7 +2059,7 @@ async function prepareOriginalAccountAction(
       authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
     }));
     return readSessionMachineEncryptionRefusal({ actorAccountId: accountId, custodianAccountId,
-      accountEncryptionMode: mode.mode, enrolled: enrollment });
+      accountEncryptionMode: mode.mode, enrolled: enrollment, scopedStart });
   };
   const nativeCredentialSpawnChild = spawnChild ? (() => {
     if (managedAdmission?.actionId !== 'machines.managed.credentials.install') return null;
@@ -2230,7 +2221,9 @@ async function prepareOriginalAccountAction(
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     const teamDirectPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>> = [];
-    if ((encryptedRestrictedSpawn || encryptedForeignReview) && sessionSpawnInstallation) {
+    const encryptedForeignRun = foreign && mode.mode === 'e2ee' && startsEncryptedForeignRunV1(root);
+    let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
+    if ((encryptedRestrictedSpawn || encryptedForeignReview || encryptedForeignRun) && sessionSpawnInstallation) {
       const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
       if (!verified) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       restrictedInstallationKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
@@ -2243,6 +2236,16 @@ async function prepareOriginalAccountAction(
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) return fail('requester_account_material_unavailable');
         restrictedReviewBirth = createRestrictedReviewBirth(account.material.contentRoot, restrictedSessionDataKey);
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
+    }
+    if (encryptedForeignRun) {
+      if (!installationXWing) return fail('admission_unavailable', 'dispatch.background_run_recipient');
+      try {
+        // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
+        const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+        runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
+          serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal }, input.input));
+        if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
+      } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
     if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
       if (!sessionInput?.success || !sessionSpawnAdmission?.directory) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
@@ -2279,15 +2282,9 @@ async function prepareOriginalAccountAction(
       const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: startConnectedServices });
       if (!picked) return fail('invalid_parameters');
       for (const { credential } of picked) {
-        const { readQualifiedConnectedAccountCredentialMaterial } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
-        const material = await runWithServerHttpBaseUrl(homeUrl, () => readQualifiedConnectedAccountCredentialMaterial({ credentials: input.credentials,
-          account: { service: credential.service, accountId: credential.accountId },
-          getAccountEncryptionMode: async () => root.accountEncryptionMode ?? 'unknown', signal: input.signal }));
-        const mode = material && await readConnectedAccountAuthenticationMode(credential.service, material.snapshot.authenticationModeId);
-        if (!material || !mode) return fail('connected_account_not_lendable');
-        const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
-          authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-          credential: material.credential, nowMs: Date.now() });
+        const { lendConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+        const lent = await lendConnectedAccount({ credentials: input.credentials, serverHttpBaseUrl: homeUrl,
+          accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal }, credential);
         if (!lent.ok) return fail(lent.code);
         const { content } = lent;
         lentConnectedServices.push({ credential, open: async () => content });
@@ -2348,11 +2345,12 @@ async function prepareOriginalAccountAction(
           const recipientPublicKey = linkCarrierDispatch ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
           if (!recipientPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (foreign && !retainedRequester && !pendingSessionResume) {
-            const refusal = await foreignSealRefusal(root.custodianAccountId);
+            const refusal = await foreignSealRefusal(root.custodianAccountId, encryptedForeignRun);
             if (refusal) return refusal;
           }
           // A foreign custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
-          const installationPublicKey = decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64');
+          const installationPublicKey = (encryptedForeignRun ? restrictedInstallationKey : undefined)
+            ?? decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64');
           if (sealSavedDescribe) {
             const sealed = await sealSavedDescribe(authorization, installationPublicKey, invocation, signal);
             if ('ok' in sealed) return sealed;
@@ -2388,6 +2386,7 @@ async function prepareOriginalAccountAction(
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
               ...(foreign ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
+              ...(runSignIns ? { runSignIns } : {}), ...(encryptedForeignRun && installationXWing ? { installationXWing } : {}),
               ...(invocation ? { invocation } : {}),
               installationPublicKey, randomBytes });
           }

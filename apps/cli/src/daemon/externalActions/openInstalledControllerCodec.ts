@@ -1,7 +1,7 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { isInstallationXWingCodecRootV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, requiresWorkflowRunBirthV1,
+import { isInstallationXWingCodecRootV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, isRequesterKeyPacketV1,
   type InstallationXWingOpenerV1, type ManagedControllerOpenedActionCodec } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
@@ -30,12 +30,12 @@ export async function openInstalledControllerCodec(
     openManagedControllerActionCodecV1({ ...input, includeInvocation: true, installationXWing }));
 }
 
-/** Opens a requester's sign-in packet on the installation it names. An encrypted guest's Workflow start needs this installation's X-Wing key. */
+/** Opens a requester's sign-in packet on the installation it names. A packet that also holds a key or lent accounts needs this installation's X-Wing key. */
 export async function openInstalledRequesterAccountContext(
   input: Omit<Parameters<typeof openExternalActionRequesterAccountContextV1>[0], 'authorization' | 'installationXWing' | 'includeInvocation'>
     & Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }>,
 ) {
-  if (input.purpose.kind !== 'external_action' || !requiresWorkflowRunBirthV1(input.authorization.binding)) {
+  if (!isRequesterKeyPacketV1(input.authorization.binding, input.purpose.kind)) {
     return openExternalActionRequesterAccountContextV1({ ...input, includeInvocation: true });
   }
   return await withInstallationXWing(input, installationXWing =>

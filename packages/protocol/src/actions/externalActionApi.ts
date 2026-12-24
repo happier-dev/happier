@@ -20,7 +20,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, EXECUTION_RUN_START_ACTION_ID_V1, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -1840,6 +1840,11 @@ function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
+/** A background Run Home admitted for an encrypted Account on another person's computer. */
+export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string; fullRequesterStart?: true; accountEncryptionMode?: 'plain' | 'e2ee' }>): boolean {
+  return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
+}
+
 /** Home stamps `restrictedTarget` when the requester's effective Machine access class is restricted or the installation is Restricted, so it names the custody class, not the requester's grant. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
   return binding.restrictedTarget ? 'restricted' : 'full';
@@ -1912,7 +1917,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
     restrictedReviewStartCodec: z.optional(z.literal(true)),
-    /** Home admitted this reviewed Workflow Start to the foreign Full installation. */
+    /** Home admitted this start to the foreign Full installation: a reviewed Workflow, or a background Run of an encrypted Account. */
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
     startedByApiTokenId: z.optional(z.string().check(z.minLength(1))),
@@ -1983,10 +1988,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
     // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
-    || value.fullRequesterStart && value.authentication.kind !== 'account'
+    || value.fullRequesterStart && !startsEncryptedForeignRunV1(value) && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
-      || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation)
+      || !startsEncryptedForeignRunV1(value) && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation

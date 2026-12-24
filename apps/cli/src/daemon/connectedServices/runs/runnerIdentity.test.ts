@@ -6,6 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 
@@ -40,4 +43,27 @@ it.each(['running', 'succeeded'] as const)('prepares a home, but no account, for
   expect(home).toMatchObject({ parentSessionId: null });
   expect(home).not.toHaveProperty('requesterSessionBootstrap');
   if (status === 'succeeded') expect(await capture({ ...request, controllerOccurrenceId: 'earlier', requesterHome: true })).toBeNull();
+});
+
+it.each([
+  { person: 'an encrypted guest', settingsWithheld: true, lends: true },
+  { person: 'a plain guest', settingsWithheld: undefined, lends: false },
+])('answers a detached Run of $person with the accounts they may use there', async ({ settingsWithheld, lends }) => {
+  const attribution = { ...run('running').requesterWorkAttributionV1!, installationId: (await readOrCreateInstallationIdentity()).installationId };
+  await retainExecutionRunState({ ...run('running'), requesterWorkAttributionV1: attribution });
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'own' },
+    content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { accessToken: 'lent' } } } }] });
+  const bootstrap = { attribution, isCurrent: async () => true, ...(settingsWithheld ? { settingsWithheld } : {}) } as unknown as AdmittedRequesterSessionBootstrap;
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ bootstrap, runSignIns: signIns, isCurrent: () => true }) }) as unknown as ApiMachineClient });
+  const identity = await capture({ runnerPid: process.pid, runId: 'run-b' });
+  if (!identity || !('identity' in identity)) throw new Error('The Run was not captured');
+  expect(identity.requesterSessionBootstrap).toBe(bootstrap);
+  const read = (profileId: string) => identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId } } });
+  if (!lends) return expect(identity.lentConnectedAccounts).toBeUndefined();
+  expect(read('own')).toMatchObject({ ok: true });
+  expect(read('of-the-owner')).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
 });

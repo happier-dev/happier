@@ -45,9 +45,11 @@ When a person's Agent, a connected assistant or a program starts the Session,
 their own computer applies their Action settings and asks Home for such a start
 without their sign-in, on a Full share too (`startsWithoutSignIn`). A paired
 terminal can't make this start for an encrypted Account.
-Handoff, Workflow custody, Detached Run start and the
-corresponding requester-custody socket RPCs still require one of the Account's
-own Machines. Machine admission refuses them with `pq_account_foreign_machine`
+`execution.run.start` without a Session also runs on another person's Full
+Machine: the caller seals a sign-in for that Machine and the accounts the Run
+uses to its installation. Handoff, Workflow custody, an Agent's background Run
+from inside a Session and the corresponding requester-custody socket RPCs still
+require one of the Account's own Machines. Machine admission refuses them with `pq_account_foreign_machine`
 before preparation, even when a `Can use`, Team or Group grant permits ordinary
 Machine access. Clients preserve the typed cause, and the UI presents localized
 recovery copy. No Account content root or plaintext projection is sent to the

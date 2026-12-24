@@ -2,6 +2,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1003,6 +1004,7 @@ type RequesterAccountActionAdmissionInput = Readonly<{
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   purpose?: ExternalActionRequesterAccountContextPurposeV1;
   invocation?: ExternalActionRequesterInvocationV1;
+  runSignIns?: WorkflowRunSignInsV1;
   /** The person's Allow settled this stored Ask; its replay consumes that decision and carries no device policy. */
   approvedAskReplay?: true;
   credentials: StoredCredentials;
@@ -1837,6 +1839,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(foreignWakeController ? { foreignWakeController } : {}),
         ...(deploymentChild ? { deploymentChild } : {}),
         ...(custody ? { onRetire: () => custody.release() } : {}),
+        ...(encoded?.runSignIns ? { runSignIns: encoded.runSignIns } : {}),
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
     if (!admitted) return refused('requester_account_admission');
     custodyTransferred = true;

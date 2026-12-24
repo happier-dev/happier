@@ -1,5 +1,7 @@
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { RequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import type { RestrictedDaemonSessionConnectedServiceGrant } from '@/daemon/spawn/readRestrictedDaemonSessionEnvironment';
 import type { TrackedSession } from '@/daemon/types';
@@ -58,6 +60,22 @@ export function createSessionLentConnectedAccountsReader(tracked: TrackedSession
       ?? (parseConnectedServiceBindingSelections(connectedServices).length === 0 ? new Map() : undefined);
     return lent ? selectLentConnectedAccounts(lent, connectedServices)
       : refuse('lent_accounts_session_restart_required', 'Happier restarted on this computer. Stop this Session and send a message to continue it; then its Runs work again.');
+  };
+}
+
+/** The accounts an encrypted person's device lent one Run. A background Run holds them in memory only, so a restart of this daemon ends them. */
+export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignInsV1 | undefined): ReadLentConnectedAccounts {
+  return connectedServices => {
+    if (!signIns && parseConnectedServiceBindingSelections(connectedServices).length > 0) {
+      return refuse('connected_account_not_lent', 'Happier restarted on this computer, so this Run no longer has your AI account. Start a new Run.');
+    }
+    const lent = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
+    for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
+      const held = signIns?.accounts.find(({ account }) => selection.kind === 'profile' && account.accountId === selection.profileId
+        && buildQualifiedPluginContributionKey(account.service) === selection.serviceId);
+      if (held && !('refusal' in held.content)) lent.set(selection.serviceId, { account: held.account, content: held.content });
+    }
+    return selectLentConnectedAccounts(lent, connectedServices);
   };
 }
 

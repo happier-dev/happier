@@ -4919,6 +4919,46 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it.each(['plain', 'classic E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a background Run to', async custodianMode => {
+            const shared = await sharedFullMachine(custodianMode);
+            const { app, fixture, requester, installationId, machineId } = shared;
+            const input = { intent: 'plan', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                instructions: 'Plan the change' };
+            const start = async (options: Parameters<typeof shared.mint>[2] = {}) => (await shared.mint('execution.run.start', input, options)).response;
+            const ensureOrStart = async () => (await shared.mint('execution.run.ensure_or_start', { start: input })).response;
+            const refused = { code: 'pq_account_foreign_machine' };
+            try {
+                const outdated = await start();
+                expect(outdated.json(), outdated.body).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'daemon_upgrade_required' } });
+                await shared.registerInstallationKey();
+                await shared.startAgentSession();
+                for (const options of [{}, { signIn: 'own CLI' }] as const) {
+                    const started = await start(options);
+                    expect(started.statusCode, `${JSON.stringify(options)} ${started.body}`).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                    expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                        fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
+                    expect(authorization.binding).not.toHaveProperty('restrictedTarget');
+                    expect(authorization.sessionSpawnInstallation).toMatchObject({ installationId, accessClass: 'full',
+                        installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
+                }
+
+                // An Agent's call from inside a Session seals nothing. An Account that was never upgraded, a person without access
+                // and Restricted access on either side start nothing there.
+                expect((await start({ agent: true })).json()).toMatchObject(refused);
+                // Only the plain start brings the accounts a Run needs.
+                expect((await ensureOrStart()).json()).toMatchObject(refused);
+                expect((await start({ accountId: shared.classic.id })).json()).toMatchObject({ ...refused, failureCause: { nativeErrorReason: 'account_upgrade_required' } });
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await start({ accountId: outsider.id })).json()).toMatchObject({ code: 'target_unavailable' });
+                await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted' } });
+                expect((await start()).json()).toMatchObject(refused);
+                await db.machine.update({ where: { id: machineId }, data: { accessClass: 'full' } });
+                await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
+                expect((await start()).json()).toMatchObject(refused);
+            } finally { await app.close(); }
+        });
+
         it('starts a step Session of an encrypted guest’s Run on the computer that runs it, and of no other Run', async () => {
             const { deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
@@ -5377,7 +5417,7 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
-        it('admits a Team member\'s own start and keeps refusing their Agent\'s start and their background run', async () => {
+        it('admits a Team member\'s own start and keeps refusing their Agent\'s start', async () => {
             const { app, ...shared } = await sharedFullMachine('plain', 'team');
             try {
                 await shared.registerInstallationKey();
@@ -5387,7 +5427,6 @@ describe("external Action execution authorization", () => {
                 expect(started.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true, restrictedTarget: true } });
                 const agent = (await shared.mint(spawnAction, shared.spawnInput, { agent: true })).response;
                 expect(agent.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
-                expect((await shared.mint('execution.run.start', {})).response.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
             } finally { await app.close(); }
         });
 

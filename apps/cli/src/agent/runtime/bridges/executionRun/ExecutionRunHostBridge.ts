@@ -671,6 +671,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async captureRequester(runId: string): Promise<Readonly<{
     bootstrap: NonNullable<ExecutionRunBackendController['requesterSessionBootstrap']>;
     workflowRunId?: string;
+    /** The accounts an encrypted person's own device lent this Run. */
+    runSignIns?: NonNullable<ReturnType<typeof readRequesterAccountActionContext>>['runSignIns'];
     isCurrent(): boolean;
   }> | null> {
     const controller = this.controllers.get(runId);
@@ -691,7 +693,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } finally {
       if (!bootstrap && controller.requesterAccountBootstrap === preparation) delete controller.requesterAccountBootstrap;
     }
-    return bootstrap && isCurrent() ? Object.freeze({ bootstrap, isCurrent }) : null;
+    const runSignIns = readRequesterAccountActionContext(run.executionAuthorization)?.runSignIns;
+    return bootstrap && isCurrent() ? Object.freeze({ bootstrap, ...(runSignIns ? { runSignIns } : {}), isCurrent }) : null;
   }
 
   private async prepareDetachedRequesterBootstrap(run: ExecutionRunState, signal: AbortSignal, isCurrent: () => boolean) {

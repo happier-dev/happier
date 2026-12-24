@@ -3,6 +3,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { StoredCredentials } from '@/persistence';
@@ -32,6 +33,8 @@ export type RetainedRequesterAccountCustody = Readonly<{
 /** Finite Account custody at an admitted ingress, never a Session or a credential store. */
 export type RequesterAccountActionContext = Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
+  /** The accounts an encrypted person's own device lent the background Run this request starts. */
+  runSignIns?: WorkflowRunSignInsV1;
   /** Host-local retained controller packet; never serialized as Action input or a new credential. */
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
@@ -274,6 +277,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     isRetainedCustodyCurrent?: () => Promise<boolean>;
     purpose?: ExternalActionRequesterAccountContextPurposeV1;
     invocation?: ExternalActionRequesterInvocationV1;
+    runSignIns?: WorkflowRunSignInsV1;
     deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
     deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   }>;
@@ -354,6 +358,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     ...(input.deploymentChildExecution ? { deploymentChildExecution: input.deploymentChildExecution } : {}),
     ...(input.deploymentChild ? { deploymentChild: input.deploymentChild } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}),
+    ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     authorization: carrier, resolveEncryption,
     refreshAccountSettings,
     readHomeSessionDefaults: observation.readHomeSessionDefaults,

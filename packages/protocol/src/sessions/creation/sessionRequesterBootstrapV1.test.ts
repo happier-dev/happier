@@ -1139,6 +1139,36 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...plain, credentials, workflowRunBirth })).toThrow();
   });
 
+  it('seals the accounts lent to a background Run for the admitted installation only', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+    const kem = await loadXWingDraft11();
+    const start = (changed: object = {}) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'terminal', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      fullRequesterStart: true, ...changed,
+    } });
+    const runSignIns = { defaultsByAgentTargetKey: {}, accounts: [{ content: { refusal: 'access_only_expired' as const },
+      account: { service: { pluginId: 'happier.connected-services', localId: 'openai-codex' }, accountId: 'bea-work' } }] };
+    const purpose = { kind: 'external_action' } as const;
+    const input = { authorization: start(), credentials: { token: 'guest-sign-in' }, purpose, runSignIns,
+      transportMaterial: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) },
+      installationPublicKey: installation.publicKey, installationXWing: { publicKey: recipient.publicKey, kem }, randomBytes: tweetnacl.randomBytes };
+    const route = { authorization: bootstrap.sealExternalActionRequesterAccountContextV1(input), machineId: 'machine', installationId: 'installation',
+      serverIdentityId: 'home', installationPrivateKey: installation.secretKey, purpose, includeInvocation: true } as const;
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route, installationXWing: { recipient, kem } }))
+      .toMatchObject({ credentials: input.credentials, runSignIns });
+    expect(bootstrap.openExternalActionRequesterAccountContextV1(route)).toBeNull();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, installationXWing: undefined }))
+      .toThrow('installation_xwing_recipient_required');
+    // Without Home's mark the same request keeps the classical box, which never holds an account.
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, authorization: start({ fullRequesterStart: undefined }) })).toThrow();
+    for (const changed of [{ accountEncryptionMode: 'plain' }, { custodianAccountId: 'requester' }, { restrictedTarget: true }, { actionId: 'execution.run.stop' }]) {
+      expect(() => start(changed), JSON.stringify(changed)).toThrow();
+    }
+  });
+
   it('seals a Session birth to the installation X-Wing key and opens it only for its exact signed start', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));

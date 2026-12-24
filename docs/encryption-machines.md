@@ -135,11 +135,26 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   that kept its keys after moving to Plain, need no proof.
 - **Another person's Machine.** The encrypted Action transport uses a
   one-request key sealed to the installation. Scoped Session and Review
-  starts seal only Session material and selected secrets. A background Run or
-  an unconfirmed Workflow start that needs Account content there returns
+  starts seal only Session material and selected secrets. A background Run that
+  an Agent starts from inside a Session, or
+  an unconfirmed Workflow start that needs Account content there, returns
   `pq_account_foreign_machine`. An Account whose enrollment is incomplete
   receives upgrade guidance. Plain Accounts can continue with either CLI
   sign-in.
+- **An encrypted guest's background Run on another person's Machine.** Needs
+  Full access. The guest's App or CLI checks the installation's signed keys as
+  for a Session start and seals to its X-Wing key a sign-in for that Machine and
+  the connected accounts this Run uses: those it names, or the guest's default
+  for its Agent (`runSignIns`, read by `readBackgroundRunSignInNeedsV1`). Each
+  account is cut to what a Session start may lend. No Account or recovery key
+  goes along. A Pool lends the account it uses at the start (`pools`), and the Run
+  keeps to it. When an account can't be lent, as with an empty Pool or a Team's account,
+  the start is refused before anything runs. The Machine keeps the accounts in
+  memory with the Run's requester custody and never writes them to the Run's
+  record, so after a daemon restart the Run can't continue and the guest starts
+  a new one. It can't read the guest's Settings: a Preset's Agent, model and
+  accounts count, its environment values and instructions don't. A Review there
+  still needs its own start (`review.start`).
 - **An encrypted guest's Workflow on another person's Machine.** The guest's
   device confirms the start, makes the Run key and seals it to the
   installation's X-Wing key together with the guest's sign-in, start limits and

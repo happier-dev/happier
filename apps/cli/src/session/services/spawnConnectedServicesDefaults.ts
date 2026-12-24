@@ -194,6 +194,8 @@ type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
   credentials: StoredCredentials;
   signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
+  /** The sender's own check, for a Home that isn't the active one on this computer. */
+  isCurrent?: () => Promise<boolean>;
 }>;
 
 type SessionSpawnConnectedServicesDefaultContext = Readonly<{
@@ -226,8 +228,8 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         credentials: params.credentials, snapshot: accountSettingsContext, serverHttpBaseUrl,
         // Private Session custody carries the admitted requester and Home into
         // detached work. The catalog read authenticates that requester at Home.
-        isCurrent: async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
-          && (requesterHome !== undefined || sameAccountSignIn((await readStoredCredentials())?.token ?? '', params.credentials.token)),
+        isCurrent: params.isCurrent ?? (async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
+          && (requesterHome !== undefined || sameAccountSignIn((await readStoredCredentials())?.token ?? '', params.credentials.token))),
       });
       if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext, params.signal)) {
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');

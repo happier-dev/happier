@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspaceSyncSourceExecutionV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../../rpc/socket.js';
@@ -114,13 +115,14 @@ type RestrictedSpawnRecipientInput = Readonly<{
 }>;
 
 /**
- * Both the invocation and the Session or Workflow Run key use the same direct installation recipient.
+ * The invocation, the Session or Workflow Run key and a background Run's accounts all use the same direct installation recipient.
  * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
  * have none; one the custodian's current key can check must still match.
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
   const { custodianRecipient, installationBinding } = installation;
-  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start')
+  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
+    && binding.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
     || binding.accountEncryptionMode !== 'e2ee'
     || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
     || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;

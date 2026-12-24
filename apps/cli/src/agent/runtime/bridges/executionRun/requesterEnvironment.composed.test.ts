@@ -19,7 +19,12 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 import { createActionExecutor, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -62,6 +67,14 @@ function stubEnvironment() {
 const PRESET = 'my-preset';
 /** A first start imports the Agent's runtime. */
 const SLOW = { timeout: 30_000 };
+
+const lentChoice = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'own' } } };
+const lentTo = (agentTargetKey: string) => WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: { [agentTargetKey]: { v: 2, bindingsByServiceId: {
+  'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } } },
+pools: [{ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool', accountId: 'own' }], accounts: [{
+  account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'own' },
+  content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    payload: { v: 1, values: { accessToken: 'lent-access' } } } }] });
 
 const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
 const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
@@ -112,9 +125,13 @@ it.each([
       authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: encrypted ? 'e2ee' : 'plain', serverIdentityId: 'fixture-home',
       machineId: requester.machineId, installationId: installation.installationId, actionId: 'execution.run.start',
       requestId: 'detached-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: requester.machineId },
+      ...(encrypted ? { fullRequesterStart: true } : {}),
     } });
+    const lentToRun = lentTo(buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity }));
+    const xWing = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation));
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
-      ...(encrypted ? { transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) },
+      ...(encrypted ? { runSignIns: lentToRun, installationXWing: { publicKey: xWing.publicKey, kem: await loadXWingDraft11() },
+        transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) },
         invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const, requesterPolicy: {
           actionId: 'execution.run.start' as const, requestId: 'detached-start', approvalRequired: false } } } : {}),
       installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
@@ -132,8 +149,8 @@ it.each([
         resolveProjectLaunchContext: async context => context.signal ? {
           ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
           resolveRuntime: async () => { throw new Error('This Run has no Project'); } } : null } });
-    const result = await actions.execute('execution.run.start', {
-      sessionId: null, intent: 'plan', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+    const start = (intent: 'plan' | 'review') => actions.execute('execution.run.start', {
+      sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
@@ -142,6 +159,21 @@ it.each([
       signal: new AbortController().signal, machineAdmission: { actorAccountId: requester.accountId, custodianAccountId, machineId: requester.machineId,
         installationId: installation.installationId, role: installedAccountId ? 'use' : 'manage', encryptionMode: encrypted ? 'e2ee' : 'plain' },
       verifyMachineAdmissionCurrent: async () => true }));
+    // Its findings would need a key that only a Review's own start brings.
+    if (encrypted) {
+      await expect(start('review')).resolves.toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+      // A Run that names no account works with the default the person's own device sent, not with one looked up here.
+      // That default is a Pool, and the Run uses the account the Pool used at the start.
+      const defaults = await resolveDetachedRunManagedDefaults({ sessionId: null, intent: 'plan',
+        backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', projectLaunchContext: { isCurrent: async () => true,
+          resolveRuntime: async () => { throw new Error('This Run has no Project'); },
+          ingress: { signal: new AbortController().signal, localActionContext: { surface: 'cli', authority: 'present_user',
+            externalActionExecutionAuthorization: custody.authorization } } },
+      }, { machineId: requester.machineId, agentSandbox: { machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false } });
+      expect(defaults?.connectedServices).toEqual(lentChoice);
+    }
+    const result = await start('plan');
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
@@ -151,6 +183,11 @@ it.each([
       expect(readNames(launchEnvironment)).toEqual(expected);
       expect(launchEnvironment?.values.PRESET_CHOICE).toBe(encrypted ? undefined : `${requester.accountId}-value`);
       expect(JSON.stringify(bridge.get(runId))).not.toContain(`${requester.accountId}-value`);
+      if (encrypted) {
+        expect((await bridge.captureRequester(runId))?.runSignIns).toEqual(lentToRun);
+        // Kept in memory only: the Run's own record names no account content.
+        expect(JSON.stringify(await readRetainedExecutionRunRecord(runId))).not.toContain('lent-access');
+      }
     } finally {
       await bridge.stop(runId);
       await bridge.waitForTerminal(runId);
