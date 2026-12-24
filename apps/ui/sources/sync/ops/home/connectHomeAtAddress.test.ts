@@ -994,6 +994,23 @@ describe('connectHomeAtAddress', () => {
         expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl });
     });
 
+    it("keeps a link's description unconfirmed when its Home is connected by typing its main address", async () => {
+        const { operation, profiles } = await owner();
+        const linked = await profiles.adoptHomeProfile({ descriptor: {
+            v: 1, homeServerIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl,
+            revision: 7, endpoints: [{ kind: 'https', url: 'https://named-by-the-link.example.test' }],
+        }, source: 'qr', descriptorAuthority: 'advisory' });
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: canonicalUrl }))).toMatchObject({ kind: 'connected' });
+        expect(profiles.getServerProfileById(linked.id)?.descriptorProvenance).toBe('advisory-only');
+        // The address the person typed is the one a certificate may be used at, not the one the link named.
+        const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: linked.id })?.certificateTarget)
+            .toMatchObject({ status: 'ready', applicationUrl: canonicalUrl });
+        // Switching to the typed address names no description either.
+        await profiles.adoptHomeProfile({ descriptor: { serverUrl: canonicalUrl }, source: 'manual', preserveUserLabel: true });
+        expect(profiles.getServerProfileById(linked.id)?.descriptorProvenance).toBe('advisory-only');
+    });
+
     it('does not let an Action canonical-address boolean approve forwarding a saved credential', async () => {
         const { profiles } = await owner();
         const oldUrl = 'https://old-home.example.test';

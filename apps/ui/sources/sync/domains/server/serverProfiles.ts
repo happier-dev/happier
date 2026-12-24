@@ -2593,11 +2593,15 @@ function adoptHomeProfileWithOptionsUnlocked(
             : {}),
         ...publicEndpointFacts,
         ...transportFacts,
-        // Provenance marker: advisory authority minting a fresh placeholder records it;
-        // any establishing authority (created or upgraded) clears it.
+        // Provenance marker: advisory authority minting a fresh placeholder records it; an establishing
+        // authority clears it with the description it brings. An address alone, or the stored description
+        // handed back, confirms nothing about what a link said.
         descriptorProvenance: params.descriptorAuthority === 'advisory'
             ? (existing ? profile.descriptorProvenance : 'advisory-only')
-            : undefined,
+            : params.descriptorAuthority === undefined && (!('endpoints' in descriptor)
+                || JSON.stringify(descriptor) === JSON.stringify(profile.homeConnectionDescriptor))
+                ? profile.descriptorProvenance
+                : undefined,
         ...(options.completePersonalHomeBootstrap === true
             ? { personalHomeBootstrapCompleted: true as const }
             : {}),

@@ -323,7 +323,7 @@ async function connectAtPreparedAddress(
     const signal = settlement.committed ? undefined : input.signal;
     // A linked Home can establish its exact HTTPS address without establishing
     // the link's descriptor. Retain the verified address as the device's choice.
-    const exactLinkedHttpsAddress = advisoryDescriptor && advertisedUrl === enteredUrl
+    const exactLinkedHttpsAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
         && resolveHomeClientCertificateOrigin(enteredUrl);
     const choseBetweenAddresses = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
     // The answer persists only as a selection against the Home's portable identity.
