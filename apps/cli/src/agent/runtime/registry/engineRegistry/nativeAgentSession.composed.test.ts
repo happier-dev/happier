@@ -1,7 +1,9 @@
 import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { build } from 'esbuild';
+import { bundleCliSourceSidecars, readWorkspacePackages } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -12,6 +14,7 @@ import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createJiti } from 'jiti';
@@ -294,6 +297,37 @@ vi.mock('node:fs', async (importOriginal) => {
         },
     };
 });
+
+// The terminal launcher runs as its own Node process and needs its workspace imports.
+// Shipped builds bundle them. A source checkout without built packages has none, so
+// this OS boundary starts the bundled launcher, made from the current source.
+const bundledTerminalLauncher = vi.hoisted(() => ({ name: 'terminal_launch_spec_runner.cjs', path: '' }));
+vi.mock('node:child_process', async (importOriginal) => {
+    const childProcess = await importOriginal<typeof import('node:child_process')>();
+    return {
+        ...childProcess,
+        spawn: new Proxy(childProcess.spawn, {
+            apply(spawnProcess, self, [command, args, ...rest]) {
+                const launches = Array.isArray(args) && String(args[0]).endsWith(bundledTerminalLauncher.name);
+                return Reflect.apply(spawnProcess, self,
+                    [command, launches ? [bundledTerminalLauncher.path, ...args.slice(1)] : args, ...rest]);
+            },
+        }),
+    };
+});
+let launcherDirectory: string;
+beforeAll(async () => {
+    const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..');
+    // Bundled sidecars resolve npm packages from the CLI installation.
+    const cacheDirectory = join(repoDir, 'apps/cli/node_modules/.cache');
+    await mkdir(cacheDirectory, { recursive: true });
+    launcherDirectory = await mkdtemp(join(cacheDirectory, 'happier-composed-launcher-'));
+    await bundleCliSourceSidecars({ repoDir, outputDir: launcherDirectory, build,
+        workspacePackages: await readWorkspacePackages(repoDir),
+        requireFromProject: createRequire(join(repoDir, 'apps/cli/package.json')) });
+    bundledTerminalLauncher.path = join(launcherDirectory, bundledTerminalLauncher.name);
+});
+afterAll(async () => { await rm(launcherDirectory, { recursive: true, force: true }); });
 
 function isProtocolJsonObject(
     value: ProtocolJsonValue,
@@ -8011,11 +8045,8 @@ describe('native Agent session host adapter', () => {
     });
 
     it('does not retain a permission snapshot rejected by the real Pi configuration owner', async () => {
-        const loader = createJiti(import.meta.url, { fsCache: false, interopDefault: false });
-        const { createPiRuntimeOperations } = await loader.import<
-            typeof import('../../../../../../../packages/plugins/pi/src/agent/runtime/rpc/operations')
-        >(resolve(dirname(fileURLToPath(import.meta.url)),
-            '../../../../../../../packages/plugins/pi/src/agent/runtime/rpc/operations.ts'));
+        const { createPiRuntimeOperations } = await import(
+            '../../../../../../../packages/plugins/pi/src/agent/runtime/rpc/operations');
         const unavailable = createUnavailablePluginServices();
         const written: unknown[] = [];
         let listener: ((record: ProtocolJsonValue) => void | Promise<void>) | undefined;
