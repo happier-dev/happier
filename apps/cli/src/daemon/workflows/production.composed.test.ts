@@ -5929,7 +5929,8 @@ describe('production workflow coordinator', () => {
     { author: 'CONTRIBUTOR', association: 'unavailable-approved-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    // Its trigger names one exact commit, so the person has already chosen it.
+    { author: undefined, association: 'checks', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'merged-fork', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'merged-lifecycle', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'gitlab-merged', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },

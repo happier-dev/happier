@@ -836,9 +836,9 @@ specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
 In unreleased 0.3, a pull request Workflow Run waits for an editor to approve
-its exact head commit when the author is external or unknown, the head comes
-from a fork, or a GitHub check event lacks author information. A later head
-needs its own approval. Happier prepares its checkout at the approved commit
+its exact head commit when the author is external or unknown, or the head comes
+from a fork. A later head needs its own approval. A GitHub check trigger names
+one exact commit, so its Run doesn't wait. Happier prepares its checkout at the approved commit
 and refuses the checkout if that commit is unavailable. A custom Workflow
 can declare the `expectedHeadSha` input to use the approved commit in its
 steps. Steps that fetch the pull request themselves choose what to fetch.

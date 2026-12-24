@@ -2528,7 +2528,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            const park = !mergeCommitSha && (checksEvent || !pr.success || pr.data.authorAssociation !== 'internal'
+            const park = !mergeCommitSha && !checksEvent && (!pr.success || pr.data.authorAssociation !== 'internal'
               || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
