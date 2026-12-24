@@ -458,7 +458,7 @@ export function DesignPanelStartSheet({
       });
   };
   const where = panel.choosePlacement
-    ? project ? say('plugins.design.ui.in', 'in {place}', { place: project.directory }) : say('plugins.design.ui.asADetachedRun', 'as a detached Run')
+    ? project ? say('plugins.design.ui.in', 'in {place}', { place: project.directory }) : say('plugins.design.ui.inANewSession', 'in a new Session')
     : panel.sessionTitle ? say('plugins.design.ui.in', 'in {place}', { place: panel.sessionTitle }) : say('plugins.design.ui.inThisSession', 'in this Session');
   return (
     <div
@@ -654,7 +654,7 @@ export function DesignPanelStartSheet({
         </div>
         <div className="dce-libsave-foot">
           <span className="note">
-            {panel.choosePlacement ? say('plugins.design.ui.followTheResultsInWorkflow', 'Follow the results in Workflow Runs.') : say('plugins.design.ui.resultsLandOnTheSessions', "Results land on the Session's Design panel.")}
+            {panel.choosePlacement ? say('plugins.design.ui.designsAppearOnTheNewSessions', "The designs appear on the new Session's Board.") : say('plugins.design.ui.resultsLandOnTheSessions', "Results land on the Session's Design panel.")}
           </span>
           <button type="button" className="dce-btn ghost" onClick={onClose}>
             {say('plugins.design.ui.cancel', 'Cancel')}
