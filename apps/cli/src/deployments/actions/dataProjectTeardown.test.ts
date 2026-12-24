@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentTeardownInputV1Schema, encodeBase64, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { normalizeStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -13,6 +14,7 @@ import * as railway from '../../../../../packages/plugins/deployment-railway/src
 import * as neon from '../../../../../packages/plugins/deployment-neon/src/index';
 import * as supabase from '../../../../../packages/plugins/deployment-supabase/src/index';
 import { actionIds, deleteActionId, observeRemovalActionId } from '../../../../../packages/plugins/deployment-railway/src/actions';
+import { projectDeploymentReceiptFailure } from '../deploymentFailure';
 import { createDataProjectTeardownForHost } from './dataProjectTeardown';
 import type { DataTeardownHost } from './dataTeardown';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -69,11 +71,11 @@ it('carries the provider scope from the linked database preview into the Delete 
 
 describe('Railway teardown receipt observation', () => {
     it.each([
-        { description: 'writes the named volume into the Receipt after confirmed removal', serviceDeleteConfirmed: true, observeFails: false, volumeDeleteConfirmed: true },
-        { description: 'retains the kept-unchecked volume line when observing the database absent', serviceDeleteConfirmed: true, observeFails: false },
-        { description: 'retains the kept-unchecked volume line after a failed observation followed by confirmed service absence', serviceDeleteConfirmed: true, observeFails: true },
-        { description: 'retains the kept-unchecked volume line after an unconfirmed service delete followed by confirmed service absence', serviceDeleteConfirmed: false, observeFails: false },
-    ])('$description', async ({ serviceDeleteConfirmed, observeFails, volumeDeleteConfirmed }) => {
+        { description: 'names the kept volume once Railway confirms the service delete', serviceDeleteConfirmed: true, unconfirmedAttempts: 0 },
+        { description: 'keeps the volume line when the service is only seen absent on the next observation', serviceDeleteConfirmed: false, unconfirmedAttempts: 1 },
+        { description: 'keeps the volume line across a repeated observation that still sees the service', serviceDeleteConfirmed: false, unconfirmedAttempts: 2 },
+        { description: 'keeps an earlier Receipt\'s volume line and its volume delete failure', serviceDeleteConfirmed: false, unconfirmedAttempts: 0, earlierVolumeDeleteFailed: true },
+    ])('$description', async ({ serviceDeleteConfirmed, unconfirmedAttempts, earlierVolumeDeleteFailed }) => {
         const installationId = 'fixture-installation';
         const machineId = 'fixture-machine';
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -105,6 +107,7 @@ describe('Railway teardown receipt observation', () => {
         const result = { ok: true, environmentId: deployment.environmentId, revision: 2, deploymentId: deployment.id,
             deploymentRevision: 2, state: 'succeeded' } as const;
         let observations = 0;
+        let volumeDeletes = 0;
         const provider = await createPluginTestkit({ manifest: railway.manifest, module: railway, services: {
             http: createPluginHttpFixture({ async request(request) {
                 const { query } = JSON.parse(new TextDecoder().decode(request.body));
@@ -118,12 +121,9 @@ describe('Railway teardown receipt observation', () => {
                     } }], pageInfo } } }], pageInfo,
                 } } });
                 if (query.includes('serviceDelete')) return reply({ serviceDelete: serviceDeleteConfirmed });
-                if (query.includes('volumeDelete')) {
-                    if (volumeDeleteConfirmed) return reply({ volumeDelete: true });
-                    throw new TypeError('volume response lost');
-                }
+                if (query.includes('volumeDelete')) { volumeDeletes++; return reply({ volumeDelete: true }); }
                 if (!query.includes('serviceInstances')) throw new Error('Unexpected Railway query');
-                const edges = ++observations === 1 && (!serviceDeleteConfirmed || observeFails)
+                const edges = ++observations <= unconfirmedAttempts
                     ? [{ node: { serviceId: 'database-one', serviceName: 'Database', deletedAt: null, service: { templateId: 'pg-template' } } }]
                     : [];
                 return reply({ environment: { id: 'production', projectId: 'project-one',
@@ -173,35 +173,32 @@ describe('Railway teardown receipt observation', () => {
                 });
             }
 
-            const deletion = await execute(receipt);
-            if (volumeDeleteConfirmed) {
-                expect(deletion).toEqual(result);
-                const settledReceipt = stored();
-                expect(settledReceipt.deployment.state).toBe('succeeded');
-                expect(settledReceipt.content).toHaveProperty('platform.observation.volumeRemoval', {
-                    kind: 'removed', volume: { name: 'billing-data', provider: 'Railway' },
-                });
-                return;
+            // Railway's template acknowledgment does not prove who created the volume, so Delete keeps it and names it.
+            const kept = { kind: 'kept-unchecked', unverifiedCreation: { name: 'billing-data',
+                url: 'https://railway.com/project/project-one/volume/volume-one?environmentId=production' } };
+            let current = receipt;
+            if (earlierVolumeDeleteFailed) {
+                const failure = projectDeploymentReceiptFailure({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+                    failureCause: projectActionFailureCauseV1(new TypeError('volume response lost'), 'deployment.railway.data.volume_delete') }, 'teardown');
+                current = createDeploymentReceiptDetailV1({ deployment: { ...deployment, state: 'outcome_unknown' },
+                    content: DeploymentProviderTeardownContentV1Schema.parse({ ...content, failure, platform: { ...content.platform,
+                        observation: { ...content.platform.observation, volumeRemoval: { kind: 'kept-unchecked' } } } }) });
             }
-            expect(deletion).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-            if (serviceDeleteConfirmed) {
-                expect(deletion).toMatchObject({ failureCause: { phase: 'deployment.railway.data.volume_delete' } });
+            const earlier = current.content;
+            for (let attempt = 0; attempt < unconfirmedAttempts; attempt++) {
+                await expect(execute(current)).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                current = stored();
+                expect(current.deployment.state).toBe('outcome_unknown');
+                expect(current.content).toHaveProperty('platform.observation.volumeRemoval', kept);
             }
-            const deleteFailure = stored();
-            let resumed = deleteFailure;
-            if (observeFails) {
-                await expect(execute(resumed)).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-                resumed = stored();
-                expect(resumed.deployment.state).toBe('outcome_unknown');
-                expect(resumed.content).not.toHaveProperty('failure.failureCause.phase', 'deployment.railway.data.volume_delete');
-            }
-            await expect(execute(resumed)).resolves.toEqual(result);
-            const settledReceipt = stored();
-            expect(settledReceipt.deployment.state).toBe('succeeded');
-            const settled = settledReceipt.content;
-            expect(settled).toHaveProperty('platform.observation.volumeRemoval', { kind: 'kept-unchecked' });
-            if (observeFails) expect(settled).not.toHaveProperty('failure');
-            else expect(settled).toHaveProperty('failure', DeploymentProviderTeardownContentV1Schema.parse(deleteFailure.content).failure);
+            await expect(execute(current)).resolves.toEqual(result);
+            const settled = stored();
+            expect(settled.deployment.state).toBe('succeeded');
+            expect(settled.content).toHaveProperty('platform.observation.volumeRemoval', earlierVolumeDeleteFailed ? { kind: 'kept-unchecked' } : kept);
+            if (earlierVolumeDeleteFailed) {
+                expect(settled.content).toHaveProperty('failure', DeploymentProviderTeardownContentV1Schema.parse(earlier).failure);
+            } else expect(settled.content).not.toHaveProperty('failure');
+            expect(volumeDeletes).toBe(0);
         } finally {
             await mounted.dispose();
             await provider.dispose();

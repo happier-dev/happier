@@ -492,7 +492,7 @@ describe('Environment project native activation', () => {
                 ...(!ownCollector ? { [referenceName]: referenceAddress } : {}),
                 ...(localReference ? { DB_MOVE_PORT: referencePort } : {}),
                 ...(telemetry && !ownCollector ? { OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer%20telemetry-test' } : {}) },
-                fingerprintMountedFiles: content => createHmac('sha256', 'installation key').update(content).digest('hex'),
+                fingerprintMountedFiles: (content: string) => createHmac('sha256', 'installation key').update(content).digest('hex'),
                 secretValues: ['native-secret'], refs: [{ resourceId: 'credential', resourceRevision: 7 }],
                 telemetryEnvironmentNames: telemetryNames,
                 // The managed endpoint acquisition is a Home/network boundary;

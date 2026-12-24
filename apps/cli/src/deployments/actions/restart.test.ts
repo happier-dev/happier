@@ -23,7 +23,7 @@ import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ow
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import type { StoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -128,7 +128,7 @@ describe('existing deployment native restart', () => {
                     environmentId: request.environmentId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.restart', envelope.input) } });
                 const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-                    credentials: { token: `h.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.s`, encryption: null },
+                    credentials: await encodeRequesterCredentials({ token: `h.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.s`, encryption: null }),
                     installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
                 const requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                     machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
