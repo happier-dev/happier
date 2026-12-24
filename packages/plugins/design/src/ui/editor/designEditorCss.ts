@@ -383,7 +383,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-param-row:hover{background:var(--dce-row-sel)}
 .dce-param{display:flex;flex-direction:column;gap:8px}
 .dce-param .dce-lbl{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-regular);color:var(--dce-text2)}
-.dce-param .dce-fbox{height:var(--dce-field-h);padding:0 8px;border-radius:var(--dce-seg-c-r);background:var(--dce-field);box-shadow:none;font-size:var(--dce-body-size);user-select:text}
+.dce-param select.dce-fbox{padding-right:28px}
+.dce-param .dce-fbox{height:var(--dce-field-h);padding:0 8px;border-radius:var(--dce-seg-c-r);background-color:var(--dce-field);box-shadow:none;font-size:var(--dce-body-size);user-select:text}
 .dce-param textarea.dce-fbox{height:72px;padding:6px 8px;resize:vertical}
 .dce-param-check{display:flex;align-items:center;gap:8px;min-height:24px}
 .dce-param-check input{margin:0;accent-color:var(--dce-sel)}

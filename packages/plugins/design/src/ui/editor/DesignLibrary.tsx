@@ -722,6 +722,7 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-libcount{display:flex;justify-content:space-between}
 .dce-libcount span{color:var(--dce-text2);font-weight:var(--dce-regular)}
 .dce-fbox{box-sizing:border-box;border:0;display:flex;align-items:center;gap:8px;width:100%;height:var(--dce-control-h);padding:0 8px 0 12px;border-radius:var(--dce-control-r);background:var(--dce-base);box-shadow:inset 0 0 0 1px var(--dce-divider);font:inherit;color:inherit;text-align:left}
+select.dce-fbox{appearance:none;padding-right:28px;background-repeat:no-repeat;background-position:right 8px center;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
 .dce-fbox:focus-visible,.dce-fbox:focus{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
 .dce-fbox.quiet{color:var(--dce-text2)}
 .dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

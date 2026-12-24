@@ -309,7 +309,7 @@ describe('Design Fill', () => {
       },
     });
     expect(request.frameIds).toEqual(['og']);
-    expect(request.title).toBe('Launch kit');
+    expect(request.title).toBe('Launch kit copy');
     // R9: the measured cost of validating and previewing 500 pasted rows (recorded, not a gate).
     console.info(`[R9] Bulk import of 500 rows: ${importMs.toFixed(0)} ms`);
   });

@@ -280,7 +280,7 @@ export function DesignFontFamilyField({
 
 const DESIGN_FONT_PICKER_CSS = `
 .dce-fontfld{width:100%}
-.dce-fontfld .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+.dce-fontfld .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dce-body-size)}
 .dce-fontfld .s{color:var(--dce-text3);font-size:var(--dce-meta-size);white-space:nowrap}
 .dce-fontpop{width:300px;padding:6px;display:flex;flex-direction:column;gap:4px}
 .dce-fontq{height:30px;padding:0 8px;color:var(--dce-text3)}

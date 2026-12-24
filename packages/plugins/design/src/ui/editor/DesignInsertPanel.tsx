@@ -880,7 +880,7 @@ export const DESIGN_INSERT_CSS = `
 .dci.dock{flex:none;width:min(${INSERT_DOCK_PX}px,${INSERT_DOCK_SHARE * 100}vw);border-right:1px solid var(--dce-divider)}
 .dce-details .dci.dock{position:absolute;inset:0 auto 0 0;z-index:20;width:min(360px,100%);box-shadow:var(--dce-rim)}
 .dci.sheet{flex:1;flex-direction:column;margin:0 -16px;background:transparent}
-.dci-rail{flex:none;width:76px;display:flex;flex-direction:column;gap:2px;padding:8px 6px;border-right:1px solid var(--dce-divider);overflow-y:auto;scrollbar-width:none}
+.dci-rail{flex:none;width:88px;display:flex;flex-direction:column;gap:2px;padding:8px 6px;border-right:1px solid var(--dce-divider);overflow-y:auto;scrollbar-width:none}
 .dci-rail button{flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px;border-radius:8px;font-size:11px;line-height:13px;color:var(--dce-text2);text-align:center;transition:background-color 120ms var(--dce-ease),color 120ms var(--dce-ease)}
 .dci-rail button:hover{color:var(--dce-text);background:color-mix(in srgb,var(--dce-text) 4%,transparent)}
 .dci-rail button.on{background:var(--dce-row-sel);color:var(--dce-text);font-weight:var(--dce-medium)}

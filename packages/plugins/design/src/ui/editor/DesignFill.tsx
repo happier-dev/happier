@@ -1332,7 +1332,8 @@ export function DesignFill(props: {
     const rows = bulk.collectRows();
     const sent = rows.flatMap((_row, index) => bulk.failedByIndex.has(index) ? [] : [index]);
     const request: DesignFillCreateRequest = {
-      title: props.title,
+      // One new design stands beside its source; a design per row carries its row's name.
+      title: perRow ? props.title : say('plugins.design.ui.copy2', '{title} copy', { title: props.title }),
       rows: sent.map(index => rows[index]!),
       frameIds: [bulk.format],
       ...(perRow ? { output: 'per-row' } : {}),
@@ -1699,10 +1700,9 @@ export function DesignFill(props: {
                 {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
                   mapping={bulk.bulk.mapping} record={phoneRecord} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} compact />
-                {askAgent}
+                <div className="dcf-acts">{askAgent}{addRow}</div>
                 {formatPicker}
                 {outputChoice}
-                {addRow}
               </div>
               <div className="dcf-foot">{downloadSlides}{createSlides}</div>
             </DesignSheet>
@@ -1735,8 +1735,7 @@ export function DesignFill(props: {
           ) : (
             <>
               <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} />
-              {askAgent}
-              {!bulk.bulk ? addRow : null}
+              {askAgent || !bulk.bulk ? <div className="dcf-acts">{askAgent}{!bulk.bulk ? addRow : null}</div> : null}
               {formatPicker}
               {outputChoice}
               {!batch && bulk.bulk ? (
@@ -1865,6 +1864,7 @@ export const DESIGN_FILL_CSS = `
 .dcf-head b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
 .dcf-head span,.dcf-cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 ${DESIGN_PARAMETER_FIELD_CSS}
+.dcf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dcf-foot{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--dce-divider)}
 .dcf-foot .dce-btn.primary{flex:1;justify-content:center}
 .dcf-stage{overflow:auto;touch-action:auto}
