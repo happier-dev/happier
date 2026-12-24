@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Image } from 'react-native';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -11,6 +11,7 @@ import {
   Heading,
   Item,
   ItemGroup,
+  PageHeader,
   Row,
   ScrollArea,
   Select,
@@ -147,6 +148,8 @@ export type SocialComposerProps = Readonly<{
   clock: SocialClock;
   networkMark: SocialNetworkMark;
   narrow: boolean;
+  /** What the page has to say (a failed read, no connected account), under the title. */
+  notices?: ReactNode;
   design: SocialOptionalPlugin;
   /** Whether Happier SEO is present, so the composer can offer to track links for one of its Sites. */
   seo: SocialOptionalPlugin;
@@ -291,6 +294,11 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
         count,
       })
     : `${networkName(target.account.network, target.account.networkLabel)} · ${count}${attached}`;
+}
+
+/** The placeholder is not the person's post, so nothing counts it. */
+function unmeasured({ constraints: _constraints, ...account }: SocialAccountFacts): SocialAccountFacts {
+  return account;
 }
 
 /**
@@ -1103,6 +1111,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     </Stack>
   );
 
+  const previewText = preview ? overrides[preview.account.network]?.text ?? text : '';
   const previewColumn = (
     <Stack
       gap="small"
@@ -1146,7 +1155,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             variant="secondary" disabled={trackingBusy || busy || draft.text === ''}
             onPress={async () => { await prepareTracking(); }} /> : null}
           <ThreadPreview
-            account={preview.account}
+            account={previewText === '' && !draft.media && !trackedPart ? unmeasured(preview.account) : preview.account}
             renderMedia={media => {
               const receipt = imageReceipt(media);
               const uri = receipt && images.get(imageKey(receipt));
@@ -1155,13 +1164,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             }}
             parts={trackedPart ?? [
               {
-                text:
-                  (overrides[preview.account.network]?.text ?? text) === ''
-                    ? t(
-                        'plugins.social.compose.preview.empty',
-                        'Your post appears here as it will go out.',
-                      )
-                    : overrides[preview.account.network]?.text ?? text,
+                text: previewText === '' && !draft.media
+                  ? t('plugins.social.compose.preview.empty', 'Your post appears here as it will go out.')
+                  : previewText,
                 ...(overrides[preview.account.network]?.article ? { article: overrides[preview.account.network]!.article! } : {}),
                 ...(draft.media ? { media: draft.media } : {}),
               },
@@ -1176,28 +1181,23 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
 
   return (
     <Stack gap="large" grow={props.narrow} style={props.narrow ? { minHeight: 0 } : undefined} testID="social.compose">
-      <Row gap="small" align="center">
-        <Stack grow>
-          <Heading level={2}>
-            {initialDraft ? t('plugins.social.compose.titleDraft', 'Edit draft') : t('plugins.social.compose.title', 'New post')}
-          </Heading>
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={t(
-              'plugins.social.compose.description',
-              'Write it once. Each network gets its own version, and you see each one before it goes.',
-            )}
+      <PageHeader
+        title={initialDraft ? t('plugins.social.compose.titleDraft', 'Edit draft') : t('plugins.social.compose.title', 'New post')}
+        description={t(
+          'plugins.social.compose.description',
+          'Write it once. Each network gets its own version, and you see each one before it goes.',
+        )}
+        actions={
+          <Button
+            title={t('plugins.social.compose.close', 'Back to posts')}
+            variant="plain"
+            disabled={busy}
+            onPress={() => props.intents.close()}
+            testID="social.compose.close"
           />
-        </Stack>
-        <Button
-          title={t('plugins.social.compose.close', 'Back to posts')}
-          variant="plain"
-          disabled={busy}
-          onPress={() => props.intents.close()}
-          testID="social.compose.close"
-        />
-      </Row>
+        }
+      />
+      {props.notices}
       {props.narrow ? (
         <ScrollArea testID="social.compose.body">
           <Stack gap="large">

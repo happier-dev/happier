@@ -1043,7 +1043,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         'What your agents post, when it goes out, and what comes back.',
       )}
       // The empty queue's own state carries Draft with agent; the header never repeats it beside it.
-      {...(props.accounts.length === 0 || composing
+      {...(props.accounts.length === 0
         ? {}
         : {
             actions: (
@@ -1112,10 +1112,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     const composer = props.composer;
     return (
       <Screen testID="social.posts" onLayout={onLayout}>
-        {header}
-        {props.feedback}
-        {connectionNotice}
         <SocialComposer
+          notices={<>{props.feedback}{connectionNotice}</>}
           accounts={props.accounts}
           campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}
           clock={props.clock}

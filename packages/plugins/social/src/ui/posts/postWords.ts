@@ -118,7 +118,7 @@ export function attentionWords(
           'plugins.social.state.missed.reason',
           '{machine} was offline at {time}',
           {
-            machine: attention.machineName,
+            machine: attention.machineName || t('bundledPlugins.shared.machine', 'Machine'),
             time: timeWords(scheduledAt, clock),
           },
         ),

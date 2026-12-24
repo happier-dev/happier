@@ -135,6 +135,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
+    <Stack gap="medium">
     {mode === 'time' && rescheduleAccounts && rescheduleAccounts.length > 1
       ? <Text tone="secondary" testID="social.edit.sharedSchedule" value={t('plugins.social.edit.sharedSchedule',
         'Changes the scheduled time for {accounts}.', { accounts: rescheduleAccounts.join(', ') })} /> : null}
@@ -158,13 +159,14 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         </Stack>;
       })}
     {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
-    <Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
+    <Row gap="small" justify="flex-end"><Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
       disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
         setSaving(true);
         try { await onSave(date === null ? { parts } : { scheduledAt: date }); }
         finally { setSaving(false); }
-      }} />
+      }} /></Row>
+    </Stack>
   </ItemGroup>;
 }
 
@@ -280,11 +282,11 @@ export function QueuedPostDetail(
           titleNumberOfLines={2}
           subtitle={
             attention?.reason ??
-            t(
+            (post.machineName === '' ? undefined : t(
               'plugins.social.detail.sender',
               '{machine} sends it; if it is off, the post waits for you.',
               { machine: post.machineName },
-            )
+            ))
           }
           subtitleNumberOfLines={3}
           {...(attention === null ? {} : { tone: attention.tone })}

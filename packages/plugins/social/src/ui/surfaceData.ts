@@ -225,6 +225,13 @@ export function projectConnectedSocialAccounts(
   });
 }
 
+/** The computers' names by id. One the host has no name for yet is left out, so its id never reads as one. */
+async function readMachineNames(host: PluginUiHostApi, signal: AbortSignal): Promise<ReadonlyMap<string, string>> {
+  const result = await host.executeAction('machines.list', { refresh: true }, { signal });
+  const { items = [] } = result as { items?: readonly { machineId?: string; label?: string }[] };
+  return new Map(items.flatMap(({ machineId, label }) => machineId && label && label !== machineId ? [[machineId, label]] : []));
+}
+
 async function readAccounts(host: PluginUiHostApi, signal: AbortSignal) {
   const accounts = await readConnectedAccounts(host, signal);
   const providers = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID)
@@ -393,6 +400,8 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
   const [historyRead, reloadHistory] = useSocialRead(host, readHistory, historyEnabled);
+  const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
+  const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
@@ -401,11 +410,12 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
     const accounts = profilesRead?.status === 'fulfilled' && profilesRead.value.accounts === qualifiedAccounts
       ? profilesRead.value.profiles : qualifiedAccounts ?? [];
     const rows = historyRead?.status === 'fulfilled' ? historyRead.value : [];
+    const machineNames = machineNamesRead?.status === 'fulfilled' ? machineNamesRead.value : undefined;
     const now = Date.now();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const queue = projectSocialQueue({ accounts, now, timeZone, posts: rows.map(row => {
       const { automation } = row;
-      const machineName = automation?.project?.machineId ?? '';
+      const machineName = machineNames?.get(automation?.project?.machineId ?? '') ?? '';
       return {
         ...row, accountId: row.account.accountId, service: row.account.service, machineName, automationEnabled: automation?.enabled ?? false,
         ...(automation?.missedSchedules?.some(scheduled => scheduled.dueAt === row.scheduledAt)
@@ -413,7 +423,7 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
       };
     }) });
     return { accounts, rows, queue, now, timeZone };
-  }, [qualifiedAccounts, profilesRead, historyRead]);
+  }, [qualifiedAccounts, profilesRead, historyRead, machineNamesRead]);
   return { ...data, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory };
 }
 

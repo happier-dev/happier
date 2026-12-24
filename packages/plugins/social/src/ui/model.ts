@@ -83,7 +83,7 @@ export type SocialScheduledPostFacts = Readonly<{
   /** The one-shot Automation is still on; `false` after Cancel post. */
   automationEnabled: boolean;
   occurrence?: SocialOccurrenceFacts;
-  /** The Machine whose daemon sends it (`homeMachineId`'s name). */
+  /** The name of the Machine whose daemon sends it; empty while it isn't known. */
   machineName: string;
   /** The optional campaign tag and the Account Keyword Lists attached with it (`scheduled-posts` record fields). */
   campaign?: string;

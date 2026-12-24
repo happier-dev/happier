@@ -282,6 +282,30 @@ describe('Social native surfaces', () => {
     expect(observe.mock.calls[1]?.[0]).not.toBe(signal);
   });
 
+  it.each([['its name', 'Studio Mac', 'Studio Mac sends it; if it is off, the post waits for you.'],
+    ['nothing instead of its id while the name is unknown', 'machine-1', '']])('says which computer sends a post by %s', async (_case, label, sender) => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (action === 'machines.list') return { items: [{ serverId: 'home', machineId: 'machine-1', label }] };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          return { items: [{ id: 'sent', account: nativeAccount, revision: 1, scheduledAt: NOW, parts: [{ text: 'Sent from a computer' }],
+            automation: { enabled: true, project: { machineId: 'machine-1', directory: '/work/site' } }, outcome: null }], nextCursor: null };
+        }
+        return null;
+      },
+    });
+    const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Sent from a computer'));
+    if (!row) throw new Error('Scheduled post is missing');
+    await page.press(row);
+    const detail = () => byTestId('social.post.detail.sent')?.textContent;
+    await vi.waitFor(() => expect(detail()).toContain('Sent from a computer'));
+    if (sender) await vi.waitFor(() => expect(detail()).toContain(sender));
+    expect(detail()).not.toContain('machine-1');
+    expect(detail()?.includes('sends it')).toBe(sender !== '');
+  });
+
   it('lets a new Account open connection settings when post history is unavailable', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];
@@ -1615,6 +1639,16 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await vi.waitFor(() => expect(locations).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
+    await page.dispose();
+  });
+
+  it('counts only the words the person wrote in the preview', async () => {
+    const { page } = await postsPage({ compose: true, accounts: [ACCOUNTS[0]] });
+    const preview = () => byTestId('social.compose.preview')?.textContent;
+    expect(preview()).toContain('Your post appears here as it will go out.');
+    expect(preview()).not.toMatch(/\d+\/280/u);
+    await enterText('Post text', 'Lumen ships today.');
+    expect(preview()).toContain('18/280');
     await page.dispose();
   });
 
