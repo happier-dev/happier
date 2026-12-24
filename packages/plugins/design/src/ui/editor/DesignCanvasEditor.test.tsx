@@ -926,6 +926,20 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('tells only the people who can change a Work how an empty token list gets its tokens', async () => {
+    const work = createPricingWork();
+    work.themeModes = [];
+    const reads = async (props: Partial<Parameters<typeof mount>[0]>) => {
+      const editor = await mount({ work, chrome: 'studio', initialSelection: null, ...props });
+      await act(async () => editor.button('Tokens')!.click());
+      const text = editor.container.querySelector('.dce-ibody .dce-none')?.textContent;
+      await editor.unmount();
+      return text;
+    };
+    expect(await reads({ canEdit: false })).toBe('This work has no tokens yet.');
+    expect(await reads({ canEdit: true })).toContain('Ask the agent');
+  });
+
   it('Phone tokens: the radius token is a slider that writes once, when the drag ends', async () => {
     const work = createPricingWork();
     const onSetTokens = vi.fn();

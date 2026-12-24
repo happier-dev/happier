@@ -4223,6 +4223,7 @@ function InspectorBody(props: InspectorProps) {
             selected={props.selectedToken}
             onSelect={props.onSelectToken}
             phone={props.phone}
+            canEdit={props.onEdit !== null}
             {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (

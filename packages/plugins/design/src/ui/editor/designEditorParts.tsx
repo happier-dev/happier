@@ -422,6 +422,8 @@ export function DesignTokensBody(props: {
   selected: string | null;
   onSelect: (token: string) => void;
   phone?: boolean;
+  /** The person can change the Work, so an empty list says how tokens get there. */
+  canEdit?: boolean;
   /**
    * Write this mode's tokens. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
    * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
@@ -437,8 +439,8 @@ export function DesignTokensBody(props: {
   if (!mode && entries.length === 0)
     return (
       <p className="dce-none">
-        This work has no tokens yet. Ask the agent to add them, or link a design
-        system.
+        This work has no tokens yet.
+        {props.canEdit ? ' Ask the agent to add them, or link a design system.' : ''}
       </p>
     );
   const colors = entries.filter(([, value]) => isColor(value));

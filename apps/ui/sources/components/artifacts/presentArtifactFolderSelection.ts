@@ -6,7 +6,6 @@ import type { presentActionInputForm } from '@/components/plugins/actions/presen
 import type { PluginContributedActionHostFacts } from '@/components/plugins/actions/pluginContributedActionController';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { resolveActionTitle } from '@/text/actionTitles';
 
 /** Present the folder field and inline creation from the standard Artifact Action form. */
 export async function presentArtifactFolderSelection(input: Readonly<{
@@ -27,10 +26,9 @@ export async function presentArtifactFolderSelection(input: Readonly<{
     const fields = getActionSpec(actionId).inputHints?.fields.filter(field => field.path === 'folderId') ?? [];
     let settle!: (folderId: string | null | undefined) => void;
     const selected = new Promise<string | null | undefined>(resolve => { settle = resolve; });
-    const title = resolveActionTitle(actionId, getActionSpec(actionId));
     const form = createActionInputForm({
         hostAction: true,
-        presentation: { title, description: null, inputHints: { fields, submitLabel: t('common.done') } },
+        presentation: { title: t('newApp.deploy.folderChoose'), description: null, inputHints: { fields, submitLabel: t('common.done') } },
         initialInput: input.folderId ? { folderId: input.folderId } : {},
         accountLifetime, signal: input.signal, isCurrent: input.isCurrent,
         submit: async draft => {

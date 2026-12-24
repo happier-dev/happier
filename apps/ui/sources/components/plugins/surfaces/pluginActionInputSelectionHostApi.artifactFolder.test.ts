@@ -25,6 +25,8 @@ it('returns a choice from the Artifact folder form only for the mounted Account'
     expect(form?.presentation.inputHints.fields).toEqual([
         expect.objectContaining({ path: 'folderId', optionsSourceId: ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1 }),
     ]);
+    // It picks a folder; whether something moves there is the caller's to say.
+    expect(form?.presentation.title).toBe('Choose a folder');
     expect(await makeHandler('other-home')(request)).toMatchObject({ code: 'unavailable' });
     expect(present).toHaveBeenCalledOnce();
 });
