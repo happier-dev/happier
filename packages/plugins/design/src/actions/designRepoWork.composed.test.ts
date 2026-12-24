@@ -1121,9 +1121,15 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
             if (typeof id === 'object' && (id.localId === DESIGN_ACTION_IDS.repoRead || id.localId === DESIGN_ACTION_IDS.repoSave)) {
                 return daemon.invokeAction(id.localId, input, { surface: 'plugin' });
             }
+            if (id === 'artifact.get') return { artifact: { artifactId: 'template', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+                header: { kind: 'design_work.v1', title: 'Template' }, body: JSON.stringify(template) } };
             throw new Error(`Unexpected action ${JSON.stringify(id)}`);
         },
     };
+    const template = DesignWorkV1Schema.parse({ ...work, roots: ['Frame'], nodes: { Frame: work.nodes.Frame }, assets: [],
+        themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#ff0000', '--sc-card': '#eeeeee' } }],
+        frames: { Frame: { ...work.frames.Frame, layerTree: { roots: ['card'], nodes: { card: { kind: 'element', namespace: 'html', tag: 'div',
+            attributes: {}, styles: { color: 'var(--sc-ink)', background: 'var(--sc-card)' }, children: [] } } } } } });
     const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
     const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
     try {
@@ -1143,9 +1149,35 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
             expect(darkScene.tokens?.['--sc-ink']).toBe('#ddeeff');
         }
 
+        // The first token in a linked Design adds its own modes empty, so Light and Dark still inherit.
+        await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref, repoSaveBasis: opened.repoSaveBasis, mutationId: 'first-token', frameId: 'Frame',
+            expectedFrameRevision: frame.frameRevision, operations: [
+                { op: 'set_styles', nodeId: 'image', styles: { width: '48px' } },
+                { op: 'make_token', nodeId: 'image', modeId: 'dark', token: '--sc-photo-width', value: '48px' },
+            ],
+        }, { surface: 'cli', accountScope });
+        expect(decodeDesignRepoManifest(await readFile(join(root, ref.path))).value.themeModes.map(mode => [mode.id, mode.tokens]))
+            .toEqual([['light', {}], ['dark', { '--sc-photo-width': '48px' }]]);
+        const afterFirst = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref }, { surface: 'cli', accountScope }) as {
+            repoSaveBasis: typeof opened.repoSaveBasis; work: DesignWorkV1 };
+        // A linked name stays taken, and an inserted template adds only the names this Design lacks.
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref, repoSaveBasis: afterFirst.repoSaveBasis, mutationId: 'taken', frameId: 'Frame',
+            expectedFrameRevision: afterFirst.work.frames.Frame!.frameRevision, operations: [
+                { op: 'set_styles', nodeId: 'image', styles: { color: '#123123' } },
+                { op: 'make_token', nodeId: 'image', modeId: 'dark', token: '--sc-ink', value: '#123123' },
+            ],
+        }, { surface: 'cli', accountScope })).rejects.toMatchObject({ code: 'design_invalid_edit' });
+        await account.invokeAction(DESIGN_ACTION_IDS.frame, { ref, repoSaveBasis: afterFirst.repoSaveBasis,
+            fromWork: { ref: { serverId: 'home', artifactId: 'template' } } }, { surface: 'cli', accountScope });
+        expect(decodeDesignRepoManifest(await readFile(join(root, ref.path))).value.themeModes.map(mode => [mode.id, mode.tokens]))
+            .toEqual([['light', { '--sc-card': '#eeeeee' }], ['dark', { '--sc-photo-width': '48px', '--sc-card': '#eeeeee' }]]);
+        const inserted = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref }, { surface: 'cli', accountScope }) as typeof afterFirst;
+
         await account.invokeAction(DESIGN_ACTION_IDS.setTokens, {
             ref,
-            repoSaveBasis: opened.repoSaveBasis,
+            repoSaveBasis: inserted.repoSaveBasis,
             modeId: 'dark',
             tokens: { '--sc-ink': '#ffffff' },
         }, { surface: 'cli', accountScope });
@@ -1159,6 +1191,17 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
         if (updatedDark.ok) {
             expect(updatedDark.tokens?.['--sc-ink']).toBe('#ffffff');
         }
+
+        // The linked system changes later. Only the token set above stays the Design's own.
+        await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#445566', '--sc-line': '#aaaaaa' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#000000', '--sc-line': '#bbbbbb' } },
+        ]));
+        const later = await account.invokeAction(DESIGN_ACTION_IDS.tokens, { ref }, { surface: 'cli', accountScope }) as typeof readTokens;
+        expect(later.modes.map(mode => [mode.id, mode.tokens])).toEqual([
+            ['light', { '--sc-ink': '#445566', '--sc-line': '#aaaaaa', '--sc-card': '#eeeeee' }],
+            ['dark', { '--sc-ink': '#ffffff', '--sc-line': '#bbbbbb' }],
+        ]);
     } finally {
         await account.dispose();
         await daemon.dispose();

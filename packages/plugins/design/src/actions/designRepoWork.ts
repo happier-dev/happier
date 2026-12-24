@@ -11,7 +11,8 @@ import {
     collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
-import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
 import {
@@ -93,7 +94,7 @@ function collectManifestSceneAssetIds(manifest: DesignRepoManifest): ReadonlySet
 
 type RepoReadOptions = Readonly<{
     includeAssets?: DesignRepoAssetDemand; includeAssetMimes?: boolean; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean;
-    requireSceneBasis?: boolean;
+    requireSceneBasis?: boolean; linkedTokens?: boolean;
 }>;
 type ObservedManifest = Awaited<ReturnType<typeof readManifest>>;
 
@@ -104,7 +105,8 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
 
 async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignRepoRef,
     { value: manifest, manifestHash }: ObservedManifest, options: RepoReadOptions) {
-    const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true, requireSceneBasis = false } = options;
+    const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true, requireSceneBasis = false,
+        linkedTokens = verifyAllObserved } = options;
     const verifyScene = includeAssets === 'scene' && expected && verifyAllObserved;
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
@@ -116,7 +118,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
         || (includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file)),
     ).map(([, { file }]) => file);
     const operandPaths = [...framePaths, ...assetPaths];
-    const system = verifyAllObserved ? manifest.designSystemRef : undefined;
+    const system = linkedTokens ? manifest.designSystemRef : undefined;
     const systemPaths = system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
     const folder = folderPath(ref);
     const operands = [...operandPaths.map(path => folder + path), ...systemPaths];
@@ -138,7 +140,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const systemFiles = system ? Object.fromEntries(systemPaths.map((file, index) => {
         const value = bytes[operandPaths.length + index];
         const hash = value ? computeSha256HexDigest(value) : null;
-        if (expected && expected.systemFiles?.[file] !== hash) conflict(file);
+        if (verifyAllObserved && expected && expected.systemFiles?.[file] !== hash) conflict(file);
         return [file, hash];
     })) : undefined;
     const decoder = system ? new TextDecoder() : undefined;
@@ -445,6 +447,8 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { opened, operands } = await openDesignRepoManifest(checkout, ref, manifest, {
         includeAssets: false, repoSaveBasis, verifyAllObserved: false,
+        // A token edit needs the linked tokens; every other edit reads only its frames.
+        linkedTokens: operations.some(designLayerEditUsesMode),
     });
     const before = opened.work;
     const frame = before.frames[frameId];
@@ -452,7 +456,8 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         fail('version_mismatch', 'The repository Design frame changed. Refresh to open the current version.',
             frame ? { frameRevision: frame.frameRevision } : undefined);
     }
-    const next = applyDesignFrameOperations(before, frameId, operations, 1, allowLocked, image?.assetId);
+    const next = editDesignWithLinkedTokens(before, opened.repoTokenModes,
+        effective => applyDesignFrameOperations(effective, frameId, operations, 1, allowLocked, image?.assetId));
     const updated = DesignWorkV1Schema.safeParse(next.work);
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
     const asset = image && await image.acquire();

@@ -1,6 +1,6 @@
 import type { RenderTargetV1 } from '@happier-dev/plugin-sdk/ui/client';
 
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designLayerEditUsesMode, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { designViewports } from '../ui/editor/designWorkProjection.js';
 
@@ -25,6 +25,27 @@ export function projectDesignSceneTokenModes(work: DesignWorkV1, repoTokenModes?
 export function designWorkWithEffectiveTokens(work: DesignWorkV1, repoTokenModes?: readonly DesignTokenModeV1[]): DesignWorkV1 {
     const themeModes = projectDesignSceneTokenModes(work, repoTokenModes);
     return themeModes === work.themeModes ? work : { ...work, themeModes };
+}
+
+/**
+ * Change a Design whose modes inherit a linked system. The change sees every token the person sees; the result keeps
+ * only the values that differ, so later changes to the linked system still arrive.
+ */
+export function editDesignWithLinkedTokens<T extends Readonly<{ work: DesignWorkV1 }>>(work: DesignWorkV1,
+    repoTokenModes: readonly DesignTokenModeV1[] | undefined, edit: (work: DesignWorkV1) => T): T {
+    if (!repoTokenModes?.length) return edit(work);
+    const edited = edit(designWorkWithEffectiveTokens(work, repoTokenModes));
+    return { ...edited, work: { ...edited.work, themeModes: edited.work.themeModes.map(mode => {
+        const inherited = resolveDesignSceneTokens({ ...mode, tokens: {} }, repoTokenModes);
+        return { ...mode, tokens: Object.fromEntries(Object.entries(mode.tokens).filter(([name, value]) => inherited?.[name] !== value)) };
+    }) } };
+}
+
+/** Layer edits through the same rule; only a token edit needs the linked tokens. */
+export function editLinkedDesignLayers(work: DesignWorkV1, repoTokenModes: readonly DesignTokenModeV1[] | undefined,
+    ...[frameId, operations, revision, options]: Parameters<typeof editDesignWorkLayers> extends [unknown, ...infer Rest] ? Rest : never) {
+    return editDesignWithLinkedTokens(work, operations.some(designLayerEditUsesMode) ? repoTokenModes : undefined,
+        effective => editDesignWorkLayers(effective, frameId, operations, revision, options));
 }
 
 /** Use the same scene selection for rendering and code. Rendering supplies an exact viewport and mode. */

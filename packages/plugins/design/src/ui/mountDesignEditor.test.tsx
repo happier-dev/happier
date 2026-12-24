@@ -1864,7 +1864,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(changedReply).not.toMatchObject({ comment: { localId: originalReply.comment.localId } });
         expect(composer.value).toBe('Adding a toggle. ');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
-        expect(composer.disabled).toBe(true);
+        expect(composer.readOnly).toBe(true);
         const callsBeforeReplySettled = executeAction.mock.calls.length;
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {

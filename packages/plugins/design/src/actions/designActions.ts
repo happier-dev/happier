@@ -42,7 +42,7 @@ import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
     projectDesignMarkdown, projectDesignTokensCss,
 } from '../artifacts/designSystemV1.js';
-import { designWorkWithEffectiveTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designViewports } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
@@ -344,6 +344,10 @@ function withDesignProject(header: OpenArtifactWork['artifact']['header'], proje
     return {
         ...unplaced, ...(projectKey ? { projectKey, ...(projectSourceId ? { projectSourceId } : {}) } : {}),
     };
+}
+
+function linkedTokenModes(opened: OpenArtifactWork | OpenRepoWork) {
+    return 'repoSaveBasis' in opened ? opened.repoTokenModes : undefined;
 }
 
 export function readMutation(context: PluginAccountActionContext, input: ArtifactMutation, options?: WorkReadOptions): Promise<OpenArtifactWork>;
@@ -805,11 +809,11 @@ export const designActions = {
         }),
     ]), true, async (input, context) => {
         if (!('fromWork' in input)) return writeDesignFrame(input, context);
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, { verifyAllObserved: true });
         const source = await openWork(context, input.fromWork.ref);
-        const copied = copyDesignFrames(basis.work, source, {
-            frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
-        });
+        const copied = editDesignWithLinkedTokens(basis.work, linkedTokenModes(basis), work => copyDesignFrames(work, {
+            ...source, work: designWorkWithEffectiveTokens(source.work, linkedTokenModes(source)),
+        }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) }));
         return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
     }, { invokingUi: true, settings: true }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
@@ -824,12 +828,13 @@ export const designActions = {
     [ids.modes]: action(ids.modes, { key: 'plugins.design.actions.modes.update', fallback: 'Update Design modes' }, z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
-        const previous = new Map(basis.work.themeModes.map(mode => [mode.id, mode]));
-        const changed = new Set(input.themeModes.filter(mode => !pluginJsonValuesEqual(mode, previous.get(mode.id))).map(mode => mode.id));
-        return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
-            frame => frame.modeId !== undefined && changed.has(frame.modeId)),
-            themeModes: input.themeModes });
+        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true, verifyAllObserved: true });
+        return save(context, basis, editDesignWithLinkedTokens(basis.work, linkedTokenModes(basis), work => {
+            const previous = new Map(work.themeModes.map(mode => [mode.id, mode]));
+            const changed = new Set(input.themeModes.filter(mode => !pluginJsonValuesEqual(mode, previous.get(mode.id))).map(mode => mode.id));
+            return { work: { ...advanceDesignFrameRevisions(work, nextWorkRevision(basis),
+                frame => frame.modeId !== undefined && changed.has(frame.modeId)), themeModes: input.themeModes } };
+        }).work);
     }, { invokingUi: true }),
     [ids.layers]: action(ids.layers, { key: 'plugins.design.actions.layers.read', fallback: 'Read frame layers' }, z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
@@ -900,10 +905,9 @@ export const designActions = {
     }), true, async (input, context) => {
         if (input.ref.kind === 'repo') {
             const basis = await readMutation(context, { ...input, ref: input.ref }, { includeAssets: false, verifyAllObserved: true });
-            const effectiveWork = basis.work.themeModes.some(mode => mode.id === input.modeId)
-                ? basis.work
-                : designWorkWithEffectiveTokens(basis.work, basis.repoTokenModes);
-            return save(context, basis, setDesignWorkModeTokens(effectiveWork, input.modeId, input.tokens, nextWorkRevision(basis)));
+            return save(context, basis, editDesignWithLinkedTokens(basis.work, basis.repoTokenModes, work => ({
+                work: setDesignWorkModeTokens(work, input.modeId, input.tokens, nextWorkRevision(basis)),
+            })).work);
         }
         if (!input.expectedRevision || input.repoSaveBasis) fail('design_invalid_edit', 'Read the Artifact to get its revision.');
         if (input.ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');

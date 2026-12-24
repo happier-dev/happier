@@ -64,14 +64,13 @@ import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   designLayerEditChangesBrandLock,
-  editDesignWorkLayers,
   setDesignWorkViewports,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, editLinkedDesignLayers, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
   type DesignChipAnchor,
@@ -2290,7 +2289,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               : { projectKey: null }),
             onDuplicate: reportOperation(duplicateWork, 'This design could not be duplicated.'),
             ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
-            ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
+            ...(canWrite() && designThemeModesWithDark(displayWork) ? { onAddDarkMode: addDarkMode } : {}),
             ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
               frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel,
               ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
@@ -2588,7 +2587,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Add Dark mode: one `modes/update` with a Dark mode that starts from the light values. */
   function addDarkMode() {
     enqueue(async (snapshot, refuse) => {
-      const themeModes = designThemeModesWithDark(snapshot);
+      const themeModes = designThemeModesWithDark(designWorkWithEffectiveTokens(snapshot, repoTokenModes));
       if (!themeModes) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
       await adoptMutation(result, 'mode', undefined, refuse);
@@ -2784,7 +2783,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const pendingDraft = restoredCheckoutDraft();
     if (!pendingDraft || !committed) return false;
     const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
-    const applied = edit && editDesignWorkLayers(recovered, edit.frameId, edit.operations, edit.revision);
+    const applied = edit && editLinkedDesignLayers(recovered, repoTokenModes, edit.frameId, edit.operations, edit.revision);
     const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
     const needed = new Set(merged.assets.filter(assetId => !existing.has(assetId)));
@@ -2905,7 +2904,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function foldLayerWrite(frameId: string, draft: LayerWriteDraft, revision: number) {
     const snapshot = draft.asset ? includeDesignWorkAssetIds(draft.snapshot, [draft.asset.assetId]) : draft.snapshot;
-    const next = draft.optimistic ?? editDesignWorkLayers(snapshot, frameId, draft.operations, revision, { allowLocked: draft.allowLocked }).work;
+    const next = draft.optimistic ?? editLinkedDesignLayers(snapshot, repoTokenModes, frameId, draft.operations, revision, { allowLocked: draft.allowLocked }).work;
     if (draft.asset) rememberImage(draft.asset);
     return next;
   }
@@ -3019,11 +3018,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     const draftBasis = work;
     const draftVersion = (artifact?.revision.bodyVersion ?? frame.frameRevision) + 1;
-    let local: ReturnType<typeof editDesignWorkLayers> | undefined;
+    let local: ReturnType<typeof editLinkedDesignLayers> | undefined;
     // Permission to change a lock comes from the Action. Keep it out of the optimistic checkout draft.
     if (!allowLocked) {
       try {
-        local = editDesignWorkLayers(draftBasis, frameId, operations, draftVersion);
+        local = editLinkedDesignLayers(draftBasis, repoTokenModes, frameId, operations, draftVersion);
       } catch (error) {
         input.onStatus(error instanceof Error ? error.message : 'The edit is invalid.');
         return;
@@ -3083,7 +3082,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const frame = work.frames[entry.frameId];
       if (!frame) return;
       try {
-        const next = editDesignWorkLayers(work, entry.frameId, entry.inverse, frame.frameRevision + 1);
+        const next = editLinkedDesignLayers(work, repoTokenModes, entry.frameId, entry.inverse, frame.frameRevision + 1);
         work = next.work;
         observeLibraries();
         layerHistory.record({ frameId: entry.frameId, inverse: next.inverse }, { direction, entry });
