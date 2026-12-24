@@ -8,6 +8,24 @@ export type GitIdentityResolution = ScmGitIdentityResolution & Readonly<{
   processEnvironment: Readonly<Record<string, string>>;
 }>;
 
+/** Empty values keep Git from falling back to the repository's or the Machine's identity: it refuses instead. */
+export function gitIdentityEnvironment(identity: ScmGitIdentity | null): Readonly<Record<string, string>> {
+  return {
+    GIT_AUTHOR_NAME: identity?.name ?? '', GIT_AUTHOR_EMAIL: identity?.email ?? '',
+    GIT_COMMITTER_NAME: identity?.name ?? '', GIT_COMMITTER_EMAIL: identity?.email ?? '',
+  };
+}
+
+/** Whom an Agent launch names in Git. */
+export type AgentLaunchGitIdentity = Readonly<{
+  person: ScmGitIdentity | null;
+  isCustodian: boolean;
+  /** A Session's Agent: its turns can belong to different people. */
+  turnsOfSessionId?: string;
+  /** Work for somebody other than the Session's person: the name in the repository isn't theirs. */
+  anotherPerson?: boolean;
+}>;
+
 /** The only precedence decision, shared by SCM and Agent launch composition. */
 export async function resolveGitIdentity(input: Readonly<{
   person: ScmGitIdentity | null;
@@ -37,10 +55,7 @@ export async function resolveGitIdentity(input: Readonly<{
     ? ScmGitIdentitySchema.safeParse({ name, email }) : undefined;
   const repository = parsedRepository?.success ? parsedRepository.data : null;
   const identity = repository ?? input.person;
-  const environment = {
-    GIT_AUTHOR_NAME: identity?.name ?? '', GIT_AUTHOR_EMAIL: identity?.email ?? '',
-    GIT_COMMITTER_NAME: identity?.name ?? '', GIT_COMMITTER_EMAIL: identity?.email ?? '',
-  };
+  const environment = gitIdentityEnvironment(identity);
   // The guest overlay follows the Agent into other repositories and keeps
   // Git from falling back to the Machine identity. Empty values make Git refuse.
   return {
@@ -52,12 +67,11 @@ export async function resolveGitIdentity(input: Readonly<{
 }
 
 /** Launch-only projection: default custodian inherits Git's native precedence without spawning `git var`. */
-export async function resolveGitIdentityProcessEnvironment(input: Readonly<{
-  person: ScmGitIdentity | null;
-  isCustodian: boolean;
+export async function resolveGitIdentityProcessEnvironment(input: AgentLaunchGitIdentity & Readonly<{
   cwd: string;
   run: ScmCommandRunner;
 }>): Promise<Readonly<Record<string, string>>> {
+  if (input.anotherPerson) return gitIdentityEnvironment(input.person);
   if (input.isCustodian && !input.person) return {};
   return (await resolveGitIdentity(input)).processEnvironment;
 }

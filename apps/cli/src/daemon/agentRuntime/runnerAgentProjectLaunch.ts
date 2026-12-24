@@ -26,7 +26,8 @@ import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunc
 import { selectProjectRequesterSecretBindings } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
-import type { resolveGitIdentity } from '@/scm/gitIdentity';
+import { isUnapprovedWorkForAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 
 /** The retained producer owns review; its runner controller owns lifecycle and Stop. */
 function retainRunSetup(input: Readonly<{
@@ -92,10 +93,14 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Host-authored identity and control of the existing Session-owned Run. */
     executionRun?: RetainedExecutionRunControl & Readonly<{ runId: string }>;
+    /** A Session's own Agent, whose turns can belong to different people. */
+    followsSessionTurns?: boolean;
+    /** Who asked for a Run. It keeps that person's Git name, or none. */
+    readRunRequest?: () => ActionRequestAttributionV1 | undefined | Promise<ActionRequestAttributionV1 | undefined>;
     prepareNativeOperation?: (cwd: string, signal: AbortSignal, correlationId: string) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     disposeNativeOperation?: () => Promise<void>;
     /** Another person's scoped Session. Its start gave it no Project, and no Account here may prepare one for it. */
-    scopedSession?: boolean;
+    scopedSession?: Readonly<{ accountId: string }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -103,7 +108,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
 }>) {
     let owner: ReturnType<typeof createProjectAgentNativeLaunchOwner> | undefined;
-    let readGitIdentity: (() => Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>) | undefined;
+    let readGitIdentity: (() => Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>) | undefined;
     let runSetup: ReturnType<typeof retainRunSetup>;
     let disposed = false;
     // Attribute the private authorization wait without recording paths, launch
@@ -136,10 +141,17 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     };
     const ingress: RpcHandlerContext = input.ingress ?? { signal: input.signal,
         ...(input.requester ? { requesterSessionBootstrap: input.requester.bootstrap } : {}) };
+    let accountId = input.scopedSession?.accountId;
+    const resolveLaunchGitIdentity = async (own?: Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>): Promise<AgentLaunchGitIdentity | undefined> => {
+        if (isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: accountId, actionRequestAttributionV1: await input.readRunRequest?.() })) {
+            return { person: null, isCustodian: false, anotherPerson: true };
+        }
+        return own && { ...own, ...(input.sessionId && input.followsSessionTurns ? { turnsOfSessionId: input.sessionId } : {}) };
+    };
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
         // A guest's Git identity: the repository's own, never the Machine owner's.
-        if (input.scopedSession) return { gitIdentity: { person: null, isCustodian: false } };
+        if (input.scopedSession) return { gitIdentity: await resolveLaunchGitIdentity({ person: null, isCustodian: false }) };
         if (!owner) {
             const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount
@@ -150,6 +162,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 ? unavailable('project_requester_credentials_unavailable', 'ingress_missing')
                 : unavailable((await import('@/workspaces/projectSetup/projectFiniteAction')).readProjectFiniteIngressRefusal(ingress)?.errorCode
                     ?? 'project_finite_execution_unavailable', 'finite_runtime_unavailable');
+            accountId = runtime.accountId;
             const session = ingress.requesterSessionBootstrap;
             const requesterAccount = runtime.accountAuthorization
                 ? readRequesterAccountActionContext(runtime.accountAuthorization) : undefined;
@@ -255,7 +268,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             });
         }
         const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
-        return { ...prepared, gitIdentity: readGitIdentity?.() };
+        return { ...prepared, gitIdentity: await resolveLaunchGitIdentity(readGitIdentity?.()) };
     };
     // One original occurrence owns one setup reservation and review producer.
     // Multiple qualified children keep their own tuples, but cannot overwrite

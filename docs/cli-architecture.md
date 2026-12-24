@@ -17,6 +17,18 @@ repository's configuration. For the Machine custodian, Git handles repository
 identity and native fallback directly. The custodian's personal identity supplies
 the overlay when configured and there is no valid repository identity.
 
+A Session's Agent keeps running while different people send it messages, so the
+launch gives Git settings instead of the four author and committer variables:
+the Session person's overlay, then an include of that Session's turn file
+(`apps/cli/src/scm/gitTurnIdentity.ts`), both through `GIT_CONFIG_PARAMETERS`.
+The daemon writes the file when it admits a turn, before the message reaches the
+Agent. It is empty in the Session person's own turns, which therefore behave as
+described above. In another person's turn it outranks the repository's own name,
+which is usually the owner's, and without a name of that person Git refuses to
+commit. A Run keeps the identity of whoever asked for it from its launch. An
+Agent placed in another computer or container doesn't see the file and keeps the
+Session person's identity there.
+
 ## Guest Git sign-in (0.3 development)
 
 When a person from another Account works on a Machine, the Git network commands

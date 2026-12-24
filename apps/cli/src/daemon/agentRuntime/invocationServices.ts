@@ -17,6 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ManagedProviderInvocationAccountAuthority } from '@/plugins/runtime/providerBindings/runtimeTypes';
 import { createRunnerIsolationIdentity } from '@/daemon/agentRuntime/runnerIsolationIdentity';
 import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/runnerAgentProjectLaunch";
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
 import { getActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
@@ -1570,10 +1571,13 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   ...(runSnapshot ? { executionRun: { runId: correlationId,
                     read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),
-                  } } : {}),
+                  },
+                  // The runner keeps the admitted launch before any process of the Run starts.
+                  readRunRequest: async () => (await readRetainedExecutionRunRecord(correlationId))?.state.launch?.actionRequestAttributionV1,
+                  } : { followsSessionTurns: true }),
                   ...(nativeLaunchOperation ? { operation: nativeLaunchOperation } : {}),
                   ...(requester ? { requester } : {}),
-                  scopedSession: tracked.scopedSessionRequester !== undefined,
+                  scopedSession: tracked.scopedSessionRequester?.attribution,
                   references: {
                     ...(invocationContext.profileId ? { profileId: invocationContext.profileId } : {}),
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),

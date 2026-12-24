@@ -3,7 +3,7 @@ import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { mkdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import * as fs from 'node:fs';
 import * as nativeProcess from '@happier-dev/cli-common/process';
 import { Readable } from 'node:stream';
@@ -27,6 +27,10 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost,
   type ProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createRunnerAgentProjectLaunchInvocation } from './runnerAgentProjectLaunch';
+import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { configuration } from '@/configuration';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunOpenRequest, type AgentExecutionRunConversationEventV1, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -286,7 +290,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     }
     return current;
   };
-  const invocation = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session',
+  const invocation = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', followsSessionTurns: true,
     ...(options.projectSecret === 'profile' ? { references: { profileId: 'native-profile' } } : {}),
     ...(options.projectSecret === 'overlay' ? { references: { secretReferenceOverlay: { v: 1, bindings: {
       TOKEN: { ref: refs.invocation, revision: 1 },
@@ -346,6 +350,19 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     return authorized;
   };
   return { launch, launchWithOperation, spawned, autostarts, cwd, admission, scope, invocation,
+    async launchRun(isForAnotherPerson: boolean) {
+      const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
+        requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
+        readRunRequest: () => ({ requester: { serverId: 'session-home', accountId: isForAnotherPerson ? 'guest' : 'requester' },
+          requestRef: 'input', persona: { serverId: 'session-home', sessionId: 'session' }, origin: null }),
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context) });
+      onTestFinished(() => run.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: run.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
     async launchWithUnboundMachineAdmission() {
       const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
         ingress: { signal, machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({
@@ -361,7 +378,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession() {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: true,
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest' },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
         resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
       onTestFinished(() => admitted.disposeProjectAgentLaunch());
@@ -637,6 +654,11 @@ it.skipIf(process.platform !== 'linux')('confines an isolated native launch with
     const payload = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
     expect(payload).toMatchObject({ cwd: h.cwd, nativeIdentity: { agentUid: member.agentUid },
       args: ['installed-agent', '--resume'], environment: { NATIVE: 'active' } });
+    // The Agent runs as another system user, so Git there needs a file outside this Happier folder.
+    const turnFile = /include\.path=([^']+)'$/.exec(String('environment' in payload && payload.environment.GIT_CONFIG_PARAMETERS))?.[1];
+    expect(turnFile?.startsWith(configuration.happyHomeDir)).toBe(false);
+    await writeGitTurnIdentity('session', { person: null });
+    expect((await stat(turnFile!)).mode & 0o004).toBe(0o004);
   } finally { await launch.release(); }
   expect(h.nativeEffects()).toBe(2);
   h.removeWorkspaceAssociation();
@@ -703,6 +725,71 @@ it.each([
       if (expected) expect(git(['var', variable], launch.env)).toContain(expected);
       else expect(() => git(['var', variable], launch.env)).toThrow(/empty ident/i);
     }
+  } finally { await launch.release(); }
+});
+
+it('names the person whose turn it is in the Git commands of a running Session Agent', async () => {
+  const h = await harness({ boundRequester: true, machineAccess: { custodianAccountId: 'requester', role: 'manage' } });
+  const global = join(h.cwd, 'machine.gitconfig');
+  await writeFile(global, '[user]\nname = Machine Person\nemail = machine@example.test\n');
+  const git = (args: string[], environment: Readonly<Record<string, string>> = {}, cwd = h.cwd) => execFileSync('git', args, {
+    cwd, stdio: 'pipe', encoding: 'utf8',
+    env: { ...environment, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  const second = join(h.cwd, '..', 'second-repository');
+  await mkdir(second);
+  git(['init']); git(['init'], {}, second);
+  git(['config', 'user.name', 'Owner Here']); git(['config', 'user.email', 'owner@example.test']);
+  const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'acme.agent', pluginVersion: '1.0.0',
+    agentId: 'agent', localAgentId: 'agent', sourceCustody: { kind: 'managed', immutableGenerationId: 'g', installSource: 'localPath' },
+    locator: { module: './agent.js', export: 'createAgentRuntime', runtimeApiVersion: 1 },
+    normalizedModulePath: 'agent.js', loadMode: 'immutable-js' });
+  const startTurn = async (accountId: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,
+    session: { sessionId: 'session', accountId: 'requester' },
+    witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: {
+      requester: { accountId, serverId: 'session-home' }, requestRef: 'input',
+      persona: { serverId: 'session-home', sessionId: 'session' }, origin: null } } }))
+    .toMatchObject({ ok: true, result: { status: 'admitted' } });
+  const shell = await h.launch();
+  // Some Agents hide variables with secret-looking names from their shell.
+  const hidden = Object.fromEntries(Object.entries(shell.env).filter(([name]) => !/KEY|TOKEN|SECRET|PASS|CRED|AUTH/i.test(name)));
+  const commit = (environment: Readonly<Record<string, string>>, cwd = h.cwd) => {
+    git(['commit', '--allow-empty', '-m', 'Identity probe'], environment, cwd);
+    return git(['log', '-1', '--format=%an <%ae>|%cn <%ce>'], {}, cwd).trim();
+  };
+  const both = (person: string) => `${person}|${person}`;
+  try {
+    const own = () => {
+      for (const environment of [shell.env, hidden]) {
+        expect(commit(environment)).toBe(both('Owner Here <owner@example.test>'));
+        expect(commit(environment, second)).toBe(both('Machine Person <machine@example.test>'));
+      }
+    };
+    await startTurn('requester');
+    own();
+    await startTurn('guest');
+    for (const environment of [shell.env, hidden]) for (const cwd of [h.cwd, second]) {
+      expect(() => commit(environment, cwd)).toThrow(/tell me who you are/i);
+      expect(() => git(['stash', 'list'], environment, cwd)).not.toThrow();
+    }
+    await writeGitTurnIdentity('session', { person: { name: 'Guest "G" Person', email: 'guest@example.test' } });
+    for (const environment of [shell.env, hidden]) for (const cwd of [h.cwd, second]) {
+      expect(commit(environment, cwd)).toBe(both('Guest "G" Person <guest@example.test>'));
+    }
+    await startTurn('requester');
+    own();
+  } finally { await shell.release(); }
+});
+
+it.each([true, false])('starts a Run for another person (%s) with or without the name in the repository', async isForAnotherPerson => {
+  const h = await harness({ boundRequester: true, machineAccess: { custodianAccountId: 'requester', role: 'manage' } });
+  const git = (args: string[], environment: Readonly<Record<string, string>> = {}) => execFileSync('git', args, {
+    cwd: h.cwd, stdio: 'pipe', encoding: 'utf8', env: { ...environment, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  git(['init']); git(['config', 'user.name', 'Owner Here']); git(['config', 'user.email', 'owner@example.test']);
+  const launch = await h.launchRun(isForAnotherPerson);
+  try {
+    if (isForAnotherPerson) expect(() => git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toThrow(/empty ident/i);
+    else expect(git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toContain('Owner Here <owner@example.test>');
   } finally { await launch.release(); }
 });
 

@@ -1,3 +1,6 @@
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+
+import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import {
   AgentSessionRunnerBindingV1Schema,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -67,9 +70,17 @@ export async function authorizeRunnerAgentTurnAdmission(input: Readonly<{
   retainedAgent: unknown;
   brokeredTeamEndpoint?: RunnerSessionBrokeredTeamEndpoint;
   witness: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'turn.admission.authorize' }>['witness'];
+  /** The Session whose Agent gets the turn, and whose Session it is. A Run has its own name from its launch. */
+  session?: Readonly<{ sessionId: string; accountId: string | null }>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const decision = await authorizeRunnerAgentNewTurn({ retainedAgent: input.retainedAgent,
     ...(input.brokeredTeamEndpoint ? { brokeredTeamEndpoint: input.brokeredTeamEndpoint } : {}) });
+  if (decision.status === 'admitted' && input.session) {
+    // Before the message reaches the Agent, so no command of this turn can still carry the last person's name.
+    await writeGitTurnIdentity(input.session.sessionId, isUnapprovedWorkForAnotherPersonV1({
+      runtimeAccountId: input.session.accountId ?? undefined, actionRequestAttributionV1: input.witness.actionRequestAttributionV1,
+    }) ? { person: null } : 'own');
+  }
   return { ok: true, result: decision.status === 'admitted'
     ? { kind: 'turn.admission', status: 'admitted', witness: input.witness }
     : { kind: 'turn.admission', status: 'denied', reason: decision.reason } };

@@ -72,7 +72,8 @@ import { createProviderRedactionLease, type ProviderRedactionLease } from '@/pro
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { LinuxUserSessionEnvironment } from '@/utils/processEnv/environmentKeys';
 import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
-import { resolveGitIdentityProcessEnvironment, type resolveGitIdentity } from '@/scm/gitIdentity';
+import { resolveGitIdentityProcessEnvironment, type AgentLaunchGitIdentity } from '@/scm/gitIdentity';
+import { gitTurnIdentityFile, placeGitTurnIdentityForMember, withGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
 import { awaitExecLaunchPreparation } from './execLaunchPreparation';
 
@@ -161,7 +162,7 @@ export type HostAgentNativeLaunchPreparation = (
 ) => Promise<Readonly<{
     projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
-    gitIdentity?: Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>;
+    gitIdentity?: AgentLaunchGitIdentity;
 }> | undefined>;
 
 /** Placement selected by native admission; callers cannot manufacture an identity. */
@@ -1124,7 +1125,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     requestedCwd?: string;
     resolveDaemonCwd?: () => Promise<string | undefined>;
     projectLaunch?: HostProjectNativeLaunchAdmission;
-    gitIdentity?: Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>;
+    gitIdentity?: AgentLaunchGitIdentity;
     agentIsolation?: HostAgentIsolationLaunchContext;
     sessionMcpContext?: SessionMcpLocalContext;
     mcpLaunchMaterial?: McpLaunchMaterial;
@@ -1239,9 +1240,14 @@ async function finalizeHostExecLaunch(input: Readonly<{
             });
             assertCurrent();
         }
-        const gitEnvironmentKeys = Object.keys(gitEnvironment);
-        const withGitIdentity = (baseEnv: Readonly<Record<string, string>>) => gitEnvironmentKeys.length
-            ? buildScopedProcessEnv({ baseEnv, explicitEnv: gitEnvironment }) : baseEnv;
+        const turnsOfSessionId = input.gitIdentity?.turnsOfSessionId;
+        const gitTurnFile = turnsOfSessionId === undefined ? undefined
+            : isolated?.snapshot.memberIdentity ? await placeGitTurnIdentityForMember(turnsOfSessionId) : gitTurnIdentityFile(turnsOfSessionId);
+        const gitEnvironmentKeys = [...Object.keys(gitEnvironment), ...(gitTurnFile ? ['GIT_CONFIG_PARAMETERS'] : [])];
+        const withGitIdentity = (baseEnv: Readonly<Record<string, string>>) => {
+            const named = Object.keys(gitEnvironment).length ? buildScopedProcessEnv({ baseEnv, explicitEnv: gitEnvironment }) : baseEnv;
+            return gitTurnFile ? withGitTurnIdentity(named, gitTurnFile) : named;
+        };
         let preserveEnvKeys: string[] | undefined;
         if (unsetEnvKeys?.length) {
             preserveEnvKeys = [...launchEnvironmentKeys ?? []];

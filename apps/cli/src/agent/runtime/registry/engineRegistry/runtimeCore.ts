@@ -588,6 +588,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,
                                     ...(projectSetupOperation ? { operation: projectSetupOperation } : {}),
                                     ...(host ? { sessionId: host.session.sessionId } : {}),
+                                    readRunRequest: () => options.actionRequestAttributionV1,
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);
                                 try { return await baseCreateRunInvocationServices({ ...workflowInput,
