@@ -192,7 +192,7 @@ it('describes the signed requester saved Provider on another person\'s Full Use 
     const frame = decodeExternalActionHttpBodyV1(parseObservedJson(request.body.text));
     if (!frame?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) return false;
     const verified = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(frame.body);
-    if (!verified.success || !verified.data.binding || verified.data.providerDescribeSettingsVersion !== true) return false;
+    if (!verified.success || !verified.data.binding) return false;
     const binding = verified.data.binding;
     return binding.requestId === admittedDescribe.requestId && binding.installationId === admittedDescribe.installationId
       && binding.accountId === requesterAccountId && binding.custodianAccountId === ownerAccountId

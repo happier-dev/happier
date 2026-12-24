@@ -47,6 +47,7 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
+import { configuration } from '@/configuration';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
@@ -1061,19 +1062,14 @@ function buildVerifiedRequesterAccountSettingsCacheKey(baseKey: string, settings
   return `${baseKey}\0${settingsVersion}`;
 }
 
-export function assertCurrentRequesterActionPolicy(
+export function assertRequesterActionPolicy(
   policy: ExternalActionRequesterInvocationV1['requesterPolicy'],
   invocationRoot: ExternalActionExecutionAuthorizationV1['binding'],
-  attestedSettingsVersion: number | null | undefined,
 ): void {
-  // This receiver cannot read the requester's Settings. The sealed decision stands
-  // only while the Home attests no Settings newer than the ones it was made from.
-  if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId
-    || policy.settingsVersion === undefined || attestedSettingsVersion == null) {
+  // This receiver cannot read the requester's Settings. The choice sealed for this request counts for it;
+  // a Settings change made meanwhile counts from the person's next request.
+  if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId) {
     throw createRequesterSettingsUnavailableError('requester_actions_policy');
-  }
-  if (policy.settingsVersion < attestedSettingsVersion) {
-    throw createRequesterSettingsUnavailableError('requester_actions_policy', 'requester_settings_changed');
   }
 }
 
@@ -1311,11 +1307,11 @@ async function admitRequesterAccountActionContextForAccount(
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
       // A stored Ask's replay consumes the person's Allow, so it skips the device-policy check.
-      if (!input.approvedAskReplay) assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
+      if (!input.approvedAskReplay) assertRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot);
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
       if (input.invocation?.requesterPolicy?.sessionApproval || input.invocation?.requesterPolicy?.approvedAsk) {
-        assertCurrentRequesterActionPolicy(input.invocation.requesterPolicy, invocationRoot, attestedSettingsVersion);
+        assertRequesterActionPolicy(input.invocation.requesterPolicy, invocationRoot);
       }
       accountSettingsContext = null;
     } else if (cachedAccountSettings) {
@@ -1550,6 +1546,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
   receivingCustodianAccountId?: string;
+  /** The daemon's name for this Home in its Session custody records. */
+  requesterSessionCustodyServerId?: string;
   /** A stored Ask the person already allowed: its replay carries no device policy. */
   approvedAskReplay?: true;
   resolveCurrentMachineExecutionOriginContext(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
@@ -1668,6 +1666,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   receivingCustodianAccountId?: string;
+  requesterSessionCustodyServerId?: string;
   approvedAskReplay?: true;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   ownExternalSessionCloudRead?: true;
@@ -1842,6 +1841,15 @@ async function prepareRequesterAccountActionContextWithCustody(
     custodyTransferred = true;
     let phase = 'requester_http_projection';
     try {
+      // Only the person's own App renews the choices their Sessions here follow, never an Agent, a Workflow or a program.
+      const actionChoices = encoded?.invocation?.requesterPolicy?.actionChoices;
+      if (actionChoices && input.requesterSessionCustodyServerId && 'authentication' in binding && binding.authentication.kind === 'account'
+        && !binding.sessionActionOrigin && !binding.workflowActionOrigin && binding.accountId !== binding.custodianAccountId) {
+        const { retainRequesterActionChoices } = await import('./requesterSessionCredentials');
+        await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, choices: actionChoices,
+          attribution: { serverId: input.requesterSessionCustodyServerId, accountId: binding.accountId,
+            machineId: binding.machineId, installationId: binding.installationId } });
+      }
       const prepareAuthorization = async (context: RequesterAccountActionContext, signal?: AbortSignal, rootAdmitted = false) => {
         const bound = rebindRequesterAccountActionContext(context.authorization, context.authorization, context);
         // Native preparation proves controller custody, not a generic HTTP grant.

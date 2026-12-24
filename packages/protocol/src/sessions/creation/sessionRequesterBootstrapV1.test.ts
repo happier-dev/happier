@@ -1217,6 +1217,18 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
 
+  it("sends an encrypted guest's Off and Ask choices, without the profiles of their other computers", () => {
+    const target = { kind: 'machine', machineId: 'machine' } as const;
+    const settings = { v: 1 as const, actions: { 'session.message.send': { disabledSurfaces: ['agent' as const] } },
+      machineApprovalProfiles: { machine: 'strict', 'other-computer': 'careful' } };
+    const project = (settingsWithheld: boolean) => bootstrap.projectExternalActionRequesterInvocationV1({ actionId: 'agents.models.list', target,
+      account: { accountId: 'guest' }, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      requesterPolicy: { requestId: 'read', input: {}, settings, settingsVersion: 4, settingsWithheld } });
+    expect(project(true)).toHaveProperty('requesterPolicy.actionChoices',
+      { settingsVersion: 4, settings: { v: 1, actions: settings.actions } });
+    expect(project(false)).not.toHaveProperty('requesterPolicy.actionChoices');
+  });
+
   it('rejects malformed or small-order installation keys before sealing sensitive material', () => {
     for (const installationPublicKey of [new Uint8Array(31), new Uint8Array(32)]) {
       expect(() => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installation',

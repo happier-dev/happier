@@ -55,6 +55,9 @@ import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/
 import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { readAccountSettingsV2Raw, sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -146,7 +149,7 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee') {
       recipientPublicKey: keys.publicKey, randomBytes }) : new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) } });
   // The owner's computer holds this person's sign-in and none of their keys.
   const credentials: StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
-  return { accountId, encryptionMode, keys, credentials, machineId: ownMachine.id, machineToken: terminal, installationId: ownMachine.installationId!, installation };
+  return { accountId, encryptionMode, keys, secret, credentials, machineId: ownMachine.id, machineToken: terminal, installationId: ownMachine.installationId!, installation };
 }
 
 /** One computer's own connection to Home. */
@@ -609,6 +612,45 @@ it("changes nothing for an encrypted guest whose choices and keys the owner's co
   }
   expect(await stored()).toEqual(before);
   expect(fixture.signatures).toEqual([]);
+}, 180_000);
+
+it("a running Session of an encrypted guest obeys the Off they switched on elsewhere, from their next request to the owner's computer", async () => {
+  const { fixture, guest, ownId, run, createExecutor } = await openGuestJourney('e2ee');
+  const { home, serverId, features } = fixture;
+  if (!guest.secret) throw new Error('Missing guest keys');
+  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true,
+    createExternalActionExecutor: ({ credentials, requester }) =>
+      createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
+  fixture.cleanups.push(() => daemon.close());
+  // The guest's own device holds their keys; the owner's computer never does.
+  const device: StoredCredentials = { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } };
+  const headers = { Authorization: `Bearer ${device.token}`, 'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const saveArchive = async (row: Readonly<{ disabledSurfaces?: readonly ['agent'] }>) => {
+    const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
+    const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
+      writePolicy, credentials: device, envelopeKind: 'encrypted', randomBytes,
+      raw: { actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: { 'session.archive': row } } } }) }, { headers });
+    expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
+  };
+  const sendAnyRequest = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials: device,
+    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => device,
+    resolveServerFeaturesSnapshot: () => features }).execute('agents.models.list', { agentId: 'codex', machineId: home.machineId }, { surface: 'cli', authority: 'present_user',
+    serverId, serverIdentityId: home.serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' }, actionRequestId: randomUUID(),
+    externalActionTarget: { kind: 'machine', machineId: home.machineId } }));
+
+  await db.session.update({ where: { id: ownId }, data: { active: false } });
+  await saveArchive({});
+  expect(await run('session.archive', { sessionId: ownId })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  const sent = await sendAnyRequest();
+  const archived = await run('session.archive', { sessionId: ownId });
+  expect(archived, JSON.stringify({ sent, archived })).toMatchObject({ ok: true });
+  expect((await readRow(ownId)).archivedAt).not.toBeNull();
+  await db.session.update({ where: { id: ownId }, data: { archivedAt: null } });
+
+  await saveArchive({ disabledSurfaces: ['agent'] });
+  await sendAnyRequest();
+  expect(await run('session.archive', { sessionId: ownId })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  expect((await readRow(ownId)).archivedAt).toBeNull();
 }, 180_000);
 
 it('keeps a refused signature refused, and keeps asking for one in the owner\'s own Session', async () => {

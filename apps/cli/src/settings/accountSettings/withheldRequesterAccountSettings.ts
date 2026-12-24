@@ -4,6 +4,8 @@ import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyAction
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { RequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from './accountSettingsScopeKey';
 import type { AccountSettingsContext } from './bootstrapAccountSettingsContext';
@@ -11,9 +13,24 @@ import type { AccountSettingsContext } from './bootstrapAccountSettingsContext';
 /** The person's own app and CLI calls carry their sealed decision; these surfaces have only these Settings. */
 const AGENT_SURFACES = ['agent', 'mcp', 'plugin', 'voice'] as const;
 
+/** The newest saved Off and Ask choices each encrypted person's own App sent to this Machine. */
+const sentActionChoices = new Map<string, RequesterActionChoicesV1>();
+
+/** Newest wins: an answer that was under way never puts older choices back. */
+export function rememberRequesterActionChoices(accountId: string, choices: RequesterActionChoicesV1): boolean {
+  const known = sentActionChoices.get(accountId);
+  if (known && known.settingsVersion >= choices.settingsVersion) return false;
+  sentActionChoices.set(accountId, choices);
+  return true;
+}
+
+export function readRequesterActionChoices(accountId: string): RequesterActionChoicesV1 | undefined {
+  return sentActionChoices.get(accountId);
+}
+
 /**
- * Policy for a requester whose Settings this installation never receives the key to read. Their Off
- * and Ask choices are unknown here, so an Agent keeps only the safe Actions that only read, and may ask
+ * Policy for a requester whose Settings this installation never receives the key to read and whose App
+ * sent no choices. Their Off and Ask choices are unknown here, so an Agent keeps only the safe Actions that only read, and may ask
  * its person a question. These are ordinary rows because a Session process receives its policy through
  * the Account settings schema, which drops runtime-only profile overlays.
  * The rows are built on the current defaults, so they carry the migration marker and that schema's
@@ -33,11 +50,13 @@ const withheldSettings = memoizeActionSpecValue(() => {
 });
 
 export function createWithheldRequesterAccountSettings(credentials: StoredCredentials, settingsVersion: number): AccountSettingsContext {
+  const accountId = readAccountIdFromToken(credentials.token);
+  const choices = accountId === null ? undefined : readRequesterActionChoices(accountId);
   return {
     source: 'network',
-    settings: withheldSettings(),
+    settings: choices ? { ...accountSettingsParse({}), actionsSettingsV1: normalizeActionsSettingsV1(choices.settings) } : withheldSettings(),
     rawSettings: {},
-    settingsVersion,
+    settingsVersion: Math.max(settingsVersion, choices?.settingsVersion ?? 0),
     loadedAtMs: Date.now(),
     scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
     settingsSecretsReadKeys: [],

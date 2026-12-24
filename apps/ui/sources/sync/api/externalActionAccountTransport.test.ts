@@ -1268,7 +1268,8 @@ describe('captured Account Action response decoding', () => {
                 machineId, installationId, serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey });
             // Upgraded or not, the Account's own key neither travels nor opens the request.
             expect(received.invocation?.requesterPolicy).toEqual({ actionId: root.actionId, requestId: root.requestId,
-                approvalRequired: saved === 'ask', settingsVersion: savedSettingsVersion });
+                approvalRequired: saved === 'ask',
+                actionChoices: expect.objectContaining({ settingsVersion: savedSettingsVersion }) });
             expect(openExternalActionRequestV2({ envelope: request, binding: root, material: accountMaterial,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
             if (!invocationMaterial) throw new Error('Expected the one-request key');
@@ -1426,7 +1427,7 @@ describe('captured Account Action response decoding', () => {
         const input = { machineId, connectionId: catalog.connections[0]!.id };
         const supplied = admission === 'Full with supplied policy' ? ExternalActionRequesterInvocationV1Schema.parse({
             caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
-                actionId: root.actionId, requestId: root.requestId, settingsVersion: 0, approvalRequired: false,
+                actionId: root.actionId, requestId: root.requestId, approvalRequired: false,
                 providerDescribe: projectProviderDescribeV1(catalog, input),
             },
         }) : undefined;
@@ -1579,7 +1580,7 @@ describe('captured Account Action response decoding', () => {
             expect(prompts).toBe(1);
             expect(homes.requestsFor(path)).toHaveLength(1);
             expect(effects).toBe(1);
-            expect(requesterPolicy).toMatchObject({ approvalRequired: true, settingsVersion: 7 });
+            expect(requesterPolicy).toMatchObject({ approvalRequired: true, actionChoices: { settingsVersion: 7 } });
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
             return;
         }
@@ -1634,7 +1635,7 @@ describe('captured Account Action response decoding', () => {
             connectionId: 'pc_saved', rows: [{ connection: { id: 'pc_saved', displayName: 'Requester connection' } }],
         } });
         if (supplied) expect(requesterPolicy).toEqual(supplied.requesterPolicy);
-        if (rotated) expect(requesterPolicy).toMatchObject({ settingsVersion: 17, approvalRequired: false });
+        if (rotated) expect(requesterPolicy).toMatchObject({ approvalRequired: false, actionChoices: { settingsVersion: 17 } });
         expect(JSON.stringify(requesterPolicy)).not.toContain('pc_other');
     });
 
@@ -1717,7 +1718,7 @@ describe('captured Account Action response decoding', () => {
         } else {
             expect(dispatched).toEqual({ ok: true, result });
             expect(received).toHaveBeenCalledExactlyOnceWith({
-                actionId, requestId: root.requestId, settingsVersion, approvalRequired: false,
+                actionId, requestId: root.requestId, approvalRequired: false,
             });
         }
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);

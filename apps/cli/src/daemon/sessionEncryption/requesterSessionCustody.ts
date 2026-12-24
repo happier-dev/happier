@@ -5,7 +5,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
-import { WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RequesterActionChoicesV1Schema, WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedWorkspaceRefV2WriteSchema, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncSourceRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -77,6 +77,8 @@ export const CustodySchema = z.strictObject({
     encryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
   })),
   sourceAdmission: z.optional(WorkspaceSyncSourceStandingAdmissionSchema),
+  /** An encrypted guest's saved Off and Ask choices as their App sent them; this installation can't read their Settings. */
+  actionChoices: z.optional(RequesterActionChoicesV1Schema),
   /** One Run's key as an encrypted guest's device sealed it for this installation. */
   workflowRunBirth: z.optional(WorkflowRunBirthV1Schema),
   credentials: StoredRequesterCustodyCredentialsSchema,

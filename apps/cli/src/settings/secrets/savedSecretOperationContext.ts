@@ -78,12 +78,12 @@ export function captureInvocationSecretMaterial(
 }
 
 export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret',
-  reason?: 'requester_settings_changed' | typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
   const errorCode = 'requester_account_material_unavailable';
   return createActionExecuteFailureError({
     ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
     failureCause: {
-      phase: reason === 'requester_settings_changed' ? 'execution_authorization' : 'requester.settings',
+      phase: 'requester.settings',
       errorClass: 'Error',
       errorCode,
       httpStatus: null,

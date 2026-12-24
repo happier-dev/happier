@@ -328,7 +328,7 @@ import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/
 import { isSessionFollowActionIdV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { isSessionFollowActionHttpRequestV1, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
-import { isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
+import { decidesSessionSectionProjectV1, isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
     readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SessionArchiveHttpBodyV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -372,7 +372,7 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { externalActionTargetsEqualV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
@@ -1496,7 +1496,6 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 
 type SignedExecutionCurrentness = Readonly<{
     requesterSignInId?: string;
-    onSettingsVersion?: (version: number) => void;
 }>;
 
 async function readCurrentExternalActionPrincipal(
@@ -1562,10 +1561,8 @@ async function readCurrentExternalActionPrincipal(
             tokenEpoch: binding.authentication.tokenEpoch,
             expectedAccountMode: binding.accountEncryptionMode,
             signInId: currentness?.requesterSignInId,
-            ...(currentness?.onSettingsVersion ? { includeAccountSettingsVersion: true } : {}),
         });
         if (!current) return null;
-        if (current.settingsVersion !== undefined) currentness?.onSettingsVersion?.(current.settingsVersion);
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1667,7 +1664,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         | { sessionId: string; machineId?: never; homeAdmittedControl: true }
     >;
     /** Response facts from the same authorized Home verification. */
-    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition'; providerDescribeSettingsVersion?: number }>;
+    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition' }>;
     /** One private acquisition admission; HTTP authentication consumes its typed result. */
     machineNpmProfileAdmission?: Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>;
     /** The ordinary child Action's admission, consumed by the RPC router once. */
@@ -2878,10 +2875,6 @@ async function verifyCommon(
     // be cleaned up; the retained installation key must still sign it.
     const verifiesRootCustody = currentnessBody.success && effectActionId.data === binding.actionId
         && proof.path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
-    const readsProviderDescribeSettingsVersion = currentnessBody.success && currentnessBody.data.providerDescribeSettingsVersion === true;
-    if (readsProviderDescribeSettingsVersion && (!verifiesRootCustody || proof.method.toUpperCase() !== 'POST'
-        || !boundMachineSigned || !externalActionTargetsEqualV1(binding.target, target)
-        || !isForeignProviderDescribeBindingV1(binding))) return refuse('verification_purpose');
     const verifiesRequesterConfirmation = verifiesRootCustody && requiresWorkflowRequesterConfirmationV1(binding);
     function refuseRequesterConfirmation(errorCode: 'approval_stale' | 'workflow_requester_confirmation_required') {
         return refuseExternalActionExecutionRequest('custody_before_principal', proof, {
@@ -3167,10 +3160,8 @@ async function verifyCommon(
 
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
-    let providerDescribeSettingsVersion: number | undefined;
     const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
-        { requesterSignInId, ...(readsProviderDescribeSettingsVersion
-            ? { onSettingsVersion: (version) => { providerDescribeSettingsVersion = version; } } : {}) });
+        { requesterSignInId });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose
@@ -3184,7 +3175,6 @@ async function verifyCommon(
     if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, retainedCreationAdmission)) return refuse('source_after_principal');
     return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
         ...(requesterSignInId ? { requesterSignInId } : {}),
-        ...(providerDescribeSettingsVersion === undefined ? {} : { currentnessResponse: { providerDescribeSettingsVersion } }),
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
@@ -6760,7 +6750,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             || isSessionOrganizationTagDisplayActionIdV1(verified.effectActionId))
         && proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)) {
         // The display codec reads the admitted requester's Account mode and write floor.
-    } else if (verified.binding.actionId === 'session.folders.reorder' && verified.effectActionId === verified.binding.actionId
+    } else if (decidesSessionSectionProjectV1(verified.binding.actionId) && verified.effectActionId === verified.binding.actionId
         && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
         // Resolve retained checkout tuples inside the requester's encrypted workspace refs.
         const { binding } = verified;

@@ -1792,7 +1792,7 @@ describe('admitted requester Action projection', () => {
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth,
       credentials: { token, accountXWingPublicKey: guestPublicKey },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
-        requesterPolicy: { actionId: 'workflow.run.start', requestId: 'start', approvalRequired: false, settingsVersion: 1 } },
+        requesterPolicy: { actionId: 'workflow.run.start', requestId: 'start', approvalRequired: false } },
       transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
       installationXWing: { publicKey: (await createXWingDraft11Recipient(installationSeed)).publicKey, kem: await loadXWingDraft11() },
       randomBytes: nacl.randomBytes });
@@ -1828,6 +1828,52 @@ describe('admitted requester Action projection', () => {
       expect(inspect(admitted.credentials, { depth: null })).not.toContain(workflowRunBirth.runDataKey);
     } finally { rmSync(happyHomeDir, { recursive: true, force: true }); await prepared.dispose(); }
   });
+
+  it.each([['their App', 'follows'], ['a terminal', 'keeps'], ['an Agent', 'keeps']] as const)(
+    "an encrypted guest's Sessions take newer Off and Ask choices from a request by %s: %s", async (sender, outcome) => {
+      const { readRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+      const guest = `guest-of-${sender.replace(/ /g, '-')}`;
+      const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+      vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
+        publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
+      vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: guest } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)), updatedAt: 1, settingsVersion: 1 } };
+        throw new Error(`Unexpected requester GET ${url}`);
+      });
+      vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_current_machine_fixture' } },
+      })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-read', binding: {
+        accountId: guest, custodianAccountId: 'alice', accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
+        authentication: sender === 'a terminal' ? { kind: 'terminal', tokenEpoch: 1 } : { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'srv_current_machine_fixture', machineId: 'machine', installationId: 'installation', actionId: 'agents.models.list',
+        requestId: 'read', target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
+        ...(sender === 'an Agent' ? { sessionActionOrigin: { v: 1, sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'read',
+          caller: { kind: 'session', sessionId: 'elsewhere', starterDepth: 0, turnDepth: 0 } },
+          sessionActionSource: { machineId: 'guest-machine', installationId: 'guest-installation' } } : {}),
+      } });
+      const purpose = { kind: 'external_action' } as const;
+      const choices = { settings: { v: 1 as const, actions: { 'session.message.send': { enabled: false } } }, settingsVersion: 3 };
+      const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+        credentials: { token: fixtureAccountToken(guest, 'guest-sign-in') },
+        invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+          requesterPolicy: { actionId: 'agents.models.list', requestId: 'read', approvalRequired: false, actionChoices: choices } },
+        transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
+        randomBytes: nacl.randomBytes });
+      const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
+        purpose, machineId: 'machine', serverId: 'home-profile', requesterSessionCustodyServerId: 'home-profile',
+        serverHttpBaseUrl: 'https://requester-home.test', ownCredentials: { token: fixtureAccountToken('alice', 'alice-owner'), encryption: null },
+        resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+          serverUrl: 'https://requester-home.test', resolveCurrentMachineId: () => 'machine',
+        }), createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) });
+      // The request itself is admitted either way; only its sender decides whether the choices are kept.
+      if (!prepared) throw new Error('The request was not admitted');
+      await prepared.dispose();
+      expect(readRequesterActionChoices(guest)?.settingsVersion).toBe(outcome === 'follows' ? 3 : undefined);
+    });
 
   it('admits a foreign-requester finite wake once and keeps it on local custody and cancel afterwards', async () => {
     const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37)).secretKey;

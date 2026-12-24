@@ -235,7 +235,6 @@ type SignedCredentialCurrentness = Readonly<{
     }>;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: true;
-    settingsVersion?: number;
 }>;
 
 type SignedCredentialIdentity = Readonly<{
@@ -246,7 +245,6 @@ type SignedCredentialIdentity = Readonly<{
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: boolean;
     expectedAccountMode?: 'plain' | 'e2ee';
-    includeAccountSettingsVersion?: true;
 }>;
 
 export class AccountSignInMissingError extends Error {}
@@ -2846,15 +2844,14 @@ class AuthModule {
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
         { accountId, tokenEpoch, signInId, terminal, predecessorMachine, expectedAccountMode,
-            legacySignIn, includeAccountSettingsVersion }: SignedCredentialIdentity,
+            legacySignIn }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
         if (tokenEpoch === undefined) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
         if (signInId !== undefined && !joined) return null;
         const account = joined ? joined.account : await reader.account.findUnique({
             where: { id: accountId },
-            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true, encryptionMode: true,
-                ...(includeAccountSettingsVersion ? { settingsVersion: true } : {}) },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true, encryptionMode: true },
         });
         if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
         const pairingId = legacySignIn && terminal ? readLegacyPairingId(terminal.extras) : undefined;
@@ -2872,10 +2869,7 @@ class AuthModule {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
             return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}), ...legacyScope };
         }
-        const settingsVersion = includeAccountSettingsVersion && account && 'settingsVersion' in account
-            ? account.settingsVersion : undefined;
-        return { ...legacyScope, ...(signIn ? { signIn } : {}),
-            ...(typeof settingsVersion === 'number' ? { settingsVersion } : {}) };
+        return { ...legacyScope, ...(signIn ? { signIn } : {}) };
     }
 
     /** Consumes the same Account projection when a caller joins its job read. */

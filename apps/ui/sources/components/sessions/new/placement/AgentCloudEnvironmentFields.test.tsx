@@ -17,7 +17,7 @@ vi.mock('react-native-reanimated', async () =>
     (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
 );
 
-const requesterSettingsRefusal = {
+const accessRefusal = {
     ok: false,
     errorCode: 'requester_account_material_unavailable',
     error: 'requester_account_material_unavailable',
@@ -25,7 +25,7 @@ const requesterSettingsRefusal = {
         phase: 'execution_authorization',
         errorClass: 'RpcError',
         errorCode: 'requester_account_material_unavailable',
-        nativeErrorReason: 'requester_settings_changed',
+        nativeErrorReason: 'effective_machine_access_class_unavailable',
         httpStatus: null,
     },
 } as const;
@@ -103,8 +103,8 @@ describe('Cloud environment fields', () => {
             ok: true,
             result: { actionId, fieldPath, optionsSourceId: null, options: [{ value: { id, name }, label: name }], nextCursor },
         });
-        const refusalReason = t('errors.requesterSettingsChanged');
-        const pageTwo = createDeferred<typeof requesterSettingsRefusal>();
+        const refusalReason = t('machines.sharing.upgradeRequired', { machine: t('machines.sharing.accessClass.thisMachine') });
+        const pageTwo = createDeferred<typeof accessRefusal>();
         execute.mockResolvedValueOnce(actionPage('env_first', 'First workspace', 'next-page'))
             .mockReturnValueOnce(pageTwo.promise)
             .mockResolvedValueOnce(actionPage('env_second', 'Second workspace'));
@@ -118,7 +118,7 @@ describe('Cloud environment fields', () => {
             await screen.pressByTestIdAsync('new-session-cloud-environment-load-more');
             expect(cursors()).toEqual([undefined, 'next-page']);
             expect(screen.getTextContent()).toContain('First workspace');
-            await React.act(async () => pageTwo.resolve(requesterSettingsRefusal));
+            await React.act(async () => pageTwo.resolve(accessRefusal));
             expect(screen.getTextContent()).toContain(refusalReason);
             await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
             await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_first');
@@ -150,12 +150,12 @@ describe('Cloud environment fields', () => {
         const { environment } = cloud;
         const { actionId, fieldPath } = cloud.environment.options;
         const defaultLabel = t('newSession.cloudWhere.defaultEnvironment', { agent: 'Codex' });
-        const refusalReason = t('errors.requesterSettingsChanged');
+        const refusalReason = t('machines.sharing.upgradeRequired', { machine: t('machines.sharing.accessClass.thisMachine') });
         const issue = 'new-session-cloud-environment-unavailable';
         const retry = 'new-session-cloud-environment-retry';
         const emptyPage = { ok: true, result: { actionId, fieldPath, optionsSourceId: null, options: [] } };
         execute.mockResolvedValueOnce(emptyPage)
-            .mockResolvedValueOnce(requesterSettingsRefusal)
+            .mockResolvedValueOnce(accessRefusal)
             .mockResolvedValueOnce(emptyPage);
         const onSelection = vi.fn();
         const render = (machineId: string) => (
@@ -172,7 +172,7 @@ describe('Cloud environment fields', () => {
             await screen.update(render('refusing-machine'));
             expect(screen.getTextContent()).toContain(defaultLabel);
             expect(screen.getTextContent()).toContain(refusalReason);
-            expect(screen.getTextContent()).not.toContain(requesterSettingsRefusal.errorCode);
+            expect(screen.getTextContent()).not.toContain(accessRefusal.errorCode);
 
             await screen.pressByTestIdAsync(retry);
             expect(execute).toHaveBeenLastCalledWith('action.options.resolve',

@@ -2350,21 +2350,16 @@ before it signs. Home verifies the signed requester, original request, child
 bytes and destination. The receiving installation uses that packet and checks
 current placement, the candidate and operation. The requester device resolves
 Action availability and approval policy from the Settings saved at the Home,
-and seals the decision with that Settings version for the exact signed request.
-The foreign custodian compares the version with the one the Home attests. It
-refuses a decision made from older Settings before the Action runs, so a newly
-saved Ask cannot be bypassed. That refusal carries the cause
-`requester_settings_changed`, so the app asks the person to send again with their
-current Settings. Otherwise it uses the admitted decision and verifies its own
-execution requirements. A detached Run can keep that admitted authority for its
+and seals that decision for the exact signed request.
+The foreign custodian uses the sealed decision for that request and verifies its
+own execution requirements. An Off or Ask saved after the request was sent counts
+from the next request. A detached Run can keep that admitted authority for its
 own lifetime. Actions that need the requester's C2 Settings or saved secrets
 return a typed refusal when that material is unavailable.
-Replaying a stored Ask after the person's Allow is the exception: the Allow is itself the newer decision, so that replay
-skips the version comparison for that Ask's own root (matched by Action and request identity), and the
-requester's Settings stay withheld. The stored request keeps its own sealed invocation key; packing the
+Replaying a stored Ask after the person's Allow uses that Allow for the Ask's own root (matched by Action and
+request identity), and the requester's Settings stay withheld. The stored request keeps its own sealed invocation key; packing the
 requester's sign-in for the replay neither replaces nor renews it.
-An Ask made in an Agent Session on that custodian's Machine has no root of its own, and the Machine keeps every
-change Off there. So the App or the CLI that sends the Allow reads the person's current Settings: an Action switched
+An Ask made in an Agent Session on that custodian's Machine has no root of its own. So the App or the CLI that sends the Allow reads the person's current Settings: an Action switched
 off since the Ask is refused before anything is sent (`action_disabled`), otherwise the sealed decision names this one
 Ask and its Action (`requesterPolicy.approvedAsk`). Both also carry the key of that one encrypted Ask, and send while
 the Ask is still open: the Machine that runs it records the approval, so a refusal leaves the Ask open to answer
@@ -2380,9 +2375,21 @@ Starting a Session needs no readable Settings. The requester's client captures
 its own defaults, including the approval profile it chose for that Machine, and
 sends them with the request. The Session's birth and recovery then decide once
 that this installation withholds those Settings. The Session reports
-`settingsWithheld`, reads no Account Settings from the Home, and its Agent can
-use only safe Actions that only read, and ask its person a question, because the
-person's own Off and Ask choices are unknown there.
+`settingsWithheld` and reads no Account Settings from the Home.
+
+Its Agent follows the person's own Off and Ask choices. The App and the CLI send
+them with each sealed request in the person's name
+(`requesterPolicy.actionChoices`: the Action settings and their version, nothing
+else from the Settings, and not which approval profile the person chose for each
+computer). An Ask the person set for one computer or environment names its id. A changed choice therefore takes effect there with the
+person's next request to that Machine, such as a start, a Resume or an Allow.
+Until then the Agent goes on under the choices sent last, also while the person
+is away. The Machine keeps the newest version with each Session's protected
+record, so it survives a restart. It takes them only from a request made with
+the person's own Account sign-in, never from an Agent, a Workflow or a terminal's
+own sign-in. While no choices have arrived, the Agent can use only safe Actions
+that only read, and ask its person a question. The person who owns that Machine
+can see which Actions are Off or on Ask.
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing
 frame. The receiver opens historical Account requests when it holds the

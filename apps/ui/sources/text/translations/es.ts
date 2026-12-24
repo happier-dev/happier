@@ -8750,7 +8750,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     requesterCredentialDisclosureRequired: "Configurar una sincronización hacia una máquina de otra persona, o mover un servicio a ella, aún no está disponible. No se envió nada.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `La configuración de tu cuenta no está disponible en ${machine}. Intenta ejecutarlo en tu propio ordenador.`,
     requesterReadmissionRequired: "Vuelve a solicitar la aprobación desde tu dispositivo para actualizar las credenciales de tu cuenta.",
-    requesterSettingsChanged: "Tus ajustes cambiaron mientras se enviaba, así que no se ejecutó nada. Vuelve a enviarlo para usar tus reglas de aprobación actuales.",
     heartbeatPluginWebhooksDisabled: "Los webhooks de los complementos están desactivados en este Home. Un propietario del Home puede activarlos en Funciones, en la configuración del Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

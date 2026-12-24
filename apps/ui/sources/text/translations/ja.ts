@@ -9066,7 +9066,6 @@ localTailscale: {
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `${machine}ではアカウント設定を利用できません。自分のコンピューターで実行してみてください。`,
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
-    requesterSettingsChanged: "送信中に設定が変更されたため、何も実行されていません。現在の承認ルールを使うには、もう一度送信してください。",
     heartbeatPluginWebhooksDisabled: "この Home ではプラグインの Webhook が無効です。Home の所有者は、Home 設定の「機能」で有効にできます。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

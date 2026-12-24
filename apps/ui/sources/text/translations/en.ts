@@ -9123,7 +9123,6 @@ const enErrors = {
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
   requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Your Account settings aren't available on ${machine}. Try running it on your own computer.`,
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
-  requesterSettingsChanged: "Your Settings changed while this was being sent, so nothing ran. Send it again to use your current approval rules.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
   /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
   envelopeRefusal: {

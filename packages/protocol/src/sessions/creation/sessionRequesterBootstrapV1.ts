@@ -76,7 +76,7 @@ import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAva
 import { resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
 import { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
 import { SessionApprovalConsentRowV1Schema } from '../../actions/sessionApprovalConsentsV1.js';
-import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
+import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
@@ -101,6 +101,13 @@ export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => 
 
 /** A request in the person's own name, and its Account key proof. */
 export type ProvenRequesterRequestV1 = Readonly<{ request: unknown; proof?: RequesterAccountKeyProofV1 }>;
+
+/** An encrypted person's saved Off and Ask choices, for another person's Machine that can't open their Settings. */
+export const RequesterActionChoicesV1Schema = lazyZodSchema(() => z.strictObject({
+  settings: ActionsSettingsV1Schema,
+  settingsVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+}));
+export type RequesterActionChoicesV1 = Readonly<z.infer<typeof RequesterActionChoicesV1Schema>>;
 
 /** Private Machine transport only. Never an Action input, output, or persisted metadata. */
 export const SessionRequesterCreationContextV1Schema = lazyZodSchema(() => z.strictObject({
@@ -196,7 +203,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     actionId: typeof ActionIdSchema;
     requestId: z.ZodMiniString;
     approvalRequired: z.ZodMiniBoolean;
-    settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
+    actionChoices: z.ZodMiniOptional<typeof RequesterActionChoicesV1Schema>;
     sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
     approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{ artifactId: z.ZodMiniString; actionId: typeof ActionIdSchema }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
@@ -264,8 +271,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     requestId: z.string().check(z.minLength(1)),
     approvalRequired: z.boolean(),
     providerDescribe: z.optional(ProviderDescribeProjectionV1Schema),
-    /** The saved Settings behind this decision; the receiver refuses one older than the Home attests. */
-    settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
+    /** The saved choices behind this decision. The person's Sessions on that Machine follow them from here on. */
+    actionChoices: z.optional(RequesterActionChoicesV1Schema),
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
     /** The one Ask this decide call approves, whose Action these Settings still allow. */
@@ -345,8 +352,10 @@ type RequesterPolicyProjection = Readonly<{
   requestId: string;
   input: unknown;
   settings: ActionsSettingsV1;
-  /** Home version that `settings` was read at. Absent facts are refused by a foreign receiver. */
+  /** Home version that `settings` was read at. */
   settingsVersion?: number;
+  /** The receiver can't open these Settings, so the choices travel with the decision. */
+  settingsWithheld?: boolean;
   invocation?: ExternalActionRequesterInvocationV1;
   /** The Ask a decide call approves, and the surface its Action was asked from. */
   approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
@@ -398,7 +407,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
     : args);
   if (!projection || !args.requesterPolicy) return projection;
-  const { requestId, input, settings, settingsVersion, invocation = projection, approvedAsk } = args.requesterPolicy;
+  const { requestId, input, settings, settingsVersion, settingsWithheld, invocation = projection, approvedAsk } = args.requesterPolicy;
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
@@ -419,12 +428,14 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: asked, effectAttempted: false,
   };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
+  // The profiles of the person's computers stay with them; their own start already carries the one it uses.
+  const { machineApprovalProfiles: _profiles, ...sentSettings } = settings;
   const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
     ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
-    ...(settingsVersion === undefined ? {} : { settingsVersion }) } };
+    ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: { settings: sentSettings, settingsVersion } } : {}) } };
 }
 
 function projectRequesterInvocation(args: RequesterInvocationProjection): ExternalActionRequesterInvocationV1 | null {

@@ -1097,7 +1097,6 @@ export function resolveRequesterAccountMaterialCauseCopy(
     }
     if (code !== 'requester_account_material_unavailable') return null;
     if (cause.nativeErrorReason === TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1) return t('errors.teamPresetWithoutOwnComputer');
-    if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
     if (cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;
     return t('machines.sharing.upgradeRequired', { machine: machine?.trim() || t('machines.sharing.accessClass.thisMachine') });

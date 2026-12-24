@@ -80,10 +80,6 @@ const scenarios: readonly Scenario[] = [
     settingsVersion: 1, cliDefaults: true,
   },
   {
-    name: 'names the requester Settings refusal for a client older than the receiver, never an envelope refusal',
-    expectRefusal: { errorCode: 'requester_account_material_unavailable', reason: 'requester_actions_policy', phase: 'requester.settings' },
-  },
-  {
     name: 'names the authorization phase when the signed root does not bind this envelope',
     settingsVersion: 1, tamper: 'digest',
     expectRefusal: { errorCode: 'invalid_encrypted_envelope', reason: 'authorization_envelope_digest' },

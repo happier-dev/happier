@@ -8575,7 +8575,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     requesterCredentialDisclosureRequired: "Configurer une synchronisation vers la machine d’une autre personne, ou y déplacer un service, n’est pas encore disponible. Rien n’a été envoyé.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Les paramètres de votre compte ne sont pas disponibles sur ${machine}. Essayez sur votre propre ordinateur.`,
     requesterReadmissionRequired: "Demandez à nouveau l’approbation depuis votre appareil pour actualiser les identifiants de votre compte.",
-    requesterSettingsChanged: "Vos réglages ont changé pendant l’envoi, donc rien n’a été exécuté. Renvoyez la demande pour appliquer vos règles d’approbation actuelles.",
     heartbeatPluginWebhooksDisabled: "Les webhooks des extensions sont désactivés sur ce Home. Un propriétaire du Home peut les activer dans la section Fonctionnalités des paramètres du Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

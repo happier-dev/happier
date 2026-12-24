@@ -433,7 +433,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
             credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
-                requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false, settingsVersion: 4 } },
+                requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false } },
             installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         let installedCurrent = true;

@@ -15,7 +15,7 @@ import { basename, dirname, join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { readProvenSessionRequesterRequestV1, type ProvenRequesterRequestV1, openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readProvenSessionRequesterRequestV1, type ProvenRequesterRequestV1, openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type RequesterActionChoicesV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -46,7 +46,7 @@ import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperatio
 import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { subscribeProtectedSessionLiveSettings, type ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createWithheldRequesterAccountSettings, readRequesterActionChoices, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type { RequesterAccountActionAuthorizationInput } from './requesterAccountActionProjection';
@@ -500,6 +500,8 @@ type RequesterSessionBootstrapInput = Readonly<{
   signal?: AbortSignal;
   preparedSessionId?: string;
   boundSessionId?: string;
+  /** The person's saved Off and Ask choices, as this Session's own record kept them. */
+  actionChoices?: RequesterActionChoicesV1;
 }>;
 
 type PreparedRequesterSessionBootstrap = Readonly<{
@@ -656,9 +658,10 @@ async function prepareRequesterSessionBootstrapForAccount(
     // Birth and recovery share this decision: another person's installation holds no key to these Settings.
     const settingsWithheld = !!machineAdmission && !ownMachine
       && currentness.mode === 'e2ee';
-    const accountSettingsContext = settingsWithheld
-      ? runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, () =>
-        createWithheldRequesterAccountSettings(credentials, settingsVersionFloor ?? 0))
+    if (settingsWithheld && input.actionChoices) rememberRequesterActionChoices(attribution.accountId, input.actionChoices);
+    const createWithheldSettings = () => runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, () =>
+      createWithheldRequesterAccountSettings(credentials, settingsVersionFloor ?? 0));
+    const accountSettingsContext = settingsWithheld ? createWithheldSettings()
       : admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
       () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
         caller: 'requester_session_admission',
@@ -667,8 +670,15 @@ async function prepareRequesterSessionBootstrapForAccount(
         minSettingsVersion: settingsVersionFloor,
         shouldCommit: () => !input.signal?.aborted }));
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
+    // A running Session follows the choices its person's App sent last.
+    let followed = { choices: readRequesterActionChoices(attribution.accountId), settings: accountSettingsContext };
+    const readFollowedSettings = () => {
+      const choices = readRequesterActionChoices(attribution.accountId);
+      if (choices !== followed.choices) followed = { choices, settings: createWithheldSettings() };
+      return followed.settings;
+    };
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
-      machineAdmission,
+      machineAdmission, ...(settingsWithheld ? { readSourceSnapshot: readFollowedSettings } : {}),
       snapshot: accountSettingsContext, settingsWithheld, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
       captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead,
       retainLaunchCatalogObservation: accountObservation.retainLaunchCatalogObservation });
@@ -713,7 +723,9 @@ async function prepareRequesterSessionBootstrapForAccount(
         authenticatedAccountId: attribution.accountId,
       });
       if (!verified || verified === 'session_absent') return null;
+      const actionChoices = settingsWithheld ? readRequesterActionChoices(attribution.accountId) : undefined;
       return await createRequesterSessionCredentialCustody({ ...binding, happyHomeDir: input.boundary.happyHomeDir,
+        ...(actionChoices ? { actionChoices } : {}),
         ...(materializationKey ? { materializationKey } : {}),
         ...(machineAdmission ? { machineAdmission } : {}),
         ...(homeServerIdentityId ? { homeServerIdentityId } : {}) });
@@ -1018,6 +1030,7 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
     const result = await prepareRequesterSessionBootstrapForAccount({ ownRequestEvidence: { kind: 'custody' }, credentials: stored.credentials, attribution: input.attribution, machineAdmission,
       ...(input.readInstalledAccountCredentials ? { readInstalledAccountCredentials: input.readInstalledAccountCredentials } : {}),
       homeServerIdentityId: stored.homeServerIdentityId,
+      ...(stored.actionChoices ? { actionChoices: stored.actionChoices } : {}),
       boundary: { serverId: input.attribution.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       // Recovery already admitted this exact Machine above. Bootstrap consumes
       // that decision; later runtime admissions use the ordinary owner below.
@@ -1194,6 +1207,7 @@ async function readBoundCustody(path: string, expected: Pick<RequesterCredential
   return credentials ? { credentials, homeServerIdentityId: value.homeServerIdentityId,
     executionIdentity: value.v === 1 ? value.executionIdentity : undefined,
     materializationKey: value.v === 1 ? value.materializationKey : undefined,
+    actionChoices: value.v === 1 ? value.actionChoices : undefined,
     workspace: value.v === 2 ? value.workspace : undefined,
     sourceExecutionIdentity: value.v === 2 ? value.sourceExecutionIdentity : undefined,
     sourceAdmission: value.v === 1 ? value.sourceAdmission : undefined }
@@ -1493,10 +1507,12 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
   materializationKey?: string;
+  actionChoices?: RequesterActionChoicesV1;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
   const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
     ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
+    ...(input.actionChoices ? { actionChoices: input.actionChoices } : {}),
     ...(input.scope ? { scope: input.scope } : {}),
     ...(heldRun?.runId === input.sessionId ? { workflowRunBirth: heldRun.birth } : {}),
     ...(input.endpointRole ? { endpointRole: input.endpointRole } : {}),
@@ -1533,14 +1549,37 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
       || !isDeepStrictEqual(existing.executionIdentity, input.executionIdentity)
       || !isDeepStrictEqual(existing.sourceExecutionIdentity, input.sourceExecutionIdentity)) throw new Error('requester_session_custody_mismatch');
     created = false;
-    // A rejoin without the key (recovery, adoption) keeps the Session's recorded Agent home.
-    const parsed = JSON.parse(contents) as Record<string, unknown>;
-    const merged = existing.materializationKey && parsed.materializationKey === undefined
-      ? JSON.stringify({ ...parsed, materializationKey: existing.materializationKey }) : contents;
+    // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home and Action choices.
+    const merged = JSON.stringify({
+      ...(existing.materializationKey ? { materializationKey: existing.materializationKey } : {}),
+      ...(existing.actionChoices ? { actionChoices: existing.actionChoices } : {}),
+      ...JSON.parse(contents) });
     await replacePrivateBearerFile({ path, contents: existing.credentials.heldWorkflowRun
       ? keepWorkflowRunBirth(existing, merged) : merged });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
+}
+
+/**
+ * An encrypted guest's own App sent newer Off and Ask choices with a request. Their running Sessions here follow them
+ * at once, and each Session's own record keeps them for a restart.
+ */
+export async function retainRequesterActionChoices(input: Readonly<{ happyHomeDir: string;
+  attribution: RequesterWorkAttributionV1; choices: RequesterActionChoicesV1 }>): Promise<void> {
+  if (!rememberRequesterActionChoices(input.attribution.accountId, input.choices)) return;
+  try {
+    const inventory = await listRequesterSessionCredentialBindings({ happyHomeDir: input.happyHomeDir, ...input.attribution });
+    for (const { sessionId, attribution } of inventory.status === 'ready' ? inventory.bindings : []) {
+      if (attribution.accountId !== input.attribution.accountId) continue;
+      const path = requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir, sessionId, attribution });
+      const record: unknown = JSON.parse(await readPrivateOwnerFile(path));
+      await replacePrivateBearerFile({ path, contents: JSON.stringify(CustodySchema.parse({ ...Object(record), actionChoices: input.choices })) });
+    }
+  } catch (error) {
+    // The running Sessions already follow them; after a restart one keeps the choices it had until the next request.
+    logger.warn('[REQUESTER CUSTODY] Newer Action choices were not kept for a restart', {
+      code: error && typeof error === 'object' && 'code' in error ? error.code : undefined });
+  }
 }
 
 /** The guest's device chose the Run key and named its Account's key once, in the sealed start. Neither changes later. */

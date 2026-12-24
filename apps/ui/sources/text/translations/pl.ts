@@ -8597,7 +8597,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     requesterCredentialDisclosureRequired: "Konfiguracja synchronizacji z maszyną innej osoby ani przeniesienie na nią usługi nie są jeszcze dostępne. Nic nie zostało wysłane.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Ustawienia Twojego konta nie są dostępne na ${machine}. Spróbuj uruchomić to na swoim komputerze.`,
     requesterReadmissionRequired: "Poproś ponownie o zatwierdzenie ze swojego urządzenia, aby odświeżyć dane uwierzytelniające konta.",
-    requesterSettingsChanged: "Twoje ustawienia zmieniły się podczas wysyłania, więc nic nie zostało uruchomione. Wyślij ponownie, aby użyć aktualnych reguł zatwierdzania.",
     heartbeatPluginWebhooksDisabled: "Webhooki wtyczek są wyłączone w tym Home. Właściciel Home może je włączyć w sekcji Funkcje w ustawieniach Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

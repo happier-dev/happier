@@ -108,7 +108,7 @@ async function setup() {
             accountEncryptionMode: 'e2ee', machineId, installationId: 'grantor-installation', actionId,
             requestId, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId },
         }, invocationTransportKey: { kind: 'installation_sealed_v1', installationId: 'grantor-installation', ciphertext: 'sealed' } });
-        const requesterPolicy = { actionId, requestId, approvalRequired: false, settingsVersion: 1 } as const;
+        const requesterPolicy = { actionId, requestId, approvalRequired: false } as const;
         const admitted = await admitRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
             invocation: { requesterPolicy } as never, credentials: requesterCredentials, serverId: serverIdentityId,
             serverIdentityId, serverHttpBaseUrl, isCurrent: async () => true });

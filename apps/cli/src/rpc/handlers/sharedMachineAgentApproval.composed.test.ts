@@ -166,10 +166,9 @@ describe('an Agent Session Action on another person\'s shared computer', () => {
         expect({ asks: asks.length, runs }).toEqual({ asks: 0, runs: 0 });
     });
 
-    it('refuses a decision made from older Settings than Home holds', async () => {
-        const { result, asks, runs } = await runBobsAgentAction({ homeSettingsVersion: 2 });
-        expect(result, JSON.stringify(result)).toMatchObject({ error: 'requester_account_material_unavailable',
-            failureCause: { nativeErrorReason: 'requester_settings_changed' } });
-        expect({ asks: asks.length, runs }).toEqual({ asks: 0, runs: 0 });
+    it.each([[false, 0, 1], [true, 1, 0]])('keeps the choice sent with the request when the Settings change afterwards (Ask %s)', async (ask, asked, ran) => {
+        const { result, asks, runs } = await runBobsAgentAction({ asks: ask, homeSettingsVersion: 2 });
+        expect(result, JSON.stringify(result)).toMatchObject(ask ? { kind: 'approval_request_created' } : answer);
+        expect({ asks: asks.length, runs }).toEqual({ asks: asked, runs: ran });
     });
 });

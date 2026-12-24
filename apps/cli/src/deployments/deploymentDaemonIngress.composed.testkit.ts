@@ -171,6 +171,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         const prepared = await prepareInstalledRequesterAccountActionContext({ ...request,
             purpose: request.purpose ?? { kind: 'external_action' },
             machineId: home.machineId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+            requesterSessionCustodyServerId: configuration.activeServerId,
             ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext,
             // Installed requester custody follows the daemon across Machine socket reconnects.
             isRetainedCustodyCurrent: async () => !daemonLifetime.signal.aborted,

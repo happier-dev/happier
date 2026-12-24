@@ -9470,7 +9470,7 @@ describe("external Action execution authorization", () => {
             const transport = recipient ?? { material: requesterMaterial, writePolicy };
             const headers = { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders };
             const mintAndDeliver = async (id: string, selected: typeof transport, includeKey: boolean, includePolicy = true,
-                saved: Readonly<{ policy: typeof direct; version?: number }> = { policy: direct, version: settings === 'absent' ? 0 : 1 }) => {
+                saved: Readonly<{ policy: typeof direct; version: number }> = { policy: direct, version: settings === 'absent' ? 0 : 1 }) => {
                 const exactBinding = { ...binding, requestId: id };
                 const envelope = sealExternalActionRequestV2({ binding: exactBinding, input, ...selected, randomBytes,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -9482,8 +9482,7 @@ describe("external Action execution authorization", () => {
                 const invocation = includePolicy ? projectExternalActionRequesterInvocationV1({ actionId,
                     account: { accountId: actor.id, serverId: homeId }, target,
                     context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
-                    requesterPolicy: { requestId: id, input, settings: saved.policy,
-                        ...(saved.version === undefined ? {} : { settingsVersion: saved.version }) },
+                    requesterPolicy: { requestId: id, input, settings: saved.policy, settingsVersion: saved.version },
                 }) : null;
                 if (includePolicy && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
                 const signInThere = custody === 'same' ? token : await makeOtherComputerSignIn(app, token, machineId);
@@ -9532,26 +9531,9 @@ describe("external Action execution authorization", () => {
                 const missingPolicy = await mintAndDeliver(crypto.randomUUID(), transport, true, false);
                 expect(missingPolicy.received.statusCode, missingPolicy.received.body).toBe(409);
                 expect(missingPolicy.received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
-                const unversioned = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: direct });
-                expect(unversioned.received.statusCode, unversioned.received.body).toBe(409);
-                expect(unversioned.received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
                 expect(effects).toEqual([]);
             }
             const { received, envelope, exactBinding } = await mintAndDeliver(binding.requestId, transport, true);
-            if (newerAsk) {
-                expect(received.statusCode, received.body).toBe(409);
-                expect(received.json()).toMatchObject({ code: 'requester_account_material_unavailable',
-                    failureCause: { nativeErrorReason: 'requester_settings_changed' } });
-                expect(effects).toEqual([]);
-                // The sender's next press carries the saved Ask, which the receiver then enforces.
-                const next = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: ask, version: 2 });
-                expect(next.received.statusCode, next.received.body).toBe(200);
-                expect(openExternalActionResponseV2({ envelope: next.received.json(), request: next.envelope,
-                    binding: next.exactBinding, material: transport.material }))
-                    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-                expect(effects).toEqual([]);
-                return;
-            }
             expect(received.statusCode, received.body).toBe(200);
             const opened = openExternalActionResponseV2({ envelope: received.json(), request: envelope, binding: exactBinding,
                 material: transport.material });
@@ -9559,6 +9541,15 @@ describe("external Action execution authorization", () => {
             else expect(opened).toMatchObject({ ok: true });
             expect(effects).toHaveLength(1);
             expect(effects[0]).toMatchObject(input);
+            if (newerAsk) {
+                // The press above kept the choice it was sent with. The next one carries the saved Ask, which the receiver then enforces.
+                const next = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: ask, version: 2 });
+                expect(next.received.statusCode, next.received.body).toBe(200);
+                expect(openExternalActionResponseV2({ envelope: next.received.json(), request: next.envelope,
+                    binding: next.exactBinding, material: transport.material }))
+                    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+                expect(effects).toHaveLength(1);
+            }
         } finally { restoreHttp(); await network.close(); await app.close(); }
     });
 

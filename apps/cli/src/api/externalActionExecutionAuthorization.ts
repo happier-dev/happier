@@ -83,7 +83,7 @@ import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1,
   encodeDeploymentChildExecutionV1, createDeploymentChildExecutionProofV1,
   readSessionSpawnNativeCredentialChildV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1933,7 +1933,7 @@ async function prepareOriginalAccountAction(
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
-          invocation, ...(approvedAsk ? { approvedAsk } : {}) },
+          settingsWithheld: transportMaterial !== undefined, invocation, ...(approvedAsk ? { approvedAsk } : {}) },
       });
       if (!projected) return fail('admission_unavailable', 'dispatch.requester_policy');
       return projected;
@@ -4361,7 +4361,7 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
 
 type ExternalActionAuthorizationVerificationScope = {
   closed: boolean;
-  keys: Map<string, 'consumed' | Readonly<{ providerDescribeSettingsVersion: number | undefined }>>;
+  keys: Map<string, 'unused' | 'consumed'>;
 };
 
 const externalActionAuthorizationVerifications = new AsyncLocalStorage<ExternalActionAuthorizationVerificationScope>();
@@ -4398,18 +4398,12 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   serverHttpBaseUrl: string;
   managedFiniteWakeTarget?: ManagedWakeTargetV1;
   retainedDiscussionSource?: SessionInputSourceSessionV1;
-  /** The installation-only Describe consumes the fact from this same Home verification. */
-  onProviderDescribeSettingsVersion?: (version: number) => void;
   /** This verification admits the replay of a stored Ask the person allowed; Home checks that the requester still has the role it was made with. */
   approvedAskReplay?: true;
   /** Approval replay can report Home's verified Session source refusal as stale. */
   onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const { binding } = input.authorization;
-  const readsProviderDescribeSettingsVersion = input.authorization.providerDescribeCodec === true
-    && isForeignProviderDescribeBindingV1(binding) && input.effectActionId === binding.actionId
-    && externalActionTargetsEqualV1(binding.target, input.target);
   const scope = externalActionAuthorizationVerifications.getStore();
   const verificationKey = scope && !scope.closed
     ? JSON.stringify([
@@ -4422,21 +4416,16 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
         input.managedFiniteWakeTarget ?? null,
         input.retainedDiscussionSource ?? null,
         input.approvedAskReplay ?? null,
-        readsProviderDescribeSettingsVersion,
       ])
     : null;
-  const witness = verificationKey ? scope?.keys.get(verificationKey) : undefined;
   if (
     scope
     && !scope.closed
     && verificationKey
     && !input.signal?.aborted
-    && witness && witness !== 'consumed'
+    && scope.keys.get(verificationKey) === 'unused'
   ) {
     scope.keys.set(verificationKey, 'consumed');
-    if (witness.providerDescribeSettingsVersion !== undefined) {
-      input.onProviderDescribeSettingsVersion?.(witness.providerDescribeSettingsVersion);
-    }
     traceExternalActionInnerStage('requester.root_verification.witness_hit', {});
     return true;
   }
@@ -4446,8 +4435,7 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   const body = { v: 1 as const, binding: input.authorization.binding,
     ...(input.authorization.binding.admittedMachineRole ? { admittedMachineRole: input.authorization.binding.admittedMachineRole } : {}),
     ...(input.managedFiniteWakeTarget ? { managedFiniteWakeTarget: input.managedFiniteWakeTarget } : {}),
-    ...(input.retainedDiscussionSource ? { retainedDiscussionSource: input.retainedDiscussionSource } : {}),
-    ...(readsProviderDescribeSettingsVersion ? { providerDescribeSettingsVersion: true as const } : {}) };
+    ...(input.retainedDiscussionSource ? { retainedDiscussionSource: input.retainedDiscussionSource } : {}) };
   const headers = createExternalActionAuthorizedRequestHeaders({
     authorization: input.authorization,
     effectActionId: input.effectActionId,
@@ -4490,8 +4478,6 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
     }
     const parsed = ExternalActionExecutionAuthorizationVerifyResponseV1Schema.safeParse(response.data);
     if (!parsed.success) refuseExternalActionPhase('signed_root_http_response', input.authorization.binding.machineId, parsed.error);
-    const providerDescribeSettingsVersion = parsed.success && readsProviderDescribeSettingsVersion
-      ? parsed.data.providerDescribeSettingsVersion : undefined;
     if (
       parsed.success
       && scope
@@ -4499,9 +4485,8 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
       && verificationKey
       && !scope.keys.has(verificationKey)
     ) {
-      scope.keys.set(verificationKey, { providerDescribeSettingsVersion });
+      scope.keys.set(verificationKey, 'unused');
     }
-    if (providerDescribeSettingsVersion !== undefined) input.onProviderDescribeSettingsVersion?.(providerDescribeSettingsVersion);
     return parsed.success;
   } catch (error) {
     if (error instanceof SignedHomeAuthorizationHttpError) {

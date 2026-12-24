@@ -12963,6 +12963,7 @@ export async function startDaemonSessionControlRuntime(
               ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
               ...(receivingCustodianAccountId ? { receivingCustodianAccountId } : {}),
               ...(approvedAskReplay ? { approvedAskReplay } : {}),
+              requesterSessionCustodyServerId: params.requesterSessionCustodyServerId ?? params.serverId,
               machineId: params.machineId,
               serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
               ownCredentials: params.credentials,

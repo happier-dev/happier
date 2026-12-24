@@ -514,7 +514,8 @@ it('uses the foreign installation transport after the requester Account switches
     installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
   expect(opened).not.toBeNull();
   expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
-  expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: 'agents.models.list', settingsVersion: 0 });
+  expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: 'agents.models.list',
+    actionChoices: { settings: { v: 1 }, settingsVersion: 0 } });
   const { requesterAccountContext: _transient, ...retainedAuthorization } = delivered.executionAuthorization;
   const replay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify({
     ...delivered, executionAuthorization: retainedAuthorization,
@@ -835,7 +836,7 @@ it.each([
   });
   const supplied = row === 'supplied' ? ExternalActionRequesterInvocationV1Schema.parse({
     caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', requesterPolicy: {
-      actionId, requestId: 'request-1', settingsVersion: 0, approvalRequired: false,
+      actionId, requestId: 'request-1', approvalRequired: false,
       providerDescribe: projectProviderDescribeV1(catalog, { connectionId: 'pc_saved', machineId: 'alice-machine' }),
     },
   }) : undefined;
@@ -2556,7 +2557,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       const sessionCreationDefaults = { context: {}, authoredChoices: {} };
       const retainedInvocation = mismatch === 'parent-policy'
         ? { ...invocation, requesterPolicy: { actionId: 'agents.models.list' as const,
-          requestId: 'parent-request', approvalRequired: false, settingsVersion: 0 } }
+          requestId: 'parent-request', approvalRequired: false } }
         : mismatch === 'same' || mismatch === 'child-defaults' || mismatch === 'caller-constraints'
           ? { ...invocation, sessionCreationDefaults } : invocation;
       const source = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'already-admitted-parent', binding: {

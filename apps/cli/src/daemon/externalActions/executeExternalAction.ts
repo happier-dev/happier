@@ -18,7 +18,7 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { admitOwnApiTokenAccountRoot, assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitOwnApiTokenAccountRoot, assertRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -167,7 +167,6 @@ export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorizati
 
 /** Home currentness at the reached executor admission boundary, not a cached grant. */
 export type VerifyExternalActionExecutionAuthorization = (input: Readonly<{
-  onProviderDescribeSettingsVersion?: (version: number) => void;
   authorization: ExternalActionExecutionAuthorizationV1;
   effectActionId: string;
   target: ExternalActionTargetV1;
@@ -473,10 +472,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       || input.machineAdmission.installationId !== authorization.binding.installationId)) {
       return refuseExternalActionEnvelope(envelope.data, 'requester_operation_read_mismatch');
     }
-    let providerDescribeSettingsVersion: number | undefined;
     const current = await runExternalActionPhase('managed_controller_codec_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
-        onProviderDescribeSettingsVersion: version => { providerDescribeSettingsVersion = version; },
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
     if (current.ok && input.signal?.aborted) return cancelledBeforeOpen();
     const opened = current.ok && current.value ? await openInstalledControllerCodec({
@@ -503,7 +500,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     if (authorization.providerDescribeCodec) {
       const policy = await runExternalActionPhase('requester_prepare', input.currentMachineId, () => {
-        assertCurrentRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding, providerDescribeSettingsVersion);
+        assertRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding);
         return true;
       }, input.signal);
       if (!policy.ok) return policy.executionFailure

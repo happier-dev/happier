@@ -972,8 +972,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const attachRequesterPolicy = async (): Promise<ActionExecuteFailure | null> => {
         if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
         try {
-            // The receiver checks this decision against the Home's Settings version, so read both
-            // from the Home: held Settings can be older, or carry a change the Home has not saved.
+            // The receiver takes this decision as sent, so read the Settings from the Home:
+            // held Settings can be older, or carry a change the Home has not saved.
             const snapshotOutcome = eagerSettingsPromise
                 ? await eagerSettingsPromise
                 : await settleRead(readExternalActionRequesterSettingsSnapshot(account, params.signal));
@@ -989,6 +989,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     authority: params.invocation?.authority ?? params.authority ?? 'present_user',
                 },
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
+                    settingsWithheld: recipientTransport !== undefined,
                     invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');

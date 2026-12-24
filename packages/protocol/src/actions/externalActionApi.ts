@@ -2775,7 +2775,6 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
     v: z.ZodMiniLiteral<1>;
     binding: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationBindingV1Schema>;
     nativePurpose: z.ZodMiniOptional<z.ZodMiniLiteral<"machine_npm_profile_acquisition">>;
-    providerDescribeSettingsVersion: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     admittedMachineRole: z.ZodMiniOptional<typeof MachineAccessRoleV1Schema>;
     managedFiniteWakeTarget: z.ZodMiniOptional<typeof ManagedWakeTargetV1Schema>;
     retainedDiscussionSource: z.ZodMiniOptional<typeof SessionInputSourceSessionV1Schema>;
@@ -2784,17 +2783,12 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
   /** Native consumers authenticate the supplied full binding against the token once. */
   binding: z.optional(ExternalActionExecutionAuthorizationBindingV1Schema),
   nativePurpose: z.optional(z.literal('machine_npm_profile_acquisition')),
-  providerDescribeSettingsVersion: z.optional(z.literal(true)),
   admittedMachineRole: z.optional(z.enum(['use', 'manage'])),
   managedFiniteWakeTarget: z.optional(ManagedWakeTargetV1Schema),
   retainedDiscussionSource: z.optional(SessionInputSourceSessionV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.nativePurpose && (value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
     context.addIssue({ code: 'custom', path: ['nativePurpose'], message: 'Machine profile acquisition is a separate verification purpose' });
-  }
-  if (value.providerDescribeSettingsVersion && (!value.binding || value.nativePurpose
-    || value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
-    context.addIssue({ code: 'custom', path: ['providerDescribeSettingsVersion'], message: 'Provider Describe requires its exact binding and verification purpose' });
   }
   if (value.managedFiniteWakeTarget && value.managedFiniteWakeTarget.origin.kind !== 'finite-command') {
     context.addIssue({ code: 'custom', path: ['managedFiniteWakeTarget'], message: 'Controller custody requires an original finite-command target' });
@@ -2806,7 +2800,6 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
 })));
 export const ExternalActionExecutionAuthorizationVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
-  providerDescribeSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
 }));
 
 /** Exact server-held placement facts for the closed daemon dispatch. */

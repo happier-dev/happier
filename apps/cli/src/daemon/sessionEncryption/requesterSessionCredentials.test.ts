@@ -156,7 +156,7 @@ import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/s
 import { CustodySchema } from './requesterSessionCustody';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { ProtectedSessionRunSettingsSchema, projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedWorkspaceRefV2WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
@@ -1976,6 +1976,50 @@ describe('requester Session lifecycle custody', () => {
     expect(host.requests.some(request => request.path.startsWith('/v2/account/settings'))).toBe(false);
     host.setAccess(false);
     expect(await reopen()).toBeNull();
+  });
+
+  it("follows an encrypted guest's own Off and Ask choices from the start, after newer ones and after a restart", async () => {
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(23));
+    const host = await home({ encryptionSecret: new Uint8Array(32).fill(23), custodianAccountId: 'owner' });
+    const guest = await encodeRequesterCredentials({ ...credentials, encryption: {
+      type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } });
+    const choices = (settingsVersion: number, send: 'free' | 'ask' | 'off') => ({ settingsVersion, settings: { v: 1 as const, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
+      'session.message.send': send === 'free' ? {} : send === 'off' ? { disabledSurfaces: ['agent' as const] } : { approvalRequiredSurfaces: ['agent' as const] } } } });
+    const readSend = (session: AdmittedRequesterSessionBootstrap | null | undefined) => {
+      const snapshot = session!.savedSecretOperationContext.readSnapshot()!;
+      const received = ProtectedSessionRunSettingsSchema.parse(projectProtectedSessionRunSettings(snapshot)).actionsSettingsV1;
+      expect(isActionEnabledByActionsSettings('session.spawn_new', received, { surface: 'agent' })).toBe(true);
+      const row = received.actions['session.message.send'];
+      return row?.disabledSurfaces?.includes('agent') ? 'off' : row?.approvalRequiredSurfaces?.includes('agent') ? 'ask' : 'free';
+    };
+    const send = (next: ReturnType<typeof choices>) => requesterCredentialOwner.retainRequesterActionChoices({
+      happyHomeDir: directory!, attribution, choices: next });
+    await send(choices(4, 'ask'));
+    const born = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: guest }, provenRequest: { request: {} },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_original_home' }, existingSessionId: 'session',
+      context: { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
+        actorAccountId: attribution.accountId, custodianAccountId: 'owner', machineId: attribution.machineId, installationId: attribution.installationId,
+        role: 'use', encryptionMode: 'e2ee' } } });
+    try {
+      expect(readSend(born?.admitted)).toBe('ask');
+      expect(await born?.admitted.bindExistingSession('session')).not.toBeNull();
+      await send(choices(6, 'off'));
+      expect(readSend(born?.admitted)).toBe('off');
+      // An answer that was under way does not bring older choices back.
+      await send(choices(5, 'free'));
+      expect(readSend(born?.admitted)).toBe('off');
+    } finally { await born?.admitted.dispose(); }
+    const path = requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId: 'session', attribution });
+    const kept = JSON.parse(await readFile(path, 'utf8'));
+    expect(kept.actionChoices).toMatchObject({ settingsVersion: 6 });
+    // A restarted daemon knows only what the Session's own record kept; here that is newer than this process knows.
+    await writeFile(path, JSON.stringify({ ...kept, actionChoices: choices(9, 'ask') }));
+    const reopened = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+      happyHomeDir: directory!, sessionId: 'session', serverId: attribution.serverId, expectedAttribution: attribution,
+      serverHttpBaseUrl: origin, machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' } });
+    try { expect(readSend(reopened)).toBe('ask'); } finally { await reopened?.dispose(); }
+    expect(host.requests.some(request => request.path.startsWith('/v2/account/settings'))).toBe(false);
   });
 
   it.each(['scheduled Workflow', 'claimed Workflow Run', 'Session'] as const)(

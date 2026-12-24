@@ -309,10 +309,6 @@ describe('Action failure presentation', () => {
         expect(say(restricted)).toBe(unnamed);
         expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',
             errorClass: 'Error', errorCode: 'requester_account_material_unavailable', httpStatus: null } })).toBe(unnamed);
-        // The Settings behind the approval decision moved while it was sent: sending again reads them, so the Machine's access is not the reason.
-        expect(say({ ...restricted, failureCause: { phase: 'execution_authorization', errorClass: 'Error',
-            errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_settings_changed' } }))
-            .toBe(t('errors.requesterSettingsChanged'));
         expect(say({ ...restricted, failureCause: { phase: 'approval.artifact_create', errorClass: 'Error',
             errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_readmission_required' } }))
             .toBe(t('errors.requesterReadmissionRequired'));

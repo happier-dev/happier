@@ -8476,7 +8476,6 @@ export const zhHans: TranslationStructure = {
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你的账户设置在 ${machine} 上不可用。请尝试在自己的电脑上运行。`,
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
-    requesterSettingsChanged: "发送过程中你的设置发生了变化，因此没有运行任何内容。请重新发送，以使用你当前的批准规则。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

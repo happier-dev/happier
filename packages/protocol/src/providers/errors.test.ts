@@ -32,7 +32,6 @@ describe('provider stable errors and compatibility envelopes', () => {
   });
 
   it.each([
-    ['requester_settings_changed', 'provider_authorization_changed', true, 'retry'],
     ['effective_machine_access_class_unavailable', 'agent_error', false, 'review_connection'],
   ] as const)('preserves %s through the daemon refusal and selects the corresponding Provider recovery', (reason, code, retryable, action) => {
     const requestId = 'saved-provider-describe';

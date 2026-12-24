@@ -78,7 +78,7 @@ it.each([
   ['providers.connections.describe', 'saved Machine connection with an admitted Provider row'],
   ['providers.connections.describe', 'saved Machine connection with explicit UI Ask'],
   ['providers.connections.describe', 'saved Machine connection with a mismatched Provider row'],
-  ['providers.connections.describe', 'saved Machine connection with a stale Provider row policy'],
+  ['providers.connections.describe', 'saved Machine connection with Settings that changed after the request'],
   ['providers.connections.enabled.set', 'requester'],
   ['providers.connections.enabled.set', 'custodian only'],
   ['providers.models.list', 'requester'],
@@ -107,10 +107,10 @@ it.each([
   const absentOnBothAccounts = catalogOwner === 'saved Machine connection absent on both Accounts';
   const unavailableToRequester = absentOnBothAccounts || catalogOwner === 'saved Machine connection owned by custodian';
   const mismatchedProviderRow = catalogOwner === 'saved Machine connection with a mismatched Provider row';
-  const staleProviderRowPolicy = catalogOwner === 'saved Machine connection with a stale Provider row policy';
+  const settingsChangedAfterRequest = catalogOwner === 'saved Machine connection with Settings that changed after the request';
   const explicitDescribeAsk = catalogOwner === 'saved Machine connection with explicit UI Ask';
   const scopedDescribe = catalogOwner === 'saved Machine connection with an admitted Provider row'
-    || explicitDescribeAsk || mismatchedProviderRow || staleProviderRowPolicy;
+    || explicitDescribeAsk || mismatchedProviderRow || settingsChangedAfterRequest;
   const saved = scopedDescribe || unavailableToRequester || catalogOwner === 'saved Machine connection'
     || catalogOwner === 'saved Machine connection with withheld Settings';
   // Without the Session's own Allow, the shared outward Load asks in the requester's Account.
@@ -342,7 +342,7 @@ it.each([
     }
     if (path === '/v1/account/encryption/currentness' && readEncrypted) {
       return { status: 200, data: { ...(await readEncrypted()).data,
-        settingsVersion: staleProviderRowPolicy ? 2 : 1, accountScopedWriteV2At: 1 } };
+        settingsVersion: settingsChangedAfterRequest ? 2 : 1, accountScopedWriteV2At: 1 } };
     }
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
@@ -392,10 +392,7 @@ it.each([
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     if (String(url).endsWith('/execution-authorization/verify')) {
-      const wantsVersion = typeof body === 'object' && body !== null && 'providerDescribeSettingsVersion' in body
-        && body.providerDescribeSettingsVersion === true;
-      return { status: authorizationAccepted ? 200 : 401, data: { ok: authorizationAccepted,
-        ...(wantsVersion && authorizationAccepted ? { providerDescribeSettingsVersion: staleProviderRowPolicy ? 2 : 1 } : {}) } };
+      return { status: authorizationAccepted ? 200 : 401, data: { ok: authorizationAccepted } };
     }
     const path = new URL(String(url)).pathname;
     requesterFixturePaths.add(path);
@@ -782,15 +779,6 @@ it.each([
           installationId: installation.installationId, privateKey: installation.privateKey, serverHttpBaseUrl: endpoint }),
       });
       expect(privateCustodianReads).toBe(0);
-      if (staleProviderRowPolicy) {
-        expect(outcome).toMatchObject({ kind: 'invalid_request', errorCode: 'requester_account_material_unavailable',
-          failureCause: { phase: 'execution_authorization', nativeErrorReason: 'requester_settings_changed' } });
-        expect(requesterSettingsReads).toBe(0);
-        expect(requesterCatalogReads).toBe(0);
-        expect(requesterSecretMaterialReads).toBe(0);
-        expect(providerDispatches).toBe(0);
-        return;
-      }
       expect(outcome.kind).toBe('response');
       if (outcome.kind !== 'response') throw new Error('Machine describe refused before the installed executor');
       if (transport && envelope.v === 2) {

@@ -704,7 +704,7 @@ describe('ordinary Account managed Action origination', () => {
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()), material: transport.material,
                 invocation: ExternalActionRequesterInvocationV1Schema.parse({
                     caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
-                    requesterPolicy: { actionId, requestId: requester.requestId, settingsVersion: 7, approvalRequired: false,
+                    requesterPolicy: { actionId, requestId: requester.requestId, approvalRequired: false,
                         providerDescribe: { connectionId: input.connectionId, rows: [{ connectionId: input.connectionId }] } },
                 }),
                 installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes,
@@ -717,7 +717,7 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it('attests the foreign encrypted Describe requester Settings version through signed Home verification', async () => {
+    it('verifies a foreign encrypted Describe only for the signing Machine and its current access', async () => {
         const selected = await fixture(true);
         const requester = await fixture(true, 'e2ee');
         const token = await issueActionToken(requester, 'terminal');
@@ -747,29 +747,19 @@ describe('ordinary Account managed Action origination', () => {
                 accountId: requester.account.id, custodianAccountId: selected.account.id });
 
             const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
-            const verify = (includeVersion: boolean, privateKey = selected.keys.secretKey) => {
+            const verify = (privateKey = selected.keys.secretKey) => {
                 const body = { v: 1 as const, binding: authorization.binding,
-                    admittedMachineRole: authorization.binding.admittedMachineRole,
-                    ...(includeVersion ? { providerDescribeSettingsVersion: true as const } : {}) };
+                    admittedMachineRole: authorization.binding.admittedMachineRole };
                 return instance.inject({ method: 'POST', url: path, payload: body,
                     headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target,
                         installationId: authorization.binding.installationId, method: 'POST', path, body, privateKey }) });
             };
-            const oldVerifier = await verify(false);
-            expect(oldVerifier.statusCode).toBe(200);
-            expect(oldVerifier.json()).toEqual({ ok: true });
+            const verified = await verify();
+            expect(verified.statusCode).toBe(200);
+            expect(verified.json()).toEqual({ ok: true });
 
-            const initial = await verify(true);
-            expect(initial.statusCode).toBe(200);
-            expect(initial.json()).toEqual({ ok: true, providerDescribeSettingsVersion: 7 });
-            await db.account.update({ where: { id: requester.account.id }, data: { settingsVersion: 8 } });
-            const current = await verify(true);
-            expect(current.statusCode).toBe(200);
-            expect(current.json()).toEqual({ ok: true, providerDescribeSettingsVersion: 8 });
-
-            const wrongSigner = await verify(true, requester.keys.secretKey);
+            const wrongSigner = await verify(requester.keys.secretKey);
             expect(wrongSigner.statusCode).toBe(401);
-            expect(wrongSigner.json()).not.toHaveProperty('providerDescribeSettingsVersion');
 
             // Existing Restricted grants still take effect when the next signed request verifies.
             const retained = await db.machineGrant.updateMany({
@@ -777,10 +767,9 @@ describe('ordinary Account managed Action origination', () => {
                 data: { accessClass: 'restricted' },
             });
             expect(retained.count).toBe(1);
-            const restricted = await verify(true);
+            const restricted = await verify();
             expect(restricted.statusCode).toBe(409);
             expect(restricted.json()).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
-            expect(restricted.json()).not.toHaveProperty('providerDescribeSettingsVersion');
         } finally { await instance.close(); }
     });
 
