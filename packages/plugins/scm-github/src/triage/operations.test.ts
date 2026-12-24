@@ -775,6 +775,31 @@ describe('registered GitHub REST → Triage source contract', () => {
       expect(transport.requests).toHaveLength(requested);
     } finally { await plugin.dispose(); }
   });
+  it.each([
+    { name: 'is missing from the search', items: [{ id: 11, full_name: 'octo-org/app-tools' }], exact: { status: 200, body: { id: 33, full_name: 'octo-org/App' } },
+      expected: ['octo-org/app', 'octo-org/app-tools'] },
+    { name: 'is found by the search too', items: [{ id: 11, full_name: 'octo-org/app-tools' }, { id: 33, full_name: 'octo-org/app' }],
+      exact: { status: 200, body: { id: 33, full_name: 'octo-org/app' } }, expected: ['octo-org/app', 'octo-org/app-tools'] },
+    { name: 'does not exist', items: [{ id: 11, full_name: 'octo-org/app-tools' }], exact: { status: 404, body: { message: 'Not Found' } },
+      expected: ['octo-org/app-tools'] },
+  ])('lists a repository typed as owner/name first when it $name', async ({ items, exact, expected }) => {
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/search/repositories') return { status: 200, body: { total_count: items.length, incomplete_results: false, items } };
+      return pathname.toLowerCase() === '/repos/octo-org/app' ? exact : undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    const configured = configuredInstance({ scope: 'account' });
+    try {
+      const result = TriageListScopeUnitsResultV1Schema.parse(await plugin.invokeAction('triage/list-github-scope-units', {
+        v: 1, query: 'octo-org/App', draft: { v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+          keyStability: 'locatorDerived', configuration: configured.configuration, locator: { v: 1, displayLabel: 'Account' } },
+      }, { surface: 'agent', sessionId: 'directory-session' }));
+      expect(result.kind === 'page' ? result.units.map(unit => unit.id) : result).toEqual(expected);
+    } finally { await plugin.dispose(); }
+  });
   it('projects configured repository selection for filters through a registered safe Action without provider reads', async () => {
     const transport = createStubGithubTransport({ respond: () => { throw new Error('Configured projection must not read GitHub'); } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {

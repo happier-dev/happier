@@ -521,6 +521,37 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(page.getByRole('checkbox', { name: 'Fourth team' })).resolves.toBeDefined();
     await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
   });
+  it('searches on Enter while the first list is still being read', async () => {
+    const surface = createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
+      connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
+      scopeSelection: {
+        unitLabel: 'teams', listScopeUnitsLocalActionId: 'author/list-units',
+        readSelection: () => ({ kind: 'all' }), writeSelection: draft => draft,
+      },
+    });
+    const harness = createHarness({ discovery: { kind: 'complete', candidates: [candidate('Workspace')], failures: [] },
+      scopeUnits: async (input, signal) => {
+        if (TriageListScopeUnitsInputV1Schema.parse(input).query === undefined) {
+          await new Promise<void>((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+        }
+        return { kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [{ id: 'unit-9', label: 'org/ninth' }] };
+      },
+    });
+    const page = await mountSettings(harness, {}, surface);
+    await pressControl(page, 'Add Workspace to PRs & Issues');
+    await act(async () => { await page.press(await page.getByRole('radio', { name: 'Selected…' })); });
+    const field = document.querySelector<HTMLInputElement>('input[placeholder="Search teams"]');
+    if (field === null) throw new Error('Expected the search field');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'org/ninth');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    await expect(page.getByRole('checkbox', { name: 'org/ninth' })).resolves.toBeDefined();
+  });
   it('configures the native login with source-owned translated copy and no connected-account editor', async () => {
     const nativeBinding = { purpose: PURPOSE, source: 'native', service: { pluginId: PLUGIN_ID, localId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID } };
     const nativeDraft = { v: 1, binding: nativeBinding, localInstanceKey: 'native-scope', keyStability: 'stable', configuration: { v: 1, token: 'scope:native' }, locator: { v: 1, displayLabel: 'local-user' } };

@@ -30,7 +30,7 @@ export async function listGitlabScopeUnitsAction(input: unknown, context: Plugin
     })) };
   const query = parsed.data.query?.trim() ?? '';
   const first = new URL(buildGitlabApiUrl(resolved.origin, '/projects', [
-    ['per_page', String(GITLAB_REST_MAX_PAGE_SIZE)], ...(query === '' ? [] : [['search', query] as const]),
+    ['per_page', String(GITLAB_REST_MAX_PAGE_SIZE)], ...(query === '' ? [] : [['search', query], ['search_namespaces', 'true']] as const),
   ]));
   const admits = (candidate: unknown): candidate is string => {
     if (typeof candidate !== 'string') return false;

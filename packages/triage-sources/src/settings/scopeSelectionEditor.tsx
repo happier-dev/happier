@@ -100,6 +100,13 @@ export function TriageSourceScopeSelectionEditor({
     return pending;
   }, [editedDraft, execute, initial, query, text]);
 
+  /** Enter and the button. A search replaces a list that is still being read, and what was listed. */
+  const search = () => {
+    const next = queryDraft.trim();
+    setVisibleIds([]);
+    if (next === query) void load(); else setQuery(next);
+  };
+
   const changeFields = (next: typeof draft) => {
     if (instanceKey(next.binding, next.localInstanceKey) !== instanceKey(editedDraft.binding, editedDraft.localInstanceKey)) {
       active.current?.abort();
@@ -157,9 +164,9 @@ export function TriageSourceScopeSelectionEditor({
         placeholder={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units })}
         presentation="field" value={queryDraft} onChange={setQueryDraft} disabled={busy}
         autoCapitalize="none" autoCorrect={false}
-        onSubmitEditing={() => { if (!listing.pending) setQuery(queryDraft.trim()); }} />
+        onSubmitEditing={search} />
       <Button title={text('plugins.triage.sourceSettings.selection.searchAction', 'Search')} variant="secondary" size="small"
-        disabled={busy || listing.pending} onPress={() => { if (queryDraft.trim() === query) void load(); else setQuery(queryDraft.trim()); }} />
+        disabled={busy} onPress={search} />
       {/* A next page loads under the units already listed (Load more is busy); only a first read takes their place. */}
       {listing.pending && options.length === 0 ? <LoadingState rows={2} title={text('plugins.triage.sourceSettings.selection.loading', 'Reading {units}', { units })} /> : null}
       {options.length > 0 ? <Select label={units} multiple value={ids} options={options} disabled={busy}

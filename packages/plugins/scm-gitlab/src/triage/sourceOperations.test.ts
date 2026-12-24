@@ -277,6 +277,8 @@ it('searches the exact self-managed base through Account activation without a Ma
       const parsed = new URL(url);
       expect(parsed.pathname).toBe('/Corp/GitLab/api/v4/projects');
       expect(parsed.searchParams.get('search')).toBe('platform');
+      // Without it GitLab matches a project's own name only, never `group/project`.
+      expect(parsed.searchParams.get('search_namespaces')).toBe('true');
       const second = parsed.searchParams.get('page') === '2';
       const next = new URL(parsed); next.searchParams.set('page', '2');
       const headers: Readonly<Record<string, string>> = second ? {} : { link: `<${next}>; rel="next"` };

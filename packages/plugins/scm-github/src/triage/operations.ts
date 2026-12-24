@@ -228,7 +228,14 @@ export async function readGithubTriageScopeDirectory(input: unknown, context: Gi
   try {
     const page = await readGithubRepositoryDirectoryPage({ client: opened.client, url, now: () => context.invokedAtMs });
     if (page.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(page.failure) };
-    const projected = page.repositories.map(repository => {
+    // GitHub's repository search ranks by words and leaves forks and unindexed repositories out.
+    // A name typed as owner/name is read directly, so it is always the first choice.
+    const typed = cursor === undefined ? parseGithubRoutingToken(query) : null;
+    const exact = typed === null ? null
+      : await createGithubRepositoryReader({ client: opened.client, now: () => context.invokedAtMs }).read(typed);
+    const repositories = exact?.kind !== 'readable' ? page.repositories
+      : [exact, ...page.repositories.filter(repository => repository.repositoryId !== exact.repositoryId)];
+    const projected = repositories.map(repository => {
       return TriageSourceScopeUnitV1Schema.safeParse({
         id: repository.repositoryKey, label: repository.repositoryKey, collisionScope: buildGithubCollisionScope(repository.repositoryId),
       });
@@ -238,12 +245,12 @@ export async function readGithubTriageScopeDirectory(input: unknown, context: Gi
     const nextToken = next !== null && admits(next) ? encodeTriagePagingTokenV1({
       v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next,
     }) : null;
-    const incomplete = listed.length !== page.repositories.length || page.partial || next !== null;
+    const incomplete = listed.length !== repositories.length || page.partial || next !== null;
     return {
       ...(incomplete
         ? { kind: 'page' as const, status: 'partial' as const, selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1 as const, token: nextToken } }) }
         : { kind: 'page' as const, status: 'complete' as const, selection, units: listed }),
-      repositories: page.repositories,
+      repositories,
     };
   } catch (error) {
     context.signal.throwIfAborted();
