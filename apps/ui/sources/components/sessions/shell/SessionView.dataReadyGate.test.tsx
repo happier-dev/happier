@@ -303,7 +303,8 @@ installSessionShellCommonModuleMocks({
     storage: async importOriginal => importOriginal(),
 });
 
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
     // Native startup metrics may be unavailable; React Navigation still imports this SDK export.
     initialWindowMetrics: null,
     useSafeAreaInsets: () => ({ top: 0, bottom: safeAreaState.bottom, left: 0, right: 0 }),
@@ -722,7 +723,8 @@ describe('SessionView (data ready gating)', () => {
         try {
             const screen = await renderScreen(<AppPaneProvider><SessionView routeServerId={account.home.id} id="s1" /></AppPaneProvider>);
             await vi.waitFor(() => expect(foregroundDraftReadStarted).toBe(true));
-            expect(screen.findAllByTestId('session-drafts-hydrating').length).toBeGreaterThan(0);
+            // Only the editor waits for its draft: the Session's header and transcript show at once.
+            expect(screen.findAllByTestId('session-header-action-menu-trigger')).toHaveLength(1);
             expect(screen.findAllByTestId('session-composer-input')).toHaveLength(0);
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const { sync } = await import('@/sync/sync');
@@ -1478,8 +1480,14 @@ describe('SessionView (data ready gating)', () => {
                 role?: unknown;
                 input?: unknown;
                 contribution?: unknown;
-            }; catalogEntry?: unknown; binding?: unknown; physicalTarget?: unknown } } }).composerMount;
+            }; catalogEntry?: unknown }; physicalTarget?: unknown;
+                binding?: Pick<import('@/components/plugins/surfaces/boundPluginSurfaceController').BoundPluginSurfaceBinding, 'createMountedHostApiHandlers'> } }).composerMount;
             return composerMount;
+        });
+        const controlBinding = mounts.find(mount => mount?.mount?.mount?.role === 'controlCompact')?.binding;
+        expect(controlBinding?.createMountedHostApiHandlers?.({ isCurrent: () => true }).handlers).toMatchObject({
+            readComposer: expect.any(Function),
+            applyComposer: expect.any(Function),
         });
         expect(mounts).toEqual(expect.arrayContaining([
             expect.objectContaining({
@@ -1492,12 +1500,6 @@ describe('SessionView (data ready gating)', () => {
                     catalogEntry: expect.objectContaining({ role: 'controlCompact' }),
                 }),
                 physicalTarget: { kind: 'session', sessionId: 's1' },
-                binding: expect.objectContaining({
-                    mountedHostApiHandlers: expect.objectContaining({
-                        readComposer: expect.any(Function),
-                        applyComposer: expect.any(Function),
-                    }),
-                }),
             }),
             expect.objectContaining({
                 mount: expect.objectContaining({

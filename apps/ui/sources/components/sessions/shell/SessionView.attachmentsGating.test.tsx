@@ -156,13 +156,7 @@ vi.mock('expo-linear-gradient', () => ({
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  initialWindowMetrics: {
-    frame: { x: 0, y: 0, width: 0, height: 0 },
-    insets: { top: 0, bottom: 0, left: 0, right: 0 },
-  },
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
 vi.mock('expo-router/build/react-navigation/native/index', () => createReactNavigationNativeMock());
 
@@ -289,7 +283,8 @@ function createTransferMachine() {
       finiteTransferRpc: { protocolVersions: [1] },
       irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:48128'] },
     }),
-    daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: { supported: { import: true, export: true },
+    // A computer that declares no transfer application has no carrier at all, native or through the Home.
+    daemonState: MachinePublishedDaemonStateV1Schema.parse(!attachmentsTransferAvailableState.value ? { status: 'running' } : { status: 'running', transfer: { supported: { import: true, export: true },
       listenerClasses: { loopback_http: { enabled: true, configured: true, active: false }, tailscale_serve_https: { enabled: false, configured: false, active: false } },
       lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
     } }),
@@ -538,6 +533,10 @@ describe('SessionView attachments gating', () => {
 
   it('uses only the exact live Session, reacts to retirement/recovery, and ignores unrelated Session arrivals', async () => {
     attachmentsTransferAvailableState.value = false;
+    // Neither Home's own copy of the computer declares a transfer application.
+    for (const sourceServerId of [sessionHomeId, otherHomeId]) {
+      storage.getState().applyMachines([createTransferMachine()], true, { sourceServerId, sourceAccountId: 'u1' });
+    }
     await renderScreen(<></>, true);
     const workspace = await renderHook(() => useSessionFileUploadAvailability('s1', sessionHomeId));
     const otherHome = await renderHook(() => useSessionFileUploadAvailability('s1', otherHomeId, 'attachment'));
@@ -580,12 +579,16 @@ describe('SessionView attachments gating', () => {
     featureEnabledState['attachments.uploads'] = true;
     attachmentsTransferAvailableState.value = true;
     sessionState.session.serverId = otherHomeId;
+    // A Session its computer holds locally shows the handover instead of a composer.
+    sessionState.session.agentState = { controlledByUser: false };
     applySessionFixture();
 
     let tree!: renderer.ReactTestRenderer;
     tree = (await renderScreen(<AppPaneProvider>
           <SessionView id="s1" routeServerId={otherHomeId} />
         </AppPaneProvider>)).tree;
+    // The composer waits for this Home's own draft read.
+    await waitForHomeGovernance(() => expect(tree.root.findAllByType(AgentInput)).toHaveLength(1));
 
     const agentInput = tree.findByType(AgentInput);
     expect(agentInput.props.onAttachmentsAdded).toBeUndefined();
@@ -607,7 +610,7 @@ describe('SessionView attachments gating', () => {
     input = screen.tree.findByType(AgentInput);
     expect(readComposerText(input)).toBe('/goal set Ship goal UI');
     await sendComposerAndWaitForTerminal(input);
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.workState.unsupportedMessage');
+    expect(modalAlertSpy).toHaveBeenCalledWith('session.workState.unsupportedTitle', 'session.workState.unsupportedMessage');
     expect(goalRequests).toEqual([]);
     expect(readComposerText(screen.tree.findByType(AgentInput))).toBe('/goal set Ship goal UI');
   });

@@ -11,27 +11,12 @@ const windowDimensionsState = vi.hoisted(() => ({
     height: 800,
 }));
 
-vi.mock('react-native', () => ({
-    View: 'View',
-    Text: 'Text',
-    Pressable: 'Pressable',
-    // motionTokens (the pressed-opacity owner) builds its easing curves at import.
-    Easing: { bezier: () => (value: number) => value, linear: (value: number) => value },
-    useWindowDimensions: () => ({
-        width: windowDimensionsState.width,
-        height: windowDimensionsState.height,
-        scale: 1,
-        fontScale: 1,
-    }),
-    Platform: {
-        OS: 'web',
-        select: (spec: Record<string, unknown>) => spec.web ?? spec.default,
-    },
-    StyleSheet: {
-        hairlineWidth: 1,
-        create: (value: unknown) => value,
-    },
-}));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        useWindowDimensions: () => ({ ...windowDimensionsState, scale: 1, fontScale: 1 }),
+    });
+});
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -128,7 +113,9 @@ describe('WarningActionBanner', () => {
 
         const inFlow = await renderScreen(<WarningActionBanner testID="warning" title="Draft conflict" />);
         expect(inFlow.findByTestId('warning-floating')).toBeNull();
-        expect(inFlow.findAll((node) => String(node.type) === 'Rect')).toHaveLength(0);
+        const litByRim = (screen: typeof inFlow) => screen.findAll((node) => String(node.type) === 'View'
+            && flattenStyle(node.props.style).boxShadow === lightTheme.colors.edge.floatingRim);
+        expect(litByRim(inFlow)).toHaveLength(0);
 
         const floating = await renderScreen(<WarningActionBanner testID="warning" title="Couldn't load" floating />);
         const frame = floating.findByTestId('warning-floating');
@@ -137,7 +124,7 @@ describe('WarningActionBanner', () => {
         expect(flattenStyle(floating.findByTestId('warning')?.props.style)).toMatchObject({
             backgroundColor: lightTheme.colors.state.warning.background,
         });
-        expect(floating.findAll((node) => String(node.type) === 'Rect').length).toBeGreaterThan(0);
+        expect(litByRim(floating)).toHaveLength(1);
     });
 
     it('gives every banner action the shared interaction owner: keyboard focus ring and busy state', async () => {

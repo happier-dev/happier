@@ -44,6 +44,7 @@ const apiSocketConnect = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
         onMessage: vi.fn(),
+        onSessionConsumptionAdmitted: vi.fn(() => () => {}),
         onError: vi.fn(),
         onReconnected: vi.fn((handler: () => void) => {
             socketReconnectHandlers.add(handler);
@@ -99,7 +100,8 @@ describe('sync socket offline duration tracking', () => {
         expect(state.lastSocketOfflineDurationMs).toBeGreaterThanOrEqual(2500);
     });
 
-    it('invalidates mounted daemon contribution projections on reconnect', async () => {
+    // A socket gap alone changes no computer: the daemon state resumeSync reconciles decides that.
+    it('leaves mounted daemon contribution projections to the resumed sync on reconnect', async () => {
         const { sync } = await import('./sync');
         const projection = await import('./ops/machineContributionRegistryProjection');
         const scope = { machineId: 'machine-1', serverId: 'server-1' };
@@ -109,14 +111,15 @@ describe('sync socket offline duration tracking', () => {
                 scope,
                 invalidated,
             );
-        vi.spyOn(sync, 'resumeSync').mockResolvedValue(undefined);
+        const resumed = vi.spyOn(sync, 'resumeSync').mockResolvedValue(undefined);
 
         (sync as unknown as { subscribeToUpdates: () => void }).subscribeToUpdates();
         expect(socketReconnectHandlers.size).toBeGreaterThan(0);
         for (const handler of socketReconnectHandlers) handler();
 
-        expect(projection.getMachineContributionRegistryProjectionRevision(scope)).toBe(1);
-        expect(invalidated).toHaveBeenCalledOnce();
+        expect(projection.getMachineContributionRegistryProjectionRevision(scope)).toBe(0);
+        expect(invalidated).not.toHaveBeenCalled();
+        expect(resumed).toHaveBeenCalledWith('socket-reconnect');
         unsubscribe();
     });
 });

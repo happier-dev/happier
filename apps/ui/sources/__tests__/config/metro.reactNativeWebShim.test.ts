@@ -223,6 +223,15 @@ describe('metro.config.js (web)', () => {
         vi.resetModules();
     });
 
+    /** Metro's own server: the parts our middleware attaches the dependency and locale readers to. */
+    const createMetroServerBoundary = () => ({
+        getBundler: () => ({
+            getBundler: () => ({ transformFile: async () => undefined }),
+            getDeltaBundler: () => ({ unstable_setDependencyConsumption: () => {} }),
+        }),
+        end: async () => {},
+    });
+
     it.each([
         ['browser', 'Mozilla/5.0 Chrome/142.0'],
         ['curl', 'curl/8.0'],
@@ -231,7 +240,7 @@ describe('metro.config.js (web)', () => {
     ])('attributes platform-less Metro bundles once for %s clients without disclosing request details', (userAgentFamily, userAgent) => {
         const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
         const requests: unknown[] = [];
-        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), {});
+        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), createMetroServerBoundary());
         const request = {
             url: '/index.bundle?lazy=true&modulesOnly=1&details=not-for-output',
             headers: {
@@ -257,7 +266,7 @@ describe('metro.config.js (web)', () => {
 
     it('attributes platform-less Metro bundles with only the referer host and boolean flags when forwarding is unavailable', () => {
         const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
-        const middleware = config.server.enhanceMiddleware(() => {}, {});
+        const middleware = config.server.enhanceMiddleware(() => {}, createMetroServerBoundary());
         const output = vi.spyOn(console, 'info').mockImplementation(() => {});
         try {
             middleware({
@@ -278,16 +287,18 @@ describe('metro.config.js (web)', () => {
         }
     });
 
-    it('keeps normal Metro requests silent and forwards them unchanged', () => {
+    it('keeps normal Metro requests silent and forwards them', () => {
         const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
         const requests: unknown[] = [];
-        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), {});
+        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), createMetroServerBoundary());
         const urls = ['/status', '/index.map', '/index.bundle?platform=web', '/index.bundle?platform=ios', '/index.bundle?platform=android', '/index.bundle?platform='];
         const output = vi.spyOn(console, 'info').mockImplementation(() => {});
         try {
             for (const url of urls) middleware({ url, headers: {} }, {}, () => {});
             expect(output).not.toHaveBeenCalled();
-            expect(requests).toEqual(urls.map(url => ({ url, headers: {} })));
+            // An Android bundle is always asked for whole (`metroNativeBundleResponse`); nothing else changes.
+            expect(requests).toEqual(urls.map(url => ({ url,
+                headers: url.endsWith('platform=android') ? { accept: 'application/javascript' } : {} })));
         } finally {
             output.mockRestore();
         }

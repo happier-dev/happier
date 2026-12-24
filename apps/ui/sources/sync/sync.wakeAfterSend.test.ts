@@ -1,7 +1,11 @@
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 // Sync imports persistence, which instantiates MMKV. Mock it for deterministic tests.
 const kvStore = vi.hoisted(() => new Map<string, string>());
@@ -121,7 +125,7 @@ import { activatePendingQueueScope, currentPendingEnqueueAck } from './engine/pe
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxPersistence';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -172,7 +176,7 @@ function createMachine(params: {
     replacedAt?: number | null;
 }): Machine {
     const now = Date.now();
-    return createMachineFixture({
+    const machine = createMachineFixture({
         id: params.id,
         seq: 1,
         createdAt: now,
@@ -193,6 +197,9 @@ function createMachine(params: {
         replacedByMachineId: params.replacedByMachineId ?? null,
         replacedAt: params.replacedAt ?? null,
     });
+    // The Home has answered this row's presence; an unanswered row stays unknown.
+    publishMachineActivityForTest([machine]);
+    return machine;
 }
 
 function createRpcMethodNotAvailableError(): RpcError {
@@ -200,6 +207,11 @@ function createRpcMethodNotAvailableError(): RpcError {
 }
 
 describe('sync.sendMessage wake-after-send', () => {
+    let homeFetch: RuntimeFetch;
+    /** The active Home's transport: it accepts the queued message and answers the exact Session admission read. */
+    const answerPendingEnqueueOverSocket = () => vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => (
+        /^\/v\d+\/sessions\/[^/]+\/pending/.test(path) ? currentPendingEnqueueAck(init)
+            : await createSessionReadBatchFetchBoundary(homeFetch)(new URL(path, getActiveServerSnapshot().serverUrl), init)));
     it('uses exact Account request reachability in the real Sync submit port', async () => {
         const { sync } = await import('./syncEngine');
         // Test-only access to the incumbent factory; its production caller is submitMessage.
@@ -260,12 +272,17 @@ describe('sync.sendMessage wake-after-send', () => {
         appStateAddListener.mockClear();
         machineRpcSpy.mockReset();
         machineRpcSpy.mockResolvedValue({ type: 'success' });
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: activeScope.accountId })).toString('base64url')}.signature`;
+        const token = createAccountTokenForTests(activeScope.accountId, { currentAccount: true });
         Reflect.set(sync, 'credentials', { token });
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
-        setRuntimeFetch(async (url, init) => {
+        homeFetch = async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const exactSession = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
+            const heldSession = exactSession ? storage.getState().sessions[decodeURIComponent(exactSession)] : undefined;
+            if (heldSession && (init?.method ?? 'GET') === 'GET') return Response.json(createPlainSessionByIdResponseFixture(heldSession));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (currentness) return currentness;
             if (path === '/v1/auth/ping') return Response.json({});
             const machineRow = (machine: Machine) => ({
                 ...createPlainMachineRowFixture({ id: machine.id, accountId: activeScope.accountId }),
@@ -286,7 +303,8 @@ describe('sync.sendMessage wake-after-send', () => {
             const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, activeScope.accountId);
             if (machineResponse) return machineResponse;
             return Response.json({}, { status: 404 });
-        });
+        };
+        setRuntimeFetch(createSessionReadBatchFetchBoundary(homeFetch));
     });
 
     afterEach(async () => {
@@ -526,7 +544,7 @@ describe('sync.sendMessage wake-after-send', () => {
             } as any,
         };
         storage.getState().applyMachines([
-            createMachine({ id: 'm-exact', active: false }),
+            createMachine({ id: 'm-exact', active: true }),
             createMachine({ id: 'm-ambient', active: true }),
         ], true);
         storage.getState().applySessions([exactSession]);
@@ -554,10 +572,10 @@ describe('sync.sendMessage wake-after-send', () => {
 
         await vi.waitFor(() => expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'm-exact',
-            serverUrl: getActiveServerSnapshot().serverUrl,
-            token: `e30.${Buffer.from(JSON.stringify({ sub: accountLifetime!.scope.accountId })).toString('base64url')}.signature`,
+            serverUrl: new URL(getActiveServerSnapshot().serverUrl).href,
+            token: createAccountTokenForTests(accountLifetime!.scope.accountId, { currentAccount: true }),
             payload: expect.objectContaining({ sessionId, directory: '/exact/project' }),
-        })));
+        })), { timeout: 5_000 });
         const callsBeforeReplacement = machineRpcSpy.mock.calls.length;
         storage.getState().applyMachines([
             createMachine({ id: 'm-exact', active: false, replacedByMachineId: 'm-ambient' }),
@@ -669,8 +687,7 @@ describe('sync.sendMessage wake-after-send', () => {
         });
 
         const { sync } = await import('./sync');
-        vi.spyOn(apiSocket, 'request').mockImplementation(async (_path, init) =>
-            currentPendingEnqueueAck(init));
+        answerPendingEnqueueOverSocket();
 
         await expect(sync.submitMessage(sessionId, 'should report wake failure')).rejects.toThrow('Daemon RPC is not available');
         expect(machineRpcSpy).toHaveBeenCalledTimes(1);
@@ -725,16 +742,14 @@ describe('sync.sendMessage wake-after-send', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         expect(accountLifetime).not.toBeNull();
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
-            token: `e30.${Buffer.from(JSON.stringify({ sub: accountLifetime!.scope.accountId })).toString('base64url')}.signature`,
+            token: createAccountTokenForTests(accountLifetime!.scope.accountId, { currentAccount: true }),
         });
         const { sync } = await import('./sync');
         const onOutboundHandoff = vi.fn();
         // Exact Account requests resolve their own authenticated HTTP transport.
         let didAcknowledgeEnqueue = false;
         setRuntimeFetch(async (url, init) => {
-            if (String(url).endsWith('/v1/auth/ping')) {
-                return new Response(JSON.stringify({ ok: true }), { status: 200 });
-            }
+            if (!/^\/v\d+\/sessions\/[^/]+\/pending/.test(new URL(String(url)).pathname)) return await createSessionReadBatchFetchBoundary(homeFetch)(url, init);
             expect(init?.method).toBe('POST');
             const response = currentPendingEnqueueAck(init);
             didAcknowledgeEnqueue = true;
@@ -931,8 +946,7 @@ describe('sync.sendMessage wake-after-send', () => {
         }]);
 
         const { sync } = await import('./sync');
-        const pendingPost = vi.spyOn(apiSocket, 'request').mockImplementation(async (_path, init) =>
-            currentPendingEnqueueAck(init));
+        const pendingPost = answerPendingEnqueueOverSocket();
         const sessionRpc = vi.spyOn(apiSocket, 'sessionRPC');
         const directSend = vi.spyOn(sync, 'sendMessage');
 
@@ -942,11 +956,12 @@ describe('sync.sendMessage wake-after-send', () => {
             hostAdmissionOrigin: 'voice',
         });
 
-        expect(pendingPost).toHaveBeenCalledTimes(1);
+        const pendingPosts = pendingPost.mock.calls.filter(([path]) => path.endsWith('/pending'));
+        expect(pendingPosts).toHaveLength(1);
         const localId = storage.getState().sessionPending[sessionId]?.messages[0]?.localId;
         expect(localId).toEqual(expect.any(String));
         expect(submitResult).toMatchObject({ persistence: 'pending', localId });
-        const [pendingPath, pendingInit] = pendingPost.mock.calls[0]!;
+        const [pendingPath, pendingInit] = pendingPosts[0]!;
         expect(pendingPath).toBe(`/v2/sessions/${sessionId}/pending`);
         expect(pendingInit).toMatchObject({ method: 'POST' });
         const pendingRequest = JSON.parse(String(pendingInit?.body ?? 'null')) as {

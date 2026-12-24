@@ -34,7 +34,7 @@ describe('right-sidebar catalog defaults', () => {
   });
   it('pins the Session essentials before code and machine groups without changing Git-first selection', () => {
     const tabs = resolveRightSidebarTabs({ scope: 'session', browserFeatureEnabled: true, terminalTabAvailable: true, boardFeatureEnabled: true, sessionSharingAvailable: true, sessionProjectCheckoutAvailable: true, codeIntelligenceAvailable: true });
-    expect(resolveNavigationPlacements(tabs.map(({ id, defaultPlacement, allowedPlacements }) => ({ id, defaultPlacement, allowedPlacements }))).pinned.map(tab => tab.id)).toEqual(['info', 'agents', 'collaboration', 'git', 'files', 'terminal']);
+    expect(resolveNavigationPlacements(tabs.map(({ id, defaultPlacement, allowedPlacements }) => ({ id, defaultPlacement, allowedPlacements }))).pinned.map(tab => tab.id)).toEqual(['info', 'agents', 'collaboration', 'connections', 'git', 'files', 'terminal']);
     expect(getRightSidebarBuiltinTab('info').allowedPlacements).toEqual(['pinned', 'overflow']);
     expect(resolveRightSidebarTabSelection({ activeTabId: null, tabs, projectionPhase: 'current', scope: 'session' })).toMatchObject({ kind: 'available', tab: { id: 'git' } });
     expect(resolveRightSidebarTabSelection({ activeTabId: 'removed', tabs, projectionPhase: 'current', scope: 'session' })).toMatchObject({ kind: 'available', tab: { id: 'git' } });
@@ -191,7 +191,7 @@ describe('rightSidebarTabRegistry', () => {
         terminalTabAvailable: true,
         sessionSharingAvailable: true,
       }).map((tab) => tab.id),
-    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'navigation', 'skills', 'git', 'review', 'files', 'terminal', 'browser', 'services']);
+    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'connections', 'navigation', 'skills', 'git', 'review', 'files', 'terminal', 'browser', 'services']);
 
     expect(
       resolveRightSidebarTabs({
@@ -199,7 +199,7 @@ describe('rightSidebarTabRegistry', () => {
         terminalTabAvailable: false,
         sessionSharingAvailable: true,
       }).map((tab) => tab.id),
-    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'navigation', 'skills', 'git', 'review', 'files', 'browser', 'services']);
+    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'connections', 'navigation', 'skills', 'git', 'review', 'files', 'browser', 'services']);
 
     // Mobile keeps the full-screen Browser surface tab.
     expect(
@@ -214,6 +214,7 @@ describe('rightSidebarTabRegistry', () => {
       'info',
       'agents',
       'collaboration',
+      'connections',
       'navigation',
       'skills',
       'git',
@@ -236,7 +237,7 @@ describe('rightSidebarTabRegistry', () => {
         sessionProjectCheckoutAvailable: true,
         sessionSharingAvailable: true,
       }).map((tab) => tab.id),
-    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'navigation', 'skills', 'git', 'review', 'files', 'scripts', 'browser', 'services']);
+    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'connections', 'navigation', 'skills', 'git', 'review', 'files', 'scripts', 'browser', 'services']);
     expect(
       resolveRightSidebarTabs({
         scope: 'session', browserFeatureEnabled: true,
@@ -261,7 +262,7 @@ describe('rightSidebarTabRegistry', () => {
         boardFeatureEnabled: true,
         sessionSharingAvailable: true,
       }).map((tab) => tab.id),
-    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'navigation', 'board', 'skills', 'git', 'review', 'files', 'browser', 'services']);
+    ).toEqual(['chat', 'tabs', 'companion', 'info', 'agents', 'collaboration', 'connections', 'navigation', 'board', 'skills', 'git', 'review', 'files', 'browser', 'services']);
   });
 
   it('orders project built-in tabs without session-only entries', () => {
@@ -580,6 +581,7 @@ describe('rightSidebarTabRegistry', () => {
       'info',
       'agents',
       'collaboration',
+      'connections',
       'navigation',
       'skills',
       'git',

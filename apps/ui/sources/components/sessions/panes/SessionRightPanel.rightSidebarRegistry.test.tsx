@@ -4,7 +4,10 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
     createPluginSurfaceDestinationNavigationBinding,
@@ -119,7 +122,8 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     useHeaderHeight: () => 56,
 }));
 
-vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
+vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/appShell/panes/hooks/useAppPaneScope')>()),
     useAppPaneScope: () => ({
         scopeState,
         openRight: openRightSpy,
@@ -170,6 +174,7 @@ vi.mock('@/components/plugins/projection/useScopedPluginUiProjection', () => ({
 vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
     useSessionMachineTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
+    useSessionMachineDisplayTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
 }));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
@@ -296,6 +301,10 @@ function createPluginProjection(input: Readonly<{
 describe('SessionRightPanel right-sidebar registry tabs', () => {
     beforeAll(async () => { await loadSyncSingletonForTests(); });
     beforeEach(() => {
+        // The Session's Home allows the embedded Browser.
+        const features = createRootLayoutFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(features, 'browser', true);
+        primeServerFeaturesSnapshot({ serverId: 'server-1', snapshot: { status: 'ready', features } });
         terminalFeatureEnabled = true;
         boardFeatureEnabled = false;
         scopeState = { right: { isOpen: true, activeTabId: 'browser', tabState: {} } };
