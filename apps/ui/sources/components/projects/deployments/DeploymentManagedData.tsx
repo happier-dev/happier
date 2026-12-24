@@ -40,7 +40,7 @@ import { deploymentControllerActionTarget, type createDeploymentActions } from '
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { buildPlatformTargetDraft, buildPlatformTargetLinkInput, applyPlatformFieldPatch } from './platformTargetLink';
 import { buildPreviewBranchReadInput } from './previewDatabaseBranches';
-import { managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets, readManagedDataAdoptionReceipt, type ManagedDataOperation, type ManagedDataTarget } from './managedData';
+import { isPersonManagedDataOperation, managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets, readManagedDataAdoptionReceipt, type ManagedDataOperation, type ManagedDataTarget } from './managedData';
 import { deploymentSheetStyles } from './deploymentSheet';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -66,7 +66,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   const linkedKey = linkedSource?.kind === 'plugin' ? `${linkedSource.contribution.pluginId}/${linkedSource.contribution.localId}` : null;
   const [targetKey, setTargetKey] = React.useState<string | null>(linkedKey);
   const target = targets.find(entry => entry.key === targetKey) ?? (linkedKey ? null : targets[0]) ?? null;
-  const operations = target?.operations.filter(entry => props.linked || entry.role.startsWith('projects.')) ?? [];
+  const operations = target?.operations.filter(entry => (props.linked || entry.role.startsWith('projects.')) && isPersonManagedDataOperation(entry)) ?? [];
   const [selectedRole, setRole] = React.useState<string | null>(null);
   // Adding a database starts from creating one; reading the provider's projects is the way to link an existing one.
   const operation = operations.find(entry => entry.role === selectedRole)
@@ -291,7 +291,8 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
           disabled={busy} onPress={() => { void run(cursors.slice(0, -1)); }} /> : null}
         {nextCursor ? <Item testID="managed-data.page.next" title={t('projects.deployments.pageNext')}
           disabled={busy} onPress={() => { void run([...cursors, nextCursor]); }} /> : null}
-      </ItemGroup> : null}
+      </ItemGroup> : result?.role.endsWith('.list') ? <SurfaceStateCard testID="managed-data.none" size="line" kind="empty"
+        title={t('commandMenu.empty')} /> : null}
       {complete && !bound ? <DeploymentBindingReplacementChoices names={replaceKeys} selected={replace}
         testID="managed-data" disabled={busy} onChange={setReplace} /> : null}
       {connections.length ? <ItemGroup title={t('projects.deployments.managedData.connections')}>

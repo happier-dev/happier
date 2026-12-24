@@ -133,7 +133,10 @@ it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and 
       cards: screen.findAllByType(SurfaceStateCard).map(node => ({ kind: node.props.kind, code: node.props.diagnosticCode })),
       requests: homes.requests.map(request => `${request.method} ${request.path.split('?')[0]}`),
     })).toHaveLength(1); expect(run()!.props.loading).toBe(false); });
+    // An account without databases says so instead of leaving the press unanswered.
+    expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-data.none')?.props.kind).toBe('empty');
     await act(async () => operation()!.props.onChange('projects.provision'));
+    expect(screen.findAllByType(SurfaceStateCard).some(node => node.props.testID === 'managed-data.none')).toBe(false);
     expect(run()!.props.disabled).toBe(false);
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(calls).toHaveLength(2); expect(run()!.props.loading).toBe(false); });

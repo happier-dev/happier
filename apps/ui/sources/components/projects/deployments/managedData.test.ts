@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets } from './managedData';
+import { isPersonManagedDataOperation, managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets } from './managedData';
 import { readPlatformResourceName } from './platformTargetLink';
 import { definePlugin, deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -110,8 +110,11 @@ it.each([
     expect(fields).toHaveLength(3);
     expect(seeded).toMatchObject({ audience: {}, database: 'neondb', role: 'neondb_owner' });
   }
-  // A preview branch belongs to its pull request, which the preview flow fills in.
-  for (const operation of operations.filter(entry => entry.role !== 'branches.create')) {
+  // A Neon preview branch belongs to its pull request, which only the preview flow knows; a Supabase one needs just a name.
+  const offered = operations.filter(isPersonManagedDataOperation);
+  expect(offered.some(entry => entry.role === 'branches.create')).toBe(plugin === supabasePlugin);
+  expect(offered.map(entry => entry.role)).toEqual(expect.arrayContaining(['projects.provision', 'projects.link', 'connectionSecret.save']));
+  for (const operation of offered) {
     const shown = managedDataFields(operation, seedInputByFieldHints(operation, answers));
     expect(shown.filter(field => field.widget === 'json' || field.path === 'cursor').map(field => field.path), operation.role).toEqual([]);
   }

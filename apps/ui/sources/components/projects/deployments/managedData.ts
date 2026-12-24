@@ -52,6 +52,11 @@ export function managedDataFields(operation: ManagedDataOperation, values: Reado
     .filter(field => field.required || field.widget !== 'json'), values);
 }
 
+/** Whether a person can answer everything an operation needs. One that asks for raw data (a Neon preview branch's pull request) belongs to its own flow. */
+export function isPersonManagedDataOperation(operation: ManagedDataOperation): boolean {
+  return !operation.inputHints.fields.some(field => field.required && field.widget === 'json' && field.defaultValue === undefined);
+}
+
 /** A provider's answer as rows: what it found, what it offers, or the database it named. */
 export function managedDataResultRows(value: unknown, provider: string): readonly Readonly<{ title: string; detail?: string }>[] {
   if (!isRecord(value)) return [];
