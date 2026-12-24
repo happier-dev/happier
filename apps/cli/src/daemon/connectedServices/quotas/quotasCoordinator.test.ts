@@ -3839,13 +3839,16 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       token: recoveryMode === 'usage_notice_requester'
         ? `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature` : 'happy-token',
       encryption: recoveryMode === 'usage_notice_requester' || recoveryMode === 'persistence_unchanged_plain' || recoveryMode === 'persistence_timeout' ? null : recoveryMode === 'quota_data_key' ? {
-        type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(7),
+        type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7)).publicKey, machineKey: new Uint8Array(32).fill(7),
       } : {
         type: 'legacy',
         secret: new Uint8Array(32).fill(9),
       },
     };
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    // An Account that Home hasn't moved to the current write rule writes without its derived content root.
+    const admittedWriteMaterial = accountMode === 'e2ee' && credentials.encryption?.type === 'legacy'
+      ? { type: 'legacy' as const, secret: credentials.encryption.secret } : undefined;
     const credentialInput = {
       kind: 'credential' as const,
       payload: { v: 1, values: { token: 'novel-token' } },
@@ -4132,7 +4135,12 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         // These cases control quota and usage I/O independently. Their V4 summary
         // coverage is settled unless a case supplies its own repair fixture.
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
-          if (new URL(String(url)).pathname !== '/v4/connect/qualified/provider-account-usage/day-summaries') {
+          const { pathname } = new URL(String(url));
+          // Sealing the settled credential asks Home for the Account's write rule.
+          if (settlementInitialization && accountMode === 'e2ee' && pathname === '/v1/account/encryption/currentness') {
+            return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+          }
+          if (pathname !== '/v4/connect/qualified/provider-account-usage/day-summaries') {
             throw new Error('Unexpected quota recovery fixture read');
           }
           return { status: 200, data: { summaries: [], missingDays: [] } };
@@ -4348,6 +4356,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           recoveryMode === 'completion_observation_settlement_failed'
             ? { status: 'conflict', code: 'connected_account_settlement_conflict' }
             : { status: 'connected', account: profile.ref });
+        // Reading back the saved credential cannot disguise a connection that never wrote it.
+        expect(credentialWrites).toHaveLength(1);
         // A swallowed quota error cannot disguise provider entry during connection.
         await expect(readFile(quotaInvocationMarker)).rejects.toMatchObject({ code: 'ENOENT' });
         if (completionObservationMode) {
@@ -4382,12 +4392,12 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         if (['settlement_init_existing', 'settlement_init_no_quota', 'settlement_init_stale'].includes(recoveryMode)) {
           expect(writeProviderAccountUsage).not.toHaveBeenCalled();
         } else {
-          expect(writeProviderAccountUsage).toHaveBeenCalledWith({ token: 'happy-token',
-            ...(accountMode === 'e2ee' ? { material } : {}), write: expect.objectContaining({
+          expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({ token: 'happy-token',
+            material: admittedWriteMaterial, write: expect.objectContaining({
             source: { ref: profile.ref, bindingKind: 'account' },
             expectedCredentialRevision: profile.credentialRevision, expectedConfigurationRevision: profile.configurationRevision,
             status: 'unavailable', fetchedAt: 0,
-          }) });
+          }) }));
           const write = usageWrites()[0]!;
           const snapshot = write.snapshot ?? (write.sealedPayload
             ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload }) : null);
@@ -5009,7 +5019,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       ).toBe(true);
       expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
         token: 'happy-token',
-        ...(accountMode === 'e2ee' ? { material } : {}),
+        material: admittedWriteMaterial,
         write: expect.objectContaining({
           source: {
             ref: profile.ref,
