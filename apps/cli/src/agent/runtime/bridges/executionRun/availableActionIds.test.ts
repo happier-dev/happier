@@ -72,4 +72,22 @@ describe('getExecutionRunAvailableActionIds', () => {
     expect(getExecutionRunAvailableActionIds(run, null, catalog)).toContain('acme-review-promote');
   });
 
+  it.each([
+    ['was updated since', [{ kind: 'managed', immutableGenerationId: 'newer', installSource: 'archive' } as const]],
+    ['was removed', []],
+  ])('keeps a finished Run readable when its review tool %s', (_case, installed) => {
+    const pluginId = 'happier.review.coderabbit';
+    const catalog = buildExecutionRunProfileCatalog(installed.map(sourceCustody => ({
+      pluginId, sourceCustody, definition: PluginExecutionRunProfileContributionV2Schema.parse(createCodeRabbitReviewExecutionProfile()),
+    })));
+    const run: ExecutionRunState = {
+      runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', sessionId: 'session_1', depth: 0,
+      intent: 'review', profileId: `${pluginId}/review`,
+      profileSourceCustody: { kind: 'managed', immutableGenerationId: 'older', installSource: 'archive' },
+      backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' }, backendId: 'coderabbit',
+      instructions: 'Review', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'streaming', startedAtMs: 1, status: 'succeeded',
+    };
+    expect(getExecutionRunAvailableActionIds(run, null, catalog)).toEqual(['approval_profile.set']);
+  });
 });
