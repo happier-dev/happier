@@ -29,6 +29,7 @@ const machines = [createMachineFixture({ id: 'selected-machine', activeAt: Date.
 const account = createProviderSettingsAccountHarness();
 let run: ExecutionRunPublicState | null = null;
 let headerReads = 0;
+const modelReads = new Map<string, unknown>();
 const rpcRequests = installSessionActionRpcBoundary(request => {
   if (request.method === `selected-machine:${RPC_METHODS.CAPABILITIES_DESCRIBE}`) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
   if (request.method === `selected-machine:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`) {
@@ -37,13 +38,15 @@ const rpcRequests = installSessionActionRpcBoundary(request => {
     headerReads++;
     return ExecutionRunGetResponseSchema.parse({ run });
   }
+  const read = modelReads.get(request.method);
+  if (read) return read;
   throw new Error(`Unexpected daemon RPC: ${request.method}`);
 });
 const { useReviewNewRound } = await import('./useReviewNewRound');
 let disposeExecutor: (() => void) | undefined;
 beforeAll(async () => { disposeExecutor = await installRealActionExecutorModuleLoader(); });
 afterAll(() => disposeExecutor?.());
-afterEach(async () => { (await import('@/modal')).Modal.hideAll(); await standardCleanup(); await account.reset(); rpcRequests.length = 0; headerReads = 0; run = null; });
+afterEach(async () => { (await import('@/modal')).Modal.hideAll(); await standardCleanup(); await account.reset(); rpcRequests.length = 0; headerReads = 0; run = null; modelReads.clear(); });
 
 const review: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'retained-review', title: 'Review', rounds: [{
   ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'],
@@ -239,5 +242,37 @@ it('starts the next round with another Agent and model although the reviewer it 
     await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
     expect(launches[0]).toMatchObject({ runId: 'retained-run', reviewer: { kind: 'engine', engineId: 'codex',
       modelSelection: { providerConnectionId: null, modelId: 'other-model' } } });
+  } finally { await screen.unmount(); }
+});
+
+const NATIVE_MODEL = { modelId: 'nemotron-3.5-lightning-free' };
+const PROVIDER_MODEL = { modelId: 'deepseek/deepseek-v4.1-flash', modelSelection: { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+  providerConnectionId: 'pc_vercel', modelId: 'deepseek/deepseek-v4.1-flash' } };
+it.each([
+  { source: "the Agent's own", selection: NATIVE_MODEL, method: RPC_METHODS.CAPABILITIES_INVOKE, named: 'Nemotron 3.5 Lightning', answer: {
+    ok: true, result: { source: 'dynamic', supportsFreeform: false, availableModels: [{ id: NATIVE_MODEL.modelId, name: 'Nemotron 3.5 Lightning' }] } } },
+  { source: "a Provider connection's", selection: PROVIDER_MODEL, method: RPC_METHODS.DAEMON_PROVIDERS_MODELS, named: 'DeepSeek V4.1 Flash', answer: {
+    status: 'success', connectionId: 'pc_vercel', connectionRevision: 1, manualModelPolicy: 'catalog-only', modelLoadAction: 'descriptor_absent',
+    models: [{ id: PROVIDER_MODEL.modelId, source: 'probe', stale: false, loadState: 'unknown', visibility: 'visible',
+      descriptor: { id: PROVIDER_MODEL.modelId, name: 'DeepSeek V4.1 Flash' } }] } },
+])('names the model of a reviewer that keeps $source model', async ({ selection, method, named, answer }) => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  modelReads.set(`selected-machine:${method}`, answer);
+  run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    resolvedSelection: { source: 'explicit', ...selection },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
+  const screen = await renderScreen(<Harness scope={scope} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.getTextContent(), rpcRequests.map(request => request.method).join()).toContain(named));
+    expect(screen.getTextContent()).not.toContain('nemotron-3.5');
+    expect(screen.getTextContent()).not.toContain('deepseek-v4.1');
   } finally { await screen.unmount(); }
 });

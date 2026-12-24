@@ -114,9 +114,9 @@ function previewWorkflowReviewers(inventory: ReviewEngineInventory, roster: read
 /** What a reviewer that starts an Agent runs on today; an open Session's model is its own and isn't in the round. */
 function readWorkflowReviewerEngine(reviewer: ReviewReviewerSelectionV1, agentId: string | null) {
     if (reviewer.kind === 'engine') return readReviewerRoleEngine(reviewer.runnerAgentTarget ?? reviewer.engineId,
-        reviewer.modelSelection?.modelId ?? reviewer.teamCredentialModel?.modelId ?? reviewer.modelId);
+        reviewer.modelSelection ?? reviewer.teamCredentialModel?.modelId ?? reviewer.modelId);
     return reviewer.kind === 'model' ? readReviewerRoleEngine(reviewer.launch.agentTarget,
-        readAuthoredSessionModelSelection(reviewer.launch)?.ref.modelId) : agentId ? readReviewerRoleEngine(agentId) : undefined;
+        readAuthoredSessionModelSelection(reviewer.launch)?.ref) : agentId ? readReviewerRoleEngine(agentId) : undefined;
 }
 
 /** The accepted Workflow owns the repeat roster and a single replay, including every executable leaf. */
@@ -260,7 +260,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
         continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
         ...(costs.costConsent ? { costConsent: costs.costConsent } : {}) }, readReviewerRoleEngine(run.backendTarget,
-        run.resolvedSelection?.modelSelection?.modelId ?? run.resolvedSelection?.teamCredentialModel?.modelId ?? run.resolvedSelection?.modelId,
+        run.resolvedSelection?.modelSelection ?? run.resolvedSelection?.teamCredentialModel?.modelId ?? run.resolvedSelection?.modelId,
         run.requestedConfiguration?.reasoningEffort)) : null;
     // Another Agent or model never asks what the one it replaces costs, or whether that one can run.
     const costFailure = changed ? undefined : costs.failure;
