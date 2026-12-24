@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { presentDesignActionFailure, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 
 it('keeps sentences for a person and drops codes and the browser\'s own words for a lost connection', () => {
     expect(readableDesignMessage('Your Home cannot be reached.')).toBe('Your Home cannot be reached.');
@@ -17,4 +17,16 @@ it('says a refused Action in the words the host has for it, without holding up t
     expect(caught).toBe(refusal);
     words.resolve('Diese Design-Arbeit ist schreibgeschützt.');
     expect(await refusalText(caught, 'Not saved.')).toBe('Diese Design-Arbeit ist schreibgeschützt.');
+});
+
+it('tells the host that the Home never answered, so its words are about the connection', async () => {
+    const asked: string[] = [];
+    const host = { version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }), presentActionFailure: async (failure: { errorCode: string }) => {
+        asked.push(failure.errorCode);
+        return { reason: 'x', nextStep: null, technicalDetails: [] };
+    } } as unknown as Parameters<typeof presentDesignActionFailure>[0];
+    const signal = new AbortController().signal;
+    await presentDesignActionFailure(host, new PluginError({ code: 'action_failed', message: 'Failed to fetch' }), signal);
+    await presentDesignActionFailure(host, new PluginError({ code: 'action_failed', message: 'The picture is too large.' }), signal);
+    expect(asked).toEqual(['network_error', 'action_failed']);
 });

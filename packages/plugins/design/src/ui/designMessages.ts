@@ -38,7 +38,9 @@ export function presentDesignActionFailure(
         const message = readableDesignMessage(cause.data.message);
         const requestId = readPluginErrorRequestIdV1(cause);
         failure = {
-            ok: false, errorCode: cause.code,
+            ok: false,
+            // The generic code says nothing; the browser's own words do: the Home never answered.
+            errorCode: cause.code === 'action_failed' && BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '') ? 'network_error' : cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),
