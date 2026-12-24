@@ -100,6 +100,7 @@ import { ApiClient } from '@/api/api';
 import { execFile, spawn } from 'node:child_process';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { subscribeManagedSessionDirectoryRemoval } from '../sessions/subscribeManagedSessionDirectoryRemoval';
+import { gitTurnIdentityFile, writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { promisify } from 'node:util';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -763,6 +764,7 @@ describe('requester Session lifecycle custody', () => {
     const retained = await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId: 'retained', attribution, credentials });
     const workflow = await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId: 'deleted',
       attribution, credentials, scope: 'workflow_trigger' });
+    for (const sessionId of ['deleted', 'retained']) await writeGitTurnIdentity(sessionId, { person: null }, { isolated: false });
     let deleted: ((change: { sessionId: string }) => void | Promise<void>) | undefined;
     const dispose = await subscribeManagedSessionDirectoryRemoval({
       directories: createManagedSessionDirectories({ activeServerDir: directory! }), token: 'custodian-fixture',
@@ -775,6 +777,8 @@ describe('requester Session lifecycle custody', () => {
       if (!deleted) throw new Error('Missing existing deletion subscription');
       await deleted({ sessionId: 'deleted' });
       await expect(access(custody.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(gitTurnIdentityFile('deleted'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(gitTurnIdentityFile('retained'))).resolves.toBeUndefined();
       await expect(access(retained.path)).resolves.toBeUndefined();
       await expect(access(workflow.path)).resolves.toBeUndefined();
       await deleted({ sessionId: 'deleted' });

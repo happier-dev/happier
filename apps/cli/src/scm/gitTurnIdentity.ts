@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, truncate, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { resolveSeparateUserToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
 
 import { configuration } from '@/configuration';
@@ -14,46 +16,17 @@ const IDENTITY_VARIABLES = [
 /**
  * Who a commit names while somebody other than the Session's own person has the turn. A running Agent keeps its
  * environment, so Git reads this file on every command. It is empty or missing in the Session person's own turns.
+ * An isolated Agent is another system user: it can read the code folder that computer was set up with, not this
+ * Happier folder, and nobody but this computer user can put a file in either.
  */
 export function gitTurnIdentityFile(sessionId: string): string {
-  return join(configuration.happyHomeDir, 'tmp', 'git-turn-identity',
+  return join(resolveSeparateUserToolsRoot(configuration.happyHomeDir) ?? join(configuration.happyHomeDir, 'tmp'), 'git-turn-identity',
     `${createHash('sha256').update(sessionId).digest('hex')}.gitconfig`);
 }
 
-/** That Agent is another system user, whatever this process's own file mask is. */
-async function writeOutsideHappierFolder(target: string, content: string): Promise<void> {
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, content);
-  await chmod(target, 0o644);
-  await chmod(dirname(target), 0o755);
-}
-
-/**
- * An isolated Agent runs as another system user, shared or its person's own, and can't enter this Happier folder.
- * The file moves out of it with what the turn already wrote, and a link stays behind for the next turn.
- */
-export async function placeGitTurnIdentityForIsolatedAgent(sessionId: string): Promise<string> {
-  const file = gitTurnIdentityFile(sessionId);
-  const placed = await readlink(file).catch(() => null);
-  if (placed) {
-    // The computer may have emptied its temporary folder since.
-    if (!await stat(placed).catch(() => null)) await writeOutsideHappierFolder(placed, '');
-    return placed;
-  }
-  const written = await readFile(file, 'utf8').catch(() => null);
-  const target = join(await mkdtemp('/tmp/happier-git-'), 'turn.gitconfig');
-  await writeOutsideHappierFolder(target, written ?? '');
-  await mkdir(dirname(file), { recursive: true });
-  if (written !== null) await rm(file, { force: true });
-  try {
-    await symlink(target, file);
-    return target;
-  } catch (error) {
-    // Another start of this Session's Agent, or a turn, wrote it first.
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    await rm(dirname(target), { recursive: true, force: true });
-    return placeGitTurnIdentityForIsolatedAgent(sessionId);
-  }
+/** The file for an Agent's launch. None where separate users were set up before their folder existed: Git stops at a file it can't open. */
+export function gitTurnIdentityFileForLaunch(sessionId: string, isolated: boolean): string | undefined {
+  return isolated && !resolveSeparateUserToolsRoot(configuration.happyHomeDir) ? undefined : gitTurnIdentityFile(sessionId);
 }
 
 const quoteGitValue = (value: string) => `"${value.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\n')}"`;
@@ -61,7 +34,8 @@ const quoteGitValue = (value: string) => `"${value.replace(/["\\]/g, '\\$&').rep
 const quoteGitParameter = (key: string, value: string) => `'${`${key}=${value}`.replace(/['!]/g, "'\\$&'")}'`;
 
 /** Written before the turn's message reaches the Agent. Without a name, Git itself refuses and says why. */
-export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Readonly<{ person: ScmGitIdentity | null }>): Promise<void> {
+export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Readonly<{ person: ScmGitIdentity | null }>,
+  agent: Readonly<{ isolated: boolean }>): Promise<void> {
   const file = gitTurnIdentityFile(sessionId);
   if (turn === 'own') {
     await truncate(file).catch((error: NodeJS.ErrnoException) => {
@@ -69,14 +43,23 @@ export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Read
     });
     return;
   }
+  if (!gitTurnIdentityFileForLaunch(sessionId, agent.isolated)) {
+    throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
+      message: 'This computer can\u2019t yet keep another person\u2019s commits apart from its owner\u2019s. Its owner needs to set up separate system users again and restart Happier there.' });
+  }
   const name = quoteGitValue(turn.person?.name ?? '');
   const email = quoteGitValue(turn.person?.email ?? '');
   const content = ['user', 'author', 'committer'].map(section => `[${section}]\n\tname = ${name}\n\temail = ${email}\n`).join('')
     + '[user]\n\tuseConfigOnly = true\n';
-  const placed = await readlink(file).catch(() => null);
-  if (placed) return await writeOutsideHappierFolder(placed, content);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, content);
+  // An isolated Agent reads it as another system user, whatever this process's own file mask is.
+  await chmod(file, 0o644);
+  await chmod(dirname(file), 0o755);
+}
+
+export async function removeGitTurnIdentity(sessionId: string): Promise<void> {
+  await rm(gitTurnIdentityFile(sessionId), { force: true });
 }
 
 /**

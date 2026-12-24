@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
-import { gitTurnIdentityFile, placeGitTurnIdentityForIsolatedAgent, withGitTurnIdentity, writeGitTurnIdentity } from './gitTurnIdentity';
+import { gitTurnIdentityFile, withGitTurnIdentity, writeGitTurnIdentity } from './gitTurnIdentity';
 
 it("reads the turn's file from a path with a space and an apostrophe, after settings the process already has", () => {
   const directory = mkdtempSync(join(tmpdir(), "it's a turn "));
@@ -35,25 +35,33 @@ it('gives Git a Windows path without backslashes, which it would read as escapes
     .toBe("'include.path=C:/Users/Ana Fern/.happier/tmp/turn.gitconfig'");
 });
 
-it.skipIf(process.platform === 'win32')("carries a turn written before an isolated Agent's first start to the file that Agent reads, at every later start", async () => {
-  const session = `order-${process.pid}-${Date.now()}`;
+it.skipIf(process.platform !== 'linux')('keeps the turn of an isolated Agent in the folder only this computer user can write, whatever lies elsewhere', async () => {
+  const session = `planted-${process.pid}-${Date.now()}`;
+  const toolsRoot = mkdtempSync(join(tmpdir(), 'tools-root-'));
+  const victim = join(mkdtempSync(join(tmpdir(), 'victim-')), 'notes');
+  writeFileSync(victim, 'keep me');
+  const inside = gitTurnIdentityFile(session);
+  mkdirSync(dirname(inside), { recursive: true });
+  symlinkSync(victim, inside);
+  vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', toolsRoot);
   const umask = process.umask(0o077);
   try {
-    await writeGitTurnIdentity(session, { person: { name: 'Turn Person', email: 'turn@example.test' } });
-    const placed = await placeGitTurnIdentityForIsolatedAgent(session);
-    expect(readFileSync(placed, 'utf8')).toContain('Turn Person');
-    expect(statSync(placed).mode & 0o004).toBe(0o004);
-    expect(await Promise.all([placeGitTurnIdentityForIsolatedAgent(session), placeGitTurnIdentityForIsolatedAgent(session)])).toEqual([placed, placed]);
-    await writeGitTurnIdentity(session, 'own');
-    expect(readFileSync(placed, 'utf8')).toBe('');
-    expect(readFileSync(gitTurnIdentityFile(session), 'utf8')).toBe('');
-  } finally { process.umask(umask); }
+    const file = gitTurnIdentityFile(session);
+    expect(file.startsWith(`${toolsRoot}/`)).toBe(true);
+    await writeGitTurnIdentity(session, 'own', { isolated: true });
+    await writeGitTurnIdentity(session, { person: { name: 'Turn Person', email: 'turn@example.test' } }, { isolated: true });
+    expect(readFileSync(file, 'utf8')).toContain('Turn Person');
+    expect(statSync(file).mode & 0o777).toBe(0o644);
+    expect(statSync(dirname(file)).mode & 0o777).toBe(0o755);
+    await writeGitTurnIdentity(session, 'own', { isolated: true });
+    expect(readFileSync(file, 'utf8')).toBe('');
+    expect(readFileSync(victim, 'utf8')).toBe('keep me');
+  } finally { process.umask(umask); vi.unstubAllEnvs(); }
 });
 
-it.skipIf(process.platform === 'win32')('gives two isolated starts at the same time one file, readable before the first turn', async () => {
-  const session = `together-${process.pid}-${Date.now()}`;
-  const [first, second] = await Promise.all([placeGitTurnIdentityForIsolatedAgent(session), placeGitTurnIdentityForIsolatedAgent(session)]);
-  expect(second).toBe(first);
-  await writeGitTurnIdentity(session, { person: null });
-  expect(readFileSync(first, 'utf8')).toContain('useConfigOnly');
+it("refuses only another person's turn where separate users were set up before that folder existed", async () => {
+  const session = `earlier-setup-${process.pid}-${Date.now()}`;
+  await expect(writeGitTurnIdentity(session, 'own', { isolated: true })).resolves.toBeUndefined();
+  await expect(writeGitTurnIdentity(session, { person: null }, { isolated: true })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+  await expect(writeGitTurnIdentity(session, { person: null }, { isolated: false })).resolves.toBeUndefined();
 });

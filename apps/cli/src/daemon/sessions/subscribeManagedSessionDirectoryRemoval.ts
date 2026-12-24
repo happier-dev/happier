@@ -1,6 +1,7 @@
 import type { ManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { StopSessionResult } from './stopSessionContract';
 import { logger } from '@/ui/logger';
+import { removeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { retireRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
 
 type Unsubscribe = () => void;
@@ -50,6 +51,7 @@ export async function subscribeManagedSessionDirectoryRemoval(
       }
       // Inactive Sessions have no child-exit signal to release their Browser storage.
       await params.purgeBrowserStorageForSessionDeleted?.(sessionId);
+      await removeGitTurnIdentity(sessionId);
       const retained = (await params.directories.listRecords({ includeTrashed: true }))
         .some(record => record.sessionId === sessionId);
       if (retained) {

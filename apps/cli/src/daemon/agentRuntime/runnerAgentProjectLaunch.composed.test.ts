@@ -3,7 +3,7 @@ import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { mkdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import * as fs from 'node:fs';
 import * as nativeProcess from '@happier-dev/cli-common/process';
 import { Readable } from 'node:stream';
@@ -30,7 +30,6 @@ import { createRunnerAgentProjectLaunchInvocation } from './runnerAgentProjectLa
 import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
-import { configuration } from '@/configuration';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunOpenRequest, type AgentExecutionRunConversationEventV1, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -654,11 +653,6 @@ it.skipIf(process.platform !== 'linux')('confines an isolated native launch with
     const payload = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
     expect(payload).toMatchObject({ cwd: h.cwd, nativeIdentity: { agentUid: member.agentUid },
       args: ['installed-agent', '--resume'], environment: { NATIVE: 'active' } });
-    // The Agent runs as another system user, so Git there needs a file outside this Happier folder.
-    const turnFile = /include\.path=([^']+)'$/.exec(String('environment' in payload && payload.environment.GIT_CONFIG_PARAMETERS))?.[1];
-    expect(turnFile?.startsWith(configuration.happyHomeDir)).toBe(false);
-    await writeGitTurnIdentity('session', { person: null });
-    expect((await stat(turnFile!)).mode & 0o004).toBe(0o004);
   } finally { await launch.release(); }
   expect(h.nativeEffects()).toBe(2);
   h.removeWorkspaceAssociation();
@@ -744,8 +738,10 @@ it('names the person whose turn it is in the Git commands of a running Session A
     agentId: 'agent', localAgentId: 'agent', sourceCustody: { kind: 'managed', immutableGenerationId: 'g', installSource: 'localPath' },
     locator: { module: './agent.js', export: 'createAgentRuntime', runtimeApiVersion: 1 },
     normalizedModulePath: 'agent.js', loadMode: 'immutable-js' });
+  // The daemon admits turns of kept Sessions before it has read its computer's isolation record.
+  const unread: HostAgentIsolationLaunchContext = { read: () => ({ enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }) };
   const startTurn = async (accountId: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,
-    session: { sessionId: 'session', accountId: 'requester' },
+    session: { sessionId: 'session', accountId: 'requester', agentIsolation: unread.read() },
     witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: {
       requester: { accountId, serverId: 'session-home' }, requestRef: 'input',
       persona: { serverId: 'session-home', sessionId: 'session' }, origin: null } } }))
@@ -772,7 +768,7 @@ it('names the person whose turn it is in the Git commands of a running Session A
       expect(() => commit(environment, cwd)).toThrow(/tell me who you are/i);
       expect(() => git(['stash', 'list'], environment, cwd)).not.toThrow();
     }
-    await writeGitTurnIdentity('session', { person: { name: 'Guest "G" Person', email: 'guest@example.test' } });
+    await writeGitTurnIdentity('session', { person: { name: 'Guest "G" Person', email: 'guest@example.test' } }, { isolated: false });
     for (const environment of [shell.env, hidden]) for (const cwd of [h.cwd, second]) {
       expect(commit(environment, cwd)).toBe(both('Guest "G" Person <guest@example.test>'));
     }

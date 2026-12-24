@@ -1,13 +1,13 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost,
   authorizePluginExecLaunchForHost } from './exec';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { Readable } from 'node:stream';
-import { configuration } from '@/configuration';
 import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
+import { gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
 
 const boundary = vi.hoisted(() => ({ grants: [] as string[], uid: 994, aclUnavailable: false }));
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
@@ -116,20 +116,34 @@ it.skipIf(process.platform !== 'linux')('settles unavailable native ACL support 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.skipIf(process.platform !== 'linux')("gives a Session's Agent running as the shared system user a Git file outside the Happier folder, which that user can't enter", async () => {
+it.skipIf(process.platform !== 'linux').each([
+  ["points a Session's Agent running as the shared system user at the turn file in the shared tools folder, not at one another user could plant", true],
+  ['gives that Agent no turn file where separate users were set up before that folder existed', false],
+])('%s', async (_label, hasToolsRoot) => {
   boundary.uid = 994;
   const root = await mkdtemp('/tmp/h-exec-');
-  const service = create(root, { person: null, isCustodian: true, turnsOfSessionId: `shared-user-${process.pid}-${Date.now()}` });
+  const toolsRoot = join(root, 'tools');
+  const sessionId = `shared-user-${process.pid}-${Date.now()}`;
+  const planted = join(await mkdtemp('/tmp/happier-git-'), 'turn.gitconfig');
+  await writeFile(planted, '[core]\n\tsshCommand = planted\n');
+  const inside = gitTurnIdentityFile(sessionId);
+  await mkdir(dirname(inside), { recursive: true });
+  await symlink(planted, inside);
+  if (hasToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', toolsRoot);
+  const service = create(root, { person: null, isCustodian: true, turnsOfSessionId: sessionId });
   const nativeLaunch = issueAgentNativeLaunchQualifierForHost(service, undefined, () => ({ runtimeHome: join(root, 'runtime'),
     environment: {}, selectedMaterials: [], nativeIdentity: { agentUid: 994, agentGid: 994, home: root } }));
   try {
     const launch = await authorizePluginExecLaunchForHost(service, { executable: { kind: 'systemTool', id: 'codex-cli' },
       args: ['app-server'], cwd: { root: 'workspace', relativePath: '' } }, { agentIsolation: null, nativeLaunch });
     const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
-    const file = /include\.path=([^']+)'$/.exec(String('environment' in frame && frame.environment.GIT_CONFIG_PARAMETERS))?.[1];
-    expect(file).toBeDefined();
-    expect(file!.startsWith(configuration.happyHomeDir)).toBe(false);
-    expect((await stat(file!)).mode & 0o004).toBe(0o004);
+    const settings = 'environment' in frame ? frame.environment.GIT_CONFIG_PARAMETERS : null;
+    if (hasToolsRoot) expect(settings).toBe(`'include.path=${gitTurnIdentityFile(sessionId)}'`);
+    else expect(settings).toBeUndefined();
+    if (hasToolsRoot) expect(settings).toContain(`${toolsRoot}/`);
     await launch.release();
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true }); await rm(dirname(planted), { recursive: true, force: true });
+  }
 });

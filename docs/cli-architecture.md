@@ -25,7 +25,12 @@ The daemon writes the file when it admits a turn, before the message reaches the
 Agent. It is empty in the Session person's own turns, which therefore behave as
 described above. In another person's turn it outranks the repository's own name,
 which is usually the owner's, and without a name of that person Git refuses to
-commit. A Run keeps the identity of whoever asked for it from its launch. An
+commit. The file is in the Happier folder, or on a computer with separate system
+users in the shared tools folder, which the Agent's user can enter and only the
+daemon's user can write. Where separate users were set up before that folder
+existed, the Agent starts without the file and another person's turn is refused
+until the setup runs again. Deleting the Session removes the file. A Run keeps
+the identity of whoever asked for it from its launch. An
 Agent placed in another computer or container doesn't see the file and keeps the
 Session person's identity there.
 

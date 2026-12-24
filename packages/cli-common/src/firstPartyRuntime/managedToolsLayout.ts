@@ -16,6 +16,12 @@ function isExternal(root: string, env: NodeJS.ProcessEnv, happyHomeDir: string):
     && !isCanonicalAbsolutePathInsideRoot(resolveHomeDirFromEnvironment(env), root);
 }
 
+/** The code folder another system user can enter but not write, when this computer has one. */
+export function resolveSeparateUserToolsRoot(happyHomeDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const root = resolveManagedToolsRoot({ ...env, HAPPIER_HOME_DIR: happyHomeDir });
+  return isExternal(root, env, happyHomeDir) ? root : null;
+}
+
 /** The existing Linux setup recipe owns creation; startup activates this code-only location. */
 export function resolveSeparateUserToolsLayout(input: Readonly<{
   env?: NodeJS.ProcessEnv; machineStateRoot: string; platform?: NodeJS.Platform;
