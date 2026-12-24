@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { databaseActionLocalIdV1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, DATABASE_CAPTURE_RESOURCE_ID_V1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1 } from '@happier-dev/database-protocol';
 import { telemetryCollectorActionSourceV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { assertTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { describe, expect, it } from 'vitest';
@@ -31,8 +34,6 @@ describe('Telemetry plugin manifest', () => {
   );
 
   it('contributes Insights to the App Rail with its own column and bundled renderers', async () => {
-    const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
-    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
     const entries = projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(PLUGIN_MANIFEST));
     const page = entries['surfacePlacement:happier.telemetry:insights'];
     expect(page).toMatchObject({
@@ -51,9 +52,6 @@ describe('Telemetry plugin manifest', () => {
   });
 
   it('offers a cold default-off Requests field on Services through the existing Resource', async () => {
-    const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
-    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
-    const { TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1, DATABASE_CAPTURE_RESOURCE_ID_V1 } = await import('@happier-dev/database-protocol');
     const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
     const extension = manifest.contributes.ui.listExtensions?.find(item => item.id === TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1);
     expect(extension).toMatchObject({ entity: 'service' });
@@ -113,9 +111,6 @@ describe('Telemetry plugin manifest', () => {
 
 describe('Telemetry widgets (D36)', () => {
   it('offers App vitals, Metric and Slowest routes as installed App widgets the person adds, never auto-added', async () => {
-    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
-    const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
-    const { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1 } = await import('@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions');
     // The host's own normalizer, as the daemon runs it at load.
     const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
     const entries = projectPluginPortableUiDeclarationsV1(manifest);

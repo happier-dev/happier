@@ -566,6 +566,11 @@ it('projects production exceptions with zero unarmed finding admissions and one 
     } as unknown as BackgroundServiceContext;
     const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount },
         services: { storage: { account: accountStorage } as unknown as BackgroundServiceContext['services']['storage'],
+            // The scan also walks Environments shared with the Account; this one owns its issues and has none.
+            actions: { async execute(id: string) {
+                if (id === 'deployments.environments.list') return { ok: true, items: [], nextCursor: null };
+                throw new Error(`Unexpected scan Action ${id}`);
+            } } as unknown as BackgroundServiceContext['services']['actions'],
             deploymentDatabases: { async admitTelemetryRead(address: { serverId: string; environmentId: string }) {
                 expect(address).toMatchObject({ serverId: subject.serverId, environmentId: subject.environmentId });
                 return { environment: { ...address, revision: 1 }, collectorMachineId: materialization.machineId,

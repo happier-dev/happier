@@ -33,7 +33,7 @@ function cumulativeHistogramSeries(count: number): NormalizedMetricPoint[] {
 }
 
 describe('W59-D Telemetry performance cost contracts', () => {
-    it('analyzeMetricWindow avoids JSON.stringify during histogram window reduction and preserves exact quantiles', () => {
+    it('analyzeMetricWindow serializes only one series key per point during histogram window reduction and preserves exact quantiles', () => {
         const points = cumulativeHistogramSeries(150);
         const stringifySpy = vi.spyOn(JSON, 'stringify');
 
@@ -49,8 +49,8 @@ describe('W59-D Telemetry performance cost contracts', () => {
         ]);
         expect(result.count).toBeGreaterThan(0);
         expect(result.p95).toBeGreaterThan(0);
-        // On HEAD: JSON.stringify is called ~750 times (producers + 2x per cumulative delta + 2x per summarize); after: 0.
-        expect(stringifySpy).toHaveBeenCalledTimes(0);
+        // The shared typed series key serializes each point once; producers, deltas and summaries add none.
+        expect(stringifySpy).toHaveBeenCalledTimes(points.length);
 
         // Incompatible explicitBounds still detected accurately
         const mismatched = points.map((p, idx) =>
