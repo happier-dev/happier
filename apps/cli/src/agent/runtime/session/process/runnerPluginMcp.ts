@@ -44,6 +44,7 @@ export function createRunnerPluginMcpPort(input: Readonly<{
         return {
           preparationId,
           items: projected.items,
+          ...(projected.uncheckedPluginNames ? { uncheckedPluginNames: projected.uncheckedPluginNames } : {}),
           async discoverNativeServers() {
             lifetime.throwIfAborted();
             if (!preparations.has(preparationId)) throw new Error('plugin_mcp_preparation_unavailable');

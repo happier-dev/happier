@@ -25,7 +25,8 @@ it('opens a Session through its selected Agent while another Account plugin stil
   const unrelatedPlugin = 'happier.agent.codex';
   const post = axios.post;
   let starting = true;
-  let selectedRead = false;
+  const recoveredPlugin = 'happier.agent.claude';
+  let startRead: readonly string[] | undefined;
   const census = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     if (!String(url).endsWith('/intents/list') || body?.omitDeclarations === true) return post(url, body, options);
     if (starting) {
@@ -33,15 +34,12 @@ it('opens a Session through its selected Agent while another Account plugin stil
         response: { status: 503, data: { error: 'database_connection_unavailable' } },
       });
     }
-    if (Array.isArray(body?.pluginIds) && body.pluginIds.length === 1 && body.pluginIds[0] === agentTarget.identity.pluginId) {
-      selectedRead = true;
-    }
+    // Later reads follow Home's own change notices; the first one belongs to the start.
+    startRead ??= body.pluginIds;
     const response = await post(url, body, options);
     const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(response.data);
-    // Keep Home's successful rows. The selected Agent starts responding to its own read;
-    // the unrelated plugin stays failed, including on a later whole-catalog demand.
-    const failed = ({ pluginId }: Readonly<{ pluginId: string }>) => pluginId === unrelatedPlugin
-      || (!selectedRead && pluginId === agentTarget.identity.pluginId);
+    // Home answers for every plugin but one, which stays failed on each later read too.
+    const failed = ({ pluginId }: Readonly<{ pluginId: string }>) => pluginId === unrelatedPlugin;
     return { ...response, data: { ...page,
       intentReads: page.intentReads.filter(entry => !failed(entry)),
       failedPluginIds: [...page.failedPluginIds, ...page.intentReads.filter(failed).map(entry => entry.pluginId)],
@@ -64,7 +62,9 @@ it('opens a Session through its selected Agent while another Account plugin stil
       directory: fixture.directory, spawnNonce: randomUUID(), agentTarget,
     }, { timeoutMs: null });
     expect(result, JSON.stringify(result)).toMatchObject({ success: true, sessionId: expect.any(String) });
-    expect(selectedRead).toBe(true);
+    // The Session needs the other plugins' tools as well, so the start asks again for every one that failed.
+    expect(startRead).toEqual(expect.arrayContaining([agentTarget.identity.pluginId, recoveredPlugin, unrelatedPlugin]));
+    expect(readEnablement()?.[recoveredPlugin]).toMatchObject({ enabled: true });
     await expect(readDaemonPluginCatalog()).resolves.toMatchObject({ kind: 'available', plugins: expect.arrayContaining([
       expect.objectContaining({ pluginId: agentTarget.identity.pluginId, enabled: true }),
       expect.objectContaining({ pluginId: unrelatedPlugin, enabled: false }),

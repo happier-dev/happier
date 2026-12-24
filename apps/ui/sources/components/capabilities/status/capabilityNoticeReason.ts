@@ -23,6 +23,8 @@ export function readCapabilityNoticeReason(
   const detail = item.detail ?? item.code;
   if (detail === 'mcp_sign_in_required' || item.code === 'mcp_sign_in_required')
     return { kind: 'sign_in' };
+  if (item.code === 'plugin_account_census_failed')
+    return { kind: 'words', text: t('capabilities.notice.pluginUnchecked') };
   const reference = /^(?:env|header):(.+)$/.exec(detail);
   if (reference) return { kind: 'missing_key', key: reference[1]! };
   if (detail === 'mcp_resource_mismatch')

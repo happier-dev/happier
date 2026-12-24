@@ -2071,7 +2071,8 @@ const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "ja": Shared_capabilityNoticeTranslations.copy(['{name} を起動できませんでした', '{name} を読み込めませんでした', '{key} がありません', 'サインインが必要です', 'サインインは別のアドレス用です',
     'リモートブリッジを利用できません', 'このエージェントはこの方法でスキルを受け取れません', 'MCP サーバー', 'スキル', 'ファイルを読み取れませんでした', 'サインイン情報をこのセッションに渡せませんでした',
-    'サーバープロセスを起動できませんでした', 'サーバーの初期化に失敗しました', 'サーバーのツール一覧を取得できませんでした']),
+    'サーバープロセスを起動できませんでした', 'サーバーの初期化に失敗しました', 'サーバーのツール一覧を取得できませんでした',
+    '確認できませんでした。次回の開始時に再試行します']),
 } as const;
 
 return { capabilityNoticeTranslations };

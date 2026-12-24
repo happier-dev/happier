@@ -172,7 +172,8 @@ function createRunScopedMcpSessionView(
     getAgentStartRunCaller: () => {
       const occurrence = run.isCurrent() && !run.signal.aborted ? run.readCurrentRunOccurrence(run.runId) : null;
       return occurrence ? { hostSessionId: session.sessionId, callingRunId: run.runId, callingRunDepth: run.workDepth,
-        ...(occurrence.readAppliedChildSelection ? { readAppliedChildSelection: occurrence.readAppliedChildSelection } : {}) } : null;
+        ...(occurrence.readAppliedChildSelection ? { readAppliedChildSelection: occurrence.readAppliedChildSelection } : {}),
+        ...(occurrence.readStartLimits ? { limits: occurrence.readStartLimits() } : {}) } : null;
     },
     getActiveTurnPermissionWitness: () => {
       const witness = readWitness();
@@ -1530,11 +1531,15 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     .filter(warning => !Object.hasOwn(merged, warning.serverName))
     .map(warning => [warning.serverName, warning]));
   try {
-    await publishCapabilityNotice([...warningsByName.values()].map(warning => ({
-      kind: 'mcp_server', name: warning.serverName,
+    const uncheckedPlugins = (daemonPluginPreparation?.uncheckedPluginNames ?? []).map(name => ({
+      kind: 'mcp_server' as const, name, code: 'plugin_account_census_failed',
+      detail: "it couldn't be checked and is tried again at the next start",
+    }));
+    await publishCapabilityNotice([...uncheckedPlugins, ...[...warningsByName.values()].map(warning => ({
+      kind: 'mcp_server' as const, name: warning.serverName,
       itemId: resolvedSelection.itemsByName[warning.serverName]?.serverId,
       code: warning.code, detail: warning.detail,
-    })));
+    }))]);
   } catch (error) {
     await ownedBridge.stop();
     materialized.cleanup();

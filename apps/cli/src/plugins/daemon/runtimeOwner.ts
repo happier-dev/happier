@@ -934,23 +934,18 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     return failedCensusPluginIds;
   }
 
-  const accountCensusRecoveries = new Map<string | undefined, Promise<void>>();
-  function recoverFailedAccountCensus(pluginId?: string, waitForAdmission = false): Promise<void> | undefined {
-    const readPluginIds = pluginId === undefined ? readFailedAccountCensusPluginIds : () => {
-      const enablement = params.reloadController.getState().activeRegistry?.contributes.pluginEnablementById?.[pluginId];
-      return enablement?.unavailableCode === 'plugin_account_census_failed' ? [pluginId] : [];
-    };
-    if (!waitForAdmission && readPluginIds().length === 0) return;
-    const pending = accountCensusRecoveries.get(pluginId);
-    if (pending) return pending;
-    const recovery = refreshRuntime(readPluginIds, pluginId === undefined ? undefined : 'accountCensusRecovery')
-      .catch(error => {
-        // A refresh failure leaves the last typed refusal in service.
-        logger.warn('[PLUGIN RUNTIME] Account plugin census recovery failed', projectPluginFailureText(error));
-      })
-      .finally(() => { accountCensusRecoveries.delete(pluginId); });
-    accountCensusRecoveries.set(pluginId, recovery);
-    return recovery;
+  /** Asks again for every plugin that is still failed once earlier refreshes have settled. */
+  const readFailedAccountCensusAgain = () => refreshRuntime(readFailedAccountCensusPluginIds, 'accountCensusRecovery')
+    .catch(error => {
+      // A refresh failure leaves the last typed refusal in service.
+      logger.warn('[PLUGIN RUNTIME] Account plugin census recovery failed', projectPluginFailureText(error));
+    });
+  let accountCensusRecovery: Promise<void> | undefined;
+  /** Demands share one read; with a named plugin, only while that one failed. */
+  function recoverFailedAccountCensus(pluginId?: string): Promise<void> | undefined {
+    const failed = readFailedAccountCensusPluginIds();
+    if (!(pluginId === undefined ? failed.length > 0 : failed.includes(pluginId))) return;
+    return accountCensusRecovery ??= readFailedAccountCensusAgain().finally(() => { accountCensusRecovery = undefined; });
   }
 
   return Object.freeze({
@@ -1291,7 +1286,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       await runtimeRefresh;
     },
     async recoverAccountCensusAfterConnect() {
-      await recoverFailedAccountCensus(undefined, true);
+      // Never joins a demand's read: that one may have begun on the lost connection.
+      await readFailedAccountCensusAgain();
     },
     async recoverDaemonDatabaseAllocations() {
       await refreshRuntime(readUnallocatedDatabasePluginIds, 'daemonDatabaseAllocation')

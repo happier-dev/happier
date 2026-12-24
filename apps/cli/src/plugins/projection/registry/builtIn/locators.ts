@@ -19,7 +19,7 @@ import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '../sources/gene
 import { admitPluginContributionGraph, isPluginAdmissionExclusion, type AdmittedPluginContributionGraph } from '../normalize/admission';
 import type { BundledAgentRegistrationBinding } from './agentIdentity';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
-import type { ResolvedPluginEnablement } from '../types';
+import type { ResolvedContributionRegistry, ResolvedPluginEnablement } from '../types';
 export { readBundledPluginManifest } from './manifestFile';
 
 export type BundledPluginLocator = Readonly<{
@@ -419,6 +419,16 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
     // so release them immediately instead of pinning duplicate manifests and graphs in daemon RAM.
     admittedBundledSelections = null;
     return result;
+}
+
+/** Names of the plugins whose Account state could not be read for this admission; a plugin switched off here is never one. */
+export function listUncheckedPluginNames(contributes: Pick<ResolvedContributionRegistry, 'pluginEnablementById' | 'pluginDeclarations'>): readonly string[] {
+    return Object.entries(contributes.pluginEnablementById ?? {}).flatMap(([pluginId, fact]) => {
+        if (fact.unavailableCode !== 'plugin_account_census_failed') return [];
+        const plugin = contributes.pluginDeclarations?.find(entry => entry.pluginId === pluginId)
+            ?? loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] }).loadedPlugins[0];
+        return [plugin?.manifest.displayName ?? pluginId];
+    }).sort();
 }
 
 export type BundledPluginAdmissionFailure = Readonly<{

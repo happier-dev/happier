@@ -519,7 +519,8 @@ export async function executeSpawnSessionRequest(
             await assertCurrent();
             return readSnapshot()?.acpCatalog ?? { status: 'unavailable', reason: 'catalog-unobserved' };
         };
-        await pluginReloadController.recoverFailedAccountCensus(preparationSignal, options.agentTarget?.identity?.pluginId);
+        // Not just the chosen Agent: the other plugins bring this Session's tools. Only the Agent's own result can refuse it.
+        await pluginReloadController.recoverFailedAccountCensus(preparationSignal);
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
         const refuseScopedPreset = (profileId: string) => scopedSessionRequester
             ? refuseSpawnLaunchProfile({

@@ -65,6 +65,20 @@ describe('describeCapabilityNotice reasons', () => {
     expect(new Set(lines).size).toBe(causes.length);
   });
 
+  it('names plugins that could not be checked, in words of the App, and leads to Plugins', () => {
+    const detail = 'stored English of the runner';
+    const presentation = describeCapabilityNotice(notice(['Acme Tools', 'Codex'].map(name => (
+      { kind: 'mcp_server', name, code: 'plugin_account_census_failed', detail }))));
+    expect(presentation?.lines).toHaveLength(2);
+    expect(presentation?.lines[0]).toContain('Acme Tools');
+    expect(presentation?.lines[1]).toContain('Codex');
+    for (const line of presentation?.lines ?? []) {
+      expect(line).toContain(' · ');
+      expect(line).not.toContain(detail);
+    }
+    expect(presentation?.href).toBe('/settings/plugins');
+  });
+
   it('says why in words and never prints a stored code', () => {
     const presentation = describeCapabilityNotice(notice([
       { kind: 'skill', name: 'release-notes', itemId: SKILL_ID, code: 'skills_unavailable', detail: 'content_unreadable' },

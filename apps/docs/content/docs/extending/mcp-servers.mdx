@@ -213,7 +213,7 @@ make it available in the daemon's environment, or configure its executable path,
 then test again. Happier's managed package installers do not replace the command
 in your MCP configuration.
 
-**Strict mode**, under **Settings → Sessions**, refuses startup when an enabled effective server cannot be resolved or started. With strict mode Off, optional server failures can let the Session continue with healthy servers and a visible capability notice. Read that notice before assuming all tools are available.
+**Strict mode**, under **Settings → Sessions**, refuses startup when an enabled effective server cannot be resolved or started. With strict mode Off, optional server failures can let the Session continue with healthy servers and a visible capability notice. Read that notice before assuming all tools are available. It also names a plugin that was left out because your Home couldn't say whether it is on; Happier checks that plugin again at the next start.
 
 ## Choose servers for a Session
 

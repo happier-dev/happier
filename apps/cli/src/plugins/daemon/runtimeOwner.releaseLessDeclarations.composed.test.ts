@@ -50,6 +50,7 @@ describe('daemon release-less declaration publication', () => {
         ['normal', 'availability-recovery'],
         ['pluginRecovery', 'availability-recovery'],
         ['pluginRecovery', 'slow-home'],
+        ['normal', 'reconnect-during-start'],
     ] as const)('starts without a last-green UI graph in %s: %s and preserves Account admission', async (startupMode, journey) => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-native-declaration-'));
         const manifest = PluginManifestV2Schema.parse(LIMA_MANIFEST);
@@ -166,6 +167,29 @@ describe('daemon release-less declaration publication', () => {
                 connectedAccounts, availabilityReporter: reporter, accountStorageDependencies,
                 onDurableRegistryApplied: projectionPublication.invalidateProjection,
                 onRuntimeProjectionInvalidated: projectionPublication.invalidateProjection });
+            if (journey === 'reconnect-during-start') {
+                // A start's retry that ran into the lost connection must not
+                // stand in for the read the new connection makes possible.
+                accountReadable = false;
+                await owner.initialize();
+                accountReadable = true;
+                const startRetryStarted = Promise.withResolvers<void>();
+                const releaseStartRetry = Promise.withResolvers<void>();
+                holdFailedCensus = async () => {
+                    startRetryStarted.resolve();
+                    await releaseStartRetry.promise;
+                };
+                const readsBeforeStart = accountReadStates.length;
+                const startRetry = controller.recoverFailedAccountCensus();
+                await startRetryStarted.promise;
+                const reconnected = owner.recoverAccountCensusAfterConnect();
+                releaseStartRetry.resolve();
+                await Promise.all([startRetry, reconnected]);
+                expect(accountReadStates.length - readsBeforeStart).toBe(2);
+                expect(controller.getState().activeRegistry?.contributes.pluginEnablementById?.['happier.agent.codex'])
+                    .toMatchObject({ enabled: true });
+                return;
+            }
             if (!accountReadable) {
                 const coldCensusStarted = Promise.withResolvers<void>();
                 const releaseColdCensus = Promise.withResolvers<void>();

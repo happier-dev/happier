@@ -15,6 +15,7 @@ describe('W69 session startup & daemon MCP concurrency cost contracts', () => {
     let active = 0;
     let peak = 0;
     const registry = {
+      contributes: {},
       projectMcpServerItems: async () => [],
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
     const tracked: TrackedSession = {

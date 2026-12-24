@@ -361,6 +361,26 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     } finally { await profile.happierMcpServer.stop(); }
   });
 
+  it('opens with its servers and says which plugins could not be checked', async () => {
+    const notices: unknown[] = [];
+    const captured = snapshot([server('selected')]);
+    const profile = await resolveRunnerMcpServers({ session: { ...session(),
+      enqueueSessionEventCommitted: async event => { notices.push(event); return { persisted: true, delivered: true }; },
+      getPluginMcpPort: () => ({ prepare: async () => ({ preparationId: '8888511a-7215-4f28-a706-ce09732d4194', items: [],
+        uncheckedPluginNames: ['Acme Tools'], discoverNativeServers: async () => [],
+        materialize: async servers => servers, dispose: async () => {},
+      }) }),
+    }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+      machineId: 'machine-1', directory: '/tmp/repo', agentId: 'claude', agentAcceptsUserMcp: true,
+      includeHappierMcpServer: false });
+    try {
+      expect(Object.keys(profile.mcpServers)).toEqual(['selected']);
+      expect(notices.map(readSessionCapabilityNoticeV1)).toEqual([expect.objectContaining({ items: [
+        expect.objectContaining({ name: 'Acme Tools', code: 'plugin_account_census_failed' }),
+      ] })]);
+    } finally { await profile.happierMcpServer.stop(); }
+  });
+
   it.each([false, true])('keeps a birth-unavailable resume MCP-free only for a canonically empty explicit selection (forced include: %s)', async forced => {
     let catalogReads = 0;
     const captured = { ...snapshot([server('selected')]), get mcpServerCatalog(): ActiveAccountSettingsSnapshot['mcpServerCatalog'] {

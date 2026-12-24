@@ -7,6 +7,7 @@ import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { registerSessionSpawnResourceCleanup, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation, type RunnerPluginMcpResult } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
+import { listUncheckedPluginNames } from '@/plugins/projection/registry/builtIn/locators';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
@@ -117,7 +118,8 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
           const projectItems = lease.registry.projectMcpServerItems;
           const projecting = (async () => {
             const items = await projectItems({ v: 1, servers: [], ...operation.catalog }, tracked.pluginProjectRefusals);
-            return { items };
+            const uncheckedPluginNames = listUncheckedPluginNames(lease.registry.contributes);
+            return { items, ...(uncheckedPluginNames.length ? { uncheckedPluginNames } : {}) };
           })();
           pending.value = projecting;
           const projected = await projecting.finally(() => { pending.value = null; });

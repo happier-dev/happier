@@ -17,6 +17,7 @@ type Words = readonly [
   mcpSpawnFailed: string,
   mcpInitializeFailed: string,
   mcpListFailed: string,
+  pluginUnchecked: string,
 ];
 
 export function copy(words: Words) {
@@ -36,11 +37,13 @@ export function copy(words: Words) {
     mcpSpawnFailed: words[11],
     mcpInitializeFailed: words[12],
     mcpListFailed: words[13],
+    pluginUnchecked: words[14],
   };
 }
 
 export const capabilityNoticeTranslations = {
   en: copy(['{name} couldn’t start', '{name} couldn’t load', 'missing {key}', 'needs sign-in', 'sign-in is for another address',
     'remote bridge unavailable', 'this agent can’t take skills this way', 'MCP servers', 'Skills', 'its files couldn’t be read', 'its sign-in couldn’t be passed to this session',
-    'the server process couldn’t start', 'initialization with the server failed', 'the server’s tools couldn’t be listed']),
+    'the server process couldn’t start', 'initialization with the server failed', 'the server’s tools couldn’t be listed',
+    'it couldn’t be checked and is tried again at the next start']),
 } as const;

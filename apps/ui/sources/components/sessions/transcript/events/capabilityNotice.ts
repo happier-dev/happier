@@ -1,5 +1,6 @@
 import { readSessionCapabilityNoticeV1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { mcpServerRoute, MCP_COLLECTION_ROUTE } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { SKILLS_COLLECTION_ROUTE, skillDisplayName, skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { describeCapabilityNoticeReason, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
@@ -42,6 +43,9 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   ] : []);
   if (first.kind === 'prompt_library') {
     return { lines, href: '/settings/prompts', linkLabel: t('promptLibrary.library'), technicalDetails };
+  }
+  if (notice.items.every(item => item.code === 'plugin_account_census_failed')) {
+    return { lines, href: SETTINGS_ROUTES.plugins, linkLabel: t('settingsPlugins.surfaces.navigationTitle'), technicalDetails };
   }
   return first.kind === 'mcp_server'
     ? { lines, href: itemId ? mcpServerRoute(itemId) : MCP_COLLECTION_ROUTE, linkLabel: t('capabilities.notice.openMcp'), technicalDetails }

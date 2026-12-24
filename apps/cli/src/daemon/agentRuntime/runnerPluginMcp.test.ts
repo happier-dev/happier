@@ -30,7 +30,7 @@ it('lends the declared OAuth resource only to its live Session preparation', asy
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
   const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(456), pid: 456, startedBy: 'daemon', happySessionId: 'session-2' };
   // The active plugin's projection is the input boundary of the real preparation owner.
-  const registry = { projectMcpServerItems: async () => [{
+  const registry = { contributes: {}, projectMcpServerItems: async () => [{
     itemId: serverId, name: 'docs', rules: [], config: { id: serverId, name: 'docs', transport: 'http',
       remote, env: {}, createdAt: 0, updatedAt: 0 },
   }] } as unknown as ResolvedExecutablePluginRuntimeRegistry;
@@ -49,6 +49,30 @@ it('lends the declared OAuth resource only to its live Session preparation', asy
     expect(owner.readPreparedOAuthRemote(preparation.preparationId, tracked, serverId)).toEqual({ url: remote.url, auth: remote.auth });
     await preparation.dispose();
     expect(owner.readPreparedOAuthRemote(preparation.preparationId, tracked, serverId)).toBeUndefined();
+  } finally { await runner.dispose(); await owner.dispose(); controller.abort(); }
+});
+
+it('names the plugins whose availability could not be read, and never one that is switched off', async () => {
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
+  // The admitted registry is the input boundary; its facts are the ones the Account list read produces.
+  const registry = { projectMcpServerItems: async () => [], contributes: { pluginDeclarations: [
+    { pluginId: 'acme.tools', manifest: { displayName: 'Acme Tools' } },
+  ], pluginEnablementById: {
+    'acme.tools': { machineEnabled: true, enabled: false, unavailableCode: 'plugin_account_census_failed' },
+    'happier.agent.codex': { machineEnabled: true, enabled: false, unavailableCode: 'plugin_account_census_failed' },
+    'happier.agent.claude': { accountEnabled: false, machineEnabled: true, enabled: false },
+    'happier.agent.gemini': { accountEnabled: true, machineEnabled: true, enabled: true },
+  } } } as unknown as ResolvedExecutablePluginRuntimeRegistry;
+  const controller = new AbortController();
+  const owner = createDaemonRunnerPluginMcp({ acquireRegistry: async () => ({ registry, source: 'active', durableRevision: 1, release: async () => {} }),
+    trackedSessions: new Map([[tracked.trackingKey, tracked]]), spawnResourceCleanupByKey: new Map(), signal: controller.signal,
+    readAllowNativeAccountState: async () => true });
+  const context = { sessionId: tracked.happySessionId!, agentId: 'gemini', trackedSession: tracked, isCurrent: async () => true };
+  const runner = createRunnerPluginMcpPort({ sessionId: context.sessionId, signal: controller.signal,
+    dispatch: async operation => ({ ok: true, result: await owner.dispatch(operation, context) }) });
+  try {
+    const preparation = await runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() });
+    expect(preparation.uncheckedPluginNames).toEqual(['Acme Tools', 'Codex']);
   } finally { await runner.dispose(); await owner.dispose(); controller.abort(); }
 });
 
