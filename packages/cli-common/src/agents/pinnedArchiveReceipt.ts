@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, createReadStream } from 'node:fs';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod/mini';
 
@@ -91,6 +91,24 @@ export function safePinnedArchiveExecutablePath(root: string, executableSubpath:
   return candidate;
 }
 
+/**
+ * The last check of each executable, by the file it read. These files reach hundreds of megabytes and are looked up
+ * several times per launch (a 356 MB CLI was read four times), so an unchanged file is not read again.
+ */
+const checkedExecutables = new Map<string, Readonly<{ file: string; matches: Promise<boolean> }>>();
+
+async function matchesDigest(path: string, digest: string): Promise<boolean> {
+  const { dev, ino, size, mtimeNs, ctimeNs } = await stat(path, { bigint: true });
+  const file = [dev, ino, size, mtimeNs, ctimeNs, digest].join(':');
+  const checked = checkedExecutables.get(path);
+  if (checked?.file === file) return checked.matches;
+  const matches = computePinnedArchiveFileSha256Hex(path).then(actual => `sha256:${actual}` === digest);
+  const entry = { file, matches };
+  checkedExecutables.set(path, entry);
+  matches.catch(() => { if (checkedExecutables.get(path) === entry) checkedExecutables.delete(path); });
+  return matches;
+}
+
 export async function resolveInstalledPinnedArchiveExecutable(params: Readonly<{
   installId: string;
   executableSubpath: string;
@@ -113,9 +131,7 @@ export async function resolveInstalledPinnedArchiveExecutable(params: Readonly<{
   try {
     const storedDigest = (await readFile(join(currentRoot, PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME), 'utf8')).trim();
     if (!/^sha256:[0-9a-f]{64}$/i.test(storedDigest)) return null;
-    const actualDigest = `sha256:${await computePinnedArchiveFileSha256Hex(candidate)}`;
-    if (actualDigest.toLowerCase() !== storedDigest.toLowerCase()) return null;
-    return candidate;
+    return await matchesDigest(candidate, storedDigest.toLowerCase()) ? candidate : null;
   } catch {
     return null;
   }
