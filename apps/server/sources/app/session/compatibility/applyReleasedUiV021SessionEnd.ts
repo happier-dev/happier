@@ -7,9 +7,9 @@ import {
 } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
 import { markSessionParticipantsChanged } from "@/app/session/changeTracking/markSessionParticipantsChanged";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { writeSessionRuntimeActivityObserverLossInTx } from "@/app/session/runtimeActivity/writeProjection";
 import { applyLatestSessionTurnEndInTx } from "@/app/session/sessionWriteService";
-import { inTx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
     PrimaryTurnStatusV1Schema,
@@ -51,7 +51,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
     sessionId: string;
     observedAt: number;
 }>): Promise<ApplyReleasedUiV021SessionEndResult> {
-    const result = await inTx(async (tx) => {
+    const result = await inSessionWriteTx(params.sessionId, async (tx) => {
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
             select: {
@@ -160,7 +160,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             latestTurnStatusObservedAt,
             lastRuntimeIssue,
         };
-    });
+    }, { postgresIsolationLevel: "ReadCommitted", expectedOwnerAccountId: params.accountId });
 
     if (result.status !== "applied") return result;
     if (result.activeChanged) {

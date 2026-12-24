@@ -2,7 +2,7 @@ import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { markSessionParticipantsChanged, type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inTx, tryPostgresWriteLockInTx, type Tx } from "@/storage/inTx";
 import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -593,7 +593,7 @@ export async function reassertSessionLatestTurnStatus(params: {
     }
 
     try {
-        return await inTx(async (tx) => {
+        return await inSessionEditTx(actorUserId, sessionId, async (tx) => {
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
                 return { ok: false, error: access.error };
@@ -736,6 +736,16 @@ export async function applySessionTurnMutationInTx(params: Readonly<{
         }
     }
 
+    const targetTurnId = params.mutation.turnId ?? params.session.latestTurnId;
+    if (targetTurnId && getActiveDbProvider() === "postgres") {
+        // Older replicas write SessionTurn before Session, or without it for a past turn. Yield the
+        // Session lock if they already hold the turn, and read it only once it can no longer change.
+        await tryPostgresWriteLockInTx(() => params.tx.$queryRaw`
+            SELECT "id" FROM "SessionTurn"
+            WHERE "sessionId" = ${params.sessionId} AND "turnId" = ${targetTurnId}
+            FOR NO KEY UPDATE NOWAIT
+        `);
+    }
     const turnRows = await params.tx.sessionTurn.findMany({
         where: { sessionId: params.sessionId },
         orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
@@ -866,6 +876,20 @@ async function ensureSessionEditAccess(tx: Tx, params: { actorUserId: string; se
 
 async function ensureSessionEditAccessNoTx(params: { actorUserId: string; sessionId: string }): Promise<EnsureSessionEditAccessResult> {
     return await ensureSessionEditAccess(db as unknown as Tx, params);
+}
+
+/** Order a member's session-state write with other writers so it waits for their Account cursors instead of replaying. */
+async function inSessionEditTx<T>(
+    actorUserId: string,
+    sessionId: string,
+    write: (tx: Tx) => Promise<T>,
+): Promise<T | Extract<EnsureSessionEditAccessResult, { ok: false }>> {
+    if (getActiveDbProvider() === "postgres") {
+        // Do not let an account without access wait on, or hold, the Session lock.
+        const access = await ensureSessionEditAccessNoTx({ actorUserId, sessionId });
+        if (!access.ok) return access;
+    }
+    return await inSessionWriteTx(sessionId, write, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId });
 }
 
 async function ensureSessionOwnerAccess(tx: Tx, params: { actorUserId: string; sessionId: string }): Promise<EnsureSessionEditAccessResult> {
@@ -1454,7 +1478,7 @@ export async function updateSessionMetadata(params: {
     }
 
     try {
-        return await inTx(async (tx) => {
+        return await inSessionEditTx(actorUserId, sessionId, async (tx) => {
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
                 return { ok: false, error: access.error };
@@ -1653,7 +1677,7 @@ export async function updateSessionAgentState(params: {
     }
 
     try {
-        return await inTx(async (tx) => {
+        return await inSessionEditTx(actorUserId, sessionId, async (tx) => {
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
                 return { ok: false, error: access.error };
@@ -1767,7 +1791,7 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
     actorUserId: string;
     sessionTurnMutation: SessionTurnMutationV1;
 }): Promise<ApplySessionTurnMutationResult> {
-    return await inTx(async (tx) => {
+    return await inSessionWriteTx(params.sessionTurnMutation.sessionId, async (tx) => {
         const access = await ensureSessionOwnerAccess(tx, { actorUserId: params.actorUserId, sessionId: params.sessionTurnMutation.sessionId });
         if (!access.ok) {
             return { ok: false, error: access.error };
@@ -1817,7 +1841,7 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
             badgeAttentionChanged: result.badgeAttentionChanged,
             ...(rollbackEligibleTurnStarts !== undefined ? { rollbackEligibleTurnStarts } : {}),
         };
-    });
+    }, { postgresIsolationLevel: "ReadCommitted", expectedOwnerAccountId: params.actorUserId });
 }
 
 export async function applySessionTurnMutation(params: {
@@ -2064,7 +2088,7 @@ export async function applySessionReadCursorOperation(params: {
             latestMainMessageSeq = await findLatestUnreadAffectingMainTranscriptMessageSeq(sessionId);
         }
 
-        return await inTx(async (tx) => await applySessionReadCursorOperationInTx({
+        return await inSessionEditTx(actorUserId, sessionId, async (tx) => await applySessionReadCursorOperationInTx({
             tx,
             actorUserId,
             sessionId,
@@ -2118,7 +2142,7 @@ export async function patchSession(params: {
     }
 
     try {
-        return await inTx(async (tx) => {
+        return await inSessionEditTx(actorUserId, sessionId, async (tx) => {
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
                 return { ok: false, error: access.error };

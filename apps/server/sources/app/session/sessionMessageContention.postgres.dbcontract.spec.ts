@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { registerPublicShareOwnerRoutes } from "@/app/api/routes/share/registerPublicShareOwnerRoutes";
@@ -10,11 +10,28 @@ import { mutateSessionDraft } from "@/app/account/sessionDrafts/sessionDraftServ
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresenceTimeout";
+import { applyReleasedUiV021SessionEnd } from "@/app/session/compatibility/applyReleasedUiV021SessionEnd";
 import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
 import { removeSessionCloudCopyInTx } from "@/app/session/delete/removeSessionCloudCopyInTx";
 import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
-import { enqueuePendingMessage, readPendingCustodyDeliveryStatusesInTx } from "@/app/session/pending/pendingMessageService";
-import { createSessionMessage } from "@/app/session/sessionWriteService";
+import {
+    blockPendingDelivery,
+    discardPendingMessage,
+    enqueuePendingMessage,
+    readPendingCustodyDeliveryStatusesInTx,
+    resolveAcceptedPendingDelivery,
+} from "@/app/session/pending/pendingMessageService";
+import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
+import {
+    applySessionReadCursorOperation,
+    applySessionTurnMutation,
+    createSessionMessage,
+    patchSession,
+    reassertSessionLatestTurnStatus,
+    updateSessionAgentState,
+    updateSessionMetadata,
+} from "@/app/session/sessionWriteService";
 import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
 import { db, initDbPostgres } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
@@ -40,6 +57,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         app = testApp;
         await app.ready();
     });
+
+    afterEach(() => { vi.unstubAllEnvs(); });
 
     afterAll(async () => {
         await app?.close();
@@ -675,6 +694,337 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await expect(claim(Date.now() + 5_000)).resolves.toMatchObject({
             status: "current", value: { ok: true, didMaterialize: true, message: { localId } },
         });
+    });
+
+    async function createClaimedDelivery() {
+        const registered = await createRegisteredPublisher();
+        const { scope, binding, socket, publisher } = registered;
+        const localId = randomUUID();
+        await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+        const claim = await publisher.runAsCurrentPublisherInTx({
+            socket, binding, deadlineAtMs: Date.now() + 5_000,
+            action: async (current, tx) => {
+                const trustedPublisherFence = { ...binding, publisherGeneration: current.publisherGeneration };
+                const materialized = await materializeNextPendingMessageForCurrentPublisherInTx({
+                    ...scope, tx, trustedPublisherFence,
+                    deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+                });
+                return { materialized, trustedPublisherFence };
+            },
+        });
+        if (claim.status !== "current" || !claim.value.materialized.ok) throw new Error("Expected a claimed delivery");
+        return { ...registered, localId, trustedPublisherFence: claim.value.trustedPublisherFence };
+    }
+
+    async function waitForBlockedBy(pid: number) {
+        await expect.poll(async () => {
+            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                    AND ${pid}::integer = ANY(pg_blocking_pids(pid))
+            `;
+            return Number(count);
+        }).toBeGreaterThan(0);
+    }
+
+    // Each entry prepares a session-state write and returns the call that has to survive contention.
+    const stateWrites = {
+        "delivery acceptance": async () => {
+            const { scope, localId, trustedPublisherFence } = await createClaimedDelivery();
+            return { scope, expected: { ok: true, didResolve: true, didWrite: true },
+                write: () => resolveAcceptedPendingDelivery({ ...scope, localId, trustedPublisherFence }) };
+        },
+        "delivery block": async () => {
+            const { scope, localId } = await createClaimedDelivery();
+            return { scope, expected: { ok: true, didUpdate: true },
+                write: () => blockPendingDelivery({ ...scope, localId, reason: "terminal_composer_draft" }) };
+        },
+        "pending discard": async () => {
+            const scope = await createAccountAndSession();
+            const localId = randomUUID();
+            await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+            return { scope, expected: { ok: true }, write: () => discardPendingMessage({ ...scope, localId }) };
+        },
+        "turn status": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: { ok: true, didApply: true, latestTurnStatus: "in_progress" },
+                write: () => applySessionTurnMutation({ actorUserId: scope.actorUserId, mutation: {
+                    v: 1, sessionId: scope.sessionId, mutationId: randomUUID(), action: "begin", turnId: randomUUID(), observedAt: Date.now(),
+                } }) };
+        },
+        "turn status reassertion": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: { ok: true, didApply: true }, write: () => reassertSessionLatestTurnStatus({
+                ...scope, latestTurnStatus: "completed", latestTurnStatusObservedAt: Date.now(),
+            }) };
+        },
+        "metadata": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: { ok: true, version: 1 },
+                write: () => updateSessionMetadata({ ...scope, expectedVersion: 0, metadataCiphertext: "next" }) };
+        },
+        "agent state": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: { ok: true, version: 1 },
+                write: () => updateSessionAgentState({ ...scope, expectedVersion: 0, agentStateCiphertext: "next" }) };
+        },
+        "session patch": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: { ok: true, metadata: { version: 1 } },
+                write: () => patchSession({ ...scope, metadata: { ciphertext: "next", expectedVersion: 0 } }) };
+        },
+        "read cursor": async () => {
+            const scope = await createAccountAndSession();
+            await db.session.update({ where: { id: scope.sessionId }, data: { seq: 3 } });
+            return { scope, expected: { ok: true, didChange: true, lastViewedSessionSeq: 3 },
+                write: () => applySessionReadCursorOperation({ ...scope, operation: { kind: "mark-read" } }) };
+        },
+        "ready projection": async () => {
+            const scope = await createAccountAndSession();
+            return { scope, expected: [{ accountId: scope.actorUserId }], write: () => publishSessionReadyProjectionUpdate({
+                sessionId: scope.sessionId, readyProjection: { latestReadyEventSeq: 1, latestReadyEventAt: Date.now() },
+            }) };
+        },
+        "runtime activity": async () => {
+            const { scope, binding, socket, publisher } = await createRegisteredPublisher();
+            return { scope, expected: { status: "applied" }, write: () => publisher.publishSnapshot({
+                socket, binding, completeSnapshot: { state: "active", activeCount: 1 },
+            }) };
+        },
+        "publisher registration": async () => {
+            const { scope, binding, publisher } = await createRegisteredPublisher();
+            return { scope, expected: { status: "registered" }, write: () => publisher.registerPublisher({
+                socket: {}, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
+            }) };
+        },
+        "publisher reactivation": async () => {
+            const { scope, socket, publisher } = await createRegisteredPublisher();
+            await db.session.update({ where: { id: scope.sessionId }, data: { active: false } });
+            return { scope, expected: { status: "touched" }, write: () => publisher.touchPublisher({ socket }) };
+        },
+        "publisher close": async () => {
+            const { scope, socket, publisher } = await createRegisteredPublisher();
+            return { scope, expected: { status: "closed" }, write: () => publisher.closePublisher({ socket }) };
+        },
+        "publisher disconnect": async () => {
+            const { scope, socket, publisher } = await createRegisteredPublisher();
+            return { scope, expected: { status: "applied" }, write: () => publisher.forgetDisconnectedPublisher({ socket }) };
+        },
+        "released UI stop": async () => {
+            const { scope } = await createRegisteredPublisher();
+            return { scope, expected: { status: "applied" }, write: () => applyReleasedUiV021SessionEnd({
+                accountId: scope.actorUserId, sessionId: scope.sessionId, observedAt: Date.now() + 1_000,
+            }) };
+        },
+        "publisher timeout": async () => {
+            const { scope } = await createRegisteredPublisher();
+            const { lastActiveAt } = await db.session.findUniqueOrThrow({ where: { id: scope.sessionId } });
+            return { scope, expected: [{ status: "expired" }], write: () => expireSessionPublisherCandidates({
+                candidates: [{ sessionId: scope.sessionId, observedFence: lastActiveAt }], observedBefore: lastActiveAt,
+            }) };
+        },
+    };
+
+    it.each(Object.keys(stateWrites) as (keyof typeof stateWrites)[])("commits %s after another session of the Account commits first, without a replay", async kind => {
+        const { scope, expected, write } = await stateWrites[kind]();
+        const cursorHeld = latch();
+        const release = latch();
+        let holderPid = 0;
+        const otherSession = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            holderPid = pid;
+            await markAccountChanged(tx, { accountId: scope.actorUserId, kind: "account", entityId: scope.actorUserId });
+            cursorHeld.resolve();
+            await release.promise;
+        });
+        // A lost race must not be hidden by the retry loop: production exhausts it under sustained contention.
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+        let result: ReturnType<typeof write> | undefined;
+        try {
+            await Promise.race([cursorHeld.promise, otherSession]);
+            result = write();
+            void result.catch(() => undefined);
+            await waitForBlockedBy(holderPid);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([otherSession, result]);
+        }
+        await expect(otherSession).resolves.toBeUndefined();
+        await expect(result).resolves.toMatchObject(expected);
+    });
+
+    it("lets an older server finish with a claimed row before a successor publisher blocks it", async () => {
+        const { scope, binding, publisher, localId } = await createClaimedDelivery();
+        const rowWritten = latch();
+        const mayUpdateSession = latch();
+        let olderPid = 0;
+        const olderWrite = db.$transaction(async tx => {
+            // v0.2.28 changes the queue row before the Session.
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            olderPid = pid;
+            await tx.sessionPendingMessage.update({
+                where: { sessionId_localId: { sessionId: scope.sessionId, localId } }, data: { updatedAt: new Date() },
+            });
+            rowWritten.resolve();
+            await mayUpdateSession.promise;
+            // Fail before PostgreSQL's one-second deadlock check can pick a victim and hide the cycle.
+            await tx.$executeRaw`SET LOCAL lock_timeout = 650`;
+            await tx.session.update({ where: { id: scope.sessionId }, data: { pendingVersion: { increment: 1 } } });
+        }, { timeout: 6_000 });
+        void olderWrite.catch(() => undefined);
+        // The older write outlasts the default backoff on a slow machine.
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "20");
+        let registration: ReturnType<typeof publisher.registerPublisher> | undefined;
+        try {
+            await Promise.race([rowWritten.promise, olderWrite]);
+            registration = publisher.registerPublisher({
+                socket: {}, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
+            });
+            void registration.catch(() => undefined);
+            // Give the successor time to reach the row. It must not queue behind it while holding the Session.
+            await new Promise(resolve => setTimeout(resolve, 250));
+            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                    AND ${olderPid}::integer = ANY(pg_blocking_pids(pid))
+            `;
+            expect(Number(count)).toBe(0);
+        } finally {
+            mayUpdateSession.resolve();
+            await Promise.allSettled([olderWrite, registration]);
+        }
+        await expect(olderWrite).resolves.toBeUndefined();
+        await expect(registration).resolves.toMatchObject({ status: "registered" });
+        await expect(db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId: scope.sessionId, localId } }))
+            .resolves.toMatchObject({ deliveryState: "blocked" });
+    });
+
+    it("keeps an older server's change to a past turn that is still uncommitted", async () => {
+        const scope = await createAccountAndSession();
+        const [past, current] = [randomUUID(), randomUUID()];
+        const observedAt = Date.now();
+        const mutate = (mutation: Record<string, unknown>) => applySessionTurnMutation({
+            actorUserId: scope.actorUserId, mutation: { v: 1, sessionId: scope.sessionId, mutationId: randomUUID(), ...mutation },
+        });
+        for (const [offset, turnId] of [past, current].entries()) {
+            await expect(mutate({ action: "begin", turnId, observedAt: observedAt + offset, transcriptAnchors: { startUserMessageSeq: offset + 1 } }))
+                .resolves.toMatchObject({ ok: true, didApply: true });
+        }
+        const where = { sessionId_turnId: { sessionId: scope.sessionId, turnId: past } };
+        const rowWritten = latch();
+        const release = latch();
+        let olderPid = 0;
+        const olderWrite = db.$transaction(async tx => {
+            // v0.2.29 changes SessionTurn first, and leaves Session untouched when the turn is not current.
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            olderPid = pid;
+            await tx.sessionTurn.update({ where, data: { transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 1, userMessageSeqs: [7] }) } });
+            rowWritten.resolve();
+            await release.promise;
+        }, { timeout: 6_000 });
+        void olderWrite.catch(() => undefined);
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "20");
+        let append: ReturnType<typeof mutate> | undefined;
+        try {
+            await Promise.race([rowWritten.promise, olderWrite]);
+            append = mutate({ action: "append_transcript_anchors", turnId: past, observedAt: observedAt + 2, transcriptAnchors: { userMessageSeqs: [9] } });
+            void append.catch(() => undefined);
+            // Waiting on the turn while holding the Session would deadlock with an older change to the current turn.
+            await new Promise(resolve => setTimeout(resolve, 250));
+            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                    AND ${olderPid}::integer = ANY(pg_blocking_pids(pid))
+            `;
+            expect.soft(Number(count)).toBe(0);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([olderWrite, append]);
+        }
+        await expect(olderWrite).resolves.toBeUndefined();
+        await expect(append).resolves.toMatchObject({ ok: true, didApply: true });
+        const stored = await db.sessionTurn.findUniqueOrThrow({ where, select: { transcriptAnchorsJson: true } });
+        expect(JSON.parse(stored.transcriptAnchorsJson ?? "{}")).toMatchObject({ userMessageSeqs: [7, 9] });
+    });
+
+    it("does not let a late turn status overwrite a newer one that commits while it waits", async () => {
+        const scope = await createAccountAndSession();
+        const newer = latch();
+        const release = latch();
+        let newerPid = 0;
+        const newerWrite = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            newerPid = pid;
+            await tx.session.update({
+                where: { id: scope.sessionId }, data: { latestTurnStatus: "completed", latestTurnStatusObservedAt: 2_000n },
+            });
+            newer.resolve();
+            await release.promise;
+        });
+        let late: ReturnType<typeof reassertSessionLatestTurnStatus> | undefined;
+        try {
+            await Promise.race([newer.promise, newerWrite]);
+            late = reassertSessionLatestTurnStatus({ ...scope, latestTurnStatus: "in_progress", latestTurnStatusObservedAt: 1_000 });
+            await waitForBlockedBy(newerPid);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([newerWrite, late]);
+        }
+        await expect(late).resolves.toMatchObject({ ok: true, didApply: false, latestTurnStatus: "completed" });
+    });
+
+    it("refuses a collaborator's state write once an older server's share downgrade commits", async () => {
+        const owner = await createAccountAndSession();
+        const editor = await db.account.create({ data: { publicKey: randomUUID() } });
+        const grant = { sessionId: owner.sessionId, sharedWithUserId: editor.id };
+        await db.sessionShare.create({ data: { ...grant, sharedByUserId: owner.actorUserId, accessLevel: "edit" } });
+        const downgradeWritten = latch();
+        const release = latch();
+        let downgradePid = 0;
+        const downgrade = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            downgradePid = pid;
+            await tx.sessionShare.update({ where: { sessionId_sharedWithUserId: grant }, data: { accessLevel: "view" } });
+            downgradeWritten.resolve();
+            await release.promise;
+        });
+        let update: ReturnType<typeof updateSessionAgentState> | undefined;
+        try {
+            await Promise.race([downgradeWritten.promise, downgrade]);
+            update = updateSessionAgentState({
+                actorUserId: editor.id, sessionId: owner.sessionId, expectedVersion: 0, agentStateCiphertext: "next",
+            });
+            await waitForBlockedBy(downgradePid);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([downgrade, update]);
+        }
+        await expect(update).resolves.toEqual({ ok: false, error: "forbidden" });
+        await expect(db.session.findUniqueOrThrow({ where: { id: owner.sessionId } })).resolves.toMatchObject({ agentStateVersion: 0 });
+    });
+
+    it("refuses a delivery acceptance once the publisher's machine revocation commits", async () => {
+        const { scope, binding, localId, trustedPublisherFence } = await createClaimedDelivery();
+        const revoked = latch();
+        const release = latch();
+        let revokerPid = 0;
+        const revocation = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            revokerPid = pid;
+            await tx.machine.update({
+                where: { accountId_id: { accountId: binding.accountId, id: binding.machineId } }, data: { revokedAt: new Date() },
+            });
+            revoked.resolve();
+            await release.promise;
+        });
+        let acceptance: ReturnType<typeof resolveAcceptedPendingDelivery> | undefined;
+        try {
+            await Promise.race([revoked.promise, revocation]);
+            acceptance = resolveAcceptedPendingDelivery({ ...scope, localId, trustedPublisherFence });
+            await waitForBlockedBy(revokerPid);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([revocation, acceptance]);
+        }
+        await expect(acceptance).resolves.toEqual({ ok: false, error: "forbidden" });
+        await expect(db.sessionMessage.count({ where: { sessionId: scope.sessionId } })).resolves.toBe(0);
     });
 
     it("durably publishes concurrent sends to the owners and recipients of shared Sessions", async () => {
