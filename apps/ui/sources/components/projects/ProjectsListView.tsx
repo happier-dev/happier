@@ -28,7 +28,7 @@ import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceR
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import { useCollectionTreeKeyboard } from '@/components/ui/lists/collection/useCollectionTreeKeyboard';
 import { ProjectsTree, openProjectsTreeRow } from './ProjectsTree';
-import { DeploymentEnvironmentStateMark } from './deployments/rows/DeploymentEnvironmentRow';
+import { DeploymentEnvironmentRowEnd } from './deployments/rows/DeploymentEnvironmentRow';
 import { ProjectsTreeRowAttention } from './ProjectsTreeRowAttention';
 import { ProjectTeamSetupLink } from './sources/SourceTeamSetupRow';
 import { ProjectHideUndoNotice } from './ProjectHideUndoNotice';
@@ -378,9 +378,9 @@ const ProjectsListRow = React.memo(function ProjectsListRow(props: ProjectsListR
         };
     }, [checkouts, groupCheckouts, leaf, projectKey, props.refsById, readGroupTargets, ref]);
     // A phone row keeps only a short value beside its label (DESIGN "Phones recompose"): an Environment's end moves
-    // beneath its name: its state through the one Environment state mark, else its one quiet fact.
-    const environmentEnd = row.kind === 'environment'
-        ? (row.state ? <DeploymentEnvironmentStateMark state={row.state} testID={`projects-list-project-${row.key}-state`} /> : row.fact ?? null)
+    // beneath its name through the one row end (its state mark, else its one quiet fact).
+    const environmentEnd = row.kind === 'environment' && (row.state || row.fact)
+        ? <DeploymentEnvironmentRowEnd state={row.state ?? null} fact={row.fact ?? null} testID={`projects-list-project-${row.key}-state`} />
         : null;
     const subtitle = environmentEnd ?? [projectsTreeRowSubtitle(row, t('projects.identity.newFromSession')), attentionLabel].filter((part): part is string => Boolean(part)).join(' · ');
     const trailing = (

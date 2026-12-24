@@ -20,6 +20,9 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema, CurrentCursorResponseSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { Socket } from 'socket.io-client';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -412,6 +415,28 @@ describe('ProjectsListView', () => {
         expect(screen.findByTestId('projects-search')).toBeNull();
         await act(async () => { screen.findByTestId('projects-search:toggle')!.props.onPress(); });
         expect(screen.findByTestId('projects-search')).not.toBeNull();
+    });
+
+    it('says under an Environment on a phone when it last changed', async () => {
+        deviceTypeMock = 'phone';
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, updatedAtMs: Date.now() - 3 * 60 * 60_000 });
+        homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], currentDeployments: [],
+            runtimeTargetLinks: [], projectSources: [{ id: environment.projectSourceId, name: 'Notes' }], nextCursor: null } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' });
+        } finally { writer.dispose(); }
+        const { ProjectsListView } = await import('./ProjectsListView');
+        const screen = await renderProjects(<ProjectsListView />);
+        const disclosure = await vi.waitFor(() => {
+            const found = screen.findAll(node => /^projects-list-project-.*:disclosure$/.test(String(node.props.testID)) && typeof node.props.onPress === 'function')[0];
+            if (!found) throw new Error(`No Project with an Environment: ${screen.getTextContent()}`);
+            return found;
+        });
+        await act(async () => { disclosure.props.onPress(); });
+        expect(screen.getTextContent()).toContain(formatRelativeTime(environment.updatedAtMs, Date.now()));
     });
 
     it('keeps hidden Projects reachable through the phone Hidden group without rendering checkout leaves', async () => {
