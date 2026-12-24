@@ -15,6 +15,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { LostAccessView } from './LostAccessView';
 
 installTokenStorageWebPlatformMocks();
@@ -97,7 +98,8 @@ describe('LostAccessView', () => {
 
     expect(screen.findByTestId('lost-access-body')?.props.children).toBe('connect.lostAccessNoResetBody');
     expect(screen.findAllByTestId('lost-access-provider-github')).toHaveLength(0);
-    // The body names the recovery key as a way back, so the step leads there.
+    // Whoever lost the key can only start a new Account: that is the step's main button, the key stays the quiet one.
+    expect(screen.root.findAllByType(StepPrimaryButton).map((button) => button.props.testID)).toEqual(['lost-access-start-new']);
     await screen.pressByTestIdAsync('lost-access-use-key');
     expect(navigation.push).toHaveBeenCalledWith('/restore/manual');
     // Without the key and without another device a new Account is the only way on.

@@ -2054,7 +2054,8 @@ describe('OnboardingWizardSurface', () => {
         await pressOnboarding(screen, 'onboarding-wizard-primary');
         expect(getOnboardingStepId(screen)).toBe('desktop_handoff');
 
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-desktop-handoff-address')).toBeTruthy());
+        await pressOnboarding(screen, 'onboarding-wizard-desktop-handoff-address');
         expect(getOnboardingStepId(screen)).toBe('connect_home');
         expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe('');
     });

@@ -222,29 +222,23 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             ) : null}
             <StepActions>
                 {providers.length > 0 ? (
-                    <>
-                        {providers.map((providerId) => (
-                            <StepPrimaryButton
-                                key={providerId}
-                                testID={`lost-access-provider-${providerId}`}
-                                title={t('connect.lostAccessContinue', {
-                                    provider: getAuthProvider(providerId)?.displayName ?? providerId,
-                                })}
-                                onPress={() => startReset(providerId)}
-                            />
-                        ))}
-                        {/* The key is still the quieter way back in (lab "I found my key"). */}
-                        <StepQuietAction testID="lost-access-use-key" label={t('connect.restoreWithSecretKeyInstead')}
-                            onPress={openRecoveryKey} />
-                    </>
+                    providers.map((providerId) => (
+                        <StepPrimaryButton
+                            key={providerId}
+                            testID={`lost-access-provider-${providerId}`}
+                            title={t('connect.lostAccessContinue', {
+                                provider: getAuthProvider(providerId)?.displayName ?? providerId,
+                            })}
+                            onPress={() => startReset(providerId)}
+                        />
+                    ))
                 ) : (
-                    <>
-                        <StepPrimaryButton testID="lost-access-use-key" title={t('connect.restoreWithSecretKeyInstead')}
-                            iconName="key" onPress={openRecoveryKey} />
-                        <StepQuietAction testID="lost-access-start-new" label={t('connect.createAccountWithKeyInstead')}
-                            onPress={props.onStartNew} />
-                    </>
+                    <StepPrimaryButton testID="lost-access-start-new" title={t('connect.createAccountWithKeyInstead')}
+                        onPress={props.onStartNew} />
                 )}
+                {/* The key is still the quieter way back in (lab "I found my key"). */}
+                <StepQuietAction testID="lost-access-use-key" label={t('connect.restoreWithSecretKeyInstead')}
+                    onPress={openRecoveryKey} />
             </StepActions>
         </View>
     );

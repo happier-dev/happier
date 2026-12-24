@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
@@ -422,23 +422,17 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
                 // The choice is a field like the ones above it: its label, the choice, what it means as help.
                 <View style={{ gap: space.s8 }}>
                     <MachineEnrollFieldLabel>{t('settings.machineEnrollRemoteSshAuthMethodLabel')}</MachineEnrollFieldLabel>
-                    {/* Long translations stay reachable: the choice scrolls rather than clipping a label. */}
-                    <ScrollView
-                        testID={`${testIDs.sshAuthMethod ?? resolveTestID('sshAuthMethod')}-scroller`}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        style={{ flexGrow: 0, alignSelf: 'flex-start', maxWidth: '100%' }}
-                    >
-                        <SegmentedTabBar
-                            role="radiogroup"
-                            tabs={authTabs}
-                            activeTabId={value.authMode}
-                            onSelectTab={handleAuthModeChange}
-                            testIDPrefix={testIDs.sshAuthMethod ?? resolveTestID('sshAuthMethod')}
-                            accessibilityLabel={t('settings.machineEnrollRemoteSshAuthMethodLabel')}
-                            segmentSizing="content"
-                        />
-                    </ScrollView>
+                    {/* Where the three ways don't fit (a phone, long translations) the choice is one field select. */}
+                    <SegmentedTabBar
+                        role="radiogroup"
+                        tabs={authTabs}
+                        activeTabId={value.authMode}
+                        onSelectTab={handleAuthModeChange}
+                        testIDPrefix={testIDs.sshAuthMethod ?? resolveTestID('sshAuthMethod')}
+                        accessibilityLabel={t('settings.machineEnrollRemoteSshAuthMethodLabel')}
+                        segmentSizing="content"
+                        overflow={{ label: t('settings.machineEnrollRemoteSshAuthMethodLabel') }}
+                    />
                     <MachineEnrollFieldSupport>
                         {t(value.authMode === 'keyfile'
                             ? 'addFlows.sshSignInKeyFile'

@@ -115,7 +115,7 @@ describe('SshCredentialsFields', () => {
         expect(screen.findByTestId('ssh-fields-sshPasswordInput')).toBeTruthy();
     });
 
-    it('keeps every form authentication label at its content width in a horizontally reachable group', async () => {
+    it('keeps every form authentication label at its content width and never behind a sideways scroll', async () => {
         const onChange = vi.fn();
         const { SshCredentialsFields } = await import('./SshCredentialsFields');
         const screen = await renderScreen(React.createElement(SshCredentialsFields, {
@@ -126,7 +126,9 @@ describe('SshCredentialsFields', () => {
 
         const authBar = screen.find((node) => node.props?.testIDPrefix === 'ssh-fields-sshAuthMethod' && Array.isArray(node.props?.tabs));
         expect(authBar.props.segmentSizing).toBe('content');
-        expect(screen.findAll((node) => node.props?.horizontal === true && node.props?.testID === 'ssh-fields-sshAuthMethod-scroller')).toHaveLength(1);
+        // A row too narrow for the three ways becomes one field select (the bar's own fit), not a cut-off strip.
+        expect(authBar.props.overflow).toBeTruthy();
+        expect(screen.findAll((node) => node.props?.horizontal === true)).toHaveLength(0);
         const password = screen.findHostByTestId('ssh-fields-sshAuthMethod:password')!;
         const surface = password.find((node) => node.type === 'View'
             && node.props.dataSet?.surface === 'tab-bar' && node.props.dataSet?.part === 'tab');

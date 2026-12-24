@@ -322,7 +322,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     if (params.stepId === 'desktop_handoff') {
         return (
             <React.Suspense fallback={null}>
-                <LazyWebDesktopRelayHostHandoffContent testID={`${params.testIDPrefix}-desktop-handoff`} />
+                <LazyWebDesktopRelayHostHandoffContent testID={`${params.testIDPrefix}-desktop-handoff`} onOpenHomeAddress={params.onOpenConnectHome} />
             </React.Suspense>
         );
     }

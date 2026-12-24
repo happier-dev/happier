@@ -826,9 +826,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const primaryLabel =
         stepId === 'welcome'
             ? t('setupOnboarding.letsStart')
-            : stepId === 'desktop_handoff'
-                ? t('setupOnboarding.webDesktopOnlyPrimary')
-                : t('common.continue');
+            : t('common.continue');
 
     const selectedRelayFooterUrl = React.useMemo(() => {
         if (stepId !== 'relay_select') return null;
@@ -1129,8 +1127,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                     ? undefined
                 : stepId === 'relay_select'
                     ? handleAdvance
-                : stepId === 'desktop_handoff'
-                    ? handleOpenConnectHome
                         : stepId === 'relay_access'
                             ? handleRelayAccessAdvance
                         : stepId === 'relay_access_prereqs'

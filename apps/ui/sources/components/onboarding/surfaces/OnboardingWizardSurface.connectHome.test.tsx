@@ -354,7 +354,10 @@ describe('first-run custom Home address connection', () => {
         await screen.pressByTestIdAsync('onboarding-wizard-primary');
         await flushHookEffects({ cycles: 3, turns: 3 });
         await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-desktop-handoff')).toBeTruthy());
-        await screen.pressByTestIdAsync('onboarding-wizard-primary');
+        // The page is about the command: Copy is its one main button, and the address it prints is the quiet way on.
+        expect(screen.findAllByTestId('onboarding-wizard-primary')).toHaveLength(0);
+        expect(screen.findByTestId('onboarding-wizard-desktop-handoff-copy')).toBeTruthy();
+        await screen.pressByTestIdAsync('onboarding-wizard-desktop-handoff-address');
         await typeAndConnect(screen, printed);
 
         await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());

@@ -14,6 +14,9 @@ import { CodeBlockView } from './CodeBlockView';
 
 export type CommandOs = 'macos' | 'linux' | 'windows';
 
+/** A one-line command with a long Home address stays whole. */
+const FIRST_PART_CHARACTERS = 400;
+
 export const COMMAND_OS_ORDER: readonly CommandOs[] = ['macos', 'linux', 'windows'];
 
 /**
@@ -39,6 +42,8 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
      * wrapped command with Copy at its top right; the field's label and hint are its `HappierField`'s.
      */
     presentation?: 'block' | 'line' | 'field';
+    /** `line` where copying is the page's main task: the page's own Copy button under the row, in place of the row's glyph. */
+    renderCopy?: (command: string) => React.ReactNode;
 }>) {
     const styles = stylesheet;
     const [ownOs, setOwnOs] = React.useState<CommandOs>(props.detectedOs ?? 'macos');
@@ -87,9 +92,10 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
                                 {lineCommand}
                             </Text>
                         </View>
-                        <CopyIconButton testID={`${props.testID}.copy`} text={lineCommand} />
+                        {props.renderCopy ? null : <CopyIconButton testID={`${props.testID}.copy`} text={lineCommand} />}
                     </GlassSurface>
                 )}
+                {lineCommand === null ? null : props.renderCopy?.(lineCommand)}
             </View>
         );
     }
@@ -110,7 +116,7 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
                 </View>
                 {fieldCommand === null ? (props.unavailableContent ?? <Text>{t('common.unavailable')}</Text>) : (
                     <View style={styles.fieldBox}>
-                        <Text testID={`${props.testID}.code`} style={styles.fieldCode} selectable>{fieldCommand}</Text>
+                        <Text testID={`${props.testID}.code`} style={styles.fieldCode} numberOfLines={8} ellipsizeMode="tail" selectable>{fieldCommand}</Text>
                         <CopyIconButton testID={`${props.testID}.copy`} text={fieldCommand} />
                     </View>
                 )}
@@ -140,8 +146,10 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
                 language={os === 'windows' ? 'powershell' : 'bash'}
                 showHeaderRow
                 headerLeft={header}
-                // The one command must be fully readable: it wraps, never scrolls out of sight.
+                // The one command must be fully readable: it wraps, never scrolls out of sight. A self-built Home's
+                // script shows its first lines, so the progress line under the block stays in view.
                 wrap
+                firstPartCharacters={FIRST_PART_CHARACTERS}
                 showCopyButton
                 scrollTestID={`${props.testID}.code`}
             />}
