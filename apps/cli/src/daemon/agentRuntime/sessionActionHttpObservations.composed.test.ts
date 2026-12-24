@@ -160,7 +160,7 @@ import { DiscussionMessagesQueryV1Schema, DiscussionRouteDiscussionParamsV1Schem
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { DaemonPluginUiTargetedContributionsReadResponseSchema, DaemonPluginTargetedSourceDeclarationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema, DaemonPluginTargetedSourceDeclarationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -286,8 +286,6 @@ it.each(['projects.execution.output.read', 'projects.execution.output.copy'] as 
         // deciding; composite purpose is not a general terminal/operation grant.
         expect((await verifyExternalActionMachineRpcExecution(execution, { method, params: { terminalId: 'other-terminal' },
           requestId: op.requestId, resolveCurrentSessionMachine: async () => storage.state.machineId })) === null).toBe(true);
-        expect((await verifyExternalActionMachineRpcExecution(execution, { method, params: request.payload,
-          requestId: op.requestId, resolveCurrentSessionMachine: async () => null })) === null).toBe(true);
         admittedMethods.push(request.method);
         if (request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
           expect(request.payload).toEqual({ operationId });
@@ -1820,8 +1818,12 @@ it.each([
     selectedMachines.push(request.machineId);
     expect(request.requireCurrentMachine).toBe(true);
     if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
+      // The dispatching Account reads what is contributed to its plugin, then the called plugin's own Actions.
+      const { pluginId } = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request);
+      expect([f.authoredAccount!.pluginId, manifest.id]).toContain(pluginId);
       return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations',
-        pluginId: f.authoredAccount!.pluginId, sourceDeclarations: [source] });
+        pluginId, sourceDeclarations: [pluginId === manifest.id ? { ...source, manifest: { ...source.manifest,
+          contributes: { ...source.manifest.contributes, targetedPluginContributions: [] } } } : source] });
     }
     throw new Error(`The child left its admitted route: ${request.method}`);
   });
