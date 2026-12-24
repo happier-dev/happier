@@ -898,7 +898,10 @@ export const designActions = {
     }, { invokingUi: true,
         description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
             + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
-            + 'A null parentId is the top level of the frame, and mutationId is any new id.' }),
+            + 'A null parentId is the top level of the frame, and mutationId is any new id. '
+            + 'To change an element that is already there, use its layer id instead of adding another: { op: "set_text", nodeId, text } on its text node, '
+            + '{ op: "set_styles", nodeId, styles: { color: "#8b0000" } } or { op: "delete", nodeId }. '
+            + 'To undo a saved edit, use turn/restore with the bodyVersion from before it.' }),
     [ids.selection]: action(ids.selection, { key: 'plugins.design.actions.selection.read', fallback: 'Read selected layers' }, z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
@@ -1009,6 +1012,9 @@ export const designActions = {
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
         invokingUi: true,
+        description: 'Undo: puts a Design back exactly as it was in an earlier version. Pass { ref, expectedRevision, bodyVersion }: '
+            + 'expectedRevision is the current revision, bodyVersion the version to go back to. '
+            + 'An edit made on bodyVersion 9 is undone with bodyVersion 9.',
         confirmVerb: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         confirmation: {
             title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },
