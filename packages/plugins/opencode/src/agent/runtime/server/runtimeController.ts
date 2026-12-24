@@ -1702,8 +1702,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       : undefined;
     // OpenCode names the enclosing call as the source of nested asks (a Code Mode program, or a shell command's
     // directory access); only a call of the requested tool itself is what the person is approving.
-    const toolInput = sourcePart?.tool === parsedAsk?.permission ? asRecord(sourcePart?.state.input) : null;
-    const ask = parsedAsk && sourcePart && isOpenCodePermissionOfTool(parsedAsk.permission, sourcePart.tool)
+    const ownCall = parsedAsk && sourcePart && isOpenCodePermissionOfTool(parsedAsk.permission, sourcePart.tool) ? sourcePart : null;
+    const toolInput = asRecord(ownCall?.state.input);
+    const ask = parsedAsk && ownCall
       ? { ...parsedAsk, asksForCall: true as const, ...(toolInput ? { toolInput } : {}) } : parsedAsk;
     if (!ask) {
       const requestId = readOpenCodePermissionRequestId(properties);

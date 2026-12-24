@@ -254,7 +254,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
         const part = putPart(running, { type: 'tool', callID, tool, state: { status: 'running', input } });
         const [reply, message] = await new Promise<[string, string?]>(resolve => {
           answers.set(id, (...given) => resolve(given));
-          running.server.emit('permission.asked', { id, sessionID: running.sessionID, permission, patterns: Object.values(input), metadata: {}, always: ['*'],
+          running.server.emit('permission.asked', { id, sessionID: running.sessionID, permission, patterns: permission === 'edit' && 'filePath' in input ? [input.filePath] : Object.values(input), metadata: {}, always: ['*'],
             tool: { messageID: running.assistant.info.id, callID } });
         });
         const allowed = reply !== 'reject';

@@ -175,7 +175,11 @@ export function buildOpenCodePermissionApprovalRequest(
       // tool policy and presentation consume its operands, not that envelope.
       // The call's own input is what will run. A shell request's resources are its parsed subcommands, and
       // V2 sends no metadata for them, so neither alone shows the command the person is approving.
-      input: AgentRuntimeJsonValueSchema.parse(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+      input: AgentRuntimeJsonValueSchema.parse({
+        // The resources of a file change are the files, so the question and its row can name them.
+        ...(ask.permission === 'edit' && ask.patterns.length > 0 ? { file_path: ask.patterns.join(', ') } : {}),
+        ...(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+      }),
     },
     allowSessionPersistence: true,
     nativeChoices: {
