@@ -126,7 +126,7 @@ const createSessionPendingCall = makeToolCall({
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' }, updatedAt: 0 },
       title: 'Authorization check helper',
-      configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, options: {} },
+      configuration: { permissionIntent: { value: 'default', updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, options: {} },
     },
   },
   result: {
@@ -378,7 +378,9 @@ describe('ToolFullView as the tool-details page', () => {
     expect(headerOutcome(screen)).toBe('toolView.outcome.pending');
     expect(screen.tree.root.findAll((node) => node.props.testID === 'tool-details-pending').length).toBeGreaterThan(0);
     const visible = collectHostText(screen.tree).join('\n');
-    expect(visible).toContain('/home/happier');
+    // On web a path has break chances after its separators, so its one line is several text children.
+    expect(screen.tree.root.findAll(node => typeof node.type === 'string'
+      && node.children.filter(child => typeof child === 'string').join('') === '/home/happier')).not.toHaveLength(0);
     for (const mechanism of ['Creation key', 'fix-r45-auth-helper', 'Plugin id', 'Retry with same creation key', 'Updated at', 'null', 'toolView.outcome.completed']) {
       expect(visible).not.toContain(mechanism);
     }

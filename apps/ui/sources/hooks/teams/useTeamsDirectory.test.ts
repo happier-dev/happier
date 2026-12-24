@@ -92,7 +92,8 @@ beforeEach(async () => {
     runtimeFetchMock.mockReset();
     getCredentialsForServerUrlMock = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
     getCredentialsForServerUrlMock.mockImplementation(async url => {
-        const token = directoryHome.findByServerUrl(url)?.token;
+        // The Agent model cases restore their Account from the vault, as at app boot.
+        const token = directoryHome.findByServerUrl(url)?.token ?? modelAccount.home.findByServerUrl(url)?.token;
         return token ? { token } : null;
     });
     // Only the Team directory HTTP leaf is varied by these cases. The real

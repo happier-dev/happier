@@ -128,10 +128,10 @@ it('demands content only for the saved Board Session followed by a widget', asyn
         candidates: [descriptor], title: 'Board', scope: board, context: {}, setInputs: async () => ({ ok: true }), testID: 'board',
     }));
     const independent = await mount(ownBinding);
-    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId, 'session')).toBe(false);
+    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId)).toBe(false);
     await independent.unmount();
     const following = await mount(follow('session'));
-    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId, 'session')).toBe(true);
+    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId)).toBe(true);
     await following.unmount();
 });
 

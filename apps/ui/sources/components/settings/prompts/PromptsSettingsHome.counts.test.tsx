@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
 // Native rendering and navigation are boundaries; catalog/store/count logic stays real.
 vi.mock('react-native', async () => {
@@ -29,14 +28,9 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { Item } = await import('@/components/ui/lists/Item');
 const { applyPromptLibraryCatalogSnapshot, beginPromptLibraryCatalogLoad, resetPromptLibraryCatalogSnapshotsForTests }
     = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
-const { applyProfileCatalogSnapshot, beginProfileCatalogLoad, resetProfileCatalogSnapshotsForTests }
-    = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
-const { resetProfileCatalogEngineForTests } = await import('@/sync/engine/settings/profileCatalogEngine');
 const { t } = await import('@/text');
 const scope = { serverId: 'counts-server', accountId: 'counts-account' };
-const emptyProfiles = { status: 'ready' as const, records: [], diagnostics: [], source: 'destination' as const,
-    authority: 'inactive' as const, control: null, controlRevision: 'absent' as const, referenceGuardRevision: 1 };
 const rowIds = ['settings-prompts-library-prompts',
     'settings-prompts-templates', 'settings-prompts-stacks', 'settings-prompts-folders'];
 let previousState = storage.getState();
@@ -51,9 +45,7 @@ beforeEach(async () => {
 afterEach(async () => {
     await standardCleanup();
     resetPromptLibraryCatalogEngineForTests();
-    resetProfileCatalogEngineForTests();
     resetPromptLibraryCatalogSnapshotsForTests();
-    resetProfileCatalogSnapshotsForTests();
     storage.setState(previousState);
 });
 
@@ -75,7 +67,6 @@ describe('PromptsSettingsHome catalog counts', () => {
                 rawSettings: { promptFoldersV1: { v: 1, folders: [{ id: 'existing-folder', name: 'Existing' }] } },
                 sourceSettingsVersion: 1,
             }, true);
-            applyProfileCatalogSnapshot(scope, emptyProfiles, true);
             storage.setState({ settingsScope: scope, artifactsLoaded: true, isDataReady: true });
         });
         const count = (value: number) => t('promptLibrary.surface.itemCount', { count: value });
@@ -93,22 +84,25 @@ describe('PromptsSettingsHome catalog counts', () => {
         expect(detail('settings-prompts-templates')).toBe(count(0));
 
         await act(async () => {
-            const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-counts', enabled: true, secretBindings: {},
-                definition: { kind: 'inline', profile: { v: 3, id: 'profile-counts', name: 'Counts profile',
-                    extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
-                    defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } },
-                promptStack: [{ id: 'profile-entry', ref: { kind: 'doc', artifactId: 'doc' }, enabled: true, placement: 'system_append' }],
-            });
-            applyProfileCatalogSnapshot(scope, { ...emptyProfiles, records: [{ record, revision: 1 }] }, true);
+            applyPromptLibraryCatalogSnapshot(scope, {
+                catalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
+                rawSettings: {
+                    promptFoldersV1: { v: 1, folders: [{ id: 'existing-folder', name: 'Existing' }] },
+                    promptStacksV1: { v: 1, surfaces: { coding: [
+                        { id: 'coding-entry', ref: { kind: 'doc', artifactId: 'doc' }, enabled: true, placement: 'system_append' },
+                    ], voice: [], profilesById: {} } },
+                },
+                sourceSettingsVersion: 2,
+            }, true);
         });
         expect(detail('settings-prompts-stacks')).toBe(count(1));
 
-        await act(async () => { beginPromptLibraryCatalogLoad(scope); beginProfileCatalogLoad(scope); });
+        await act(async () => { beginPromptLibraryCatalogLoad(scope); });
         expect(detail('settings-prompts-folders')).toBe(count(1));
         expect(detail('settings-prompts-stacks')).toBe(count(1));
         await act(async () => {
             applyPromptLibraryCatalogSnapshot(scope, {
-                catalog: { status: 'unavailable', reason: 'unauthorized' }, rawSettings: {}, sourceSettingsVersion: 1,
+                catalog: { status: 'unavailable', reason: 'unauthorized' }, rawSettings: {}, sourceSettingsVersion: 2,
             }, true);
         });
         for (const id of rowIds.slice(1)) expect(detail(id), id).toBeUndefined();
