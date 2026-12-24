@@ -30,6 +30,7 @@ import {
   useUsagePluginTheme,
   UsageShowAllRows,
   type UsageBodyProps,
+  isUsageCoverageFailure,
 } from './usageBodyKit';
 import { capacityMeterTone as capacityTone, type UsagePlanAccount, type UsagePlanPool, type UsagePlanWindow } from './plans/usagePlansModel';
 import {
@@ -579,6 +580,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         ])} />
     </ChartDatum>
   ) : null;
+  // A failed read with nothing drawn is said once, by the states line: the names under it then need no second count.
+  const nothingRead = drawn.length === 0 && projection.accounts.some(account => isUsageCoverageFailure(account.state));
   const accountStates = (
     <UsagePlanAccountStates
       accounts={projection.accounts}
@@ -779,7 +782,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
           (acceptance 11-22 #45). Under the pooled bar the count joins its one line. */}
       {unreadNames.length > 0 && !equalRows && !compact && !(pooledHeadline !== null && pooled) ? (
-        <UsagePlanDisclosure title={t('usage.board.plans.capacityNotRead', { count: unreadNames.length })} testID={`${props.testID}.unread`}>
+        <UsagePlanDisclosure title={nothingRead ? t('common.details') : t('usage.board.plans.capacityNotRead', { count: unreadNames.length })} testID={`${props.testID}.unread`}>
           <Text style={[styles.subline, text.detail]}>{unreadNames.join(', ')}</Text>
         </UsagePlanDisclosure>
       ) : null}

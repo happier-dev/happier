@@ -1290,9 +1290,11 @@ it('says a failed Limits read on the Usage page as its siblings do: one Not read
   expect(text).not.toContain(t('common.retry'));
   expect(text).not.toContain(t('usage.board.page.coverageFailed', { sources: '' }).replace(/\s*\.$/, ''));
   expect(screen.findHostByTestId('capacity.accountsLine')).toBeNull();
-  // The accounts stay one press away, after the line that says they were not read.
-  expect(text).toContain(t('usage.board.plans.capacityNotRead', { count: 4 }));
-  expect(text.indexOf(t('usage.board.page.notReadTitle'))).toBeLessThan(text.indexOf(t('usage.board.plans.capacityNotRead', { count: 4 })));
+  // The accounts stay one press away, after the one line: a count of them would say "not read" a second time.
+  expect(text).not.toContain(t('usage.board.plans.capacityNotRead', { count: 4 }));
+  expect(text.indexOf(t('usage.board.page.notReadTitle'))).toBeLessThan(text.indexOf(t('common.details')));
+  await screen.pressByTestIdAsync('capacity.unread-header');
+  expect(screen.getTextContent()).toContain('Claude account');
 });
 
 it('draws Limits on Overview and Plans as the one list of equal rows under the Usage hero, colour only at risk, the switching order kept on Plans (plan 07 row 6)', async () => {
