@@ -3,6 +3,8 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { resolveResumeFailurePresentation } from './resolveResumeFailurePresentation';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { t } from '@/text';
 
 describe('session resume failure presentation', () => {
@@ -192,6 +194,18 @@ describe('session resume failure presentation', () => {
             kind: 'alert', message: t('session.resumeConversationUnavailable'), errorCode: 'SPAWN_VALIDATION_FAILED',
             reasonCode: 'codex_continuation_unreachable', recovery: 'continue_from_transcript',
         });
+    });
+
+    it('says a refusal that carries only its code in words', () => {
+        const code = 'requester_account_material_unavailable';
+        const say = (errorCode: string, errorMessage: string, failureCause?: ActionExecuteFailure['failureCause']) =>
+            resolveResumeFailurePresentation({ errorCode, errorMessage, failureCause }, 'Resume failed');
+        // The code stays with the alert's technical details.
+        expect(say(code, code, refuseActionOnSessionWithoutRequesterSignInV1().failureCause)).toEqual({
+            kind: 'alert', errorCode: code, message: t('errors.sessionOnOthersMachineUnavailable') });
+        expect(say('some_new_refusal', 'some_new_refusal')).toMatchObject({ message: 'Resume failed' });
+        expect(say('target_unavailable', 'target_unavailable:session.open')).not.toMatchObject({ message: expect.stringContaining('_') });
+        expect(say('some_new_refusal', 'The computer said why.')).toMatchObject({ message: 'The computer said why.' });
     });
 
     it('leaves Resume available after a retryable native inspection failure', () => {

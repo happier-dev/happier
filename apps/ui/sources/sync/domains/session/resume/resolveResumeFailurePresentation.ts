@@ -1,8 +1,10 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { t } from '@/text';
 
@@ -18,6 +20,7 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     errorMessage?: string | null;
     details?: unknown;
     errorDetail?: unknown;
+    failureCause?: ActionExecuteFailure['failureCause'];
 }>, fallbackMessage: string, agentTarget?: PersistedBackendTargetRefV2 | null): ResumeFailurePresentation {
     const errorCode = typeof result.errorCode === 'string' ? result.errorCode.trim() : '';
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
@@ -76,5 +79,8 @@ export function resolveResumeFailurePresentation(result: Readonly<{
         return { kind: 'alert', message: fallbackMessage, errorCode };
     }
     const message = typeof result.errorMessage === 'string' ? result.errorMessage.trim() : '';
-    return { kind: 'alert', message: message || fallbackMessage, ...(errorCode ? { errorCode } : {}) };
+    // A refusal may carry only its code, alone or with the Action it names: the person reads its words.
+    const reason = errorCode && (message === errorCode || message.startsWith(`${errorCode}:`)) ? resolveActionExecutionFailureMessage(
+        { ok: false, errorCode, error: message, ...(result.failureCause ? { failureCause: result.failureCause } : {}) }, fallbackMessage) : message;
+    return { kind: 'alert', message: reason || fallbackMessage, ...(errorCode ? { errorCode } : {}) };
 }

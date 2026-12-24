@@ -4989,7 +4989,8 @@ export function useSessionComposerController({
                     return false;
                 }
                 if (showCloudConsent(result.errorCode, result.error)) return false;
-                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details },
+                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details,
+                    failureCause: result.failureCause },
                     t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));
                 const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
                 if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
