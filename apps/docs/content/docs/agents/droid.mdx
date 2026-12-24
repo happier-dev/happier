@@ -32,9 +32,10 @@ Factory.
 
 Start a session with `happier droid`. Happier uses the shared ACP lifecycle for
 new sessions, resume, cancellation, follow-up prompts, and execution runs.
-Models, reasoning choices, and autonomy modes are projected from Droid's ACP
-configuration options, so the labels and choices follow the installed Droid
-version and your organization policy.
+Models and reasoning choices are projected from Droid's ACP configuration
+options, so the labels and choices follow the installed Droid version and your
+organization policy. Droid's own autonomy level isn't a separate choice; the
+permission sets it.
 
 The Session's permission sets Droid's own mode when a Session or execution run
 starts, when a Session is reopened, and when you change the permission:
@@ -50,8 +51,9 @@ In **Default** and **Read only**, Droid asks before it edits files, runs
 commands that change something or fetches pages; an execution run in
 **Read only** refuses edits and such commands without asking. Droid ends its
 turn after a refusal. In **Auto**, Droid also fetches pages and writes outside
-the working folder without asking. If Droid does not accept the mode, the
-Session does not start and shows the reason.
+the working folder without asking. If Droid doesn't offer the mode for **Auto**
+or **YOLO**, the next one that asks more is used. If it doesn't accept the mode,
+the Session does not start and shows the reason.
 
 Droid never asks about reading: file reads and commands such as `ls` or
 `git status` run in every mode, also when a Preset lists the allowed tools. A

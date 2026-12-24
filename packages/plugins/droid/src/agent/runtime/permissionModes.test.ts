@@ -25,13 +25,13 @@ async function withDroid(run: (droid: Readonly<{
   open: (request: Partial<AgentSessionOpenRequest>) => ReturnType<typeof createPublicAcpSession>;
   openRun: (permission: AgentPermissionIntentV1) => ReturnType<typeof createPublicAcpExecutionRunConversation>;
   mode: () => string;
-}>) => Promise<void>, answer: 'takes_modes' | 'refuses_modes' = 'takes_modes') {
+}>) => Promise<void>, answer: 'takes_modes' | 'refuses_modes' = 'takes_modes', offered: readonly string[] = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high']) {
   await withTempDir('droid-permission-modes-', async dir => {
     const modePath = join(dir, 'mode');
     const peer = writeAcpTestAgentScript({ dir, fileName: 'droid.mjs', source: `
       import { writeFileSync } from 'node:fs';
       import { createInterface } from 'node:readline';
-      const modes = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'];
+      const modes = ${JSON.stringify(offered)};
       let mode = 'auto-medium';
       const save = () => writeFileSync(${JSON.stringify(modePath)}, mode);
       save();
@@ -125,6 +125,19 @@ describe('Droid permission modes', () => {
       const run = await droid.openRun('read-only');
       try { expect(droid.mode()).toBe('normal'); } finally { await run.dispose(); }
     });
+  });
+
+  it.each([
+    ['yolo', ['normal', 'spec', 'auto-low', 'auto-medium'], 'auto-medium'],
+    ['yolo', ['normal', 'spec', 'auto-low'], 'auto-low'],
+    ['safe-yolo', ['normal', 'spec', 'auto-medium', 'auto-high'], 'normal'],
+  ] as const)('starts %s in the next mode that asks more when Droid offers only %j', async (permission, offered, mode) => {
+    await withDroid(async droid => {
+      const session = await droid.open({ configuration: configured(permission) });
+      try { expect(droid.mode()).toBe(mode); } finally { await session.dispose(); }
+      await expect(droid.open({ configuration: { ...configured(permission), allowedTools: ['Read'], unlistedTools: 'deny' } }))
+        .rejects.toMatchObject({ code: 'agent_tool_list_unsupported' });
+    }, 'takes_modes', offered);
   });
 
   it('refuses the start when Droid does not take the mode', async () => {
