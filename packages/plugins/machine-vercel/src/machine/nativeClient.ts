@@ -322,10 +322,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     }
     return { exitCode: result.data.command.exitCode, stdout, stderr };
   }
-  async function put(native: Native, path: string, bytes: Uint8Array, mode = 0o600, options?: Readonly<{ captureLogs?: boolean }>) {
+  async function put(native: Native, path: string, bytes: Uint8Array, mode = 0o600) {
     if (!path.startsWith('/') || path.includes('\0') || !Number.isInteger(mode) || mode < 0 || mode > 0o777) fail('invalid_request');
     const command = 'umask 077; cat > ' + quote(path) + ' && chmod ' + mode.toString(8) + ' ' + quote(path);
-    const result = await execute(native, ['sh', '-c', command], bytes, undefined, options);
+    const result = await execute(native, ['sh', '-c', command], bytes, undefined, { captureLogs: false });
     if (result.exitCode !== 0) fail('vercel_file_unconfirmed');
   }
   async function bootstrap(_resource: VercelResource): Promise<MachineProvisionerBootstrapCarrierV1> {

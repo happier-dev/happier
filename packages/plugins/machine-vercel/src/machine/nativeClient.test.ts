@@ -457,7 +457,9 @@ describe('Vercel retained REST resource', () => {
       name: 'PluginError', code: 'credential_unavailable', details: { nativeCause: { httpStatusClass: '4xx' } },
     });
     expect(MachineProvisionerPowerResultV1Schema.parse(await client.putFile({ resource, guestPath: '/payload', bytesBase64: 'YQ==' })))
-      .toEqual({ kind: 'unknown', code: 'credential_unavailable', nativeCause: { httpStatusClass: '4xx' } });
+      // An upload has no output to report, so its result never depends on the command log.
+      .toEqual(stage === 'logs' ? { kind: 'confirmed' }
+        : { kind: 'unknown', code: 'credential_unavailable', nativeCause: { httpStatusClass: '4xx' } });
   });
 
   it('preserves binary stdin and UTF-8 output through the native exec role', async () => {

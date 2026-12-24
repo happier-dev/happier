@@ -71,7 +71,7 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
         while (nextFile < definition.cli.files.length) {
           signal?.throwIfAborted();
           const file = definition.cli.files[nextFile++]!;
-          await io.put(current, directory + '/' + file.path, decodeBase64(file.contentsBase64), 0o600, { captureLogs: false });
+          await io.put(current, directory + '/' + file.path, decodeBase64(file.contentsBase64));
         }
       }));
       const script = 'trap \'rm -rf -- "$1"\' EXIT\n'
