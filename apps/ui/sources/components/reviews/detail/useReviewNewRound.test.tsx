@@ -106,7 +106,7 @@ it.each([
     metadata: { machineId: 'selected-machine', host: 'tester.local', path: '/repo' } })]);
   storage.getState().updateSessionProjectScmSnapshot('fixing-session', { ...scmNetworkSnapshot,
     projectKey: 'selected-machine:/repo', branch: { ...scmNetworkSnapshot.branch, ahead },
-    pullRequestStatus: { provider: scmProvider, headBranch: 'main', openPullRequest: { provider: scmProvider, number, title: 'PR',
+    pullRequestStatus: { provider: scmProvider, baseBranch: 'dev', headBranch: 'main', openPullRequest: { provider: scmProvider, number, title: 'PR',
       url: `https://github.com/acme/repo/pull/${number}`, state: 'open', baseBranch: 'dev', headBranch: 'main' } } }, scope.serverId);
   const record: ReviewArtifactV1 = { ...review, rounds: [{
     ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: [], runs: [{ kind: 'workflow', runId: 'source-workflow' }],
