@@ -22,7 +22,7 @@
  */
 
 import * as React from 'react';
-import { useTriageDetailFilesCount, useTriageEvidenceDisclosure } from '@happier-dev/triage-sources/ui';
+import { providerMarkdownDisplayText, useTriageDetailFilesCount, useTriageEvidenceDisclosure } from '@happier-dev/triage-sources/ui';
 import { BITBUCKET_TRIAGE_DESCRIPTOR } from '../triage/source/descriptor.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
@@ -334,7 +334,7 @@ function OverviewPanel({
         {description === null ? null : (
           <Stack gap="small">
             <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.description" fallback="Description" />
-            <Markdown value={description} />
+            <Markdown value={providerMarkdownDisplayText(description)} />
           </Stack>
         )}
         {statusFields.length === 0 ? null : (

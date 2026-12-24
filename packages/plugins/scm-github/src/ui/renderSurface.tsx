@@ -166,7 +166,7 @@ import type {
   GithubProjectedTimelineRowV1,
 } from '../triage/detail/projection.js';
 import { GITHUB_CHANGED_FILES_CEILING_V1 } from '../triage/detail/routes.js';
-import { githubMarkdownDisplayText } from '../triage/detail/markdown/projectGithubMarkdownForDisplay.js';
+import { providerMarkdownDisplayText } from '@happier-dev/triage-sources/ui';
 import { GithubOverviewMarkdown } from './detail/markdown.js';
 import { GithubIssueOpeningDetailV1Schema, type GithubOverviewResultV1 } from '../triage/detail/contracts.js';
 import {
@@ -2829,7 +2829,7 @@ function GithubCheckDetails({ row }: Readonly<{ row: GithubProjectedCheckRowV1 }
             fallback="GitHub has no summary for this check. Its full log is on GitHub."
           />
         )
-        : <Markdown value={githubMarkdownDisplayText(row.logExcerpt)} />}
+        : <Markdown value={providerMarkdownDisplayText(row.logExcerpt)} />}
       {row.truncated === true
         ? (
           <Text

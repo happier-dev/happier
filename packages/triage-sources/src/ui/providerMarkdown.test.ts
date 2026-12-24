@@ -1,32 +1,32 @@
 import { describe, expect, it } from 'vitest';
 
-import { githubMarkdownDisplayText, projectGithubMarkdownForDisplay } from './projectGithubMarkdownForDisplay.js';
+import { providerMarkdownDisplayText, projectProviderMarkdownForDisplay } from './providerMarkdown.js';
 
 const ASSET = 'https://github.com/user-attachments/assets/01234567-89ab-cdef-0123-456789abcdef';
 const VIDEO = 'https://media.example.test/demo.mp4';
 const VIDEO_SOURCE = 'https://media.example.test/demo.webm';
 const VIDEO_BLOCK = `<video controls>\n  <source src="${VIDEO_SOURCE}">\n</video>`;
 
-describe('GitHub Markdown display projection', () => {
+describe('provider Markdown display projection', () => {
   it('titles a GitHub alert as GitHub does instead of showing its marker, and leaves code alone', () => {
-    expect(githubMarkdownDisplayText('> [!IMPORTANT]\n> Run the migration first.\n'))
+    expect(providerMarkdownDisplayText('> [!IMPORTANT]\n> Run the migration first.\n'))
       .toBe('> **Important**\n> Run the migration first.\n');
-    expect(githubMarkdownDisplayText('```\n> [!NOTE]\n```\n')).toBe('```\n> [!NOTE]\n```\n');
+    expect(providerMarkdownDisplayText('```\n> [!NOTE]\n```\n')).toBe('```\n> [!NOTE]\n```\n');
   });
 
   it('preserves GitHub HTML image destinations as Markdown without executing HTML or touching code', () => {
     const source = 'https://github.com/user-attachments/assets/screenshot';
-    expect(githubMarkdownDisplayText(`<img width="800" alt="image" src="${source}">`))
+    expect(providerMarkdownDisplayText(`<img width="800" alt="image" src="${source}">`))
       .toBe(`![image](${source})`);
-    expect(githubMarkdownDisplayText(`<img src="${source}" />`)).toBe(`![](${source})`);
-    expect(githubMarkdownDisplayText('<img alt="image" src="javascript:alert(1)">')).toBe('image');
-    expect(githubMarkdownDisplayText('`<img alt="image" src="https://example.test/a.png">`'))
+    expect(providerMarkdownDisplayText(`<img src="${source}" />`)).toBe(`![](${source})`);
+    expect(providerMarkdownDisplayText('<img alt="image" src="javascript:alert(1)">')).toBe('image');
+    expect(providerMarkdownDisplayText('`<img alt="image" src="https://example.test/a.png">`'))
       .toBe('`<img alt="image" src="https://example.test/a.png">`');
   });
 
   it.each([4, 8, 100])('recognizes video blocks with %i blank lines without hiding the source', (blankLines) => {
     const block = `<video controls>\n${'\n'.repeat(blankLines)}  <source src="${VIDEO_SOURCE}">\n</video>`;
-    expect(projectGithubMarkdownForDisplay(block)).toEqual([
+    expect(projectProviderMarkdownForDisplay(block)).toEqual([
       { kind: 'attachment', media: 'video', url: VIDEO_SOURCE },
     ]);
   });
@@ -41,7 +41,7 @@ describe('GitHub Markdown display projection', () => {
       VIDEO_BLOCK,
       `<video src="${VIDEO}">`,
     ].join('\n');
-    const projected = projectGithubMarkdownForDisplay(input);
+    const projected = projectProviderMarkdownForDisplay(input);
     const markdown = projected.filter((segment) => segment.kind === 'markdown').map((segment) => segment.value).join('');
     expect(markdown).toContain(`[${VIDEO}](${VIDEO})`);
     expect(markdown).toContain(`[${VIDEO_SOURCE}](${VIDEO_SOURCE}) trailing prose`);
@@ -67,7 +67,7 @@ describe('GitHub Markdown display projection', () => {
       'After',
     ].join('');
 
-    const projected = projectGithubMarkdownForDisplay(input);
+    const projected = projectProviderMarkdownForDisplay(input);
 
     expect(projected.filter((segment) => segment.kind === 'attachment')).toEqual([
       { kind: 'attachment', media: 'asset', url: ASSET },
@@ -93,7 +93,7 @@ describe('GitHub Markdown display projection', () => {
       VIDEO,
     ].join('\n');
 
-    expect(projectGithubMarkdownForDisplay(input)).toEqual([
+    expect(projectProviderMarkdownForDisplay(input)).toEqual([
       { kind: 'markdown', value: input },
     ]);
   });
@@ -115,7 +115,7 @@ describe('GitHub Markdown display projection', () => {
       'After',
     ].join('\n');
 
-    const text = githubMarkdownDisplayText(input);
+    const text = providerMarkdownDisplayText(input);
 
     expect(text).not.toContain('auto-generated');
     expect(text).not.toContain('multi line note');
@@ -126,7 +126,7 @@ describe('GitHub Markdown display projection', () => {
     expect(text).toContain('<!-- kept -->\n<a href="https://keep.test">kept</a>');
     expect(text).toContain('    <!-- indented code kept -->');
     expect(text).toContain('After');
-    expect(projectGithubMarkdownForDisplay(input).every((segment) => segment.kind !== 'markdown'
+    expect(projectProviderMarkdownForDisplay(input).every((segment) => segment.kind !== 'markdown'
       || !segment.value.includes('review_stack_entry_start'))).toBe(true);
   });
 });

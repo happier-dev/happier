@@ -1,4 +1,4 @@
-export type GithubMarkdownDisplaySegmentV1 =
+export type ProviderMarkdownDisplaySegmentV1 =
   | Readonly<{ kind: 'markdown'; value: string }>
   | Readonly<{ kind: 'attachment'; media: 'asset' | 'video'; url: string }>;
 
@@ -52,7 +52,7 @@ function readHttpUrl(value: string): URL | null {
   }
 }
 
-function standaloneUrlAttachment(line: string): GithubMarkdownDisplaySegmentV1 | null {
+function standaloneUrlAttachment(line: string): ProviderMarkdownDisplaySegmentV1 | null {
   const value = line.trim();
   if (value.length === 0 || /\s/.test(value)) return null;
   const url = readHttpUrl(value);
@@ -106,17 +106,17 @@ function htmlProseToText(value: string): string {
   }));
 }
 
-/** GitHub renders HTML; this display shows its text. Inline code spans stay exact. */
+/** The providers render HTML; this display shows its text. Inline code spans stay exact. */
 function htmlLineToText(line: string): string {
   return line.split(/(`[^`]*`)/).map((part, index) => (index % 2 === 1 ? part : htmlProseToText(part))).join('');
 }
 
 /**
- * Removes what GitHub does not show (HTML comments) and reduces the rest of its inline HTML to
+ * Removes what a provider does not show (HTML comments) and reduces the rest of the inline HTML to
  * Markdown: links and images retain their destinations, any other tag becomes nothing. Fenced and
  * indented code remain exact source bytes, like the attachment projection below.
  */
-function sanitizeGithubHtmlForDisplay(source: string): string {
+function sanitizeProviderHtmlForDisplay(source: string): string {
   if (!source.includes('<')) return source;
   let fence: OpenFence | null = null;
   let inComment = false;
@@ -165,7 +165,7 @@ function sanitizeGithubHtmlForDisplay(source: string): string {
 function videoBlockAttachment(
   lines: readonly SourceLine[],
   start: number,
-): Readonly<{ segment: GithubMarkdownDisplaySegmentV1 | null; nextLine: number }> | null {
+): Readonly<{ segment: ProviderMarkdownDisplaySegmentV1 | null; nextLine: number }> | null {
   const opening = lines[start]?.content.trim();
   if (opening === undefined || !/^<video\b/i.test(opening)) return null;
 
@@ -206,23 +206,24 @@ function projectGithubAlertMarker(bytes: string): string {
 }
 
 /**
- * Separates the small attachment vocabulary GitHub documents from Markdown.
+ * A provider's own Markdown (a description, a remark) as this display can draw it, for every source: no raw HTML,
+ * and the small attachment vocabulary GitHub documents separated from the text.
  *
  * Fenced and indented code remain exact source bytes. In particular, an
  * unterminated or mismatched fence never exposes its apparent links as media.
  */
-export function projectGithubMarkdownForDisplay(
+export function projectProviderMarkdownForDisplay(
   source: string,
-): readonly GithubMarkdownDisplaySegmentV1[] {
+): readonly ProviderMarkdownDisplaySegmentV1[] {
   if (source.length === 0) return Object.freeze([]);
   const lines = splitSourceLines(source);
-  const result: GithubMarkdownDisplaySegmentV1[] = [];
+  const result: ProviderMarkdownDisplaySegmentV1[] = [];
   let markdown = '';
   let fence: OpenFence | null = null;
 
   const flushMarkdown = (): void => {
     if (markdown.length === 0) return;
-    result.push(Object.freeze({ kind: 'markdown' as const, value: sanitizeGithubHtmlForDisplay(markdown) }));
+    result.push(Object.freeze({ kind: 'markdown' as const, value: sanitizeProviderHtmlForDisplay(markdown) }));
     markdown = '';
   };
 
@@ -280,8 +281,8 @@ export function projectGithubMarkdownForDisplay(
 }
 
 /** The projection as one Markdown string, for a surface that quotes a body instead of segmenting it. */
-export function githubMarkdownDisplayText(source: string): string {
-  return projectGithubMarkdownForDisplay(source)
+export function providerMarkdownDisplayText(source: string): string {
+  return projectProviderMarkdownForDisplay(source)
     .map((segment) => (segment.kind === 'markdown' ? segment.value : `${segment.url}\n`))
     .join('');
 }

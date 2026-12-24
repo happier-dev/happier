@@ -20,6 +20,7 @@ import {
 import { formatTriageCompactAgeV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useTriageActivityAgent, useTriagePageRefresh } from './activityAgent.js';
+import { providerMarkdownDisplayText } from './providerMarkdown.js';
 import { TriageTextPreview } from './textPreview.js';
 import { useTriageSourcePanelPagingV1 } from './sourcePanelActions.js';
 import { useTriageEvidenceDisclosure } from './evidenceDisclosure.js';
@@ -203,7 +204,7 @@ function activityEventContent(
       <>
         {quote === null || quote === ''
           ? null
-          : <Surface tone="muted" padding="small"><TriageTextPreview>{typeof quote === 'string' ? <Markdown value={quote} /> : quote}</TriageTextPreview></Surface>}
+          : <Surface tone="muted" padding="small"><TriageTextPreview>{typeof quote === 'string' ? <Markdown value={providerMarkdownDisplayText(quote)} /> : quote}</TriageTextPreview></Surface>}
         {event.inset ?? null}
       </>
     ),

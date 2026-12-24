@@ -59,6 +59,20 @@ describe('TriageActivityTimeline', () => {
     await expect(page.getByText('Picture content')).resolves.toBeDefined();
   });
 
+  it('shows the words of a remark written with HTML, never its tags', async () => {
+    const quote = '<details>\n<summary>Failure details</summary>\n\nThe **build** stopped.<br>Run it again.\n</details>\n<!-- bot state -->';
+    let shown = '';
+    const page = await mount(() => <TriageActivityTimeline events={[event('note:bot', 1, 'Commented', { kind: 'comment', actor: 'Mara', quote })]}
+      locale="en" nowMs={NOW_MS} accessibilityLabel="Activity" empty={EMPTY} />, input => {
+      shown = input.value;
+      return <Text value="Remark" />;
+    });
+    await expect(page.getByText('Remark')).resolves.toBeDefined();
+    expect(shown).toContain('Failure details');
+    expect(shown).toContain('The **build** stopped. Run it again.');
+    expect(shown).not.toMatch(/[<>]|bot state/);
+  });
+
   it('reads every merged collection as one chronological stream, undated last', async () => {
     // Two collections handed over back to back, each in its own order, as a source merges them.
     const events = [

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Action, Markdown, Stack, Text, usePluginTranslation, type MarkdownImageResolver } from '@happier-dev/plugin-ui';
-import { projectGithubMarkdownForDisplay } from '../../triage/detail/markdown/projectGithubMarkdownForDisplay.js';
+import { projectProviderMarkdownForDisplay } from '@happier-dev/triage-sources/ui';
 import { readGithubAbsoluteWebUrl } from '../../triage/locator.js';
 
 /** One display path for provider-authored descriptions, remarks and advisories. */
@@ -16,7 +16,7 @@ export function GithubOverviewMarkdown({ body }: Readonly<{ body: string | null 
     onLoadRemote: () => { setRemoteLoaded(true); },
   }), [remoteLoaded]);
   const segments = React.useMemo(
-    () => typeof body === 'string' && body.length > 0 ? projectGithubMarkdownForDisplay(body) : [],
+    () => typeof body === 'string' && body.length > 0 ? projectProviderMarkdownForDisplay(body) : [],
     [body],
   );
   if (body === undefined) return <Text variant="micro" tone="neutral" value="Description unavailable" />;

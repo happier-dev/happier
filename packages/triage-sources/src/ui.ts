@@ -107,6 +107,7 @@ export {
   type TriageActivityKindV1,
   type TriageActivityTimelineProps,
 } from './ui/activityTimeline.js';
+export { projectProviderMarkdownForDisplay, providerMarkdownDisplayText } from './ui/providerMarkdown.js';
 export {
   TriageSourceCommentComposer,
   TriageSourceWrites,
