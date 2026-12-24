@@ -2830,7 +2830,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const plain = await renderTab('settings', withoutPage, {}, { onOpenDatabase: openDatabase });
     try {
       expect(await plain.settle(`${id}.status`)).not.toBeNull();
-      expect(plain.screen.findByTestId(`${id}.drill`)).not.toBeNull();
+      // A copy can't take a folder backup, so no restore drill is offered for it.
+      expect(plain.screen.findByTestId(`${id}.drill`)).toBeNull();
       expect(plain.screen.findByTestId(`${id}.database.database`)).toBeNull();
     } finally { await plain.screen.unmount(); plain.controller.retire(); }
   });

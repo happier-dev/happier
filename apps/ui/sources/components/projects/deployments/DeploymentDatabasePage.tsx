@@ -10,7 +10,7 @@ import { View } from 'react-native';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type {
   DeploymentEnvironmentDestinationV1,
   DeploymentEnvironmentReadDetailV1,
@@ -49,7 +49,7 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import { DeploymentBackupControls, DeploymentBackupMissingDataRow, DeploymentBackupSectionActions, deploymentBackupAttention, useDeploymentBackupFacts,
-  useDeploymentBackupOperations, useDeploymentRestoreDrill } from './DeploymentBackupControls';
+  useDeploymentBackupOperations } from './DeploymentBackupControls';
 import { databaseEngineTitle, describeDatabaseSize } from './databasePresentation';
 import {
   DeployOutcomeBanner,
@@ -81,6 +81,7 @@ import {
   deploymentRestoreDatabaseUploadDestination,
   deploymentRestoreOperands,
   retainedBackupFromSummary,
+  deploymentCopyLatestBackupServices,
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
@@ -135,6 +136,8 @@ export function DeploymentDatabasePage(
     onBack: () => void;
     onNavigate: (destination: DeploymentEnvironmentDestinationV1) => void;
     onOpenReceipt?: (deploymentId: string) => void;
+    /** Opens Create copy with this Environment's latest backup chosen; absent where the page cannot create. */
+    onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1) => void;
   }>,
 ) {
   const databaseRead = useDeploymentDataServicePage(props.controller, props.demand, { environmentId: props.environmentId, database: props.database });
@@ -221,7 +224,9 @@ export function DeploymentDatabasePage(
       environment: { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId },
     }, { accountLifetime: lifetime, isCurrent: () => !signal.aborted }, signal);
   } : undefined;
-  const restoreDrill = useDeploymentRestoreDrill(lifetime && activeSelfHosted ? detail?.environment.serverId ?? null : null);
+  const copyLatestBackup = props.onCopyLatestBackup;
+  const openRestoreDrill = copyLatestBackup && detail && database?.kind === 'selfHosted'
+    && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? () => copyLatestBackup(detail) : null;
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
   const deployPress = useDeploymentPress(props.review, props.onOpenReceipt ?? noop);
@@ -609,7 +614,7 @@ export function DeploymentDatabasePage(
   const backupMore = [
     ...(backupOperations.prune ? [{ id: 'prune', title: t('projects.deployments.settingsSections.pruneTitle'),
       onPress: () => { void backupOperations.prune?.(); } }] : []),
-    ...(restoreDrill ? [{ id: 'drill', title: restoreDrill.title, onPress: restoreDrill.open }] : []),
+    ...(openRestoreDrill ? [{ id: 'drill', title: t('workflows.examples.restoreDrill.title'), onPress: openRestoreDrill }] : []),
     { id: 'settings', title: t('projects.deployments.backupDestination'),
       onPress: () => props.onNavigate({ tab: 'settings', section: 'backups' }) },
   ];

@@ -57,7 +57,7 @@ import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollect
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { backupSourceTitle, databaseEngineTitle, managedDatabaseTitle } from './databasePresentation';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
-import type { DeploymentRestoreOpen, DeploymentRetainedBackup } from './deploymentRestore';
+import { deploymentCopyLatestBackupServices, type DeploymentRestoreOpen, type DeploymentRetainedBackup } from './deploymentRestore';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { DeploymentTabState } from './DeploymentTabState';
 import { DeploymentPrivateServiceExports } from './DeploymentPrivateServiceExports';
@@ -211,6 +211,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       onAddDatabase?: (() => void) | null;
       /** Pushes one database's page (P9), where its backup operations live; absent where no page can open. */
       onOpenDatabase?: ((database: string) => void) | null;
+      /** Opens Create copy with this Environment's latest backup chosen; absent where the page cannot create. */
+      onCopyLatestBackup?: (() => void) | null;
       databaseWorkbenchAvailable?: boolean;
       deployedServices?: readonly string[];
     }>,
@@ -697,6 +699,7 @@ type SectionProps = Readonly<{
   /** Opens Add a database for an Environment with nothing to back up yet. */
   onAddDatabase?: (() => void) | null;
   onOpenDatabase?: ((database: string) => void) | null;
+  onCopyLatestBackup?: (() => void) | null;
   deployedServices?: readonly string[];
   testID: string;
 }>;
@@ -988,7 +991,7 @@ function BackupRows(props: SectionProps) {
         controllerMachineName={controllerMachineName} testID={props.testID}
       />
       {!managedLinkId ? <DeploymentBackupScheduleRow detail={props.detail} actions={actions} testID={props.testID}
-        drill={operationsHere} presented={presented} /> : null}
+        onDrill={operationsHere && deploymentCopyLatestBackupServices(props.detail).length ? props.onCopyLatestBackup : null} presented={presented} /> : null}
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}
         detail={props.detail} configuration={backup} label={retentionLabel(backup.retention)}

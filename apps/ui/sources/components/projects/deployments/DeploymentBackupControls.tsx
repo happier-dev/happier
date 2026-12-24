@@ -66,7 +66,7 @@ import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { buildTriggerDefinition, readDeviceTimeZone, readScheduleWhen, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
+import { WORKFLOWS_LIBRARY_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { BackupVaultPreviewConsentSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
@@ -1092,21 +1092,11 @@ export function DeploymentBackupCredentialRows(props: Readonly<{
   );
 }
 
-/** The starter editor owns destination/check selection, grants and scheduling; opening it has no effects. */
-/** The restore-drill door: one per surface, placed by the page that composes the backup rows. */
-export function useDeploymentRestoreDrill(serverId: string | null): Readonly<{ title: string; description: string; open: () => void }> | null {
-  const router = useRouter();
-  const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'restore-drill');
-  if (!starter || !serverId) return null;
-  return { title: t('workflows.examples.restoreDrill.title'), description: t('workflows.examples.restoreDrill.description'),
-    open: () => router.push({ pathname: WORKFLOWS_NEW_ROUTE, params: { example: starter.key, serverId } }) };
-}
-
-export function DeploymentRestoreDrillRow(props: Readonly<{ serverId: string; testID: string }>) {
-  const drill = useDeploymentRestoreDrill(props.serverId);
-  if (!drill) return null;
-  return <Item title={drill.title} subtitle={drill.description} mode="info"
-    rightElement={<SectionActionButton testID={props.testID} title={t('common.open')} onPress={drill.open} />} />;
+/** A person's restore drill: Create copy, with this Environment and its latest backup chosen. Opening it changes nothing. */
+function DeploymentRestoreDrillRow(props: Readonly<{ onOpen: () => void; testID: string }>) {
+  return <Item title={t('workflows.examples.restoreDrill.title')} subtitle={t('projects.deployments.overviewStatus.restoreCopyHint')}
+    subtitleLines={0} mode="info"
+    rightElement={<SectionActionButton testID={props.testID} title={t('common.open')} onPress={props.onOpen} />} />;
 }
 
 /**
@@ -1115,8 +1105,8 @@ export function DeploymentRestoreDrillRow(props: Readonly<{ serverId: string; te
 export function DeploymentBackupScheduleRow(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   actions: ActionsFactory | null;
-  /** False where a Database page owns the restore drill (owner 2026-11-17). */
-  drill: boolean;
+  /** Absent where a Database page owns the restore drill (owner 2026-11-17), or a copy can't take this data. */
+  onDrill?: (() => void) | null;
   presented?: boolean;
   testID: string;
 }>) {
@@ -1233,7 +1223,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       diagnosticCode={failure.code} diagnosticDetail={failure.detail}
       action={{ label: t('common.retry'), onPress: () => setReads(count => count + 1) }} /> : null}
     {/* Environment Settings' one restore-drill door (VISUAL-136 E3: Backup controls no longer draw a second one). */}
-    {props.drill ? <DeploymentRestoreDrillRow serverId={props.detail.environment.serverId} testID={`${props.testID}.drill`} /> : null}
+    {props.onDrill ? <DeploymentRestoreDrillRow onOpen={props.onDrill} testID={`${props.testID}.drill`} /> : null}
     </>
   );
 }

@@ -95,6 +95,7 @@ import { inlineAddDraftKey, INLINE_ADD_SUGGESTED_NAME, openInlineAddDraft } from
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { deploymentCopyLatestBackupServices, deploymentCopyRestoreDatabases } from './deploymentRestore';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useMachineListForServer } from '@/sync/store/hooks';
@@ -432,6 +433,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       phone: boolean;
       actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment' | 'updateEnvironment'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
+      /** The backup pages open a copy with the newest backup already chosen. */
+      copyLatestBackup?: boolean;
       createProduction?: boolean;
       /** A door that names what it starts from (Store → Apps): a stored definition, in any Project. */
       definitionKind?: DeploymentNewDefinitionKind | null;
@@ -608,8 +611,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const nativeCopySource = React.useMemo(() => {
       const source = props.copyFrom;
       const link = source?.targetLinks.find(row => row.targetLink.id === source.environment.runtimeTargetLinkId)?.targetLink;
-      if (!source?.content?.template || (source.content.definition.kind !== 'stored' && source.content.definition.kind !== 'repository')
-        || !link || link.targetKind !== 'ownServer') return null;
+      if (!source?.content || !link) return null;
       return { environment: source.environment, content: source.content, runtimeTargetLink: link };
     }, [props.copyFrom]);
     const [provisionDrafts, setProvisionDrafts] = React.useState<Readonly<Record<string, ManagedDataProvisionDraft | null>>>({});
@@ -848,8 +850,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       platformTarget ? { targetKey: platformTarget.key, account: platformChosenAccount } : null);
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
-      ? nativeCopySource?.content.template?.data?.filter(row => row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1') ?? []
-      : [];
+      ? deploymentCopyRestoreDatabases(nativeCopySource) : [];
+    const latestBackupServices = props.copyLatestBackup && nativeCopySource ? deploymentCopyLatestBackupServices(nativeCopySource) : [];
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
     const platformHomeDeployEligible = onPlatform && !props.copyFrom
@@ -2674,11 +2676,12 @@ export const DeploymentEnvironmentDraft = React.memo(
               {nativeCopySource && props.lifetime ? nativeData.map(({ service }) => {
                 const id = `project-deployments.draft.copy.native:${service}`;
                 const selected = nativeRestores[service];
+                const selectLatest = latestBackupServices.includes(service) && !(service in nativeRestores);
                 return <React.Fragment key={id}>
                   <Item title={service} showChevron={false} rightElement={<SectionActionButton testID={`${id}.choose`}
                     disabled={saving} title={t('projects.deployments.restoreTitle')}
                     onPress={() => setChoosingNative(current => current === service ? null : service)} />} />
-                  {choosingNative === service || selected ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource}
+                  {choosingNative === service || selected || selectLatest ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource} selectLatest={selectLatest}
                     lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
                     onSelect={({ copyFrom: { targetLinkId, deploymentId, snapshotId, backupOperationId } }) =>
                       setNativeRestores(current => ({ ...current, [service]: {

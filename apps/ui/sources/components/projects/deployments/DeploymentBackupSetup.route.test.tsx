@@ -58,17 +58,20 @@ const { MachineSetupRecipeInputs } = await import('@/components/settings/machine
 const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
 afterEach(() => { standardCleanup(); modal.show.mockClear(); transport.read.mockReset(); });
 
-it('opens the canonical restore-drill starter for this Home without starting a restore', async () => {
+it('offers a restore drill that says a copy stays, and only where the page can open one', async () => {
   const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
-  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill
-    actions={null} testID="backups" />);
+  const onDrill = vi.fn();
+  const row = (drill: (() => void) | null) => <DeploymentBackupScheduleRow detail={detail} onDrill={drill} actions={null} testID="backups" />;
+  const screen = await renderScreen(row(onDrill));
   try {
+    expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.restoreCopyHint'));
     await screen.pressByTestIdAsync('backups.drill');
-    expect(route.push).toHaveBeenCalledWith({ pathname: '/workflows/new', params: {
-      example: 'restore-drill', serverId: detail.environment.serverId,
-    } });
+    expect(onDrill).toHaveBeenCalledTimes(1);
+    expect(route.push).not.toHaveBeenCalled();
     expect(transport.read).not.toHaveBeenCalled();
-  } finally { await screen.unmount(); route.push.mockClear(); }
+    await act(async () => screen.update(row(null)));
+    expect(screen.findByTestId('backups.drill')).toBeNull();
+  } finally { await screen.unmount(); }
 });
 
 it('shows a failed schedule read with its code, request id and Retry, not a bare Unavailable', async () => {
@@ -78,7 +81,7 @@ it('shows a failed schedule read with its code, request id and Retry, not a bare
   const backupScheduleSets = vi.fn(async () => { throw new HappyError('internal_error', false,
     { code: 'internal_error', requestId: '5b2057fb-request' }); });
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail}
     actions={{ backupScheduleSets } as never} testID="backups" />);
   try {
     const card = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'backups.schedule.failed');
@@ -283,7 +286,7 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   } });
   const { createDeploymentActions } = await import('./deploymentActions');
   const actions = createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId);
-  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail}
     actions={actions} testID="backups" />);
   try {
     await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'backups.schedule')?.props.subtitle)
@@ -299,7 +302,7 @@ it('turns nightly backups on for the night where the person is', async () => {
   const addBackupSchedule = vi.fn(async ({ schedule }: Readonly<{ schedule: unknown }>) => ({ set: { automationId: 'nightly', revision: 1,
     enabled: true, health: 'available', context: { inputs: {}, actionApprovals: [{ triggerId: 'nightly-trigger' }] },
     triggers: [{ id: 'nightly-trigger', kind: 'schedule', enabled: true, schedule }] } }));
-  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill={false}
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail}
     actions={{ backupScheduleSets: async () => [], addBackupSchedule } as never} testID="backups" />);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.on')).not.toBeNull());
@@ -324,7 +327,7 @@ it('changes the time of the nightly backup, turns it off and, after a reload, th
     return { set: saved };
   });
   const addBackupSchedule = vi.fn();
-  const page = () => renderScreen(<DeploymentBackupScheduleRow detail={detail} drill={false}
+  const page = () => renderScreen(<DeploymentBackupScheduleRow detail={detail}
     actions={{ backupScheduleSets: async () => [saved], changeBackupSchedule, addBackupSchedule } as never} testID="backups" />);
   let screen = await page();
   const says = () => screen.findAllByType(Item).find(row => row.props.testID === 'backups.schedule')?.props.subtitle;
@@ -374,7 +377,7 @@ it.each(['anotherEnvironment', 'asksEachTime'] as const)('names the Workflow of 
     context: { inputs: { backupEnvironment: { environmentId: kind === 'anotherEnvironment' ? 'another' : detail.environment.id } },
       ...(kind === 'anotherEnvironment' ? { actionApprovals: [{ triggerId: 'both-trigger' }] } : {}) },
     triggers: [{ id: 'both-trigger', kind: 'schedule', enabled: true, schedule }] };
-  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill={false}
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail}
     actions={{ backupScheduleSets: async () => [set] } as never} testID="backups" />);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.open')).not.toBeNull());
@@ -455,11 +458,11 @@ it('keeps schedule setup off the screen when the Environment has no controller M
   } });
   const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
   const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail}
-    actions={actions} drill={false} testID="backups" />);
+    actions={actions} testID="backups" />);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.on')).not.toBeNull());
     await act(async () => screen.update(<DeploymentBackupScheduleRow detail={hosted}
-      actions={actions} drill={false} testID="backups" />));
+      actions={actions} testID="backups" />));
     expect(screen.findByTestId('backups.schedule')).not.toBeNull();
     expect(screen.findByTestId('backups.schedule.on')).toBeNull();
     expect(automations.creates).toEqual([]);

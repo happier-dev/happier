@@ -308,6 +308,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       environmentActions?: DeploymentEnvironmentEditing['actions'] | null;
       /** Duplicate opens the existing creation draft with this loaded source. */
       onDuplicate?: (source: DeploymentEnvironmentDetailV1) => void;
+      /** The same draft with the latest backup chosen (the backup settings' restore drill). */
+      onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1) => void;
       /** The Action owner's platform inspect and Link; absent where the page cannot write. */
       platformLink?: DeploymentPlatformLinkActions | null;
     }>,
@@ -2091,6 +2093,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               editing={environmentEditing}
               onAddDatabase={openAddDatabase}
               onOpenDatabase={props.onOpenDatabase ?? null}
+              onCopyLatestBackup={props.onCopyLatestBackup ? () => props.onCopyLatestBackup?.(detail) : null}
               deployedServices={deployedServices}
               referenceEnvironments={props.referenceEnvironments}
               onOpenMachineServices={(machineId) => router.push(machinePageHref({

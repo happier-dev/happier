@@ -4,6 +4,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
@@ -19,6 +20,8 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   service: string;
   selected: string | null;
   onSelect(capture: Capture): void;
+  /** Chooses the newest backup once the list answers; the person can still change it. */
+  selectLatest?: boolean;
   renderSelected?: (capture: Capture) => React.ReactNode;
   testID: string;
 }>) {
@@ -29,6 +32,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
     | Readonly<{ kind: 'ready'; choices: readonly Capture[] }>>({ kind: 'loading' });
   const [attempt, setAttempt] = React.useState(0);
   const [open, setOpen] = React.useState(false);
+  const chooseLatest = useEventCallback((latest: Capture | undefined) => { if (props.selectLatest && latest) props.onSelect(latest); });
   React.useEffect(() => {
     const target = deploymentDataTargetOperands(detail);
     const deploymentId = detail.runtimeTargetLink?.activeDeploymentId;
@@ -41,14 +45,16 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
     void actions.backupInventory({ ...target, deploymentId, configRevision: backup.configRevision }, { signal: controller.signal }).then(inventory => {
       if (controller.signal.aborted || !lifetime.isCurrent()) return;
       const choices = deploymentBackupCaptureChoices({ inventory, target, deploymentId, sourceIds: [dump.sourceId], service, database: dump.sourceId });
-      setState({ kind: 'ready', choices: choices.filter((choice): choice is Capture => choice.copyFrom !== null) });
+      const captures = choices.filter((choice): choice is Capture => choice.copyFrom !== null);
+      setState({ kind: 'ready', choices: captures });
+      chooseLatest(captures[0]);
     }).catch(error => {
       if (controller.signal.aborted) return;
       const outcome = readDeploymentActionError(error);
       setState({ kind: 'failed', code: outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable' });
     });
     return () => controller.abort();
-  }, [actions, detail, service, lifetime, attempt]);
+  }, [actions, chooseLatest, detail, service, lifetime, attempt]);
   const id = props.testID;
   if (state.kind === 'loading') return <SurfaceStateCard testID={`${id}.captures.loading`} size="line" kind="loading" title={t('common.loading')} />;
   if (state.kind === 'failed') return <SurfaceStateCard testID={`${id}.captures.failed`} size="line" kind="error"

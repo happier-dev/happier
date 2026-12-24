@@ -666,7 +666,8 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('lets Duplicate explicitly select one verified native PostgreSQL capture before Create', async () => {
+  it.each(['the person picks', 'the newest is already chosen'] as const)('creates a copy with one verified PostgreSQL backup when %s', async choice => {
+    const latest = choice === 'the newest is already chosen';
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -719,7 +720,9 @@ describe('Environment draft Machine Home', () => {
           expect(raw).toMatchObject({ environmentId, targetLinkId: link.id, deploymentId: 'source-deploy', configRevision: 1 });
           inventoryReads++;
           return DeploymentBackupInventoryResultV1Schema.parse({ kind: 'inventory', environmentId, configRevision: 1,
-            repositoryId: 'a'.repeat(64), snapshots: [{ source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId,
+            repositoryId: 'a'.repeat(64), snapshots: [{ source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'e'.repeat(64),
+              treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-08T10:00:00Z', paths: ['dump'], tags: [] },
+              verification: { kind: 'verified', backupOperationId: 'older-capture', configRevision: 1 } }, { source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId,
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] },
               verification: { kind: 'verified', backupOperationId: 'source-capture', configRevision: 1 } }] });
         } });
@@ -756,17 +759,20 @@ describe('Environment draft Machine Home', () => {
           return null;
         }, failure: () => ({ error: 'deployment_conflict', errorCode: 'deployment_conflict' }) });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest}
         onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
         const id = 'project-deployments.draft.copy.native:db';
-        expect(inventoryReads).toBe(0);
-        expect(screen.findByTestId(`${id}.choose`)).not.toBeNull();
-        await screen.pressByTestIdAsync(`${id}.choose`);
+        if (!latest) {
+          expect(inventoryReads).toBe(0);
+          expect(screen.findByTestId(`${id}.choose`)).not.toBeNull();
+          await screen.pressByTestIdAsync(`${id}.choose`);
+        }
         const capture = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.capture`);
         await waitForHomeGovernance(() => expect(capture()).toBeDefined());
         expect(inventoryReads).toBe(1);
-        await act(async () => capture()!.props.onSelect(snapshotId));
+        if (latest) await waitForHomeGovernance(() => expect(capture()!.props.selectedId).toBe(snapshotId));
+        else await act(async () => capture()!.props.onSelect(snapshotId));
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         await waitForHomeGovernance(() => expect(authored).toMatchObject({ copyFrom: { choices: { data: [{ kind: 'restoreBackup', service: 'db',
           targetLinkId: link.id, deploymentId: 'source-deploy', backupOperationId: 'source-capture', snapshotId }] } } }));
@@ -955,6 +961,86 @@ describe('Environment draft Machine Home', () => {
     standardCleanup();
     await homes.reset();
     routerMock.resetParams();
+  });
+
+  it.each(['the backup settings', 'the database page'] as const)('opens a copy with the latest backup chosen from the restore drill on %s', async door => {
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { ModalProvider } = await import('@/modal');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
+    const { DeploymentBackupInventoryResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentBackupActionsV1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const serverId = await homes.addHome({ name: 'Drill', serverUrl: 'https://restore-drill.test',
+      accountId: 'alice', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const base = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ serverId: account.accountLifetime.scope.serverId, projectSourceId: 'source-app' }),
+    });
+    const machineId = base.environment.controllerMachineId!;
+    const environmentId = base.environment.id;
+    const receipt = createDeploymentReceiptDetailV1();
+    const link = createDeploymentTargetLinkHeaderV1({ ...base.targetLinks[0]!.targetLink, environmentId, activeDeploymentId: receipt.deployment.id,
+      machines: [machineId], members: [{ machineId, installationId: 'runtime-installation', state: 'active' }] });
+    const detail = { ...base, environment: { ...base.environment, runtimeTargetLinkId: link.id },
+      targetLinks: [{ targetLink: link, content: base.targetLinks[0]!.content }], content: { ...base.content, name: 'Production',
+        backup: DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+          destinationRef: { pluginId: 'happier.backup-local', localId: 'local' }, occurrenceId: 'local', config: { path: '/source' },
+          // The uploads volume has no page of its own, so Settings keeps the backup operations.
+          sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' },
+            { kind: 'volume', sourceId: 'uploads', service: 'web', volume: 'uploads', consistency: 'stopDuringCopy' }],
+          credentialBindings: [], ownership: { environmentId, prefix: 'source' }, retention: { kind: 'keepEverything' } }),
+        template: { templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version' as const, version: '17' } },
+          definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db'],
+          data: [{ engine: 'postgres' as const, service: 'db', logicalBackup: { adapter: 'postgres-v1' as const } }] } } };
+    const controller = createDeploymentReadControllerV1({
+      scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [{ environment: detail.environment, title: 'Production' }], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: detail }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        listDataServicePage: async () => ({ ok: true, value: { nextCursor: null, items: [{ environment: detail.environment, content: detail.content,
+          title: 'Production', selected: { detail: { ...detail, runtimeTargetLink: link }, address: { kind: 'selfHosted', data: detail.content.template.data[0]! } } }] } }),
+      },
+    });
+    try {
+      const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+      primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' } } });
+      storage.getState().applySettingsLocal({ featureToggles: { ...previous.settings.featureToggles, deployments: true } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: machineId, installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const snapshotId = 'c'.repeat(64);
+      await answerExternalActionAccountForHome(homes, serverId, { machineId, installationId: 'runtime-installation',
+        actionId: 'deployments.backups.inventory', tokenEpoch: 0, execute: () => DeploymentBackupInventoryResultV1Schema.parse({
+          kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'a'.repeat(64),
+          snapshots: [{ source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'source',
+            time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] },
+            verification: { kind: 'verified', backupOperationId: 'source-capture', configRevision: 1 } }] }) });
+      routerMock.spies.setParams({ deploymentEnvironment: environmentId,
+        ...(door === 'the backup settings' ? { deploymentTab: 'settings', deploymentSection: 'backups' } : { deploymentService: 'db' }) });
+      const screen = await renderScreen(<ModalProvider><ProjectDeploymentsView lifetime={account.accountLifetime} sourceId="source-app"
+        controller={controller} demand={{ mounted: true, visible: true, focused: true }} accountId="alice" serverId={serverId}
+        actions={createDeploymentActions(account.accountLifetime, 'source-app')} /></ModalProvider>);
+      try {
+        if (door === 'the backup settings') {
+          const drill = 'project-deployments.environment.settings.backups.drill';
+          await waitForHomeGovernance(() => expect(screen.findByTestId(drill), screen.getTextContent()).not.toBeNull());
+          await screen.pressByTestIdAsync(drill);
+        } else {
+          const more = () => screen.findAllByType(DropdownMenu).find(node => (node.props.items as Array<{ id: string }>).some(item => item.id === 'drill'));
+          await waitForHomeGovernance(() => expect(more(), screen.getTextContent()).toBeDefined());
+          await act(async () => { (more()!.props.onSelect as (id: string) => void)('drill'); });
+        }
+        await waitForHomeGovernance(() => expect(screen.findAllByType(DropdownMenu)
+          .find(node => node.props.testID === 'project-deployments.draft.copy.native:db.capture')?.props.selectedId, screen.getTextContent()).toBe(snapshotId));
+        expect(screen.findAllByType(PageHeader).some(header => header.props.titleEditor?.value === 'Production copy')).toBe(true);
+      } finally { await screen.unmount(); }
+    } finally { controller.retire(); account.dispose(); storage.setState(previous); }
   });
 
   it.each(['Step 1', 'Review after resize'] as const)('returns to the source Environment settings after discarding a duplicate from %s', async stage => {

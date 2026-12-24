@@ -201,6 +201,22 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   return all.sort((left, right) => right.takenAtMs - left.takenAtMs);
 }
 
+/** The databases a copy of this Environment can fill from a backup: own-server PostgreSQL with the connection a template saved. */
+export function deploymentCopyRestoreDatabases(source: Pick<DeploymentEnvironmentReadDetailV1, 'content' | 'runtimeTargetLink'>) {
+  const { content, runtimeTargetLink } = source;
+  if (!content?.template || (content.definition.kind !== 'stored' && content.definition.kind !== 'repository')
+    || runtimeTargetLink?.targetKind !== 'ownServer') return [];
+  return content.template.data?.filter(row => row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1') ?? [];
+}
+
+/** Those the running Environment's backups copy as a dump, so a copy can open with the latest one chosen. */
+export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnvironmentReadDetailV1, 'content' | 'runtimeTargetLink'>): readonly string[] {
+  const backup = source.content?.backup;
+  if (!backup || 'notNeeded' in backup || !source.runtimeTargetLink?.activeDeploymentId) return [];
+  return deploymentCopyRestoreDatabases(source).map(row => row.service)
+    .filter(service => backup.sources.some(saved => saved.kind === 'dump' && saved.service === service));
+}
+
 /** Opens Restore; the caller passes the last successful backup it already shows. */
 export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null) => void;
 

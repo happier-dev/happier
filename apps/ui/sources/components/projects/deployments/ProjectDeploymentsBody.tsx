@@ -278,6 +278,7 @@ const ProjectDeploymentsPage = React.memo(
       scope: string;
       source: DeploymentEnvironmentDetailV1 | null;
       promoteAfterCreate?: (environmentId: string) => void;
+      latestBackup?: true;
     }>>();
     const ownDraft = localDraftSelected && localDraft?.scope === draftScope ? localDraft : undefined;
     const draftSource = ownDraft?.source;
@@ -428,6 +429,10 @@ const ProjectDeploymentsPage = React.memo(
       setLocalDraft({ scope: draftScope, source, promoteAfterCreate });
       setSelection(DRAFTING);
     }, [draftScope, setSelection]);
+    const copyLatestBackup = React.useCallback((source: DeploymentEnvironmentDetailV1) => {
+      setLocalDraft({ scope: draftScope, source, latestBackup: true });
+      setSelection(DRAFTING);
+    }, [draftScope, setSelection]);
     // New environment is the one Deploy an app sheet with this Project's code chosen (deploy-flow-final f-c1/f-d1; ORCH-TOP
     // R3 row 2), as the empty state's Deploy an app is. The page draft stays for Duplicate and for the routes that seed it.
     const newEnvironment = () => openNewApp(null, null, { projectSourceId: props.sourceId, projectSourceServerId: props.serverId });
@@ -541,6 +546,7 @@ const ProjectDeploymentsPage = React.memo(
       <DeploymentEnvironmentDraft
         key={seededDraft ? JSON.stringify([routeNewDefinition, initialMachineId]) : draftSource?.environment.id ?? 'new'}
         copyFrom={seededDraft ? null : draftSource}
+        copyLatestBackup={ownDraft?.latestBackup}
         createProduction={ownDraft?.promoteAfterCreate !== undefined}
         definitionKind={newDefinition}
         initialMachineId={initialMachineId}
@@ -662,6 +668,7 @@ const ProjectDeploymentsPage = React.memo(
             setSelection({ environmentId, deploymentId: null });
             navigateEnvironment(next);
           }}
+          onCopyLatestBackup={canCreate ? copyLatestBackup : undefined}
         />
       ) : (
         <DeploymentEnvironmentDetail
@@ -696,6 +703,7 @@ const ProjectDeploymentsPage = React.memo(
           domainActions={props.actions ?? null}
           environmentActions={props.actions ?? null}
           onDuplicate={canCreate ? startDraft : undefined}
+          onCopyLatestBackup={canCreate ? copyLatestBackup : undefined}
           platformLink={platformLink}
           onDeleted={leaveDeleted}
           destination={destination}
