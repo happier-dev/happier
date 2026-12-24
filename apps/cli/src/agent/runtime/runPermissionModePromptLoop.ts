@@ -62,6 +62,7 @@ import {
 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
+import { INPUT_STOPPED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -98,6 +99,7 @@ import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/session
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 export type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -1305,6 +1307,20 @@ export async function runPermissionModePromptLoop(opts: {
     // The input was withdrawn before dispatch: nothing reached the provider,
     // so no turn, no ACK and no ready/finished notification is manufactured.
     let inputWithdrawnBeforeTurn = false;
+    const inputAbortSignal = opts.getAbortSignal();
+    // A person's Stop reached this input during its preparation. A Session that is ending
+    // keeps the input for its next start.
+    const settleInputStoppedBeforeTurn = async (stopped: QueuedPermissionModeMessage): Promise<void> => {
+      if (beganTurn || !inputAbortSignal.aborted || opts.shouldExit()) return;
+      inputWithdrawnBeforeTurn = true;
+      shouldSendReady = false;
+      await observePreTurnFailureSettlement({
+        session: opts.session,
+        message: stopped.message,
+        error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
+          reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
+      });
+    };
     let currentCheckpointMessageId: string | null = null;
     let assistantTextSnapshotScope: AssistantTextSnapshotTurnScope | null = null;
     let readReadyTurnContext: (() => ReadyNotificationTurnContext | undefined) | undefined;
@@ -2063,6 +2079,7 @@ export async function runPermissionModePromptLoop(opts: {
         === 'cancelled'
       ) {
         shouldSendReady = false;
+        await settleInputStoppedBeforeTurn(message);
         continue;
       }
     } catch (error) {
@@ -2128,6 +2145,7 @@ export async function runPermissionModePromptLoop(opts: {
           error: settlement,
         });
       }
+      if (isAbortLikeError(error)) await settleInputStoppedBeforeTurn(message);
       if (
         strictInitialResumePending
         && !(error instanceof StrictInitialResumeError)

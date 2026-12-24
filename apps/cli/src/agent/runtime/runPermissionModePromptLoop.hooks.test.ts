@@ -208,6 +208,8 @@ async function runSingleSpecialCommand(params: Readonly<{
   metadata?: Partial<Metadata>;
   runtime?: ReturnType<typeof createRuntime>;
   registerProviderAcceptedEffect?: (localId: string, onAccepted: ((pendingSettlement?: Promise<void>) => void) | null) => void;
+  getAbortSignal?: () => AbortSignal;
+  alsoQueued?: Pick<PermissionModeQueuedPrompt, 'text' | 'localId'>;
   hostContextOnly?: PreparedHostContextOnly;
   onHostEventCommitted?: (localId: string) => void;
   onPromptFailure?: Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure'];
@@ -232,6 +234,7 @@ async function runSingleSpecialCommand(params: Readonly<{
   const queue = createModeQueue();
   const hostEvents: string[] = [];
   if (!params.hostContextOnly) queue.push({ text: params.text, localId: params.localId, ...params.promptContext }, { permissionMode: 'default' });
+  if (params.alsoQueued) queue.pushIsolate(params.alsoQueued, { permissionMode: 'default' });
   let contextAvailable = params.hostContextOnly !== undefined;
   const inputConsumer = params.hostContextOnly ? createSessionProviderInputConsumer({
     messageQueue: queue,
@@ -276,7 +279,7 @@ async function runSingleSpecialCommand(params: Readonly<{
     messageBuffer,
     ...(inputConsumer ? { inputConsumer } : {}),
     shouldExit: () => shouldExit || params.exitWhen?.() === true,
-    getAbortSignal: () => new AbortController().signal,
+    getAbortSignal: params.getAbortSignal ?? (() => new AbortController().signal),
     keepAlive: () => undefined,
     setThinking: () => undefined,
     sendReady: () => {
@@ -1980,6 +1983,33 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       localId: 'local-composition',
       localIds: ['local-composition'],
     });
+  });
+
+  it('returns a message as not sent when the person stops while it is still being prepared, and reads the next one', async () => {
+    let stop = new AbortController();
+    let preparations = 0;
+    const result = await runSingleSpecialCommand({
+      text: 'prepare forever', localId: 'stopped-input',
+      getAbortSignal: () => stop.signal,
+      resolveFreshSessionSystemPrompt: async () => {
+        preparations += 1;
+        if (preparations > 1) return '';
+        const stopped = stop;
+        stop = new AbortController();
+        stopped.abort();
+        throw new DOMException('This operation was aborted', 'AbortError');
+      },
+      alsoQueued: { text: 'after the stop', localId: 'after-stop' },
+    });
+
+    expect(result.observeProviderInputSettlement).toHaveBeenCalledTimes(1);
+    expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', localId: 'stopped-input', retryable: false,
+      reason: 'provider_rejected_before_acceptance',
+      diagnostic: expect.objectContaining({ code: 'input_stopped_before_read' }),
+    }));
+    expect(result.runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
+    expect(result.runtime.sendTurnPrompt).toHaveBeenCalledWith('after the stop', expect.objectContaining({ localId: 'after-stop' }));
   });
 
   it('clears the active composition tool selection when turn completion aborts', async () => {
