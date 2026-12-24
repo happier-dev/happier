@@ -6,19 +6,23 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
+import { readTeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import {
   TEAM_SHARED_USAGE_PERIODS,
+  teamSharedUsageMemberNamesReader,
+  teamSharedUsageMemberReader,
   type TeamSharedUsagePeriod,
   type TeamSharedUsageRead,
 } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import type { TeamPlanRead } from '../plan/useTeamPlanRead';
+import { useTeamPlanRead, type TeamPlanRead } from '../plan/useTeamPlanRead';
 import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamUsageSharingPath } from '../teamsRoutes';
 import type { TeamSharedUsageMetric } from './teamSharedUsageModel';
+import { sharesProjectNames, sharesSessionTitles, TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
 import { TeamSharedUsageMembers, TeamSharedUsageView } from './TeamSharedUsageView';
 
 const NO_SCOPE_FILTERS: readonly never[] = [];
@@ -56,6 +60,8 @@ export function TeamSharedUsageOverview(props: Readonly<{
     if (unnamed && hasMore && status === 'ready') fireAndForget(loadMore(), { tag: 'TeamSharedUsageOverview.roster' });
   }, [unnamed, hasMore, status, loadMore, roster.rows]);
   const people = { roster: roster.rows, viewerAccountId: context.scope.accountId };
+  const names = useTeamPlanRead(context, readTeamSharedUsageNames, shown?.members.some(sharesProjectNames) ?? false, true);
+  const retryNames = !names.value && names.failure ? { onRetryNames: names.reload } : {};
 
   if (shown && !shown.members.some((member) => member.usage)) {
     return (
@@ -93,7 +99,12 @@ export function TeamSharedUsageOverview(props: Readonly<{
           onMetricChange={setMetric}
         />
       </ItemGroup>
-      {shown ? <TeamSharedUsageView {...people} read={shown} metric={metric} replacing={shown !== read.value} /> : (
+      {shown ? (
+        <TeamSharedUsageView {...people} read={shown} metric={metric} names={names.value} {...retryNames} replacing={shown !== read.value}
+          renderMemberDetail={(member) => (
+            <TeamSharedUsageOpenedMember {...people} {...retryNames} context={context} member={member} period={period} names={names.value} metric={metric} />
+          )} />
+      ) : (
         <>
           <ItemGroup testID="team-shared-usage-total" title={t('teams.usage.shared.totalTitle')} description={t('teams.usage.shared.totalDescription')}>
             {read.failure
@@ -108,5 +119,23 @@ export function TeamSharedUsageOverview(props: Readonly<{
         </>
       )}
     </>
+  );
+}
+
+/** The team's answer holds each member's Projects; only their Sessions are asked for, and only when somebody looks. */
+function TeamSharedUsageOpenedMember(props: Omit<React.ComponentProps<typeof TeamSharedUsageMemberDetail>, 'sessions' | 'titles' | 'onRetrySessions'> & Readonly<{
+  context: TeamSectionContext;
+  period: TeamSharedUsagePeriod;
+}>) {
+  const { context, period, ...detail } = props;
+  const { accountId } = detail.member;
+  const wanted = sharesSessionTitles(detail.member);
+  const sessions = useTeamPlanRead(context, teamSharedUsageMemberReader(accountId, period), wanted, true);
+  const titles = useTeamPlanRead(context, teamSharedUsageMemberNamesReader(accountId), wanted, true);
+  const failed = [sessions, titles].filter((read) => !read.value && read.failure);
+  return (
+    <TeamSharedUsageMemberDetail {...detail} titles={titles.value}
+      sessions={sessions.value?.members.find((member) => member.accountId === accountId) ?? null}
+      {...(failed.length > 0 ? { onRetrySessions: () => failed.forEach((read) => read.reload()) } : {})} />
   );
 }

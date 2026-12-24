@@ -629,6 +629,14 @@ export function isVoiceConversationFallbackName(name: string): boolean {
     return name === t('voicePresence.title');
 }
 
+/** The title the Session itself carries, or null: no folder and none of this App's own words stand in for it. */
+export function readSessionOwnTitle(session: SessionDisplayNameSource): string | null {
+    const ownerMetadata = readDisplayOwnerMetadata(session);
+    return readSessionDisplayTitleField(session).value
+        || projectSessionSummaryV1(ownerMetadata?.summary, ownerMetadata?.name)?.text
+        || null;
+}
+
 /**
  * Extracts a display name from a session's metadata path.
  * Returns the last segment of the path, or "Untitled session" when nothing names it.
@@ -638,13 +646,9 @@ export function getSessionName(
     serverId?: string | null,
     options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean }>,
 ): string {
-    const summaryText = readSessionDisplayTitleField(session).value;
+    const ownTitle = readSessionOwnTitle(session);
+    if (ownTitle) return ownTitle;
     const ownerMetadata = readDisplayOwnerMetadata(session);
-    if (summaryText) {
-        return summaryText;
-    }
-    const ownerTitle = projectSessionSummaryV1(ownerMetadata?.summary, ownerMetadata?.name)?.text;
-    if (ownerTitle) return ownerTitle;
     // The held row already owns the transcript projection. Full Sessions (headers and notices)
     // reuse its Home-qualified title instead of scanning the transcript or deriving another name.
     if (!options?.snapshotOnly && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {

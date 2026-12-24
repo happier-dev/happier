@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   CompositionStrip,
+  HappierPressable,
   HappierDataRows,
   HappierDataTable,
   UsageDailyChart,
@@ -10,7 +11,6 @@ import {
   type HappierDataColumn,
   type UsageSummaryMetric,
 } from '@happier-dev/plugin-ui/presentation';
-import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -27,18 +27,18 @@ import {
 import { usagePartialHistoryLabel } from '@/components/settings/usage/widgets/usageBodyKit';
 import { useUsageDailyChartShape } from '@/components/settings/usage/widgets/UsageDailyWidget';
 import { useUsageChartDetails } from '@/components/settings/usage/widgets/usageMountedControls';
-import { Avatar } from '@/components/ui/avatar/Avatar';
+import { UsageWorkDisclosure } from '@/components/settings/usage/widgets/UsageWorkParts';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
-import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import type { TeamSharedUsageRead } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { t } from '@/text';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { teamRoleLabel } from '../teamLabels';
 import {
   formatTeamSharedUsageAmount,
   isSharingMember,
@@ -50,36 +50,14 @@ import {
   UNKNOWN_VALUE,
   type TeamSharedUsageMetric,
 } from './teamSharedUsageModel';
+import { sharesProjectNames, TeamSharedUsageNamesPending, TeamSharedUsageProjects } from './TeamSharedUsageNames';
+import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
 
 const AVATAR = 22;
 const LEGEND_AVATAR = 14;
 /** A number still being read. */
 const PENDING_VALUE = '…';
 const NO_IDS: readonly string[] = [];
-
-export type TeamUsagePeople = Readonly<{ roster: readonly TeamMembershipV1[]; viewerAccountId: string }>;
-
-/** How the Team's usage names a person: the roster's name and picture, the same in the table, the chart and the mix. */
-function useTeamPeople({ roster, viewerAccountId }: TeamUsagePeople) {
-  return React.useMemo(() => {
-    const memberships = new Map(roster.map((membership) => [membership.accountId, membership]));
-    const person = (accountId: string) => {
-      const membership = memberships.get(accountId);
-      return { membership, display: resolveAccountDisplayName({ profile: membership?.account ?? null, accountId, viewerAccountId }) };
-    };
-    return {
-      name: (accountId: string) => person(accountId).display.name,
-      role: (accountId: string) => {
-        const role = person(accountId).membership?.role;
-        return role === 'owner' || role === 'admin' ? teamRoleLabel(role) : null;
-      },
-      avatar: (accountId: string, size: number) => {
-        const { membership, display } = person(accountId);
-        return <Avatar id={accountId} size={size} imageUrl={membership?.account.avatarUrl} monogram={display.named ? display.name : null} />;
-      },
-    };
-  }, [roster, viewerAccountId]);
-}
 
 /** A member's amount as a row says it: "At least $12.40", "$12.40 · Partial history", or a dash when it is not known. */
 function memberAmount(usage: TeamSharedUsageV1 | null, metric: TeamSharedUsageMetric): string {
@@ -93,15 +71,18 @@ function memberAmount(usage: TeamSharedUsageV1 | null, metric: TeamSharedUsageMe
 /**
  * The members and what each one shares (lab `d2team` A and P). A person who shares nothing is a row that says so, never
  * a 0. A phone draws each member as a row: the shown amount at its end, what they share beneath the name. While the first
- * read runs (`members: null`) the roster's names already stand and only the numbers wait.
+ * read runs (`members: null`) the roster's names already stand and only the numbers wait. A member who shares Projects
+ * opens in place when there is a `renderDetail`.
  */
 export function TeamSharedUsageMembers(props: TeamUsagePeople & Readonly<{
   members: readonly TeamSharedUsageMemberV1[] | null;
   metric: TeamSharedUsageMetric;
+  renderDetail?: (member: TeamSharedUsageMemberV1) => React.ReactNode;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const people = useTeamPeople(props);
+  const { renderDetail } = props;
   const phone = useDeviceType() === 'phone';
   const { members, metric } = props;
   const rows = React.useMemo(() => orderTeamSharedUsageMembers(members ?? [], metric), [members, metric]);
@@ -111,6 +92,13 @@ export function TeamSharedUsageMembers(props: TeamUsagePeople & Readonly<{
       { label: t('usage.cost'), trailing: true }, { label: t('usage.tokens'), priority: metric === 'tokens' ? 'primary' : 'secondary' }];
   const waiting = members ? NO_IDS : props.roster.filter((membership) => membership.status === 'active').map((membership) => membership.accountId);
   const ids = members ? rows.map((member) => member.accountId) : waiting;
+  const opens = (index: number) => renderDetail && members && rows[index] && sharesProjectNames(rows[index]) ? rows[index].accountId : null;
+  const [open, setOpen] = React.useState<ReadonlySet<string>>(() => new Set());
+  const toggle = (id: string) => setOpen((current) => {
+    const next = new Set(current);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
   const Rows = phone ? HappierDataRows : HappierDataTable;
   const list = (
     <Rows
@@ -122,10 +110,31 @@ export function TeamSharedUsageMembers(props: TeamUsagePeople & Readonly<{
         ? [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, metric)]
         : [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, 'cost'), memberAmount(usage, 'tokens')])}
       rowLeads={ids.map((accountId) => people.avatar(accountId, AVATAR))}
-      rowTrails={ids.map((accountId) => {
+      rowTrails={ids.map((accountId, index) => {
         const role = people.role(accountId);
-        return role ? <Text variant="meta" style={styles.quiet}>{role}</Text> : undefined;
+        const opened = opens(index);
+        return role || opened ? (
+          <View style={styles.trail}>
+            {role ? <Text variant="meta" style={styles.quiet}>{role}</Text> : null}
+            {opened ? <DisclosureCaret expanded={open.has(opened)} /> : null}
+          </View>
+        ) : undefined;
       })}
+      {...(renderDetail && members ? {
+        renderIdentity: (_cells, visual, index, rowLabel) => {
+          const id = opens(index);
+          return id ? (
+            <HappierPressable accessibilityLabel={rowLabel ?? people.name(id)} expanded={open.has(id)}
+              testID={`team-shared-usage-member-${id}-toggle`} onPress={() => toggle(id)}>{visual}</HappierPressable>
+          ) : visual;
+        },
+        renderRow: (_cells, visual, index) => {
+          const id = opens(index);
+          return id ? (
+            <UsageWorkDisclosure expanded={open.has(id)} testID={`team-shared-usage-member-${id}-disclosure`} detail={() => renderDetail(rows[index]!)}>{visual}</UsageWorkDisclosure>
+          ) : visual;
+        },
+      } satisfies Partial<React.ComponentProps<typeof HappierDataTable>> : {})}
       {...(members ? {} : { pendingRows: 4 })}
     />
   );
@@ -266,14 +275,18 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
   );
 }
 
-/** What the Team used, as far as its members share it: total and days, members, Agents (lab `d2team` A). */
+/** What the Team used, as far as its members share it: total and days, members, Projects, Agents (lab `d2team` A). */
 export function TeamSharedUsageView(props: TeamUsagePeople & Readonly<{
   read: TeamSharedUsageRead;
   metric: TeamSharedUsageMetric;
+  /** The names behind shared Projects; `null` while they are read, or when `onRetryNames` says that they could not be. */
+  names: TeamSharedUsageNames | null;
+  onRetryNames?: () => void;
+  renderMemberDetail?: (member: TeamSharedUsageMemberV1) => React.ReactNode;
   /** These numbers are another period's, kept until the chosen one arrives. */
   replacing?: boolean;
 }>) {
-  const { read, metric, replacing = false, ...people } = props;
+  const { read, metric, names, onRetryNames, renderMemberDetail, replacing = false, ...people } = props;
   return (
     <View style={replacing ? styles.replacing : undefined} accessibilityState={{ busy: replacing }} testID="team-shared-usage-view">
       <ItemGroup testID="team-shared-usage-total" title={t('teams.usage.shared.totalTitle')} description={t('teams.usage.shared.totalDescription')}
@@ -281,8 +294,14 @@ export function TeamSharedUsageView(props: TeamUsagePeople & Readonly<{
         <TeamSharedUsageTotal {...people} read={read} metric={metric} />
       </ItemGroup>
       <ItemGroup testID="team-shared-usage-members-section" title={t('teams.tabs.members')} description={t('teams.usage.shared.membersDescription')}>
-        <TeamSharedUsageMembers {...people} members={read.members} metric={metric} />
+        <TeamSharedUsageMembers {...people} members={read.members} metric={metric} {...(renderMemberDetail ? { renderDetail: renderMemberDetail } : {})} />
       </ItemGroup>
+      {read.members.some(sharesProjectNames) ? (
+        <ItemGroup testID="team-shared-usage-projects-section" title={t('teams.usage.shared.projects')} description={t('teams.usage.shared.projectsDescription')}>
+          {names ? <TeamSharedUsageProjects {...people} testID="team-shared-usage-projects" members={read.members} names={names} metric={metric} />
+            : <TeamSharedUsageNamesPending testID="team-shared-usage-projects" label={t('teams.usage.shared.projects')} {...(onRetryNames ? { onRetry: onRetryNames } : {})} />}
+        </ItemGroup>
+      ) : null}
       <ItemGroup title={t('teams.usage.shared.agentsTitle')}>
         <SectionContentRow>
           <TeamSharedUsageAgentMix {...people} members={read.members} metric={metric} />
@@ -296,6 +315,7 @@ const styles = StyleSheet.create((theme) => ({
   // As the Usage widgets dim the facts being replaced.
   replacing: { opacity: 0.55 },
   quiet: { color: theme.colors.text.secondary },
+  trail: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   mix: { gap: theme.space.s12 },
   mixRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
   mixName: { width: 120, flexShrink: 1, color: theme.colors.text.primary },

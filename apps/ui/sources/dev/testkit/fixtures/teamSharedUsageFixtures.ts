@@ -21,6 +21,11 @@ export function teamSharedUsageMemberFixture(input: Readonly<{
   agents?: Readonly<Record<string, number>>;
   /** Agents whose models have no price: with every Agent here, the whole cost is unknown. */
   unpricedAgents?: readonly string[];
+  /** Each Project key's part of the total; giving any makes this somebody who shares Projects. `unknown` is use without one. */
+  projects?: Readonly<Record<string, number>>;
+  /** Each Session's part of the total, as the Home answers when this one member is asked for. */
+  sessions?: Readonly<Record<string, number>>;
+  level?: TeamSharedUsageMemberV1['sharing']['level'];
   includeOutside?: boolean;
   costKind?: 'estimated' | 'api_equivalent';
   coverage?: Partial<TeamSharedUsageV1['coverage']>;
@@ -33,13 +38,16 @@ export function teamSharedUsageMemberFixture(input: Readonly<{
   const unpriced = (agentId: string) => input.unpricedAgents?.includes(agentId) ?? false;
   const measured = (amount: number, noPrice = agents.every(([agentId]) => unpriced(agentId))) => ({ eventCount: 1,
     tokens: tokens(Math.round(amount * 100_000)), cost: noPrice ? NO_PRICE : cost(amount, costKind) });
+  const parts = (shares: Readonly<Record<string, number>>) => Object.entries(shares).map(([key, share]) => ({ key, ...measured(total * share) }));
   return TeamSharedUsageMemberV1Schema.parse({
     accountId: input.accountId,
-    sharing: { level: 'totals', includeOutside: input.includeOutside ?? false },
+    sharing: { level: input.level ?? (input.sessions ? 'sessions' : input.projects ? 'projects' : 'totals'), includeOutside: input.includeOutside ?? false },
     usage: {
       totals: { ...measured(total), eventCount: used.length },
       days: used.map((day) => ({ ...measured(day.amount), bucketStartMs: day.startMs, bucketEndMs: day.startMs + DAY_MS })),
       agents: agents.map(([key, share]) => ({ key, ...measured(total * share, unpriced(key)) })),
+      ...(input.projects ? { projects: parts(input.projects) } : {}),
+      ...(input.sessions ? { sessions: parts(input.sessions) } : {}),
       coverage: { status: 'complete', reasons: [], ...input.coverage,
         range: { startMs: TEAM_SHARED_USAGE_FIXTURE_RANGE.startMs, endMs: TEAM_SHARED_USAGE_FIXTURE_RANGE.endMs, complete: true, ...input.coverage?.range } },
     },

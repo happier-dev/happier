@@ -2030,7 +2030,7 @@ class Sync {
                 this.pendingResourceEnvelopeRepair = undefined;
                 if (!context?.encryption || (selected && !areServerAccountScopesEqual(selected.scope, context.scope))) return;
                 try {
-                    await repairTeamResourceEnvelopes({ ...context, artifactDataKeys: this.artifactDataKeys,
+                    await repairTeamResourceEnvelopes({ ...context, encryption: context.encryption, artifactDataKeys: this.artifactDataKeys,
                         candidates: selected?.candidates });
                 } catch (error) {
                     if (context.isCurrent() && this.pendingResourceEnvelopeRepair === undefined) {
@@ -2042,6 +2042,7 @@ class Sync {
                 onError: (error) => log.log(`Team resource envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`) });
             // A failed label census retries only labels. The resource owners do not
             // need to repeat a successful read to let labels recover.
+            // It also writes the usage names a Team is owed, for a plain Account too.
             this.teamLabelEnvelopeSync = new InvalidateSync(async () => {
                 const context = this.captureTeamEnvelopeRepairContext();
                 if (context) await repairTeamLabelEnvelopes(context.scope);
@@ -9368,7 +9369,7 @@ class Sync {
           const target = this.getAppliedTransportTarget();
           const { credentials, encryption } = this;
           const scope = getActiveServerAccountScope();
-          if (!target || !credentials || !encryption || !scope || this.embedSessionScope
+          if (!target || !credentials || !scope || this.embedSessionScope
               || !areServerProfileIdentifiersEquivalent(scope.serverId, target.serverId)) return null;
           return { scope, credentials, encryption, isCurrent: () =>
               this.isAppliedTransportTargetCurrent(target) && this.credentials === credentials && this.encryption === encryption

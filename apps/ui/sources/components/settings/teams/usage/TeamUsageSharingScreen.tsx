@@ -2,7 +2,9 @@ import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { TeamSharedUsageMemberV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { TEAM_USAGE_NAME_LISTS_V1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
+import { TEAM_USAGE_SHARING_LEVELS_V1, type TeamSharedUsageMemberV1, type TeamUsageSharingLevelV1,
+  type TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { usageTokensCostMetricOptions } from '@/components/settings/usage/UsageFilterBar';
@@ -22,7 +24,8 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { readTeamUsageSharing, resolveTeamSharedUsageRange, setTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperations';
+import { previewOwnTeamUsageNames, type TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
+import { readTeamUsageSharing, readTeamUsageSharingLevels, resolveTeamSharedUsageRange, setTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { t } from '@/text';
 
 import { administratorList } from '../collection/teamsCreateGuidanceText';
@@ -32,15 +35,22 @@ import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import type { TeamSectionContext } from '../teamSectionContext';
-import type { TeamSharedUsageMetric } from './teamSharedUsageModel';
-import { TeamSharedUsageAgentMix, TeamSharedUsageMembers, type TeamUsagePeople } from './TeamSharedUsageView';
+import { WITHOUT_PROJECT, type TeamSharedUsageMetric } from './teamSharedUsageModel';
+import { TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
+import { TeamSharedUsageAgentMix, TeamSharedUsageMembers } from './TeamSharedUsageView';
+import type { TeamUsagePeople } from './teamUsagePeople';
 
-type OfferedLevel = 'none' | 'totals';
-type Choice = Readonly<{ level: OfferedLevel; includeOutside: boolean }>;
+const NOTHING: TeamUsageSharingV1 = { level: 'none', includeOutside: false };
+const sameChoice = (left: TeamUsageSharingV1, right: TeamUsageSharingV1) => left.level === right.level && left.includeOutside === right.includeOutside;
 
-const NOTHING: Choice = { level: 'none', includeOutside: false };
-const offered = (sharing: TeamUsageSharingV1): Choice => sharing.level === 'none' ? NOTHING : { level: 'totals', includeOutside: sharing.includeOutside };
-const sameChoice = (left: Choice, right: Choice) => left.level === right.level && left.includeOutside === right.includeOutside;
+function levelOption(level: TeamUsageSharingLevelV1): Readonly<{ id: TeamUsageSharingLevelV1; title: string; description: string }> {
+  switch (level) {
+    case 'none': return { id: level, title: t('teams.usage.shared.nothing'), description: t('teams.usage.shared.nothingDescription') };
+    case 'totals': return { id: level, title: t('teams.usage.shared.totals'), description: t('teams.usage.shared.totalsDescription') };
+    case 'projects': return { id: level, title: t('teams.usage.shared.projects'), description: t('teams.usage.shared.projectsLevelDescription') };
+    case 'sessions': return { id: level, title: t('teams.usage.shared.sessions'), description: t('teams.usage.shared.sessionsLevelDescription') };
+  }
+}
 
 /**
  * "What you share" (lab `d2team` C): the one place a person decides what this Team's owners and admins see of their
@@ -51,26 +61,33 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const sharing = useTeamPlanRead(context, readTeamUsageSharing);
+  // A Home that already holds a choice with names knows them all; any other is asked, so an older one offers less.
+  const [knowsNames, setKnowsNames] = React.useState(false);
+  const holdsNames = sharing.value !== null && TEAM_USAGE_NAME_LISTS_V1[sharing.value.level].length > 0;
+  React.useEffect(() => { if (holdsNames) setKnowsNames(true); }, [holdsNames]);
+  const offered = useTeamPlanRead(context, readTeamUsageSharingLevels, sharing.value !== null && !holdsNames && !knowsNames);
+  const levels = holdsNames || knowsNames ? TEAM_USAGE_SHARING_LEVELS_V1 : offered.value;
   const managers = useTeamManagerNames(context, true);
   // Where the Home has plans, the Team's plan shows each member's use of it whatever they choose here.
   const { plansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
-  const [draft, setDraft] = React.useState<Choice | null>(null);
+  const [draft, setDraft] = React.useState<TeamUsageSharingV1 | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<HomeDomainFailure<string> | null>(null);
 
-  if (!sharing.value) {
+  const failed = [sharing, offered].find((read) => !read.value && read.failure);
+  if (!sharing.value || !levels) {
     return (
       <ItemGroup title={t('teams.usage.shared.choiceTitle')}>
-        {sharing.failure
-          ? <TeamReadFailureRows testID="team-usage-sharing-load" failure={sharing.failure} onRetry={sharing.reload} address={context.address} serverId={context.address.serverId} />
+        {failed?.failure
+          ? <TeamReadFailureRows testID="team-usage-sharing-load" failure={failed.failure} onRetry={failed.reload} address={context.address} serverId={context.address.serverId} />
           : <ItemLoadStateRows testID="team-usage-sharing-load" rows={2} state={{ kind: 'loading' }} />}
       </ItemGroup>
     );
   }
-  const saved = offered(sharing.value);
+  const saved = sharing.value;
   const choice = draft ?? saved;
   const changed = !sameChoice(choice, saved);
-  const choose = (next: Choice) => { setDraft(next); setError(null); };
+  const choose = (next: TeamUsageSharingV1) => { setDraft(next); setError(null); };
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -106,7 +123,7 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
         ) : undefined}
       >
         <SectionContentRow>
-          <HappierRadioChoiceList<OfferedLevel>
+          <HappierRadioChoiceList<TeamUsageSharingLevelV1>
             theme={pluginTheme}
             accessibilityLabel={t('teams.usage.shared.choiceTitle')}
             testIDPrefix="team-usage-sharing-level"
@@ -114,13 +131,10 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
             value={choice.level}
             // Nothing means nothing: a later Totals starts without the wider choice.
             onChange={(level) => choose(level === 'none' ? NOTHING : { ...choice, level })}
-            options={[
-              { id: 'none', title: t('teams.usage.shared.nothing'), description: t('teams.usage.shared.nothingDescription') },
-              { id: 'totals', title: t('teams.usage.shared.totals'), description: t('teams.usage.shared.totalsDescription') },
-            ]}
+            options={levels.map(levelOption)}
           />
         </SectionContentRow>
-        {choice.level === 'totals' ? (
+        {choice.level !== 'none' ? (
           <Item
             testID="team-usage-sharing-outside"
             title={t('teams.usage.shared.outsideTitle')}
@@ -138,6 +152,9 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
       {errorMessage ? <SectionButtonRow footnote={errorMessage} footnoteTone="danger" footnoteTestID="team-usage-sharing-error">{null}</SectionButtonRow> : null}
       <TeamUsageSharingPreview context={context} choice={choice} />
       <ItemGroup surface="none">
+        {TEAM_USAGE_NAME_LISTS_V1[choice.level].length > 0 ? (
+          <Text variant="meta" style={styles.foot} testID="team-usage-sharing-names">{t('teams.usage.shared.namesRemoved')}</Text>
+        ) : null}
         <Text variant="meta" style={styles.foot} testID="team-usage-sharing-membership">{t('teams.usage.shared.membership')}</Text>
         {plansState === 'enabled' ? (
           <Text variant="meta" style={styles.foot} testID="team-usage-sharing-plan-notice">{t('teams.usage.memberNotice')}</Text>
@@ -151,7 +168,7 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
  * The person's own row, drawn by the page the owners and admins read, for the choice made above. Nothing needs no
  * numbers, so only a choice that shares some asks for them.
  */
-function TeamUsageSharingPreview(props: Readonly<{ context: TeamSectionContext; choice: Choice }>) {
+function TeamUsageSharingPreview(props: Readonly<{ context: TeamSectionContext; choice: TeamUsageSharingV1 }>) {
   const { context, choice } = props;
   const roster = useTeamMembersRoster({ scope: context.scope, address: context.address, filter: 'all', enabled: context.team.capabilities.viewRoster });
   const viewerAccountId = context.scope.accountId;
@@ -175,19 +192,22 @@ function TeamUsageSharingPreviewSection(props: Readonly<{ action?: React.ReactNo
 
 function TeamUsageSharingAmounts(props: Readonly<{
   context: TeamSectionContext;
-  choice: Choice;
+  choice: TeamUsageSharingV1;
   people: TeamUsagePeople;
 }>) {
   const { context, choice, people } = props;
   const { viewerAccountId } = people;
   const [metric, setMetric] = React.useState<TeamSharedUsageMetric>('cost');
   const [range] = React.useState(() => resolveTeamSharedUsageRange('30days'));
+  const lists = TEAM_USAGE_NAME_LISTS_V1[choice.level];
+  const withProjects = lists.includes('projects');
+  const withSessions = lists.includes('sessions');
   const query = React.useMemo(() => normalizeUsageQuery({
     // The same finished UTC days as the Team is asked for.
     period: { startMs: range.startMs, endMs: range.endMs },
     granularity: range.granularity,
     timeZoneOffsetMinutes: range.timeZoneOffsetMinutes,
-    breakdown: ['agent'],
+    breakdown: ['agent', ...(withProjects ? ['project' as const] : []), ...(withSessions ? ['session' as const] : [])],
     // The Home leaves out what was not proven to run in Happier, exactly as this filter does.
     ...(choice.includeOutside ? {} : { execution: 'happier' }),
     // The Home's own prices, as the owners and admins get them, whatever this person set for themselves.
@@ -198,12 +218,15 @@ function TeamUsageSharingAmounts(props: Readonly<{
     includeSessionEvidence: false,
     includeTranscriptEvidence: false,
     includeWorkEvidence: false,
-  }), [choice.includeOutside, range]);
+  }), [choice.includeOutside, range, withProjects, withSessions]);
   const own = useHomeUsageQueryModel({ serverId: context.scope.serverId, accountId: viewerAccountId, query, instanceId: 'team-usage-sharing' });
   const accounting = own.slice?.accounting;
   const member = React.useMemo((): TeamSharedUsageMemberV1 | null => accounting?.coverage ? { accountId: viewerAccountId, sharing: choice, usage: {
       totals: accounting.totals, days: accounting.series ?? [], agents: accounting.breakdowns?.agent ?? [], coverage: accounting.coverage,
-    } } : null, [accounting, choice, viewerAccountId]);
+      ...(withProjects ? { projects: accounting.breakdowns?.project ?? [] } : {}),
+      ...(withSessions ? { sessions: accounting.breakdowns?.session ?? [] } : {}),
+    } } : null, [accounting, choice, viewerAccountId, withProjects, withSessions]);
+  const names = useOwnNames(context, member);
   const members = React.useMemo(() => member ? [member] : null, [member]);
   const failed = !member && (own.error || own.slice?.sources.some((source) => source.source === 'accounting' && source.status === 'error'));
   return (
@@ -219,8 +242,36 @@ function TeamUsageSharingAmounts(props: Readonly<{
       {members ? (
         <SectionContentRow><TeamSharedUsageAgentMix {...people} members={members} metric={metric} /></SectionContentRow>
       ) : null}
+      {member && withProjects ? (
+        <SectionContentRow>
+          <TeamSharedUsageMemberDetail {...people} member={member} sessions={member} metric={metric} names={names.value} titles={names.value}
+            {...(names.failed ? { onRetryNames: names.retry, onRetrySessions: names.retry } : {})} />
+        </SectionContentRow>
+      ) : null}
     </TeamUsageSharingPreviewSection>
   );
+}
+
+/** The names the person would share, read from where their App writes them; nothing is sent to the Team by looking. */
+function useOwnNames(context: TeamSectionContext, member: TeamSharedUsageMemberV1 | null) {
+  const { serverId, accountId } = context.scope;
+  const [attempt, setAttempt] = React.useState(0);
+  const [read, setRead] = React.useState<Readonly<{ value: TeamSharedUsageNames | null; failed: boolean }>>({ value: null, failed: false });
+  const wanted = React.useMemo(() => {
+    const keys = (entries: readonly Readonly<{ key: string }>[] | undefined) => (entries ?? []).map((entry) => entry.key);
+    return member?.usage?.projects ? { projectKeys: keys(member.usage.projects).filter((key) => key !== WITHOUT_PROJECT), sessionIds: keys(member.usage.sessions) } : null;
+  }, [member]);
+  React.useEffect(() => {
+    if (!wanted) return;
+    const demand = new AbortController();
+    setRead((current) => current.failed ? { value: null, failed: false } : current);
+    void previewOwnTeamUsageNames({ scope: { serverId, accountId }, ...wanted, signal: demand.signal }).then(
+      (value) => { if (!demand.signal.aborted) setRead({ value, failed: false }); },
+      () => { if (!demand.signal.aborted) setRead({ value: null, failed: true }); },
+    );
+    return () => demand.abort();
+  }, [wanted, serverId, accountId, attempt]);
+  return { ...read, retry: () => setAttempt((current) => current + 1) };
 }
 
 export const TeamUsageSharingScreen = React.memo(function TeamUsageSharingScreen(props: Readonly<{ serverId: string; teamId: string }>) {

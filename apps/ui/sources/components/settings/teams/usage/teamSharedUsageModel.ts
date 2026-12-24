@@ -1,4 +1,6 @@
-import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
+import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { addUsageMeasurements, mergeUsageSelectedCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -9,6 +11,7 @@ import { fillUsageTrendCalendar, type UsageCalendarTrendPoint } from '@/componen
 import { rankUsageTimelineSeries, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
+import type { TeamSharedUsageNameList, TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import { t } from '@/text';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 
@@ -29,30 +32,32 @@ export const UNKNOWN_VALUE = '—';
 /** Nothing recorded and nothing witnessed: the period is unknown, not empty. */
 const isUnwitnessed = (usage: TeamSharedUsageV1) => usage.totals.eventCount === 0 && usage.coverage.status === 'unknown';
 
-/** Adds up what these members share. The cost kinds, currencies and "at least" follow each member's own usage page. */
+/** The amounts of one or more totals or breakdown rows together. */
+export type TeamSharedUsageAmounts = Pick<TeamSharedUsageV1['totals'], 'eventCount' | 'tokens' | 'cost'>;
+
+/** Adds up recorded amounts. The cost kinds, currencies and "at least" follow each member's own usage page. */
+export function addTeamSharedUsageAmounts(amounts: readonly TeamSharedUsageAmounts[], metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
+  const recorded = amounts.filter((entry) => entry.eventCount > 0);
+  if (recorded.length === 0) return { value: 0, bound: 'exact', costKind: null, currency: 'USD' };
+  if (metric === 'tokens') {
+    const measured = recorded.map((entry) => resolveUsageMeasuredTokens(entry.tokens));
+    const known = measured.flatMap((amount) => amount.total === null ? [] : [amount.total]);
+    return { value: known.length === 0 ? null : known.reduce((sum, amount) => sum + amount, 0), costKind: null, currency: 'USD',
+      bound: known.length < measured.length || measured.some((amount) => amount.fromParts) ? 'at_least' : 'exact' };
+  }
+  const cost = projectUsageSelectedCostBucket(recorded.map((entry) => selectUsageCostBucket(entry.cost, 'auto'))
+    .reduce((left, right) => mergeUsageSelectedCosts(left, right, 'auto')));
+  return { value: cost.amountUsd, costKind: cost.basis?.kind ?? null, currency: cost.basis?.currency ?? 'USD',
+    bound: cost.partial || cost.unavailableReason !== null ? 'at_least' : 'exact' };
+}
+
+/** Adds up what these members share, and says what their records leave open. */
 export function readTeamSharedUsageFigure(usages: readonly TeamSharedUsageV1[], metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
   const witnessed = usages.filter((usage) => !isUnwitnessed(usage));
-  const recorded = witnessed.filter((usage) => usage.totals.eventCount > 0);
   const bounds = witnessed.map((usage) => readUsageCoverageTotalBound(usage.coverage, metric));
-  let missing = witnessed.length < usages.length || bounds.includes('at_least');
-  let value: number | null = witnessed.length === 0 ? null : 0;
-  let costKind: string | null = null;
-  let currency = 'USD';
-  if (recorded.length > 0 && metric === 'tokens') {
-    const amounts = recorded.map((usage) => resolveUsageMeasuredTokens(usage.totals.tokens));
-    const known = amounts.flatMap((amount) => amount.total === null ? [] : [amount.total]);
-    value = known.length === 0 ? null : known.reduce((sum, amount) => sum + amount, 0);
-    missing ||= known.length < amounts.length || amounts.some((amount) => amount.fromParts);
-  } else if (recorded.length > 0) {
-    const selected = recorded.map((usage) => selectUsageCostBucket(usage.totals.cost, 'auto'))
-      .reduce((left, right) => mergeUsageSelectedCosts(left, right, 'auto'));
-    const cost = projectUsageSelectedCostBucket(selected);
-    value = cost.amountUsd;
-    costKind = cost.basis?.kind ?? null;
-    currency = cost.basis?.currency ?? currency;
-    missing ||= cost.partial || cost.unavailableReason !== null;
-  }
-  return { value, costKind, currency,
+  const sum = addTeamSharedUsageAmounts(witnessed.map((usage) => usage.totals), metric);
+  const missing = witnessed.length < usages.length || bounds.includes('at_least') || sum.bound === 'at_least';
+  return { ...sum, value: witnessed.length === 0 ? null : sum.value,
     bound: bounds.includes('partial') ? 'partial' : missing ? 'at_least' : 'exact' };
 }
 
@@ -62,8 +67,17 @@ export function formatTeamSharedUsageAmount(value: number | null, metric: TeamSh
 
 /** What a member shares, in words. */
 export function teamUsageSharingLabel(sharing: TeamUsageSharingV1): string {
-  if (sharing.level === 'none') return t('teams.usage.shared.notShared');
-  return sharing.includeOutside ? t('teams.usage.shared.totalsWithOutside') : t('teams.usage.shared.totals');
+  const level = teamUsageSharingLevelLabel(sharing.level);
+  return sharing.level !== 'none' && sharing.includeOutside ? t('teams.usage.shared.withOutside', { level }) : level;
+}
+
+export function teamUsageSharingLevelLabel(level: TeamUsageSharingLevelV1): string {
+  switch (level) {
+    case 'none': return t('teams.usage.shared.notShared');
+    case 'totals': return t('teams.usage.shared.totals');
+    case 'projects': return t('teams.usage.shared.projects');
+    case 'sessions': return t('teams.usage.shared.sessions');
+  }
 }
 
 type SharingMember = TeamSharedUsageMemberV1 & Readonly<{ usage: TeamSharedUsageV1 }>;
@@ -136,4 +150,85 @@ export function teamSharedUsageAgentMix(usage: TeamSharedUsageV1, metric: TeamSh
       .sort((left, right) => right.value - left.value),
     unknown: agents.filter((agent) => agent.value === null),
   };
+}
+
+type UsageEntry = NonNullable<TeamSharedUsageV1['projects']>[number];
+/** Usage that ran without a Project, as the Home keys it. */
+export const WITHOUT_PROJECT = 'unknown';
+
+/** One line of a list whose names come from the members' own Apps. */
+export type TeamSharedUsageNamedRow = Readonly<{
+  id: string;
+  /**
+   * `named`: `name` is what the member's App calls it, null when it has no name there. `waiting`: the member's App has not
+   * written these names yet. `unreadable`: this reader has no key for them. The last two close a Project list, so that its
+   * lines add up to the total.
+   */
+  kind: 'named' | 'waiting' | 'unreadable' | 'without_project' | 'totals_only';
+  name: string | null;
+  repository?: ScmHostingRepositoryIdentityV1;
+  accountIds: readonly string[];
+  amounts: readonly TeamSharedUsageAmounts[];
+}>;
+
+const CLOSING_KINDS = ['waiting', 'unreadable', 'without_project', 'totals_only'] as const;
+
+/** Largest first by the shown amount; the lines without a name of their own close the list in one fixed order. */
+function orderNamedRows(rows: readonly TeamSharedUsageNamedRow[], metric: TeamSharedUsageMetric): readonly TeamSharedUsageNamedRow[] {
+  const amount = new Map(rows.map((row) => [row, addTeamSharedUsageAmounts(row.amounts, metric).value ?? -1]));
+  const largestFirst = (left: TeamSharedUsageNamedRow, right: TeamSharedUsageNamedRow) => amount.get(right)! - amount.get(left)!;
+  return [rows.filter((row) => row.kind === 'named'), ...CLOSING_KINDS.map((kind) => rows.filter((row) => row.kind === kind))]
+    .flatMap((group) => group.sort(largestFirst));
+}
+
+/**
+ * The Projects behind what these members share. Two members' Projects are one line only when both Apps name the same
+ * repository: equal names alone may be different work.
+ */
+export function teamSharedUsageProjectRows(
+  members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames, metric: TeamSharedUsageMetric,
+): readonly TeamSharedUsageNamedRow[] {
+  const rows: TeamSharedUsageNamedRow[] = [];
+  for (const { accountId, sharing, usage } of members.filter(isSharingMember)) {
+    const own = new Map<string, TeamSharedUsageNamedRow>();
+    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts'>, amount: TeamSharedUsageAmounts) =>
+      own.set(row.id, { ...row, accountIds: [accountId], amounts: [...(own.get(row.id)?.amounts ?? []), amount] });
+    const list = names[accountId]?.projects ?? 'waiting';
+    if (!TEAM_USAGE_NAME_LISTS_V1[sharing.level].includes('projects')) add({ id: 'totals_only', kind: 'totals_only', name: null }, usage.totals);
+    else for (const entry of usage.projects ?? []) {
+      const known = typeof list === 'string' ? undefined : list[entry.key];
+      if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry);
+      else if (known) {
+        const { name, anchor, repository } = known;
+        add({ id: `${accountId}:${anchor}`, kind: 'named', name, ...(repository ? { repository } : {}) }, entry);
+      } else {
+        const kind = list === 'unreadable' ? 'unreadable' : 'waiting';
+        add({ id: `${kind}:${accountId}`, kind, name: null }, entry);
+      }
+    }
+    for (const row of own.values()) {
+      const index = rows.findIndex((other) => !other.accountIds.includes(accountId)
+        && (other.id === row.id || sameScmHostingRepositoryIdentity(other.repository, row.repository)));
+      const shared = rows[index];
+      if (!shared) rows.push(row);
+      else rows[index] = { ...shared, name: shared.name ?? row.name, accountIds: [...shared.accountIds, accountId], amounts: [...shared.amounts, ...row.amounts] };
+    }
+  }
+  return orderNamedRows(rows, metric);
+}
+
+/** The Sessions of the one member who was asked for. */
+export function teamSharedUsageSessionRows(
+  accountId: string, sessions: readonly UsageEntry[], titles: TeamSharedUsageNameList<TeamUsageSessionTitlesV1>, metric: TeamSharedUsageMetric,
+): readonly TeamSharedUsageNamedRow[] {
+  const accountIds = [accountId];
+  const rows: TeamSharedUsageNamedRow[] = [];
+  const unnamed: UsageEntry[] = [];
+  for (const entry of sessions) {
+    const known = typeof titles === 'string' ? undefined : titles[entry.key];
+    if (known) rows.push({ id: entry.key, kind: 'named', name: known.title, accountIds, amounts: [entry] });
+    else unnamed.push(entry);
+  }
+  const kind = titles === 'unreadable' ? 'unreadable' : 'waiting';
+  return orderNamedRows(unnamed.length === 0 ? rows : [...rows, { id: kind, kind, name: null, accountIds, amounts: unnamed }], metric);
 }

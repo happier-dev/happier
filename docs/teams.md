@@ -800,6 +800,15 @@ names are due: after a new choice, after each finished UTC day, and when the own
 or their keys changed. Owners and admins read the lists from `GET /v1/teams/usage/shared/names`,
 Session titles for one member at a time.
 
+In the App, `teamUsageNames.ts` writes and reads these names. The label repair that runs at
+start and on a Team change asks for due Teams and writes them, for plain Accounts too, and only
+on the active Home. It writes a Project's name, current key and repository, never its folder or
+computer, and re-reads only Sessions whose metadata version changed. A refused write waits for
+the next time the Home says the names are due. The page where a member chooses builds its preview
+with the same functions, and offers the two levels with names only when the Home answers
+`GET /v1/teams/usage/sharing/names`. Owners and admins see two members' Projects as one line only
+when both name the same repository.
+
 ## Live Session presence
 
 The 0.3 development source projects who is currently viewing a readable Session through the

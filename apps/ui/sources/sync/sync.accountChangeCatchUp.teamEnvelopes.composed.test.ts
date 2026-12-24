@@ -260,24 +260,25 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             expect(repairReads.sort()).toEqual(expectedRepairReads);
         });
         await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
-        expect(labelReads).toEqual(mode === 'e2ee' ? ['GET'] : []);
+        // The same read tells a plain Account's App which Teams wait for the names it shares.
+        expect(labelReads).toEqual(['GET']);
         if (mode === 'plain') expect(repairReads).toEqual([]);
         await runtime.resumeSync('socket-reconnect');
         await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
         expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
-            labels: mode === 'e2ee' ? ['GET'] : [], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
+            labels: ['GET'], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
             repaired: mode === 'e2ee' ? expectedRepairReads : [],
         });
         labelReads.length = 0;
         owedReads.length = 0;
         repairReads.length = 0;
-        failLabelRead = mode === 'e2ee';
+        failLabelRead = true;
         changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 2, changedAt: 2, kind: 'account',
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 2 });
         await runtime.resumeSync('socket-reconnect');
         await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
         expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
-            labels: mode === 'e2ee' ? ['GET', 'GET'] : [], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
+            labels: ['GET', 'GET'], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
             repaired: mode === 'e2ee' ? expectedRepairReads : [],
         });
     });

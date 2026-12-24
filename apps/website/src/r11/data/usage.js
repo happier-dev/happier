@@ -1213,7 +1213,7 @@ export default {
         ],
         [
           'Can a Team admin see my personal Claude or Codex usage?',
-          'No. Team usage covers shared Team credentials only; personal connected accounts and private sessions stay private. Managers see shared-credential rollups across 8 dimensions; members see their own use of shared credentials.',
+          'Only if you choose to share it. You pick what a Team’s owners and admins see: nothing, which is the default, your totals, your projects, or your projects and session titles. A preview shows exactly what they would see, and you can take it back at any time. Your use of shared Team credentials is separate: managers see it across 8 dimensions, and you see your own part.',
         ],
         [
           'How do Team spending limits work?',

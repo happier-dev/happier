@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
+import { TeamSharedUsageMemberDetail } from '@/components/settings/teams/usage/TeamSharedUsageNames';
 import { TeamSharedUsageMembers, TeamSharedUsageView } from '@/components/settings/teams/usage/TeamSharedUsageView';
 import { accountDisplayProfileFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { TEAM_SHARED_USAGE_FIXTURE_RANGE, teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
+import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import { t } from '@/text';
 
 /** Development harness: the real Team usage overview with a made-up Team, in the states one Home rarely shows together. */
@@ -30,17 +32,44 @@ const unsure = [
   member({ accountId: 'sam', days: [1.2, 0.8], unpricedAgents: ['codex'], coverage: { status: 'partial', reasons: ['unpriced_tokens'] } }),
   member({ accountId: 'ines', days: [] }),
 ];
+/** Projects of three people, two of them in one repository, one whose App has not written its names yet, and one with totals only. */
+const repository = (name: string) => ({ kind: 'github', deployment: 'https://github.com', repository: `invented/${name}` }) as const;
+const sessionShares = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`s-${index}`, (12 - index) / 78]));
+const named = [
+  member({ accountId: 'nora', days: [4.1, 6.3, 2.2, null, null, 7.8, 9.4, 5.1, 8.7, 3.9], costKind: 'api_equivalent',
+    projects: { harbor: 0.55, lantern: 0.3, unknown: 0.15 }, sessions: sessionShares }),
+  member({ accountId: 'jun', days: [2.4, 1.9, 3.8, null, 0.6, 4.2, 5.5, 3.1, 6.0, 2.8], costKind: 'api_equivalent', projects: { 'harbor-jun': 0.8, sketch: 0.2 } }),
+  member({ accountId: 'sam', days: [1.2, 0.8, 2.6, null, null, 3.3], costKind: 'api_equivalent', projects: { 'sam-1': 0.6, 'sam-2': 0.4 } }),
+  member({ accountId: 'ines', days: [1.1, 0.4], costKind: 'api_equivalent' }),
+  member({ accountId: 'theo' }),
+];
+const names: TeamSharedUsageNames = {
+  nora: { projects: { harbor: { name: 'Harbor', anchor: 'harbor', repository: repository('harbor') }, lantern: { name: 'Lantern', anchor: 'lantern', repository: repository('lantern') } },
+    sessions: Object.fromEntries(['Repair the harbor lights', 'Paint the pier', 'Sort the lantern shelf', 'Draw the tide table', null, 'Move the ferry times',
+      'Name the new boats', 'Check the ropes', 'Plan the winter storage', 'Write the visitor sign', 'Count the buoys'].map((title, index) => [`s-${index}`, { title, version: 1 }])) },
+  jun: { projects: { 'harbor-jun': { name: 'harbor-app', anchor: 'harbor-jun', repository: repository('harbor') }, sketch: { name: 'Sketchbook', anchor: 'sketch' } } },
+  sam: { projects: 'waiting' },
+};
+const unreadable: TeamSharedUsageNames = { nora: { projects: 'unreadable' }, jun: names.jun!, sam: { projects: 'waiting' } };
 const views = { roster, viewerAccountId: 'nora' };
 
 export default function DevTeamUsage() {
   return (
     <ScrollView contentContainerStyle={styles.content} testID="dev-team-usage">
+      <View testID="dev-team-usage-projects">
+        <Text>Some share Projects and Session titles</Text>
+        <TeamSharedUsageView {...views} metric="cost" names={names} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: named }}
+          renderMemberDetail={(row) => <TeamSharedUsageMemberDetail {...views} member={row} names={names} sessions={row} titles={names} metric="cost" />} />
+      </View>
+      <Text>A reader without encryption, names that wait, and names that could not be read</Text>
+      <TeamSharedUsageView {...views} metric="cost" names={unreadable} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: named }} />
+      <TeamSharedUsageView {...views} metric="cost" names={null} onRetryNames={() => {}} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: named }} />
       <Text>Several people share</Text>
-      <TeamSharedUsageView {...views} metric="cost" read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: team }} />
+      <TeamSharedUsageView {...views} metric="cost" names={null} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: team }} />
       <Text>One person shares</Text>
-      <TeamSharedUsageView {...views} metric="tokens" read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: [team[1]!, team[2]!, team[5]!] }} />
+      <TeamSharedUsageView {...views} metric="tokens" names={null} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: [team[1]!, team[2]!, team[5]!] }} />
       <Text>Amounts that are unknown, partial or none</Text>
-      <TeamSharedUsageView {...views} metric="cost" read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: unsure }} />
+      <TeamSharedUsageView {...views} metric="cost" names={null} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: unsure }} />
       <Text>Members while the first read runs</Text>
       <ItemGroup title={t('teams.tabs.members')}><TeamSharedUsageMembers {...views} members={null} metric="cost" /></ItemGroup>
     </ScrollView>

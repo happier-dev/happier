@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 
 import {
@@ -13,6 +14,7 @@ import {
   teamMembershipFixture,
   teamSummaryFixture,
 } from '@/dev/testkit';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -41,6 +43,8 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const SHARED_PATH = '/v1/teams/usage/shared';
 const SHARING_PATH = '/v1/teams/usage/sharing';
 const SHARING_SET_PATH = '/v1/teams/usage/sharing/set';
+const NAMES_PATH = '/v1/teams/usage/shared/names';
+const OWN_NAMES_PATH = '/v1/teams/usage/sharing/names';
 const PLAN_PATH = '/v1/teams/usage';
 const OWN_USAGE_PATH = '/v2/usage/query';
 const OWN_USAGE_BATCH_PATH = '/v2/usage/query-batch';
@@ -306,13 +310,124 @@ describe('Team usage on a Home without plans', () => {
   });
 });
 
+describe('Projects and Session titles', () => {
+  const plain = (value: unknown) => ({ content: { t: 'plain', v: JSON.stringify(value) }, recipientEnvelope: null });
+  /** The Home answers Sessions and titles for one member at a time. */
+  const sharedHome = async () => {
+    const serverId = await home(ADMIN);
+    const nora = { accountId: 'account-nora', days: [4], projects: { harbor: 0.75, unknown: 0.25 } };
+    harness.answer(serverId, SHARED_PATH, { select: (input) => ({ body: { members: (input as { accountId?: string }).accountId
+      ? [member({ ...nora, sessions: { 's-1': 0.75, 's-2': 0.25 } })]
+      : [member({ ...nora, level: 'sessions' }), member({ accountId: 'account-jun', days: [6], projects: { j1: 1 } }), member({ accountId: 'account-eva', days: [2] })] } }) });
+    harness.answer(serverId, NAMES_PATH, { select: (_input, request) => {
+      const one = new URL(request.url).searchParams.get('accountId') === 'account-nora';
+      const projects = plain({ harbor: { name: 'Harbor', anchor: 'harbor' } });
+      return { body: { members: [{ accountId: 'account-nora', membershipId: 'm-nora', projects, ...(one ? { sessions: plain({ 's-1': { title: 'Paint the pier', version: 2 } }) } : {}) },
+        ...(one ? [] : [{ accountId: 'account-jun', membershipId: 'm-jun', projects: null }])] } };
+    } });
+    return serverId;
+  };
+
+  it('shows what each Project cost, whose names are still to come, and what has no Project at all', async () => {
+    const serverId = await sharedHome();
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-usage-projects'));
+    const projects = () => names(screen, 'team-shared-usage-projects');
+    await vi.waitFor(() => expect(projects()).toContain('Harbor'));
+    expect(projects()).toContain('$3.00');
+    expect(projects()).toContain('teams.usage.shared.namesWaiting');
+    expect(projects()).toContain('teams.usage.shared.withoutProject');
+    expect(projects()).toContain('teams.usage.shared.totalsOnly(count=1)');
+    expect(text(screen)).toContain('teams.usage.shared.namesWaitingNote(names=Jun)');
+    // Eva shares totals only and still counts.
+    expect(text(screen)).toContain('$12.00');
+    await screen.unmount();
+  });
+
+  it('asks for a member’s Sessions only once they are opened', async () => {
+    const serverId = await sharedHome();
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-usage-projects'));
+    await settle();
+    const asked = () => harness.requestsFor(SHARED_PATH).filter((request) => (request.input as { accountId?: string }).accountId);
+    expect(asked()).toEqual([]);
+    expect(text(screen)).not.toContain('Paint the pier');
+    await act(async () => { screen.pressByTestId('team-shared-usage-member-account-nora-toggle'); });
+    await vi.waitFor(() => expect(text(screen)).toContain('Paint the pier'));
+    expect(names(screen, 'team-shared-usage-member-account-nora-sessions')).toContain('teams.usage.shared.namesWaiting');
+    expect(asked().map((request) => (request.input as { accountId?: string }).accountId)).toEqual(['account-nora']);
+    // Nobody who shares totals only has anything to open.
+    expect(ids(screen)).not.toContain('team-shared-usage-member-account-eva-toggle');
+    await screen.unmount();
+  });
+
+  it('tells an admin without encryption that an encrypted member’s names can’t be shown, and keeps the amount', async () => {
+    const serverId = await sharedHome();
+    const sealed = { content: { t: 'encrypted', c: Buffer.alloc(64, 7).toString('base64') }, recipientEnvelope: null };
+    harness.answer(serverId, NAMES_PATH, { body: { members: [{ accountId: 'account-nora', membershipId: 'm-nora', projects: sealed }, { accountId: 'account-jun', membershipId: 'm-jun', projects: null }] } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-usage-projects-unreadable'));
+    expect(names(screen, 'team-shared-usage-projects')).toMatch(/namesUnreadable[^"]*\$3\.00/);
+    // Jun's names are only late, and that stays a different sentence.
+    expect(text(screen)).toContain('teams.usage.shared.namesWaitingNote(names=Jun)');
+    await screen.unmount();
+  });
+
+  it('keeps the numbers when the names can’t be read, and offers to read them again', async () => {
+    const serverId = await sharedHome();
+    harness.answer(serverId, NAMES_PATH, { status: 503, body: { error: 'unavailable' } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-usage-projects-failed'));
+    expect(text(screen)).toContain('$12.00');
+    await screen.unmount();
+  });
+});
+
 describe('What you share', () => {
+  const levels = (screen: Screen) => ids(screen).filter((id) => /^team-usage-sharing-level:[a-z]+$/.test(id)).map((id) => id.split(':')[1]);
+
+  it.each([
+    ['a Home that knows names', { body: { membershipId: 'm-nora', sharing: { level: 'none', includeOutside: false } } }, ['none', 'totals', 'projects', 'sessions']],
+    ['a Home from before them', { status: 404, body: { error: 'not_found' } }, ['none', 'totals']],
+  ])('offers what the Home can hold: %s', async (_case, answer, offered) => {
+    const serverId = await home({ viewRoster: true });
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'none', includeOutside: false } });
+    harness.answer(serverId, OWN_NAMES_PATH, answer);
+    const screen = await sharingPage(serverId);
+    await vi.waitFor(() => expect(levels(screen).length).toBeGreaterThan(0));
+    expect([...new Set(levels(screen))]).toEqual(offered);
+    await screen.unmount();
+  });
+
   const ownUsage = (serverId: string) => harness.answer(serverId, OWN_USAGE_PATH, { select: (input) => {
     const outside = (input as { filters?: { execution?: unknown } }).filters?.execution === undefined;
     const own = member({ accountId: 'account-nora', days: [outside ? 9 : 2] }).usage!;
     return { body: { v: 1, totals: own.totals, series: own.days, breakdowns: { agent: own.agents },
       coverage: { ...own.coverage, sources: [], missingDimensions: [], ranked: [] } } };
   } });
+
+  it('shows the person’s own Projects by name before anything is saved, and removes the names with a lower choice', async () => {
+    const serverId = await home({ viewRoster: true });
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'none', includeOutside: false } });
+    harness.answer(serverId, OWN_NAMES_PATH, { body: { membershipId: 'm-nora', sharing: { level: 'none', includeOutside: false } } });
+    harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [
+      { id: 'harbor', serverId, machineId: 'laptop', rootPath: '/home/nora/private-folder/harbor', createdAtMs: 1, label: 'Harbor' }] }) });
+    const own = member({ accountId: 'account-nora', days: [4], projects: { harbor: 0.75, unknown: 0.25 } }).usage!;
+    harness.answer(serverId, OWN_USAGE_PATH, { body: { v: 1, totals: own.totals, series: own.days, breakdowns: { agent: own.agents, project: own.projects },
+      coverage: { ...own.coverage, sources: [], missingDimensions: [], ranked: [] } } });
+    const screen = await sharingPage(serverId);
+    await vi.waitFor(() => expect(levels(screen)).toContain('projects'));
+    await act(async () => { screen.pressByTestId('team-usage-sharing-level:projects'); });
+    const projects = 'team-shared-usage-member-account-nora-projects';
+    await vi.waitFor(() => expect(ids(screen)).toContain(projects));
+    await vi.waitFor(() => expect(names(screen, projects)).toContain('Harbor'));
+    expect(names(screen, projects)).toContain('$3.00');
+    expect(text(screen)).not.toContain('private-folder');
+    expect(harness.requestsFor(SHARING_SET_PATH)).toHaveLength(0);
+    await act(async () => { screen.pressByTestId('team-usage-sharing-level:totals'); });
+    await vi.waitFor(() => expect(text(screen)).not.toContain('Harbor'));
+    await screen.unmount();
+  });
 
   it('starts at Nothing, shows the row a choice would share, and shares only once it is saved', async () => {
     const serverId = await home({ viewRoster: true });

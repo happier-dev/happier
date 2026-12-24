@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { TEAM_SHARED_USAGE_FIXTURE_RANGE as range, teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
 
-import { isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageFigure, teamSharedUsageSeries } from './teamSharedUsageModel';
+import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
+
+import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows } from './teamSharedUsageModel';
 
 const usages = (members: readonly ReturnType<typeof member>[]) => members.filter(isSharingMember).map((row) => row.usage);
 const series = (members: readonly ReturnType<typeof member>[]) => teamSharedUsageSeries({ members, range, metric: 'cost',
@@ -51,5 +53,43 @@ describe('what a Team shares, added up', () => {
     expect(drawn.length).toBeLessThan(many.length);
     expect(other.foldedMembers!.length + drawn.length - 1).toBe(many.length);
     expect(drawn.reduce((sum, row) => sum + (row.points[0]!.y ?? 0), 0)).toBe(78);
+  });
+});
+
+describe('the names behind what a Team shares', () => {
+  const repository = { kind: 'github', deployment: 'https://github.com', repository: 'invented/harbor' } as const;
+  const lines = (rows: ReturnType<typeof teamSharedUsageProjectRows>) => rows.map((row) =>
+    [row.kind, row.name, row.accountIds.join('+'), addTeamSharedUsageAmounts(row.amounts, 'cost').value]);
+
+  it('adds two members up only where both work in one repository, and accounts for every amount in words', () => {
+    const members = [
+      member({ accountId: 'ada', days: [10], projects: { harbor: 0.4, 'harbor-old': 0.1, notes: 0.3, unknown: 0.2 } }),
+      member({ accountId: 'bo', days: [20], projects: { b1: 0.75, b2: 0.25 } }),
+      member({ accountId: 'cy', days: [8], projects: { c1: 0.5, c2: 0.5 } }),
+      member({ accountId: 'di', days: [3] }),
+      member({ accountId: 'ed' }),
+    ];
+    const names: TeamSharedUsageNames = {
+      // An older key of the same Project counts for it.
+      ada: { projects: { harbor: { name: 'Harbor', anchor: 'harbor', repository }, 'harbor-old': { name: 'Harbor', anchor: 'harbor', repository }, notes: { name: 'Notes', anchor: 'notes' } } },
+      bo: { projects: { b1: { name: 'harbor-app', anchor: 'b1', repository }, b2: { name: 'Notes', anchor: 'b2' } } },
+      cy: { projects: 'waiting' },
+    };
+    const rows = teamSharedUsageProjectRows(members, names, 'cost');
+    expect(lines(rows)).toEqual([
+      ['named', 'Harbor', 'ada+bo', 20], ['named', 'Notes', 'bo', 5], ['named', 'Notes', 'ada', 3],
+      ['waiting', null, 'cy', 8], ['without_project', null, 'ada', 2], ['totals_only', null, 'di', 3],
+    ]);
+    expect(rows.reduce((sum, row) => sum + addTeamSharedUsageAmounts(row.amounts, 'cost').value!, 0)).toBe(41);
+  });
+
+  it('keeps a Project and a Session apart whose names were not written yet', () => {
+    const ada = member({ accountId: 'ada', days: [10], projects: { harbor: 0.6, fresh: 0.4 }, sessions: { one: 0.5, two: 0.3, late: 0.2 } });
+    expect(lines(teamSharedUsageProjectRows([ada], { ada: { projects: { harbor: { name: null, anchor: 'harbor' } } } }, 'cost')))
+      .toEqual([['named', null, 'ada', 6], ['waiting', null, 'ada', 4]]);
+    const titles = { two: { title: 'Paint the pier', version: 1 }, one: { title: null, version: 1 } };
+    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!.sessions!, titles, 'cost')))
+      .toEqual([['named', null, 'ada', 5], ['named', 'Paint the pier', 'ada', 3], ['waiting', null, 'ada', 2]]);
+    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!.sessions!, 'unreadable', 'cost'))).toEqual([['unreadable', null, 'ada', 10]]);
   });
 });
