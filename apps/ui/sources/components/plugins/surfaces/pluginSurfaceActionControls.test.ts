@@ -2,6 +2,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginUiActionControlEventV1, PluginUiHostApiRequestEnvelopeV1, PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -100,4 +101,45 @@ it('routes a Triage issue control to the Collector of the Action’s selected En
             presentedActionControlRequestId: settled?.requestId,
         }),
     );
+});
+
+it.each([
+    { target: 'account' as const, machineId: 'workbench-machine' },
+    { target: 'daemon' as const, machineId: undefined },
+])('presses another plugin’s $target Action from a page bound to a Machine', async ({ target, machineId }) => {
+    // "Ask for investigation" in the Workbench is Triage's Account Action: it reads the finding back through this
+    // page's Machine. A Machine Action still runs only where its own plugin says it does.
+    const action = { pluginId: 'happier.triage', localId: 'sessions/run-configured-v1' };
+    const presenter = 'happier.database';
+    const surfaceId = 'surfacePlacement:happier.database:workbench';
+    const execute = vi.fn<PluginSurfaceHostActionBinding['execute']>().mockResolvedValue({ ok: true, result: null });
+    const mount = new AbortController();
+    const controls = createPluginSurfaceActionControls({
+        pluginId: presenter, surfaceId,
+        hostAction: { execute, context: { serverId: 'home', executionRunTargetMachineId: 'workbench-machine' } },
+        resolveContributedAction: () => PluginProjectedActionV2Schema.parse({
+            id: action.localId, pluginId: action.pluginId, occurrenceId: 'triage-occurrence', available: true,
+            title: 'Investigate', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
+            execution: target === 'account' ? { target, invokingUi: true, account: { artifactId: 'runtime', exportName: 'activate' } } : { target },
+        }),
+        signal: mount.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+    });
+    onTestFinished(() => controls.dispose());
+    const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
+        version: 1, requestId: 'req:actionControl', method: 'actionControl', payload,
+        surface: { pluginId: presenter, contributionId: 'workbench', surfaceId, placement: 'appSurface',
+            platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+    });
+    await controls.handleRequest(request({ kind: 'bind', subscriptionId: 'ask', action, presentation: { title: 'Ask' } }), {
+        actionControlSubscription: { retain: () => {}, publish: event => {
+            if (event.kind === 'prepare') void controls.handleRequest(request({
+                kind: 'prepared', subscriptionId: 'ask', requestId: event.requestId, preparation: { input: {} } }));
+        } },
+    });
+
+    await controls.press('ask');
+
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]![2]?.executionRunTargetMachineId).toBe(machineId);
+    expect(execute.mock.calls[0]![2]?.externalActionTarget).toBeUndefined();
 });

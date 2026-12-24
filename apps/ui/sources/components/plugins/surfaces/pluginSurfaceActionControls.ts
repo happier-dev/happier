@@ -304,7 +304,10 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 } } : {}),
                 surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
                 bypassApprovals: false,
-                ...(foreignContribution ? { executionRunTargetMachineId: machineId, externalActionTarget: undefined } : {}),
+                // Another plugin's Machine Action runs only on its own Machine. Its Account Action runs here
+                // and reads through this mount's Machine, as this plugin's own Account Actions do.
+                ...(foreignContribution ? { externalActionTarget: undefined,
+                    ...(declaration?.execution.target === 'account' ? {} : { executionRunTargetMachineId: machineId }) } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
             const isReview = !foreignContribution && reviewedInput !== undefined && behavior?.confirmation?.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
