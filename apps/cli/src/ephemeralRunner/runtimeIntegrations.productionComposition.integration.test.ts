@@ -16,10 +16,12 @@ import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeral
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
+import { Client } from "@modelcontextprotocol/client";
 import { createRunnerConnectedAccountsAuthorityV1 } from './runnerConnectedAccountsOwner';
 import { acquireReviewedRunnerPluginRuntimeLease } from './runnerPluginRuntimeLease';
 import { createProductionEphemeralRunnerApplication } from './runtimeIntegrations';
@@ -37,9 +39,10 @@ import {
 } from '@/plugins/testkit/samplePackage';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { ApiSessionClient } from '@/api/session/sessionClient';
+import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
 import { decodeBase64, decrypt, encrypt } from '@/api/encryption';
-import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import {
   PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
   PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
@@ -267,13 +270,13 @@ export const sampleAgentRuntimeFactory = () => ({
               turnId: input.delivery.turnId,
               startedBy: 'host',
             });
-            listener?.({
+            void globalThis.__HAPPIER_RUNNER_PRODUCTION_TEST_TURN_END__.then(() => listener?.({
               sequence: ++sequence,
               sessionId: request.sessionId,
               emittedAtMs: Date.now(),
               kind: 'turn-complete',
               turnId: input.delivery.turnId,
-            });
+            }));
           });
           return { status: 'admitted' };
         },
@@ -305,9 +308,11 @@ describe('production Ephemeral Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-production-composition-'));
     const agentEvents: string[] = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__', agentEvents);
+    let endTurn!: () => void;
+    vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_TURN_END__', new Promise<void>((resolve) => { endTurn = resolve; }));
     const agentWorkingDirectories: string[] = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_CWDS__', agentWorkingDirectories);
-    const agentMcpServers: Array<Readonly<Record<string, { args?: readonly string[] }>> | undefined> = [];
+    const agentMcpServers: Array<Readonly<Record<string, Parameters<typeof sessionMcpAgentTransport>[0]>> | undefined> = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_MCP__', agentMcpServers);
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     const sessionKey = new Uint8Array(32).fill(21);
@@ -395,6 +400,10 @@ describe('production Ephemeral Runner composition', () => {
     const homeRuntimeActivity = createSessionRuntimeActivityHomeStub({
       machineId: 'machine-1',
     });
+    // One message the Home holds as Pending input until the Runner claims it.
+    let userInputPending = false;
+    const userInputContent = sealSessionStoredContent({ ...sessionCrypto, payload: {
+      role: 'user', content: { type: 'text', text: 'Write a note on the Board.' }, meta: { source: 'ui' } } });
     const sessionSocket = connectableSocket({
       onConnect: (connectedSocket) => {
         queueMicrotask(() => connectedSocket.trigger('update', {
@@ -414,6 +423,28 @@ describe('production Ephemeral Runner composition', () => {
       emitWithAck: async (event, payload) => {
         const homeAnswer = homeRuntimeActivity.answer(event, payload);
         if (homeAnswer !== null) return homeAnswer;
+        if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+          const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+          return { v: 1, result: { status: 'accepted', localId: settlement.localId } };
+        }
+        if (event === 'pending-delivery-accepted-v1') {
+          return { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
+            message: { id: 'user-message-1', seq: 2, localId: 'user-input-1', messageRole: 'user',
+              content: userInputContent, createdAt: 1, updatedAt: 2 } };
+        }
+        if (event === 'pending-materialize-next') {
+          if (!userInputPending) {
+            return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 };
+          }
+          userInputPending = false;
+          return { ok: true, didMaterialize: true, didWrite: false, localId: 'user-input-1',
+            pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
+            message: { id: null, seq: null, localId: 'user-input-1', messageRole: 'user', content: userInputContent,
+              requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send',
+              inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+                actorAccountId: 'account-1', sessionRelationship: 'sharedEditor' },
+              createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } } };
+        }
         if (event === 'session-turn-mutation') {
           return createSessionTurnMutationAppliedSocketAck(payload as never);
         }
@@ -507,7 +538,7 @@ describe('production Ephemeral Runner composition', () => {
           data: { records: [], nextCursor: null, hasNext: false },
         } as never;
       }
-      if (url.endsWith('/v2/sessions/session-1/system-records/record')) {
+      if (new URL(url).pathname === '/v2/sessions/session-1/system-records/record') {
         return { status: 200, data: { record: null } } as never;
       }
       if (url.includes('/v2/sessions/session-1')) {
@@ -538,9 +569,9 @@ describe('production Ephemeral Runner composition', () => {
     });
     vi.spyOn(axios, 'request').mockImplementation(async (config) => {
       if (config.method?.toUpperCase() === 'PUT' && config.url?.endsWith('/v2/sessions/session-1/board')) {
-        boardWrites.push(JSON.parse(String(config.data)) as { layoutContent: StrictSessionStoredMessageContentEnvelope });
+        boardWrites.push(config.data as { layoutContent: StrictSessionStoredMessageContentEnvelope });
         return { status: 200, data: {
-          operation: 'update_layout', outcome: 'updated', layoutRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+          operation: 'update_layout', outcome: 'created', layoutRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
         } } as never;
       }
       return { status: 404, data: { error: 'Not found' } } as never;
@@ -763,20 +794,28 @@ describe('production Ephemeral Runner composition', () => {
         destinationSessionId: 'session-1',
         sourceDataEncryptionKeyBase64: encodeBase64(new Uint8Array(32).fill(23), 'base64'),
       };
-      const followResponse = new Promise<unknown>((resolve) => {
+      // The Machine content key's own transport codec, as the sending device uses it.
+      const rpcContent: SocketRpcContent = mode === 'plain' ? { mode } : { mode, cipher: {
+        encryptRaw: async (value) => encodeBase64(encrypt(machineContentKey, 'dataKey', value)),
+        decryptRaw: async (ciphertext) => decrypt(machineContentKey, 'dataKey', decodeBase64(ciphertext)),
+      } };
+      const followMethod = `machine-1:${RPC_METHODS.DAEMON_SESSION_FOLLOW_SOURCE_KEY_PREPARE}`;
+      const followCallId = 'a'.repeat(32);
+      const encodedFollowParams = await socketRpcCodec.encodeParams(rpcContent, followParams,
+        { method: followMethod, callId: followCallId });
+      const followResult = await new Promise<unknown>((resolve) => {
         machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
-          method: `machine-1:${RPC_METHODS.DAEMON_SESSION_FOLLOW_SOURCE_KEY_PREPARE}`,
-          params: mode === 'plain' ? followParams : encodeBase64(encrypt(machineContentKey, 'dataKey', followParams)),
+          method: followMethod,
+          params: encodedFollowParams,
           authorization: {
             kind: 'session.follow.sourceKey.prepare',
             sourceSessionId: 'source-session-1',
             destinationSessionId: 'session-1',
           },
-        }, (response: unknown) => resolve(mode === 'plain' ? response
-          : decrypt(machineContentKey, 'dataKey', decodeBase64(String(response)))));
+        }, resolve);
       });
-      await expect(followResponse).resolves.toEqual({ v: 1, outcome: 'installed' });
-
+      await expect(socketRpcCodec.decodeResult(rpcContent, { ok: true, result: followResult }, followCallId))
+        .resolves.toEqual({ v: 1, outcome: 'installed' });
 
       await Promise.race([
         vi.waitFor(() => {
@@ -821,13 +860,21 @@ describe('production Ephemeral Runner composition', () => {
       expect([...new Set(agentWorkingDirectories)]).toEqual([root]);
       const activitySession = [...providerInputSessions].at(-1);
       if (!activitySession) throw new Error('Production host did not publish its active Session client');
+      // An Agent calls tools only while it works on a message, so the calls below run inside a real turn.
+      userInputPending = true;
+      sessionSocket.trigger('update', { id: 'pending-changed-1', seq: 2, createdAt: Date.now(), body: {
+        t: 'pending-changed', sid: 'session-1', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2 } });
+      await vi.waitFor(() => expect(agentEvents).toContain('send'), { timeout: 20_000 });
       // Both tool transports are created by the ordinary host, not a test that
       // manually supplies Session scope to the inner MCP helper.
+      // An Account Action is offered like in every Session and refused where it would run: a Runner has no
+      // daemon that could act for the Account, and its Session token is never used instead.
       const accountAction = { toolName: 'action_execute', args: { actionId: 'machines.list', input: {} } };
       await expect(activitySession.rpcHandlerManager.invokeLocal(
         SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1,
         accountAction,
-      )).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      )).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        details: { code: 'target_unavailable', diagnostic: { reason: 'authority_path_absent' } } });
       const boardAction = {
         toolName: 'action_execute',
         args: { actionId: 'session.board.layout.update', input: {
@@ -843,21 +890,26 @@ describe('production Ephemeral Runner composition', () => {
         v: 1, tabs: [{ id: 'overview', title: 'Runner notes' }],
       });
       expect(getBoundary.mock.calls.some(([url]) => String(url).endsWith('/v1/machines'))).toBe(false);
-      const happierArgs = agentMcpServers.at(-1)?.happier?.args ?? [];
-      const mcpUrl = happierArgs[happierArgs.indexOf('--url') + 1];
-      expect(mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+      // The Agent starts this relay itself, inside the Session's own processes.
+      const happierRelay = agentMcpServers.at(-1)?.happier;
+      if (!happierRelay) throw new Error('The Agent got no Happier tools');
       const mcpClient = new Client({ name: 'runner-production-scope', version: '1' }, { capabilities: {} });
       try {
-        await mcpClient.connect(new StreamableHTTPClientTransport(new URL(mcpUrl!)));
+        await mcpClient.connect(sessionMcpAgentTransport(happierRelay));
         const result = await mcpClient.callTool({ name: accountAction.toolName, arguments: accountAction.args });
         expect(result.content).toEqual(expect.arrayContaining([
-          expect.objectContaining({ type: 'text', text: expect.stringContaining('action_disabled') }),
+          expect.objectContaining({ type: 'text', text: expect.stringContaining('target_unavailable') }),
         ]));
+        // Board Actions aren't listed as tools of their own; the Agent looks them up and runs them with action_execute.
         const tools = await mcpClient.listTools();
-        expect(tools.tools.map((tool) => tool.name)).toContain('session_board_get');
+        expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['action_execute', 'action_spec_get']));
+        const boardSpec = await mcpClient.callTool({ name: 'action_spec_get', arguments: { id: boardAction.args.actionId } });
+        expect(boardSpec.isError, JSON.stringify(boardSpec)).not.toBe(true);
+        expect(JSON.stringify(boardSpec.content)).toContain(boardAction.args.actionId);
       } finally {
         await mcpClient.close();
       }
+      endTurn();
       const enqueueReadyEvent = vi.spyOn(activitySession, 'enqueueSessionEventCommitted');
       await createReadyNotificationDispatcher({
         session: activitySession,

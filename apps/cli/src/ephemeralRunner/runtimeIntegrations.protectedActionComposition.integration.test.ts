@@ -19,7 +19,6 @@ import {
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
 import {
-  computeExternalActionRequestEnvelopeDigestV1,
   encodeExternalActionResolvedTargetV1,
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
@@ -30,6 +29,7 @@ import {
   parseExternalActionDaemonDispatchResult,
   type ExternalActionRequestEnvelopeV2,
 } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -58,6 +58,7 @@ import {
 } from '@/plugins/testkit/samplePackage';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { encrypt } from '@/api/encryption';
+import { authorizedDispatch } from '@/rpc/handlers/externalAction.testkit';
 import {
   PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
   PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
@@ -581,12 +582,16 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
     boundary.io.mockImplementation((_serverUrl: string, options: Readonly<{
       auth?: Readonly<{ clientType?: string }>;
     }>) => options.auth?.clientType === 'session-scoped' ? sessionSocket : machineSocket);
+    // The SDK reaches its loopback relay over real HTTP; every other request is answered below.
+    const networkFetch = globalThis.fetch;
+    const relayEndpoints = new Set<string>();
     vi.stubGlobal('fetch', vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
       const url = typeof request === 'string'
         ? request
         : request instanceof URL
           ? request.toString()
           : request.url;
+      if (relayEndpoints.has(new URL(url).origin)) return await networkFetch(request, init);
       if (url === `http://127.0.0.1:43123${PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH}`) {
         return new Response(null, {
           status: 204,
@@ -726,9 +731,14 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
         sharedMetadata: { version: 2 },
       },
     } as never);
-    vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, _body?: unknown, config?: Parameters<typeof axios.get>[1]) => {
       if (url.endsWith('/v1/sessions/session-1/end')) {
         return { status: 200, data: { success: true, applied: true } } as never;
+      }
+      // The Home confirms its own admission of the Action when the Runner asks before it executes.
+      if (url.endsWith('/execution-authorization/verify')) {
+        recordHomeRequest(new URL(url).pathname, config);
+        return { status: 200, data: { ok: true } } as never;
       }
       return { status: 404, data: { error: 'Not found' } } as never;
     });
@@ -938,34 +948,16 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
       const dispatch = async ({ actionId, envelope }: Readonly<{
         actionId: string; envelope: ExternalActionRequestEnvelopeV2;
       }>) => await new Promise<unknown>((resolveDispatch) => {
+        const request = authorizedDispatch({ actionId, envelope,
+          principal: { accountId: ACCOUNT_ID, principalId: 'principal-1', credentialId: CREDENTIAL_ID,
+            grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' },
+          placement: { machineId: MACHINE_ID, target: { kind: 'machine', machineId: MACHINE_ID } } });
         machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
           method: `${MACHINE_ID}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-          params: {
-            actionId,
-            envelope,
-            principal: {
-              accountId: ACCOUNT_ID,
-              principalId: 'principal-1',
-              credentialId: CREDENTIAL_ID,
-              authority: 'account_automation',
-            },
-            placement: { machineId: MACHINE_ID, target: { kind: 'machine', machineId: MACHINE_ID } },
-            executionAuthorization: {
-              v: 1,
-              token: 'home-minted-invocation',
-              binding: {
-                serverIdentityId: HOME_SERVER_IDENTITY_ID,
-                accountId: ACCOUNT_ID,
-                principalId: 'principal-1',
-                credentialId: CREDENTIAL_ID,
-                machineId: MACHINE_ID,
-                actionId,
-                requestId: envelope.requestId,
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                target: envelope.target ?? { kind: 'machine', machineId: MACHINE_ID },
-              },
-            },
-          },
+          params: { ...request, executionAuthorization: { ...request.executionAuthorization,
+            token: 'home-minted-invocation',
+            binding: { ...request.executionAuthorization.binding, serverIdentityId: HOME_SERVER_IDENTITY_ID,
+              accountEncryptionMode: 'e2ee' } } },
           authorization: ACTION_API_SERVER_ORIGIN,
         }, resolveDispatch);
       });
@@ -977,6 +969,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
           dataEncryptionKey: buildRunnerBootstrapRow().dataEncryptionKey }],
         dispatch,
       });
+      relayEndpoints.add(relay.endpoint).add(substitutedRelay.endpoint);
       const sdk = connect({ endpoint: relay.endpoint, token: apiTokenCredential });
       const substitutedSdk = connect({ endpoint: substitutedRelay.endpoint, token: apiTokenCredential });
       const openedOutcome = async (run: Promise<unknown>) =>

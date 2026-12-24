@@ -52,6 +52,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import {
   registerExternalActionRpcHandler,
 } from './externalAction';
+import { authorizedDispatch } from './externalAction.testkit';
 import type {
   ExternalActionExecutor,
   ResolveExternalActionTarget,
@@ -73,34 +74,6 @@ const currentInstallationBoundary = {
   resolveInstallationId: () => 'installation-1',
   verifyExecutionAuthorization: async () => true,
 };
-
-function authorizedDispatch<T extends ExternalActionDaemonDispatchRequest>(request: T): T & {
-  executionAuthorization: NonNullable<ExternalActionDaemonDispatchRequest['executionAuthorization']>;
-} {
-  return {
-    ...request,
-    executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
-      v: 1,
-      token: `authorization-${request.actionId}`,
-      binding: {
-        serverIdentityId: 'server-reserved-rpc',
-        accountId: request.principal.accountId,
-        ...('credentialId' in request.principal ? {
-          principalId: request.principal.principalId,
-          credentialId: request.principal.credentialId,
-          grant: request.principal.grant,
-        } : { authentication: request.principal.authentication }),
-        machineId: request.placement.machineId,
-        custodianAccountId: request.principal.accountId,
-        installationId: 'installation-1',
-        actionId: request.actionId,
-        requestId: request.envelope.requestId ?? 'server-generated-request-id',
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
-        target: request.envelope.target ?? { kind: 'machine', machineId: request.placement.machineId },
-      },
-    }),
-  };
-}
 
 function registerHandlerForTest() {
   const handlers = new Map<string, RpcHandler>();
