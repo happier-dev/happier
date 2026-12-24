@@ -1466,6 +1466,7 @@ describe('runHostSessionRuntime', () => {
       });
       setSessionRuntimeFactory(harness.config, () => ({ operations: harness.runtime, nativeRuntime: native }));
       harness.config.startRuntimeBeforeFirstPrompt = true;
+      harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
       harness.session.getWorkDepth = () => 0;
       onTestFinished(() => native.resetOrDisposeRuntime());
       const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
@@ -14209,6 +14210,9 @@ describe('runHostSessionRuntime', () => {
     const home = source === 'Account currentness' ? await createProjectSessionRuntimeFixture({
       accountId: 'role-start-account', storeTerminalSignIn: true, serverId: 'startup-account-home', serverUrl,
       homeServerIdentityId: 'srv_startup_account_fixture', accountSettings: { mcpServersStrictMode: true },
+      // A saved plain http Home names itself before it receives a signed request.
+      homeFeatures: FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_startup_account_fixture' } } }),
       readAdditionalHttpResponse: async (url, request) => {
         const path = new URL(url).pathname;
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
