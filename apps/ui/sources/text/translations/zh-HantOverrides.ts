@@ -8378,6 +8378,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             failed: { title: '無法恢復工作階段', body: '你的訊息仍安全地保留在佇列中。準備好後請重試。' },
             queued: { title: '訊息已加入佇列', body: "恢復此工作階段後訊息就會傳送。" },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢復此工作階段` : '等待擁有者恢復此工作階段', body: '你的訊息已在佇列中，恢復後就會傳送。' },
+            waking: { title: ({ machine }: { machine: string }) => `正在喚醒 ${machine}…`, body: "就緒後會傳送你的訊息。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} 已離線`, body: "訊息不會自動傳送。" },
             actions: { retry: '重試', resume: '恢復', process_when_online: "上線後傳送", chooseAccount: '選擇其他帳戶', keepQueued: '保留在佇列中', autoResumeOptions: '自動恢復選項' },
         },

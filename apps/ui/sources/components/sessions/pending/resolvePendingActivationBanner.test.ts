@@ -95,6 +95,23 @@ describe('resolvePendingActivationBanner', () => {
         expect(resolvePendingActivationBanner({ ...input, pendingMessages: [{ ...row, pendingDeliveryStatus: 'server_delivering' }] }))
             .toMatchObject({ primaryAction: null, row: null });
     });
+    it('says an accepted message is waking its sleeping computer, never just that the computer is offline', () => {
+        const row = { ...rows[1]!, source: 'server_pending' as const };
+        const managed = {
+            id: 'managed-a', homeId: 'home-a', creationState: 'active' as const, allocation: 'bound' as const,
+            wakeOnAcceptedMessage: true,
+            enrolledMachineId: 'guest-a', controller: { machineId: 'controller-a', installationId: 'installation-a' },
+            observation: { observedAt: 10, availability: 'present' as const, power: 'suspended' as const, storage: 'retained' as const },
+        };
+        const show = (authorization: PendingActivationAuthorizationV1 | null) => resolvePendingActivationBanner({
+            authorization, activeAt: 100, active: false, machineReachable: false, canWrite: true, pendingMessages: [row],
+            managedWakeProjection: deriveManagedWakeProjection({ managed, activation: authorization, pending: row,
+                machineReachable: false, runtimeResuming: false }),
+        });
+        // An accepted start can go stale without a report, so the person keeps the way to ask again.
+        expect(show(waiting)).toMatchObject({ kind: 'waking', row: { localId: 'p2' }, primaryAction: 'process_when_online' });
+        expect(show(failed)).toMatchObject({ kind: 'queued_offline', primaryAction: 'process_when_online' });
+    });
     it('lets observed awake compute retire an older power hold after Agent startup fails', () => {
         const managedWakeProjection = deriveManagedWakeProjection({
             managed: { id: 'managed-a', homeId: 'home-a', creationState: 'active', allocation: 'bound', enrolledMachineId: 'guest-a',

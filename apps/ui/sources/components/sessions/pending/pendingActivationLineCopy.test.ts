@@ -14,6 +14,10 @@ describe('pendingActivationLineCopy', () => {
     },
   );
 
+  it('names the computer an accepted message is waking', () => {
+    expect(pendingActivationLineCopy('waking', 'Studio Mac').text).toBe('Waking Studio Mac…');
+  });
+
   it('tells a stopped Session apart from an unstopped one while the Machine is offline', () => {
     expect(
       pendingActivationLineCopy('held_offline', 'Studio Mac').text,

@@ -10290,6 +10290,7 @@ localTailscale: {
             failed: { title: 'セッションを再開できませんでした', body: 'メッセージは引き続き安全にキューへ保存されています。準備ができたら再試行してください。' },
             queued: { title: 'メッセージをキューへ保存しました', body: "このセッションを再開すると送信されます。" },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `${owner} がこのセッションを再開するまで待っています` : '所有者がこのセッションを再開するまで待っています', body: 'メッセージはキューにあり、再開されると送信されます。' },
+            waking: { title: ({ machine }: { machine: string }) => `${machine} を起動中…`, body: "準備ができ次第、メッセージを送信します。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} はオフラインです`, body: "メッセージは自動では送信されません。" },
             actions: { retry: '再試行', resume: '再開', process_when_online: "オンライン時に送信", chooseAccount: '別のアカウントを選ぶ', keepQueued: 'キューに残す', autoResumeOptions: '自動再開オプション' },
         },

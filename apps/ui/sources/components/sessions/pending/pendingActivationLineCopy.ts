@@ -38,6 +38,11 @@ export function pendingActivationLineCopy(
         text: t('session.pendingActivation.waiting_offline.title', { machine }),
         detail: t('session.pendingActivation.waiting_offline.body', { machine }),
       };
+    case 'waking':
+      return {
+        text: t('session.pendingActivation.waking.title', { machine }),
+        detail: t('session.pendingActivation.waking.body'),
+      };
     case 'queued':
       return {
         text: t('session.pendingActivation.queued.title'),

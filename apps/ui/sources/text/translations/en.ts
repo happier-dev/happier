@@ -10643,6 +10643,7 @@ const enSession = {
       title: ({ owner }: { owner: string | null }) => owner ? `Waits until ${owner} resumes this session` : 'Waits until its owner resumes this session',
       body: 'Your message is queued and sends then.',
     },
+    waking: { title: ({ machine }: { machine: string }) => `Waking ${machine}…`, body: 'Your message sends as soon as it’s ready.' },
     queued_offline: {
       title: ({ machine }: { machine: string }) => `${machine} is offline`,
       body: 'Your message won’t send by itself.',

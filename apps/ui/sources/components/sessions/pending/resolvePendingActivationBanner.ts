@@ -5,7 +5,7 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 
 export type PendingActivationBannerPresentation = Readonly<{
-    kind: 'waiting_offline' | 'waiting' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline'
+    kind: 'waiting_offline' | 'waiting' | 'waking' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline'
         /** The viewer may write but not start this Session: the message waits until its owner resumes it. */
         | 'waiting_for_owner';
     row: PendingMessage | null;
@@ -83,8 +83,10 @@ export function resolvePendingActivationBanner(input: Readonly<{
         // Stopped input needs the same recovery as before its first wake
         // attempt. Keep native progress in the badge; rearming uses the existing
         // queue status line and its Process when online control.
+        // Until the start is submitted natively, an accepted one is said on that line: the message is waking the computer.
         if (row && managedWakeProjection.canRequestWake) return {
-            kind: input.machineReachable === false ? 'queued_offline' : 'queued', row,
+            kind: input.authorization?.status === 'waiting' ? 'waking'
+                : input.machineReachable === false ? 'queued_offline' : 'queued', row,
             primaryAction: input.machineReachable === null ? null : 'process_when_online',
             secondaryAction: null, settingsAction: 'settings',
         };
