@@ -6816,7 +6816,7 @@ localTailscale: {
       viewOnlyMode: "閲覧のみ（共有セッション）",
       noEditPermission: "このセッションは閲覧専用です。",
       canEdit: "編集可能",
-      canEditDescription: "メッセージを送信できます。",
+      canEditDescription: "メッセージを送信できます。エージェントはあなたのコンピューター上で、あなたのアクセス権を使って実行します。信頼できる人とだけ共有してください。",
       canManage: "管理可能",
       canManageDescription: "共有設定を管理できます。",
       manageSharingDenied:

@@ -6196,7 +6196,7 @@ deps: {
             viewOnlyMode: 'Només lectura (sessió compartida)',
             noEditPermission: 'Tens accés de només lectura a aquesta sessió.',
             canEdit: 'Pot editar',
-            canEditDescription: 'Pot enviar missatges.',
+            canEditDescription: 'Pot enviar missatges. L’agent els executa al teu ordinador amb el teu accés, així que comparteix-ho només amb persones en qui confiïs.',
             canManage: 'Pot gestionar',
             canManageDescription: 'Pot gestionar la compartició.',
             manageSharingDenied: 'No tens permís per gestionar la compartició d’aquesta sessió.',

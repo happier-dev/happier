@@ -216,6 +216,7 @@ export const FriendSelector = memo(function FriendSelector({
                             <Item
                                 title={t('session.sharing.canEdit')}
                                 subtitle={t('session.sharing.canEditDescription')}
+                                subtitleLines={0}
                                 onPress={() => setSelectedAccessLevel('edit')}
                                 rightElement={
                                     selectedAccessLevel === 'edit' ? (

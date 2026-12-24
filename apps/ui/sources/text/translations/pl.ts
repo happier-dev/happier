@@ -6563,7 +6563,7 @@ export const pl: TranslationStructure = {
       viewOnlyMode: "Tylko podgląd (sesja udostępniona)",
       noEditPermission: "Masz dostęp tylko do odczytu do tej sesji.",
       canEdit: "Może edytować",
-      canEditDescription: "Może wysyłać wiadomości.",
+      canEditDescription: "Może wysyłać wiadomości. Agent wykonuje je na Twoim komputerze z Twoim dostępem, więc udostępniaj to tylko osobom, którym ufasz.",
       canManage: "Może zarządzać",
       canManageDescription: "Może zarządzać udostępnianiem.",
       manageSharingDenied:

@@ -6654,7 +6654,7 @@ export const pt: TranslationStructure = {
       viewOnlyMode: "Somente visualização (sessão compartilhada)",
       noEditPermission: "Você tem acesso somente leitura a esta sessão.",
       canEdit: "Pode editar",
-      canEditDescription: "Pode enviar mensagens.",
+      canEditDescription: "Pode enviar mensagens. O agente as executa no seu computador com o seu acesso, então compartilhe isto apenas com pessoas em quem você confia.",
       canManage: "Pode gerenciar",
       canManageDescription: "Pode gerenciar o compartilhamento.",
       manageSharingDenied:

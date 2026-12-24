@@ -6350,7 +6350,7 @@ export const zhHans: TranslationStructure = {
       viewOnlyMode: "仅查看（共享会话）",
       noEditPermission: "您对此会话只有只读访问权限。",
       canEdit: "可编辑",
-      canEditDescription: "可发送消息。",
+      canEditDescription: "可发送消息。代理会在你的电脑上以你的访问权限执行这些消息，因此请只与你信任的人共享。",
       canManage: "可管理",
       canManageDescription: "可管理共享设置。",
       manageSharingDenied: "您没有权限管理此会话的共享设置。",

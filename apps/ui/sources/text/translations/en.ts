@@ -6219,7 +6219,7 @@ export const en = {
             viewOnlyMode: 'View-only (shared session)',
             noEditPermission: 'You have read-only access to this session.',
             canEdit: 'Can edit',
-            canEditDescription: 'Can send messages.',
+            canEditDescription: 'Can send messages. The Agent carries them out on your computer with your access, so share this only with people you trust.',
             canManage: 'Can manage',
             canManageDescription: 'Can manage sharing settings.',
             manageSharingDenied: 'You don’t have permission to manage sharing settings for this session.',

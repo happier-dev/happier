@@ -6197,7 +6197,7 @@ export const de: TranslationStructure = {
             viewOnlyMode: 'Nur ansehen (geteilte Session)',
             noEditPermission: 'Du hast nur Lesezugriff auf diese Session.',
             canEdit: 'Kann bearbeiten',
-            canEditDescription: 'Kann Nachrichten senden.',
+            canEditDescription: 'Kann Nachrichten senden. Der Agent führt sie auf deinem Computer mit deinem Zugriff aus. Teile das also nur mit Personen, denen du vertraust.',
             canManage: 'Kann verwalten',
             canManageDescription: 'Kann die Freigabeeinstellungen verwalten.',
             manageSharingDenied: 'Du darfst die Freigabeeinstellungen dieser Session nicht verwalten.',

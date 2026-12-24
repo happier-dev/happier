@@ -5170,6 +5170,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     sessionHandoff: sessionHandoffTranslationExtensions['zh-Hant'],
 
       session: {
+          sharing: {
+              canEditDescription: '可傳送訊息。代理會在你的電腦上以你的存取權限執行這些訊息，因此請只與你信任的人分享。',
+          },
           inputPlaceholder: '輸入訊息...',
           transcriptNavigation: {
               title: '導覽',

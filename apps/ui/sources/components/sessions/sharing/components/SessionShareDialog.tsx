@@ -145,6 +145,7 @@ export const SessionShareDialog = memo(function SessionShareDialog({
                                             <Item
                                                 title={t('session.sharing.canEdit')}
                                                 subtitle={t('session.sharing.canEditDescription')}
+                                                subtitleLines={0}
                                                 onPress={() => handleAccessLevelChange(share.id, 'edit')}
                                                 selected={share.accessLevel === 'edit'}
                                             />

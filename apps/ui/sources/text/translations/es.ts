@@ -6533,7 +6533,7 @@ export const es: TranslationStructure = {
       viewOnlyMode: "Solo ver (sesión compartida)",
       noEditPermission: "Tienes acceso de solo lectura a esta sesión.",
       canEdit: "Puede editar",
-      canEditDescription: "Puede enviar mensajes.",
+      canEditDescription: "Puede enviar mensajes. El agente los lleva a cabo en tu computadora con tu acceso, así que comparte esto solo con personas de confianza.",
       canManage: "Puede administrar",
       canManageDescription:
         "Puede administrar la configuración de uso compartido.",

@@ -7100,7 +7100,7 @@ export const ru: TranslationStructure = {
       viewOnlyMode: "Только просмотр (общая сессия)",
       noEditPermission: "У вас доступ только для чтения к этой сессии.",
       canEdit: "Можно редактировать",
-      canEditDescription: "Можно отправлять сообщения.",
+      canEditDescription: "Можно отправлять сообщения. Агент выполняет их на вашем компьютере с вашим доступом, поэтому делитесь только с теми, кому доверяете.",
       canManage: "Можно управлять",
       canManageDescription: "Можно управлять настройками общего доступа.",
       manageSharingDenied:
