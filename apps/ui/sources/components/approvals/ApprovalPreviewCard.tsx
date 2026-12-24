@@ -34,6 +34,7 @@ import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { t } from '@/text';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
@@ -79,7 +80,7 @@ export const ApprovalPreviewFacts = React.memo(function ApprovalPreviewFacts(pro
         {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && <SpawnNewDirectoryNotice preview={props.preview} />}
         {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && readRecord(props.preview).teamCredentialDefaults === 'unavailable_without_requester_team'
-            ? <SpawnTeamCredentialDefaultsNotice /> : null}
+            && props.serverId ? <SpawnTeamCredentialDefaultsNotice serverId={props.serverId} /> : null}
         {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && <SpawnTeamCredentialSources preview={props.preview} />}
         <MachineAdminAccessPreview request={props.request} serverId={props.serverId ?? null} />
         <MachineSetupRecipePreview request={props.request} preview={props.preview} serverId={props.serverId ?? null} />
@@ -102,8 +103,12 @@ function SpawnTeamCredentialSources(props: Readonly<{ preview: unknown }>) {
     ));
 }
 
-function SpawnTeamCredentialDefaultsNotice() {
+/** Only a person in a Team has Team defaults to miss. */
+function SpawnTeamCredentialDefaultsNotice(props: Readonly<{ serverId: string }>) {
     usePreferredLanguage();
+    const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
+    const { rows } = useTeamsDirectory({ serverIds });
+    if (rows.length === 0) return null;
     return <AttentionBanner testID="approvals.preview.team-credential-defaults" tone="neutral"
         title={t('actionConfirmations.spawnWithoutTeamCredentialDefaults')} />;
 }
