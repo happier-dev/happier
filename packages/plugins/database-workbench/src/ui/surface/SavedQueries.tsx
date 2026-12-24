@@ -132,7 +132,7 @@ const ONLY_YOU = 'only-you';
 
 /**
  * Save query (lab data-views v2): the Console's one read statement becomes a draft revision. Who can use it is the
- * owner's choice: only them, or view-only for a Team, which shares the saved revision after the save.
+ * owner's choice: only them, or view-only for a Team, which the same Save shares it with.
  */
 export function SaveQueryFlow(
   props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onClose(): void }>,
@@ -197,16 +197,17 @@ export function SaveQueryFlow(
       ...(value ? { defaultValue: value } : {}),
     };
   });
+  const team = Array.isArray(teams)
+    ? teams.find((candidate) => candidate.id === audience)
+    : undefined;
   const input = projectNativeJsonValueForTransport({
     label: label.trim(),
     connectionRef,
     sql: statement,
     parameters: slotParameters,
     ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
+    ...(team ? { audience: { kind: 'team', teamId: team.id } } : {}),
   });
-  const team = Array.isArray(teams)
-    ? teams.find((candidate) => candidate.id === audience)
-    : undefined;
   if (sharing && team) {
     return (
       <ShareSavedQuery
@@ -325,7 +326,8 @@ export function SaveQueryFlow(
               }
               if (settled.kind !== 'query') return;
               adoptSaved(settled.query, statement);
-              if (team) setSharing(settled.query);
+              // The save shares it too. Only when that part failed is the share offered again.
+              if (team && settled.query.visibility !== 'shared') setSharing(settled.query);
               else props.onClose();
             },
           }}
@@ -348,7 +350,7 @@ export function ShareSavedQuery(
   props: Readonly<{
     query: SavedQuery;
     team?: SavedQueryTeam;
-    /** The second step of Save query: the revision is already saved. */
+    /** Save query saved the revision, but could not share it. */
     step?: boolean;
     onDone(): void;
     onCancel(): void;

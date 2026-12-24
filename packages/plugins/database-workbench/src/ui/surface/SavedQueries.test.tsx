@@ -142,11 +142,16 @@ async function daemon(
   );
   // Home owns grants; this records the view grant the owner's Share asked for.
   const grants: unknown[] = [];
+  let refuseGrant = false;
   const queries = {
     ...queryRows,
     sharing: {
       ...queryRows.sharing,
       async setGrant(rowId: string, grant: unknown) {
+        if (refuseGrant) {
+          refuseGrant = false;
+          throw new PluginError({ code: 'collection_unavailable' });
+        }
         grants.push({ rowId, grant });
         return { ok: true } as never;
       },
@@ -259,7 +264,7 @@ async function daemon(
       await kit.invokeAction(action, input as JsonValue, ownerCall),
     ) as JsonValue;
   }
-  return { invoke, invoked, grants, queryRows, readConnection, watchConnection, bindConnectionSubscription };
+  return { invoke, invoked, grants, failNextGrant: () => { refuseGrant = true; }, queryRows, readConnection, watchConnection, bindConnectionSubscription };
 }
 
 function connectionDescriptor(): DatabaseDescriptorV1 {
@@ -1206,11 +1211,44 @@ describe('saved queries in the Console', () => {
     for (const input of reads) expect(input).toEqual({ artifactId: 'data-view', range: { from: 1000, to: 2000 } });
   });
 
-  it('shares a new revision view-only with the chosen Team after saving it', async () => {
+  it('saves and shares a new revision view-only with the chosen Team in one press', async () => {
     const { page, control, remote } = await mountConsole({
       sql: 'SELECT 7 AS week',
       teams: [{ id: 'team-analytics', name: 'Analytics' }],
     });
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Weekly'));
+    await settle();
+    await page.press(
+      await page.getByRole('button', { name: 'Who can use it: Only you' }),
+    );
+    await settle();
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Analytics, view only' })));
+    await settle();
+    expect(
+      await page.getByText('People in Analytics get view access to this SQL. They can run it using their own access to the database.'),
+    ).toBeTruthy();
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(await page.queryByText('Saved. Now share it for viewing.')).toBeUndefined();
+    expect(remote.grants).toEqual([
+      {
+        rowId: expect.stringMatching(/:1$/u),
+        grant: expect.objectContaining({
+          principal: { kind: 'team', teamId: 'team-analytics' },
+          accessLevel: 'view',
+        }),
+      },
+    ]);
+  });
+
+  it('keeps the saved revision and offers the share again when the Team share fails', async () => {
+    const { page, control, remote } = await mountConsole({
+      sql: 'SELECT 7 AS week',
+      teams: [{ id: 'team-analytics', name: 'Analytics' }],
+    });
+    remote.failNextGrant();
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
     await act(async () => typeInto('Name', 'Weekly'));

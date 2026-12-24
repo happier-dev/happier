@@ -6,6 +6,7 @@ import {
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
+import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
@@ -134,6 +135,16 @@ async function ownedRevision(collection: Pick<QueryCollection, 'get'>, accountId
     return { row, revision: requireRevision(row, accountId, 'owner', ref) };
 }
 
+async function grantQueryView(
+    collection: QueryCollection, accountId: string, query: SavedDatabaseQueryRefV1,
+    audience: ReturnType<typeof shareQueryInput.parse>['audience'], signal: AbortSignal,
+) {
+    const { row } = await ownedRevision(collection, accountId, query, signal);
+    await collection.sharing.setGrant(row.rowId, {
+        principal: audience, accessLevel: 'view', expectedRevision: row.revision,
+    }, { signal });
+}
+
 async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: PluginInvocationContext) {
     const { collection, accountId } = queryAccount(context);
     if (accountId === ref.ownerAccountId) {
@@ -200,9 +211,16 @@ export const readSavedDatabaseQueryAction = {
     },
 } satisfies PluginActionDefinition;
 
+const queryAudience = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('team'), teamId: text }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('group'), teamId: text, groupId: text }, closed),
+]);
+const queryAudienceFields = [{ path: 'audience', title: { key: 'plugins.databaseWorkbench.text.audience', fallback: 'Audience' } }];
+
 const saveQueryInput = defineProtocolObject({
     ...editableFields,
     previous: SavedDatabaseQueryRefV1Schema.optional(),
+    audience: queryAudience.optional(),
 }, closed);
 const listQueriesInput = defineProtocolObject({
     teamId: text.optional(),
@@ -218,13 +236,19 @@ export const saveSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' }, changesAccount: true,
     dangerLevel: 'writesRemote',
-    confirmation: { title: { key: 'plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion', fallback: 'Save this query revision?' } },
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion', fallback: 'Save this query revision?' },
+        variant: { when: { op: 'truthy' as const, path: 'audience' }, title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: queryAudienceFields } },
     confirmationWhen: { presentUserUi: false },
     inputSchema: saveQueryInput,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
     async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
-        const { previous, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
+        const { previous, audience, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
+        // Approval is chosen per Action: an agent that may save a private draft has not been given sharing. It uses Share.
+        if (audience && resolveDatabaseRequesterKindV1(context) !== 'person') {
+            throw new PluginError({ code: 'database_saved_query_share_separately',
+                message: 'Save the query without an audience, then share it with the Action "Share saved query for viewing".' });
+        }
         const { collection, accountId: ownerAccountId } = queryAccount(context);
         const earlier = previous ? await ownedRevision(collection, ownerAccountId, previous, context.signal) : undefined;
         const queryId = earlier?.revision.value.queryId ?? randomUUID();
@@ -245,7 +269,15 @@ export const saveSavedDatabaseQueryAction = {
         } else {
             await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
         }
-        return projectSavedDatabaseQuery({ value, contentDigest, status: 'draft', access: 'owner' });
+        const saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
+        if (!audience) return projectSavedDatabaseQuery(saved);
+        try {
+            await grantQueryView(collection, ownerAccountId, value, audience, context.signal);
+        } catch {
+            // The revision is saved either way; it stays private and the Share Action reports why a new try fails.
+            return projectSavedDatabaseQuery(saved);
+        }
+        return projectSavedDatabaseQuery({ ...saved, value: { ...value, visibility: 'shared' } });
     },
 } satisfies PluginActionDefinition;
 
@@ -286,26 +318,20 @@ export const deprecateSavedDatabaseQueryAction = {
 
 const shareQueryInput = defineProtocolObject({
     query: SavedDatabaseQueryRefV1Schema,
-    audience: defineProtocolUnion([
-        defineProtocolObject({ kind: defineProtocolLiteral('team'), teamId: text }, closed),
-        defineProtocolObject({ kind: defineProtocolLiteral('group'), teamId: text, groupId: text }, closed),
-    ]),
+    audience: queryAudience,
 }, closed);
 
 export const shareSavedDatabaseQueryAction = {
     ...queryAction, changesAccount: true,
     title: { key: 'plugins.database.actions.queries.share', fallback: 'Share saved query for viewing' }, dangerLevel: 'writesRemote',
-    confirmation: { title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: [{ path: 'audience', title: { key: 'plugins.databaseWorkbench.text.audience', fallback: 'Audience' } }] },
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: queryAudienceFields },
     confirmationWhen: { presentUserUi: false },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(input: JsonValue, context: PluginInvocationContext) {
         const { query, audience } = input as ReturnType<typeof shareQueryInput.parse>;
         const { collection, accountId } = queryAccount(context);
-        const { row } = await ownedRevision(collection, accountId, query, context.signal);
-        await collection.sharing.setGrant(row.rowId, {
-            principal: audience, accessLevel: 'view', expectedRevision: row.revision,
-        }, { signal: context.signal });
+        await grantQueryView(collection, accountId, query, audience, context.signal);
         return { ok: true as const };
     },
 } satisfies PluginActionDefinition;

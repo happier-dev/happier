@@ -12,7 +12,7 @@ import { PluginAccountCollectionContributionV1Schema, resolvePluginCollectionMig
 import { decodePluginCollectionLogicalRowV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, resolvePluginCollectionContractReadPlanV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
@@ -185,6 +185,29 @@ describe('saved database query read Action', () => {
             });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } }))
                 .resolves.toMatchObject({ status: 'verified', sql: saved.sql });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+    it('writes nothing when an agent names a Team while saving; sharing keeps its own approval', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
+        const setGrant = vi.fn();
+        const shared = { ...collection, sharing: { ...collection.sharing, setGrant } };
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, shared),
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        try {
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                label: 'Sales', connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' }, sql: 'select 1', parameters: [],
+                audience: { kind: 'team', teamId: 'team-analytics' },
+            }, { requesterAccount: { accountId: 'owner' }, agentCaller: true, authority: 'present_user' }))
+                .rejects.toMatchObject({ code: 'database_saved_query_share_separately' });
+            expect(setGrant).not.toHaveBeenCalled();
+            await expect(collection.query({ index: 'by-row' })).resolves.toMatchObject({ rows: [] });
         } finally {
             await kit.dispose();
         }
