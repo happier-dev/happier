@@ -1578,7 +1578,9 @@ Conditional input can then proceed as an ordinary turn after the incumbent ends.
 When an ACP extension acknowledges a queue, the composer waits for the receipt
 that matches the submitted input within the active turn. The Agent supplies the
 vendor update mapping. A matching discard refuses the steer, and a turn ending
-without matching evidence leaves custody unknown.
+without matching evidence leaves custody unknown. A Run's steer that fails before
+it is handed to the Agent is refused too; unless it was sent for this very turn,
+it then waits for its own.
 
 The new conversation operation also enforces each input's resolved public
 `permissionIntent` before native input effects. The host derives it through the

@@ -1819,6 +1819,13 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         await host.deliverInput('run-voice', { text: 'wait for cancellation' }, { causalPermissionAuthority: secondAuthority });
         const steeredTurnId = activeTurnId;
         expect(host.steerInput).toBeTypeOf('function');
+        // Refused before the Agent sees it: a plain refusal, not a message that may have arrived.
+        const sentBefore = send.mock.calls.length;
+        await expect(host.steerInput!('run-voice', { text: 'unreadable', structuredInput: { at: new Date(0) } as never }, {
+            localId: 'voice-unreadable-input',
+            causalPermissionAuthority: secondAuthority,
+        })).resolves.toMatchObject({ status: 'rejected' });
+        expect(send).toHaveBeenCalledTimes(sentBefore);
         await expect(host.steerInput!('run-voice', { text: 'finish this turn' }, {
             localId: 'voice-steer-input',
             causalPermissionAuthority: secondAuthority,

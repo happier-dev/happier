@@ -2644,6 +2644,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     sanitizeNativeProviderDiagnostic(outcome.issue, sanitize), Date.now(), params.lease.agentId,
                 );
             }
+            // Handing input to the Agent always reports an outcome first. Without one it never got there.
+            if (!outcome) return { status: 'rejected' as const, retryable: true,
+                diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' as const } };
             throw error;
         } finally {
             inputOutcomeListeners.delete(observe);
