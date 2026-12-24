@@ -678,6 +678,29 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
+  it('says that logins may have other access after a restore, and names it under the details', async () => {
+    const view = await renderRestore(input => input.mode === 'prepare'
+      ? { ok: true, result: prepared(String(input.environmentId), true) }
+      : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: { accessNotRestored: ['analyst: no longer owns its tables'] } } });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.fact.safety');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const card = view.screen.findAllByType(SurfaceStateCard)
+        .find(item => item.props.testID === 'project-deployments.restore.result.restored');
+      expect(card?.props.kind).toBe('warning');
+      expect(card?.props.reason).toMatch(/some logins.*different access/i);
+      expect(card?.props.diagnosticDetail).toBe('analyst: no longer owns its tables');
+    } finally { view.dispose(); }
+  });
+
   it('shows omitted project objects from the restored scoped PostgreSQL receipt', async () => {
     const view = await renderRestore(input => {
       const preparation = prepared(String(input.environmentId), true);

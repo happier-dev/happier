@@ -55,3 +55,6 @@ export function summarizeDatabaseAccessV1(input: Omit<DatabaseAccessInputV1, 'op
     }
     return { canRead: true, canWrite: true };
 }
+
+export { postgresqlAccessNotReturned, postgresqlAccessRightChanges, postgresqlAccessRightsSql, readPostgresqlAccessRights,
+    type PostgresqlAccessRightRow, type PostgresqlAccessRightV1 } from './postgresql/accessRights.js';

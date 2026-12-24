@@ -5236,6 +5236,16 @@ PostgreSQL imports the archive under the restricted staging role and skips only
 the comment on the administrator-owned amcheck extension. Comments on application
 objects restore from the archive. The integrity check's supported object scope
 is documented by [PostgreSQL](https://www.postgresql.org/docs/15/app-pgamcheck.html).
+A restore into an existing database takes no access rights from the backup: before
+activation every login gets what it has in the replaced database, including
+rights taken from `PUBLIC` and default privileges. `packages/databases`
+`postgresql/accessRights.ts` owns that rule for a linked database too. Objects of the
+two databases are matched by kind, schema and name, functions also by argument types.
+The restricted staging role stays the owner. Only the login that owned the replaced
+database may act as that owner; when an administrator owns the database but no table in
+it (an extension's don't count), the only ordinary login that owned anything there. `evidence.accessNotRestored` names every other
+former owner, tables whose row level security or row policies differ, and every right
+the database refused.
 A restore keeps the database or volume it replaced: writes made after the safety
 backup exist nowhere else. `evidence.replacedCopy` names it. Preparing the next
 restore of the same data reads the copies earlier restores left into

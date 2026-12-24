@@ -566,13 +566,13 @@ function DeploymentRestoreSheet(
               testID={testID}
               size="details"
               layout="inline"
-              kind={restored && !integrityUnavailable ? 'success' : 'warning'}
+              kind={restored && !integrityUnavailable && !guidance.points ? 'success' : 'warning'}
               title={title}
-              reason={[failure?.reason ?? fallbackReason,
+              reason={[failure?.reason ?? fallbackReason, ...(guidance.points?.flat() ?? []),
                 replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
                 earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
               diagnosticCode={restored || superseded ? undefined : code}
-              diagnosticDetail={technicalDetails?.join('\n') ?? (copyDetails.join('\n') || undefined)}
+              diagnosticDetail={technicalDetails?.join('\n') ?? ([...guidance.details, ...copyDetails].join('\n') || undefined)}
             />
           )}
           {restoredExclusions ? <Text>{restoredExclusions}</Text> : null}

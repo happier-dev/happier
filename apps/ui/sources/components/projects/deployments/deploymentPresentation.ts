@@ -229,12 +229,14 @@ export function presentDeploymentRestoreReceiptGuidance(
   if (snapshotIncomplete && isRecord(evidence?.safetyBackup) && evidence.safetyBackup.kind === 'verified') {
     points.push(t('projects.deployments.receipt.restoreSafetyBackupRetained'));
   }
+  const details = Array.isArray(evidence?.accessNotRestored) ? evidence.accessNotRestored.map(String) : [];
   // Restored tables carry the backup's row policies, and a lost answer can hide what else changed.
-  if (result.kind === 'recoveryRequired' && isRecord(evidence?.destination) && evidence.destination.adapter === 'managed-postgres-v1') {
+  if (result.kind === 'restored' ? details.length > 0
+    : result.kind === 'recoveryRequired' && isRecord(evidence?.destination) && evidence.destination.adapter === 'managed-postgres-v1') {
     points.push(t('projects.deployments.receipt.restoreAccessNotReturned'));
   }
   return {
-    details: Array.isArray(evidence?.accessNotRestored) ? evidence.accessNotRestored.map(String) : [],
+    details,
     title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
     reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
     points: points.length > 0 ? points.map(point => [point]) : undefined,

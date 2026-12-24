@@ -840,6 +840,13 @@ The archive runs with restricted permissions. If an
 archive requires an extension the restore role cannot install, the current
 database stays active and Happier reports the extension refusal.
 
+Logins keep the access they had just before the restore; access is never taken
+from the backup. A table that has row level security now but not in the backup
+stays closed, and row policies become those of the backup. If several logins
+own tables, only the owner of the database can still change the table
+structure. When access may differ, the result says so and names each case in
+its details.
+
 ### Back up a managed PostgreSQL database
 
 In unreleased 0.3 development, you can back up one linked managed PostgreSQL

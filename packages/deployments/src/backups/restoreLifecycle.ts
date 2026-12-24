@@ -3,6 +3,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { DeploymentRestoreIntegrityUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { postgresqlBoundedLoginAuthoritySql } from '@happier-dev/deployment-protocol';
+import { postgresqlAccessNotReturned, postgresqlAccessRightChanges, postgresqlAccessRightsSql, readPostgresqlAccessRights,
+    type PostgresqlAccessRightRow } from '@happier-dev/databases/access';
 import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
 export { deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1 } from '@happier-dev/deployments/contracts/v1';
 
@@ -263,6 +265,25 @@ function postgresSqlArgv(databaseArgument: string, statement: string): readonly 
 function sql(destination: DeploymentRestoreDatabaseDestinationV1, statement: string) {
     return service(destination, postgresSqlArgv('--dbname=postgres', statement));
 }
+const POSTGRES_DATABASE_ACCESS_SQL = `SELECT pg_catalog.json_build_object(
+    'version', pg_catalog.current_setting('server_version_num')::int,
+    'rights', (SELECT pg_catalog.json_agg(entry) FROM (${postgresqlAccessRightsSql}) AS entry),
+    'roles', (SELECT pg_catalog.json_agg(pg_catalog.json_build_object('name', pg_catalog.quote_ident(role.rolname),
+        'administrator', role.rolsuper OR role.rolname = current_user OR pg_catalog.left(role.rolname, 3) = 'pg_',
+        'ownsTables', EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relowner = role.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                AND n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.deptype = 'e'
+                    AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid)),
+        'actsAsOwner', pg_catalog.pg_has_role(role.oid, db.datdba, 'USAGE'))) FROM pg_catalog.pg_roles AS role))
+    FROM pg_catalog.pg_database AS db WHERE db.datname = pg_catalog.current_database()`;
+
+type PostgresDatabaseAccess = Readonly<{ version: number; rights: readonly PostgresqlAccessRightRow[];
+    roles: readonly Readonly<{ name: string; administrator: boolean; ownsTables: boolean; actsAsOwner: boolean }>[] }>;
+function isPostgresDatabaseAccess(value: unknown): value is PostgresDatabaseAccess {
+    return isRecord(value) && typeof value.version === 'number' && Array.isArray(value.rights) && Array.isArray(value.roles);
+}
+
 /** Happier's own mark on the database a restore set aside. Without it a database is never Happier's to remove. */
 const POSTGRES_COPY_MARK = 'happier.restoreCopy';
 function readCopyMark(destination: DeploymentRestoreDatabaseDestinationV1, copy: string, restoredAt: string) {
@@ -740,6 +761,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     }
     let writersStopped = false;
     let incumbentUnchanged = false;
+    let accessNotRestored: readonly string[] = [];
     const observeNames = async () => {
         const observed = completed(await execute(sql(destination, `SELECT COALESCE(json_agg(datname), '[]'::json) FROM pg_database WHERE datname IN (${[
             destination.database, destination.stagingDatabase, destination.recoveryDatabase].map(literal).join(',')})`)));
@@ -815,6 +837,37 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         const roleCommand = async (statement: string) => completed(await execute({ kind: 'service', mode: 'exec',
             service: destination.service, argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres'],
             stdin: statement, sensitiveValues: [password] }));
+        const readAccess = async (database: string) => {
+            const observed = completed(await execute({ ...service(destination, postgresSqlArgv(
+                `--dbname=${formatPostgresDatabaseConninfo(database)}`, POSTGRES_DATABASE_ACCESS_SQL)),
+                // Policy texts name tables by search path, and a database can have its own: read both databases with one.
+                environmentOverrides: { PGOPTIONS: '-c search_path=pg_catalog' } }));
+            const access = observed.stdoutTruncated ? undefined : readResticNativeJsonV1(observed.stdout);
+            return isPostgresDatabaseAccess(access) ? { ...access, rights: readPostgresqlAccessRights(access.rights) } : refuse('outcome_unknown');
+        };
+        /** The backup is restored without access rights: every login gets what it has in the replaced database. */
+        const carryAccessOver = async (database: string, owner: string): Promise<readonly string[]> => {
+            const before = await readAccess(destination.database);
+            const administrators = new Set(before.roles.filter(entry => entry.administrator).map(entry => entry.name));
+            const owners = [...new Set(before.rights.flatMap(right => right.prefix || !right.owner || administrators.has(right.owner) ? [] : [right.owner]))];
+            const databaseOwner = before.rights.find(right => right.holder === 'DATABASE')?.owner;
+            // One restored owner holds everything, so only the login that owned it all may act as that owner. Tables of
+            // an extension don't count: an administrator has to install those.
+            const successor = owners.find(name => name === databaseOwner)
+                ?? (owners.length === 1 && !before.roles.some(entry => entry.administrator && entry.ownsTables) ? owners[0] : undefined);
+            if (successor) completed(await execute(sql(destination,
+                `GRANT ${identifier(owner)} TO ${successor}${before.version >= 160000 ? ' WITH INHERIT TRUE' : ''}`)));
+            const { statements } = postgresqlAccessRightChanges(before.rights, (await readAccess(database)).rights);
+            // Each statement is one line and stands alone. PostgreSQL's code for a refused one follows its line number.
+            const granted = statements.length ? completed(await execute({ ...service(destination, ['psql', '-X', '-q', '-v', 'VERBOSITY=verbose',
+                `--dbname=${formatPostgresDatabaseConninfo(database)}`, '-f', '-']), stdin: statements.map(statement => `${statement};\n`).join('') })) : undefined;
+            const codes = new Map([...(granted?.stderr ?? '').matchAll(/^psql:<stdin>:(\d+): \S+:\s+([0-9A-Z]{5}): /gmu)]
+                .map(([, line, code]) => [statements[Number(line) - 1] ?? '', code!]));
+            const after = await readAccess(database);
+            const actsAsOwner = new Set(after.roles.filter(entry => entry.actsAsOwner).map(entry => entry.name));
+            return [...owners.filter(name => !actsAsOwner.has(name)).map(name => `${name}: no longer owns its tables, so it cannot change their structure`),
+                ...postgresqlAccessNotReturned(before.rights, after.rights, codes)];
+        };
         // PostgreSQL 16 lets a non-superuser create a database for an owner only
         // after it can SET ROLE to that owner. The grant runs one way: the native
         // actor may act as the restricted owner, and the owner gains nothing.
@@ -861,9 +914,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             if (input.source.kind !== 'upload' && (restored.producer?.exitCode !== 0
                 || restored.producer.checksumSha256 !== input.source.producerChecksumSha256
                 || restored.producer.bytes !== input.source.totalBytesProcessed)) refuse('backup_integrity_failed');
-            // Existing administration/app identity inherits the restored objects
-            // through the grant above; functions retain the restricted owner,
-            // including on later re-backup.
+            // The administration identity inherits the restored objects through the
+            // grant above; functions retain the restricted owner, including on
+            // later re-backup.
+            if (destination.databaseExists) accessNotRestored = await carryAccessOver(destination.stagingDatabase, role);
             await roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
         } catch (error) {
             // Keep failed stage and its restricted owner for visible inspection.
@@ -904,7 +958,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     steps.record('start', 'skipped');
                 }
                 await steps.health(() => execute({ kind: 'health', service: destination.service }));
-                outcome = result('restored', 'none');
+                outcome = { ...result('restored', 'none'), ...(accessNotRestored.length ? { accessNotRestored } : {}) };
             } catch (error) {
                 steps.failRunning();
                 const code = codeOf(error);
