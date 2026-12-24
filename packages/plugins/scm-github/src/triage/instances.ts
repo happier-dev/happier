@@ -69,6 +69,17 @@ function readAccountIdentity(body: unknown): GithubAccountIdentity | null {
   return Object.freeze({ displayName: name || login, login: name ? login : null, webUrl: readGithubAbsoluteWebUrl(body.html_url) });
 }
 
+/** Who this credential reads as, or `null` when GitHub did not say: an entry is still worth showing without it. */
+export async function readGithubViewerLogin(client: GithubApiClientV1): Promise<string | null> {
+  try {
+    const response = await client.request({ url: `${GITHUB_API_ORIGIN}/user` });
+    const body = isGithubSuccessStatus(response.status) ? decodeGithubJsonResponse(response) : null;
+    return isRecord(body) && typeof body.login === 'string' && body.login.trim() ? body.login.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reauthorizes one exact listed account and reads its identity. The read is the
  * candidate's display authority: no display fact is copied from the host's account

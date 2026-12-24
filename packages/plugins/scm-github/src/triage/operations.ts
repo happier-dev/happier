@@ -48,7 +48,7 @@ import {
   runGithubTriageGet,
   type GithubPullRequestSourceTipV1,
 } from './get.js';
-import { listGithubTriageInstances } from './instances.js';
+import { listGithubTriageInstances, readGithubViewerLogin } from './instances.js';
 import { buildGithubRepositoryKey, parseGithubRoutingToken } from './locator.js';
 import {
   buildGithubPullRequestComparisonSourceV1,
@@ -598,6 +598,7 @@ export async function getGithubTriageEntry(
     client: opened.client,
     now: dependencies.now ?? (() => context.invokedAtMs),
     signal: context.signal,
+    readViewerLogin: () => readGithubViewerLogin(opened.client),
   });
   const result = toTriageGetResult(read.observation, getInput.instance);
   if (result.kind === 'unresolved') return unresolved(result.failure);

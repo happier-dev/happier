@@ -80,6 +80,8 @@ export type GithubGetDependenciesV1 = Readonly<{
   now: () => number;
   signal: AbortSignal;
   repositories?: GithubRepositoryReaderV1;
+  /** Whose read this is, for a caller that shows it. Without it the observation says nothing about the viewer. */
+  readViewerLogin?: () => Promise<string | null>;
 }>;
 
 function unresolved(
@@ -274,6 +276,24 @@ export async function runGithubTriageGet(
     : { observation: unresolved(input.localRef, read.failure, dependencies.client.requestId) };
 }
 
+/** The viewer's part in an exactly read entry, from the people that read names; the list learns it from its lanes. */
+async function observeGithubViewer(
+  read: Pick<GithubPullRequestReadV1, 'observation'> & Readonly<{ overview: GithubPullRequestOverviewV1 | GithubIssueReadV1['overview'] }>,
+  viewerLogin: Promise<string | null> | undefined,
+): Promise<GithubTriageObservationV1> {
+  const { observation, overview } = read;
+  const login = observation.kind === 'present' && overview !== null ? await viewerLogin : null;
+  if (observation.kind !== 'present' || overview === null || login == null) return observation;
+  // GitHub logins compare case-insensitively.
+  const isViewer = (name: string | undefined) => name?.toLowerCase() === login.toLowerCase();
+  const reviewers = 'requestedReviewers' in overview ? overview.requestedReviewers ?? [] : [];
+  return Object.freeze({ ...observation, viewer: Object.freeze({ involvement: Object.freeze([
+    ...(isViewer(overview.author) ? ['author' as const] : []),
+    ...(overview.assignees?.some(isViewer) ? ['assignee' as const] : []),
+    ...(reviewers.some((reviewer) => reviewer.kind === 'user' && isViewer(reviewer.subject)) ? ['reviewRequested' as const] : []),
+  ]) }) });
+}
+
 async function readGithubNonAlertTriageGet(
   input: GithubGetInputV1,
   dependencies: GithubGetDependenciesV1,
@@ -286,6 +306,8 @@ async function readGithubNonAlertTriageGet(
   }
   const repositories = dependencies.repositories
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+  // Beside the entry's own read, so knowing the viewer adds no wait of its own.
+  const viewerLogin = dependencies.readViewerLogin?.();
 
   if (input.localRef.kindId === 'pull-request') {
     const parsedNumber = Number(input.localRef.entryId);
@@ -310,6 +332,7 @@ async function readGithubNonAlertTriageGet(
     } else {
       read = preloadedPullRequestRead ?? await readGithubPullRequest(input.localRef, route, repositories, dependencies);
     }
+    read = { ...read, observation: await observeGithubViewer(read, viewerLogin) };
     if (read.observation.kind !== 'present' || read.facts?.headRevision == null) return read.observation;
     const currentRoute = parseGithubRoutingToken(read.observation.locator.routingToken) ?? route;
     const sameRoute = currentRoute.owner.toLowerCase() === route.owner.toLowerCase()
@@ -362,7 +385,7 @@ async function readGithubNonAlertTriageGet(
   }
   if (input.localRef.kindId !== 'issue') return unresolved(input.localRef, { class: 'unsupportedContract', code: 'github_detail_kind_unsupported' }, dependencies.client.requestId);
   const read = await readGithubIssue(input.localRef, route, repositories, dependencies);
-  const observation = read.observation;
+  const observation = await observeGithubViewer(read, viewerLogin);
   if (observation.kind !== 'present') return observation;
   const currentRoute = parseGithubRoutingToken(observation.locator.routingToken);
   if (currentRoute === null) return observation;

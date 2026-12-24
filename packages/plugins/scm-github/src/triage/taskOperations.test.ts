@@ -292,6 +292,8 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
         routeKind === 'named' ? `/repos/${route}/issues/${issueNumber}/sub_issues`
           : `/repositories/${String(GITHUB_REPOSITORY_RESPONSE.id)}/issues/${issueNumber}/sub_issues`,
         `/repos/${route}/issues/${issueNumber}/dependencies/blocked_by`,
+        // Who the viewer is: the entry's own facts, not a child's.
+        '/user',
       ].sort());
       denied = true;
       const unavailable = TriageGetResultV1Schema.parse(await plugin.invokeAction('triage/get-github-entry', { v: 1, instance, localRef, lastKnownLocator: locator }));

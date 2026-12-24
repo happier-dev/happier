@@ -1301,6 +1301,30 @@ describe('GitHub Triage source operations', () => {
     );
   });
 
+  it.each([
+    ['pull-request', '1284', '/pulls/1284', { ...GITHUB_PULL_REQUEST_RESPONSE, user: { login: 'MonaLisa' },
+      assignees: [{ login: 'monalisa' }], requested_reviewers: [{ login: 'hubot' }] }, ['author', 'assignee']],
+    ['pull-request', '1284', '/pulls/1284', { ...GITHUB_PULL_REQUEST_RESPONSE, user: { login: 'hubot' },
+      assignees: [], requested_reviewers: [{ login: 'monalisa' }], requested_teams: [] }, ['reviewRequested']],
+    ['issue', '7', '/issues/7', { ...GITHUB_ISSUE_RESPONSE, number: 7, user: { login: 'monalisa' }, assignees: [],
+      url: `https://api.github.com/repos/${REPOSITORY_KEY}/issues/7`, repository_url: `https://api.github.com/repos/${REPOSITORY_KEY}`,
+      html_url: `https://github.com/${REPOSITORY_KEY}/issues/7` }, ['author']],
+  ] as const)('says who the viewer is to an exactly read %s %s', async (kindId, entryId, path, body, involvement) => {
+    const stub = createStubGithubTransport({ respond: request => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith(path)) return { status: 200, body };
+      if (pathname === '/graphql') return githubChecksBatchResponse(request);
+      return pathname === '/user' ? { status: 200, body: { login: 'monalisa', id: 1 } } : undefined;
+    } });
+    const result = await getGithubTriageEntry({
+      v: 1, instance: configuredInstance({ scope: 'account' }),
+      localRef: { kindId, collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId },
+      lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
+    }, stub.context);
+    expect(result).toMatchObject({ kind: 'present', viewer: { involvement } });
+    expect(stub.requests.filter(request => new URL(request.url).pathname === '/user')).toHaveLength(1);
+  });
+
   it('keeps a PR present without comparison routing when the source cannot pin its endpoints', async () => {
     const stub = createStubGithubTransport({
       respond: (request) => new URL(request.url).pathname.endsWith('/pulls/1284')
@@ -1935,7 +1959,7 @@ describe('GitHub Triage source operations', () => {
     expect(result.kind).toBe('present');
     expect(result.localRef).toEqual(localRef);
     expect(stub.requests.map(request => new URL(request.url).pathname)).toEqual([
-      `/repos/${REPOSITORY_KEY}/pulls/1284`, '/graphql',
+      '/user', `/repos/${REPOSITORY_KEY}/pulls/1284`, '/graphql',
     ]);
     expect(result).toMatchObject({ snapshot: { facts: expect.arrayContaining([
       { id: 'github/checks', importance: 'primary', value: { kind: 'status', value: 'Checks unavailable', tone: 'warning' } },
