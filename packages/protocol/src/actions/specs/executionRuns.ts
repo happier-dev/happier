@@ -208,10 +208,9 @@ function refineExecutionRunStartAction(
   });
   if (
     value.teamCredentialSessionBindingConsent
-    && (
-      value.sessionId === null
-      || value.teamCredentialSessionBindingConsent.sessionId !== value.sessionId
-    )
+    // An omitted Session is the current one, which the receiving host compares with this consent.
+    && value.sessionId !== undefined
+    && value.teamCredentialSessionBindingConsent.sessionId !== value.sessionId
   ) {
     ctx.addIssue({
       code: "custom",

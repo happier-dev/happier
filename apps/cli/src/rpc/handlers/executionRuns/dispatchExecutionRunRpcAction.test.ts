@@ -1592,6 +1592,39 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(managerRequest).not.toHaveProperty('teamCredentialSessionBindingConsent');
   });
 
+  it('starts a Run with a Team model as the App sends it, without repeating the receiving Session', async () => {
+    const grantAttachedRunTeamVisibility = vi.fn(async () => ({ ok: true as const }));
+    const start = vi.fn(async () => ({ runId: 'run_team_app', callId: 'call_team_app', sidechainId: 'side_team_app' }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: { ...createUnusedExecutionRunBridge(), start },
+      context: { sessionId: 'sess_1', cwd: '/workspace', grantAttachedRunTeamVisibility },
+      policy: resolveExecutionRunPolicy({
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+      }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const { sessionId: _receivingSessionId, ...request } = AGENT_EXECUTION_RUN_START_REQUEST;
+    const startFor = (consentSessionId: string) => executor.execute('execution.run.start', {
+      ...request,
+      modelId: 'team-model',
+      teamCredentialModel: {
+        kind: 'team_credential_provider_model', resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 7,
+        agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), modelId: 'team-model',
+        deliveryMode: 'brokered',
+      },
+      teamCredentialSessionBindingConsent: {
+        v: 1, sessionId: consentSessionId, teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 7,
+      },
+    }, { surface: 'rpc', defaultSessionId: 'sess_1' });
+
+    await expect(startFor('sess_2')).resolves.toMatchObject({ ok: false });
+    expect(grantAttachedRunTeamVisibility).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+
+    await expect(startFor('sess_1')).resolves.toMatchObject({ ok: true, result: { runId: 'run_team_app' } });
+    expect(grantAttachedRunTeamVisibility).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1', teamId: 'team-1' }));
+  });
+
   it('does not open the Run when the consented Team visibility grant is refused', async () => {
     const grantAttachedRunTeamVisibility = vi.fn(async () => ({
       ok: false as const, error: 'access_removed', errorCode: 'execution_run_team_session_binding_rejected',
