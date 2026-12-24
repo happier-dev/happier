@@ -29,6 +29,17 @@ export function readSessionInheritedTranscriptEdge(fork: unknown): Readonly<{
   return { parentSessionId: parentSessionId.trim(), parentCutoffSeqInclusive: Math.max(0, Math.trunc(parentCutoffSeqInclusive)) };
 }
 
+/**
+ * A native fork starts with the Agent's own copy of the parent conversation. The Session shows those rows from its
+ * parent, so what was said before this time is not this Session's own. Null for every other lineage.
+ */
+export function readNativeForkCopiedHistoryBeforeMs(fork: unknown): number | null {
+  if (!readSessionInheritedTranscriptEdge(fork)) return null;
+  const { strategy, createdAtMs } = fork as Record<string, unknown>;
+  return (strategy === 'provider_native' || strategy === 'acp_fork_latest')
+    && typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) ? createdAtMs : null;
+}
+
 /** One lineage shape for owner storage, stored reads and display projections. */
 export const SessionForkV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

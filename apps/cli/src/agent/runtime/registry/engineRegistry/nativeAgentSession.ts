@@ -1,3 +1,4 @@
+import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import {
     composeNativeAgentSessionRuntimeContext as composePortableNativeAgentSessionRuntimeContext,
     openNativeAgentSessionUntilAbort,
@@ -2109,6 +2110,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const cwd = hostRuntimeParams.directory;
             let originalConstructionFailure: unknown;
             let nativeOpenCompleted = false;
+            let nativeForkCopiedBeforeMs: number | null = null;
             // What the Agent is told its workspace is: in a placed Session the path inside the target.
             let failureAgentCwd: string | undefined;
             try {
@@ -3107,8 +3109,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         agentId: identity.agentId,
                         // Linked without a copy: what was said before the link stays with the Agent. An import removes the link.
+                        // A native fork holds a copy of the parent's conversation, which the Session shows from its parent. The
+                        // lineage is stored only after the fork has opened, so the first open goes by its own time.
                         historyKeptByAgentBeforeMs: () => {
-                            const link = resolveLinkedExternalSessionAuthorityV1(hostRuntimeParams.session.getMetadataSnapshot?.());
+                            if (openIntent.kind === 'fork') return nativeForkCopiedBeforeMs ?? Date.now();
+                            const metadata = hostRuntimeParams.session.getMetadataSnapshot?.();
+                            const copiedBeforeMs = readNativeForkCopiedHistoryBeforeMs(metadata?.forkV1);
+                            if (copiedBeforeMs !== null) return copiedBeforeMs;
+                            const link = resolveLinkedExternalSessionAuthorityV1(metadata);
                             return link.ok && link.transcriptStorage === 'direct' ? link.linkedSession.linkedAtMs ?? null : null;
                         },
                         materializeTranscriptMedia: async request => {
@@ -3594,6 +3602,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             return sessionFactory.open(nativeOpenFacts ? Object.freeze({ ...request, ...nativeOpenFacts }) : request, context);
                         }, signal);
                         nativeOpenCompleted = true;
+                        if (openIntent.kind === 'fork') nativeForkCopiedBeforeMs = Date.now();
                         return opened;
                     } catch (error) {
                         if (startupModeRefusal && isPluginError(error)

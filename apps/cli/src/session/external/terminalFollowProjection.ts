@@ -196,8 +196,8 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
   agentId: string;
   observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
   /**
-   * When the person took a conversation over without copying it, what the Agent said before this time stays
-   * with the Agent. Null when the Session keeps its whole conversation.
+   * When the person took a conversation over without copying it, or forked it natively (the parent Session shows
+   * the older rows), what was said before this time stays with the Agent. Null when the Session keeps its whole conversation.
    */
   historyKeptByAgentBeforeMs?(): number | null;
   materializeTranscriptMedia?(request: Readonly<{

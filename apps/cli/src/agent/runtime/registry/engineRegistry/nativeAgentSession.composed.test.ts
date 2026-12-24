@@ -4065,6 +4065,72 @@ describe('native Agent session host adapter', () => {
         }
     });
 
+    // A native fork copies the parent's conversation into a file of its own: every row gets a new id, the older rows
+    // keep their time and the last one gets the time of the copy. The App shows the parent's rows above the child's.
+    it.each([
+        ['a native fork that is written to before its lineage is stored', 'fork', undefined, false],
+        ['a native fork that is opened again', 'resume', 'provider_native', false],
+        ['an imported conversation, which has no parent rows to show', 'resume', 'external_native_import', true],
+        ['an ordinary Session', 'resume', undefined, true],
+    ] as const)('stores the older conversation for %s only where nobody else has it', async (_label, kind, strategy, keepsOlder) => {
+        const agentId = 'acme-forked-source';
+        const base = createExternalContributionFixtures(agentId);
+        const contexts: AgentSessionRuntimeContext[] = [];
+        const stored: string[] = [];
+        let copiedAtMs = 0;
+        const richAgent: ResolvedAgentContribution = { ...base.agent, richDefinition: { ...base.agent.richDefinition, definition: {
+            ...base.agent.richDefinition.definition, capabilities: { ...base.agent.richDefinition.definition.capabilities,
+                sessions: { ...base.agent.richDefinition.definition.capabilities.sessions, open: ['create', 'resume', 'fork'] } },
+        } } };
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime: { sessions: { async open(_request, context) {
+                contexts.push(context);
+                copiedAtMs = Date.now();
+                await new Promise(resolve => setTimeout(resolve, 5));
+                return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose: () => undefined }),
+                    dispose: async () => undefined };
+            } } },
+            lease: createLease(agentId), backend: base.backend, agent: richAgent,
+            externalSessionHostOperations: { bindSession: () => ({
+                executeFollow: async () => ({ status: 'unavailable' as const, code: 'not-configured' }),
+                executeProviderSessionFollow: async request => {
+                    const row = (message: string, timestampMs: number) => ({ id: message, timestampMs, kind: 'agent' as const,
+                        data: { role: 'agent', content: { type: 'message', message } } });
+                    await request.listener({ kind: 'data', phase: 'initial_replay', providerSessionId: request.providerSessionId,
+                        items: [row('older', 100), row('last before the fork', copiedAtMs), row('answer in this Session', Date.now())],
+                        fromCursor: null, nextCursor: 'after' });
+                    return { status: 'following', startingCursor: 'after', subscription: { dispose: async () => undefined } };
+                },
+                retire: async () => undefined,
+            }) },
+            sessionInput: { ...buildPluginSessionBindingInput({ credentials, directory: '/tmp/acme-forked-source',
+                ...(kind === 'resume' ? { resume: 'native-child' } : {}) }),
+                ...(kind === 'fork' ? { nativeForkSource: { sessionId: 'host-parent', providerSessionId: 'native-parent', cwd: '/tmp/acme-forked-source' } } : {}) },
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected runtime factory');
+        const session = createNativeSessionClientTestPort('forked-source-session', {
+            fetchCommittedTranscriptLocalIdBaseline: async () => ({ localIds: new Set<string>(), complete: true }),
+            getMetadataSnapshot: () => createTestMetadata(strategy ? { forkV1: { v: 1, parentSessionId: 'host-parent',
+                parentCutoffSeqInclusive: 4, createdAtMs: copiedAtMs + 2, strategy } } : {}),
+            enqueueAgentMessageCommitted: async (_provider: unknown, body: { message?: string }) => {
+                stored.push(body.message ?? '');
+                return { persisted: true, delivered: true };
+            },
+        });
+        const created = await plan.config.createSessionRuntime({
+            directory: '/tmp/acme-forked-source', metadata: {}, machineId: 'machine-1', session,
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        try {
+            await contexts[0]!.session.services.transcripts.followSource!({ providerSessionId: 'native-child', replay: 'historical' });
+            expect(stored).toEqual([...(keepsOlder ? ['older', 'last before the fork'] : []), 'answer in this Session']);
+        } finally {
+            await created.operations.resetOrDisposeRuntime('runtime_recovery').catch(() => undefined);
+        }
+    });
+
     it('routes declared configured terminal follow through the exact source and bound canonical host operation', async () => {
         const agentId = 'acme-native-terminal-agent';
         const base = createExternalContributionFixtures(agentId);

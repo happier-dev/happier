@@ -1057,6 +1057,11 @@ When the caller selects a later committed user message, the shared Fork Action
 cuts history immediately before that message and stores its text and source
 message ID as an unsent draft in the child's owner metadata. Replay stores the
 draft at child creation. A native fork saves it with the attested child lineage.
+
+Some Agents, Claude among them, give a native fork its own file with a copy of the parent's
+conversation under new row ids. The child shows those rows from its parent, so reading that file
+stores only what was said since the fork: since the native open completed for the first start, and
+since `forkV1.createdAtMs` afterwards. Finishing the same fork again keeps that time.
 The draft is available when the child first opens, including after a headless fork.
 An attested refusal carries its captured runner witness into that same cleanup
 scope. Cleanup uses local exact-runner Stop even when the child has a Machine;

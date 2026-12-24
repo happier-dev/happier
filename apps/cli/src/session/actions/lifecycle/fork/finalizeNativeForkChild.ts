@@ -76,7 +76,9 @@ export async function persistNativeForkChildLineage(params: Readonly<{
                         requestId,
                         fallbackCutoffSeqInclusive: params.cutoffSeqInclusive,
                     }),
-                    createdAtMs,
+                    // A rejoined child keeps the time it was forked: what was said since is its own.
+                    createdAtMs: previousFork && 'createdAtMs' in previousFork && typeof previousFork.createdAtMs === 'number'
+                        ? previousFork.createdAtMs : createdAtMs,
                     strategy: params.strategy,
                     ...(requestId ? { requestId } : {}),
                     agentHint: params.agentHint,

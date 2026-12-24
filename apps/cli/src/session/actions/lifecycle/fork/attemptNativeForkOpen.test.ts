@@ -313,6 +313,7 @@ describe('attemptNativeForkOpen', () => {
         })).toMatchObject({
             forkV1: {
                 parentCutoffSeqInclusive: 4,
+                createdAtMs: 1,
                 requestId: 'fork-request-1',
             },
         });
