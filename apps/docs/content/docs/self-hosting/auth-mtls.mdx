@@ -166,6 +166,13 @@ with the overrides removed, then use **Sign-in providers → Certificate** to
 review and save the proposed rule. Resolve the listed links before confirming.
 Avoid deploying a different rule over the saved values.
 
+In 0.3 development builds, `happier home settings set` shows the same review once
+the change is approved in the Happier app. For the next page, repeat the command
+with the same values and add `--mtls-mapping-cursor` with the cursor it printed.
+When you have seen every page, repeat it with `--mtls-mapping-confirmation` and the
+printed confirmation, and approve it again. If no confirmation is printed, resolve
+the listed links first.
+
 - `HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS` (`0`/`1`)
 - `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER` (default `x-happier-client-cert-email`)
 - `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_UPN_HEADER` (default `x-happier-client-cert-upn`)

@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -7,6 +8,7 @@ import {
   type ActionExecuteResult,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -48,6 +50,30 @@ function describeUnofferedModel(details: unknown, modelId: string | undefined): 
     ? `The Agent does not offer the model “${modelId}”. Choose another model, then try again.` : undefined;
 }
 
+const CERTIFICATE_REVIEW_REASONS = {
+  relink_required: 'must connect their certificate again',
+  collision: 'shares this certificate name with another Account',
+  last_login: 'has no other way to sign in',
+  team_required: 'needs it for a Team',
+} as const;
+
+/** Changing how certificates are recognised needs a review first; say who is affected and how to see the rest or go on. */
+function describeCertificateMappingReview(details: unknown): string | undefined {
+  const review = HomeMtlsMappingReviewV1Schema.safeParse(details).data;
+  if (!review) return undefined;
+  const { counts, items, nextCursor } = review.impact;
+  const name = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}+/gu, ' ');
+  return [
+    `Nothing was saved. This changes how certificates are recognised: ${counts.automatic} move along, `
+      + `${counts.needsAttention} need attention, ${counts.blocked} blocked.`,
+    ...items.map(item => `  ${name(item.displayName ?? item.accountId)}: ${item.reason ? CERTIFICATE_REVIEW_REASONS[item.reason] : 'moves along'}`),
+    ...(review.impact.teamRequiresCertificate ? ['  A Team accepts certificate sign-in only; it blocks this change.'] : []),
+    ...(nextCursor ? [`To see more, repeat the command with --mtls-mapping-cursor ${nextCursor}`] : []),
+    review.confirmation ? `To save it, repeat the command with --mtls-mapping-confirmation ${review.confirmation}`
+      : 'Resolve the listed links, then repeat the command.',
+  ].join('\n');
+}
+
 export function resolveActionFailureMessage(
   message: string | undefined,
   failureCause?: ActionFailureCauseV1,
@@ -57,6 +83,7 @@ export function resolveActionFailureMessage(
 ): string | undefined {
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
+  if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {
     return 'The selected Role is no longer available. Choose another Role before starting.';

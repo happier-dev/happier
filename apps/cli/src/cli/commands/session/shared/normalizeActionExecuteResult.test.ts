@@ -6,6 +6,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 
 it('carries the API token refusal from the Home to the terminal', () => {
   const refusal = {
@@ -62,6 +63,21 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('shows the affected People and the next review page of a blocked certificate rule', () => {
+    const details = HomeMtlsMappingReviewV1Schema.parse({ error: 'home_mtls_mapping_review', confirmation: null,
+      impact: { counts: { automatic: 0, needsAttention: 0, blocked: 2 }, nextCursor: 'next-page',
+        items: [{ accountId: 'account-1', displayName: 'Ada\u001b[31m\nLovelace', status: 'blocked', reason: 'last_login' }] },
+    });
+    const message = formatCliActionFailureText(undefined, { errorCode: details.error, details });
+    expect(message).toContain('2 blocked');
+    expect(message).toContain('Ada Lovelace');
+    expect(message).toContain('--mtls-mapping-cursor next-page');
+    expect(message).not.toContain('--mtls-mapping-confirmation');
+    const ready = { ...details, confirmation: 'a'.repeat(64), impact: { ...details.impact, nextCursor: null } };
+    expect(formatCliActionFailureText(undefined, { errorCode: details.error, details: ready }))
+      .toContain(`--mtls-mapping-confirmation ${'a'.repeat(64)}`);
+  });
+
   it('says how to pass the key on when a member change would lock encrypted Team items', () => {
     const items = [{ artifactId: 'artifact-1', teamId: 'team', kind: null }];
     const failure = normalizeActionExecuteResult({ ok: false, errorCode: 'artifact_key_handoff_required', error: 'artifact_key_handoff_required',
