@@ -23,6 +23,7 @@ vi.mock('@/text', async () => {
 });
 
 import {
+    describeWorkflowTargetUnavailableProblem,
     resolveWorkflowProblemPresentation,
     resolveWorkflowRunProblemPresentation,
     resolveWorkflowsUnavailablePresentation,
@@ -51,6 +52,13 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.message).toContain('Digest assistant');
         expect(presentation.message).toContain('OpenCode');
         expect(presentation.message).toContain('Codex');
+    });
+
+    it('names a built-in Role as the App shows it, and keeps the name a person gave it', () => {
+        const message = (roleName: string) => describeWorkflowTargetUnavailableProblem({
+            reason: 'engine_unavailable', roleId: 'reviewer', roleName }).message;
+        expect(message('Reviewer')).toContain('roles.builtInNames.reviewer');
+        expect(message('Security desk')).toContain('Security desk');
     });
 
     it('explains why a Plain Account cannot open an encrypted Workflow', () => {

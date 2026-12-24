@@ -16,6 +16,7 @@ import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/promp
 import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -442,6 +443,7 @@ export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCod
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
     platformReason?: 'os' | 'arch';
+    roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
     const presentation = present('target_unavailable', { ...UNAVAILABLE_TARGET,
@@ -449,10 +451,11 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
     if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
+    const roleName = roleDisplayName({ roleId: diagnostic.roleId ?? '', name: diagnostic.roleName });
     const installed = diagnostic.installedAgents;
     const inventory = installed === undefined ? t('workflows.problem.preExecution.machineCheckFailed')
         : `${t('machineDetailPage.toolsTab.installed')} · ${installed.join(', ') || t('common.none')}`;
-    return { ...presentation, message: `${diagnostic.roleName} · ${t('workflows.issue.chooseWorkflowAgent')}\n${inventory}` };
+    return { ...presentation, message: `${roleName} · ${t('workflows.issue.chooseWorkflowAgent')}\n${inventory}` };
 }
 
 const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
