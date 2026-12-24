@@ -5,7 +5,7 @@ import {
   CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
   createConversationNotificationDeliveryV1,
 } from '@happier-dev/channels-protocol/v1';
-import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
+import { definePlugin, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
@@ -51,7 +51,7 @@ import {
 
 const providers = ConversationProvidersContributionProtocolV1;
 
-const notifications = createConversationNotificationDeliveryV1({
+const notifications = createConversationNotificationDeliveryV1<PluginInvocationContext>({
   pluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
   channelContributionId: 'alerts',
   credentialPurpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
