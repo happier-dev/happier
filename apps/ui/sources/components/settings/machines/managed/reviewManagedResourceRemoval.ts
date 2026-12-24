@@ -1,6 +1,7 @@
 import { isManagedOpaquePresetResourceDependencyV1, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
 import { Modal, type IModal } from '@/modal';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -15,10 +16,10 @@ function managedResourceProvider(resource: ManagedResourceDependencyV1): Readonl
     return isManagedOpaquePresetResourceDependencyV1(resource) ? null : describeManagedProvisionerKind(resource.provider);
 }
 
-/** The machine it is managed from, by its settled name; left out when this device can't name it yet. */
+/** The machine it is managed from, by its settled name on the resource's own Home; left out when this device can't name it yet. */
 function managedResourceControllerName(resource: ManagedResourceDependencyV1): string | null {
     const machineId = resource.controller?.machineId;
-    return machineId ? readSettledMachineName(machineId) : null;
+    return machineId ? readSettledMachineName(machineId, resolveServerProfileScopeIdForIdentifier(resource.homeId)) : null;
 }
 
 /**

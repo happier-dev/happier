@@ -74,7 +74,9 @@ describe('reviewManagedResourceRemoval', () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { createMachineFixture } = await import('@/dev/testkit');
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     const home = await upsertAndActivateServer({ serverUrl: 'https://home.example.test' });
+    await setServerProfileIdentityForUrl('https://home.example.test', 'srv_home');
     const controllerMachine = createMachineFixture({ id: 'nldw3' });
     storage.setState({ machineListByServerId: { [home.id]: [{ ...controllerMachine, metadata: { ...controllerMachine.metadata!, displayName: 'NLDW3' } }] } });
     const bound = (managedId: string, server: string): ManagedResourceDependencyV1 => ({ managedId, homeId: 'srv_home', custodianAccountId: 'acct_c',
@@ -92,6 +94,23 @@ describe('reviewManagedResourceRemoval', () => {
     const links = paragraphs.flatMap(paragraph => paragraph.link ? [paragraph.link] : []);
     expect(links).toHaveLength(2);
     expect(links.every(link => link.label === t('managedMachines.actions.openProvider', { provider: 'Hetzner' }))).toBe(true);
+  });
+
+  it('names the controller from the resource\'s own Home while another Home is active', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const active = await upsertAndActivateServer({ serverUrl: 'https://active-home.example.test' });
+    await upsertServerProfile({ serverUrl: 'https://other-home.example.test', name: 'Other Home' });
+    await setServerProfileIdentityForUrl('https://other-home.example.test', 'srv_other_home');
+    const machine = createMachineFixture({ id: 'other-controller' });
+    storage.setState({ machineListByServerId: { [active.id]: [], [resolveServerProfileScopeIdForIdentifier('srv_other_home')]: [
+      { ...machine, metadata: { ...machine.metadata!, displayName: 'Workshop Mac' } }] } });
+    const { modal, calls } = recordingModal(true);
+    await reviewManagedResourceRemoval([{ ...canceledHetzner, homeId: 'srv_other_home',
+      controller: { machineId: 'other-controller', installationId: 'inst' } }], modal);
+    expect(calls[0]!.paragraphs.join('\n')).toContain(`${t('managedMachines.config.managedFrom')} Workshop Mac`);
   });
 
   it('reviews opaque preset custody using only its admitted lifecycle', async () => {
