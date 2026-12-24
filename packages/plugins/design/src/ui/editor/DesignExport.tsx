@@ -15,7 +15,7 @@ import { DesignMenu } from './DesignMenu.js';
 import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useNearView } from './useFirstSeen.js';
-import { designFramePlacements, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
+import { designFramePlacements, designFrameViewports, designLayerName, type DesignFramePlacement } from './designWorkProjection.js';
 import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
@@ -355,8 +355,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     // Pages made from rows all hold a "Frame 1": there the page's name tells them apart.
     .map(frame => work.roots.length > 1 && work.nodes[page]?.title && frame.title !== work.nodes[page]!.title
       ? { ...frame, title: `${work.nodes[page]!.title} · ${frame.title}` } : frame)) : [], [work, listsFrames]);
-  const fixedViewport = work.frames[frameId]!.viewportId;
-  const frameSizes = designViewports(work).filter(size => !fixedViewport || size.id === fixedViewport);
+  const frameSizes = designFrameViewports(work, frameId);
   const targetOf = (frameId: string, viewportId: string) => ({
     frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId,
   });

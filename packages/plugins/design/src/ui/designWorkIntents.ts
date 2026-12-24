@@ -10,6 +10,7 @@ import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
 import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
+import { designViewportSize } from './editor/designWorkProjection.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
@@ -63,6 +64,9 @@ export function designAddedViewport(size: DesignViewportSize): DesignViewportsCh
   return (work) => {
     const valid = validSize(size);
     if (!valid) return null;
+    // A size that came with one frame becomes a size for all.
+    const own = work.viewports.find((viewport) => viewport.frameOnly && viewport.width === valid.width && viewport.height === valid.height);
+    if (own) return work.viewports.map((viewport) => viewport === own ? { ...designViewportSize(own), ...(isPreset(own.id) ? {} : valid) } : viewport);
     let id = `vp-${valid.width}x${valid.height}`;
     for (let n = 2; work.viewports.some((viewport) => viewport.id === id); n++) id = `vp-${valid.width}x${valid.height}-${n}`;
     return [...work.viewports, { id, ...valid }];
@@ -101,32 +105,49 @@ export function designPresetName({ id, name }: Readonly<{ id: string; name: stri
   }
 }
 
-function viewportKept(work: Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> }, id: string) {
-  return work.viewports.length === 1 || Object.values(work.frames).some(frame => frame.viewportId === id);
+type DesignSizes = Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> };
+
+/** Whether every frame comes in this size, and whether it stays: the last such size, or one only its own frame uses. */
+function viewportUse(work: DesignSizes, id: string) {
+  const current = work.viewports.find(viewport => viewport.id === id);
+  if (!current) return { used: false, on: false, kept: false };
+  const frames = Object.values(work.frames);
+  const used = frames.some(frame => frame.viewportId === id);
+  const alone = used && (current.frameOnly || !frames.some(frame => frame.viewportId === undefined));
+  return { used, on: !current.frameOnly || (used && !frames.some(frame => frame.viewportId === undefined)),
+    kept: alone || (!current.frameOnly && work.viewports.filter(viewport => !viewport.frameOnly).length === 1) };
 }
 
 export function designFormatRows(work: Pick<DesignWorkV1, 'viewports' | 'frames'>): readonly DesignFormatRow[] {
   const presets = new Set<string>(DESIGN_FRAME_PRESETS.map(preset => preset.id));
-  const row = (viewport: DesignWorkV1['viewports'][number], on: boolean) => ({
-    id: viewport.id, name: viewport.name, width: viewport.width, height: viewport.height, on, kept: on && viewportKept(work, viewport.id),
-    custom: !presets.has(viewport.id),
-  });
+  const row = (viewport: DesignWorkV1['viewports'][number]) => {
+    const { on, kept } = viewportUse(work, viewport.id);
+    const custom = !presets.has(viewport.id);
+    // A preset one frame uses can be given to every frame; a size of the Work's own is only renamed, resized or deleted.
+    return { id: viewport.id, name: viewport.name, width: viewport.width, height: viewport.height, on, kept: kept && (on || custom), custom };
+  };
   return [
-    ...DESIGN_FRAME_PRESETS.map(preset => ({ ...row(preset, work.viewports.some(viewport => viewport.id === preset.id)), use: preset.use })),
-    ...work.viewports.filter(viewport => !presets.has(viewport.id)).map(viewport => row(viewport, true)),
+    ...DESIGN_FRAME_PRESETS.map(preset => ({ ...row(preset), use: preset.use })),
+    ...work.viewports.filter(viewport => !presets.has(viewport.id)).map(row),
   ];
 }
 
 /**
- * Turn one size on or off (`viewports/update`): a preset is added as a Work viewport; a size is removed only when no
- * frame is drawn in it and it is not the last one. `null` when nothing changes.
+ * Turn one size on or off (`viewports/update`): a preset is added as a Work viewport; a size a frame is drawn in stays
+ * for that frame only, and the last size every frame follows stays. `null` when nothing changes.
  */
 export function designToggledViewports(
-  work: Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> },
+  work: DesignSizes,
   id: string,
 ): DesignWorkV1['viewports'] | null {
-  if (work.viewports.some(viewport => viewport.id === id)) {
-    return viewportKept(work, id) ? null : work.viewports.filter(viewport => viewport.id !== id);
+  const current = work.viewports.find(viewport => viewport.id === id);
+  if (current) {
+    const { used, on, kept } = viewportUse(work, id);
+    if (!on && isPreset(id)) return work.viewports.map(viewport => viewport === current ? designViewportSize(viewport) : viewport);
+    if (kept) return null;
+    return used
+      ? work.viewports.map(viewport => viewport === current ? { ...viewport, frameOnly: true as const } : viewport)
+      : work.viewports.filter(viewport => viewport !== current);
   }
   const preset = DESIGN_FRAME_PRESETS.find(candidate => candidate.id === id);
   if (!preset) return null;

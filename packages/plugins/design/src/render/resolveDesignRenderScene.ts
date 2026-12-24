@@ -2,7 +2,7 @@ import type { RenderTargetV1 } from '@happier-dev/plugin-sdk/ui/client';
 
 import { designLayerEditUsesMode, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import { designViewports } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 
 export const DEFAULT_DESIGN_RENDER_MODE = 'default';
 
@@ -54,7 +54,7 @@ export function resolveDesignRenderScene(work: DesignWorkV1, target: SceneTarget
     const frame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
     if (!frame || frame.frameRevision !== target.frameRevision) return { ok: false, code: 'stale_renderer' } as const;
     const viewports = designViewports(work, projection);
-    const viewportId = target.viewportId ?? frame.viewportId ?? viewports[0]?.id;
+    const viewportId = target.viewportId ?? frame.viewportId ?? designFrameViewports(work, target.frameId, viewports)[0]?.id;
     const viewport = viewports.find(value => value.id === viewportId);
     if (!viewport || (frame.viewportId !== undefined && frame.viewportId !== viewport.id)) {
         return { ok: false, code: 'design_viewport_unavailable' } as const;

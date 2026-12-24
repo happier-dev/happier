@@ -8,6 +8,7 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/plugin-
 import { isDesignCssValue, type DesignLayerTreeV1, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import { DesignSystemV1Schema } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designWithFrameViewport } from '../ui/editor/designWorkProjection.js';
 
 export const FigmaImportSource = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('figma-rest-json'), text: z.string() }),
@@ -482,7 +483,7 @@ export async function convertFigmaImport(source: z.infer<typeof FigmaImportSourc
         const width = usableViewportDimension(viewport?.width);
         const height = usableViewportDimension(viewport?.height);
         const viewportId = width !== undefined && height !== undefined ? `${frameId}-viewport` : undefined;
-        if (viewportId && width !== undefined && height !== undefined) work.viewports.push({ id: viewportId, name: frameTitle, width, height });
+        if (viewportId && width !== undefined && height !== undefined) work.viewports = designWithFrameViewport(work.viewports, { id: viewportId, name: frameTitle, width, height });
         work.nodes[frameId] = { kind: 'frame', title: frameTitle, children: [] };
         work.frames[frameId] = { frameId, frameRevision: 1, layerTree, styles: {}, stylesheet: '', ...(viewportId ? { viewportId } : {}) };
         (parent === undefined ? work.roots : work.nodes[parent]!.children).push(frameId);

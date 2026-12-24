@@ -5,7 +5,7 @@ import { readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/plugin-sdk/resour
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import { readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
-import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
@@ -201,7 +201,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const preferredTheme = document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
         const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
-        const bySize = [...viewports].sort((left, right) => right.width - left.width);
+        const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
         let viewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
         let modeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
@@ -331,7 +331,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         }
         function draw() {
             const frame = work.frames[frameId]!;
-            const available = frame.viewportId ? viewports.filter(viewport => viewport.id === frame.viewportId) : viewports;
+            const available = designFrameViewports(work, frameId, viewports);
             if (!available.some(viewport => viewport.id === viewportId)) viewportId = available[0]?.id;
             if (viewportId === undefined) return;
             setSegments(viewportPicker, available.map(viewport => ({ id: viewport.id, name: viewport.name, content: [viewport.name] })),

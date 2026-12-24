@@ -81,6 +81,28 @@ export function designViewports(work: DesignWorkV1, projection?: DesignBreakpoin
   return viewports;
 }
 
+/** The sizes one frame draws at: its own, or every size of the Work that did not come with another frame. */
+export function designFrameViewports(
+  work: DesignWorkV1, frameId: string, viewports: readonly DesignViewport[] = designViewports(work),
+): readonly DesignViewport[] {
+  const id = work.frames[frameId]?.viewportId;
+  const own = id === undefined ? undefined : viewports.find(viewport => viewport.id === id);
+  if (own) return [own];
+  const shared = viewports.filter(viewport => !viewport.frameOnly);
+  return shared.length ? shared : viewports;
+}
+
+/** The size itself, for every frame. */
+export function designViewportSize({ frameOnly: _, ...size }: DesignWorkV1['viewports'][number]): DesignWorkV1['viewports'][number] {
+  return size;
+}
+
+/** Add a size for one new frame: frames that follow the Work's sizes keep theirs. The first size is the Work's own. */
+export function designWithFrameViewport(viewports: DesignWorkV1['viewports'],
+  viewport: DesignWorkV1['viewports'][number]): DesignWorkV1['viewports'] {
+  return [...viewports, { ...designViewportSize(viewport), ...(viewports.length ? { frameOnly: true as const } : {}) }];
+}
+
 /** Materialize viewer widths for each consumer of the same opened Work. */
 export function designWorkWithEffectiveViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1 {
   if (!projection) return work;
@@ -117,16 +139,14 @@ export function designFramePlacements(
   projection?: DesignBreakpointProjection,
 ): readonly DesignFramePlacement[] {
   const viewports = designViewports(work, projection);
-  const byId = new Map(viewports.map((viewport) => [viewport.id, viewport]));
   const placements: DesignFramePlacement[] = [];
   let x = 0;
   for (const frameId of frameIdsUnder(work, pageId)) {
     const frame = work.frames[frameId];
     if (!frame) continue;
     const title = work.nodes[frameId]?.title ?? frameId;
-    const fixed =
-      frame.viewportId === undefined ? undefined : byId.get(frame.viewportId);
-    const at = fixed ? [fixed] : viewports;
+    const at = designFrameViewports(work, frameId, viewports);
+    const fixed = frame.viewportId !== undefined && at[0]?.id === frame.viewportId;
     at.forEach((viewport, index) => {
       if (index > 0) x += DESIGN_PAGE_LAYOUT.twinGap;
       placements.push({
@@ -515,8 +535,8 @@ const NEXT_VIEWPORTS = [
  * editor's Add viewport label and the `viewports/update` write read.
  */
 export function designNextViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1['viewports'] {
-  const current = designViewports(work, projection).map(({ id, name, width, height }) => ({ id, name, width, height }));
-  const taken = new Set(current.map((viewport) => viewport.width));
+  const current = designViewports(work, projection).map(({ id, name, width, height, frameOnly }) => ({ id, name, width, height, ...(frameOnly ? { frameOnly } : {}) }));
+  const taken = new Set(current.filter((viewport) => !viewport.frameOnly).map((viewport) => viewport.width));
   const next = NEXT_VIEWPORTS.find((candidate) => !taken.has(candidate.width))
     ?? { width: Math.max(...taken) + 160, height: 1024, name: say('plugins.design.ui.custom', 'Custom') };
   let id = `vp-${next.width}`;

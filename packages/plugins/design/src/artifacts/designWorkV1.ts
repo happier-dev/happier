@@ -21,6 +21,8 @@ export const DesignPageNodeV1Schema = z.strictObject({
 export const DesignViewportV1Schema = z.strictObject({
     id: designId, name: z.string(), width: z.number().int().positive(), height: z.number().int().positive(),
     minWidth: z.number().int().positive().optional(), maxWidth: z.number().int().positive().optional(),
+    /** The size came with one frame: frames that follow the Work's sizes don't draw at it. */
+    frameOnly: z.literal(true).optional(),
 }).refine(value => value.minWidth === undefined || value.maxWidth === undefined || value.minWidth <= value.maxWidth);
 
 export const DesignFrameV1Schema = z.strictObject({

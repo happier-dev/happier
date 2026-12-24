@@ -11,7 +11,7 @@ import { formatDesignMonthDay } from '../designIntlCache.js';
 import { isPersonalDesignLibraryHeader, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../../artifacts/designPackageV1.js';
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { designViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
+import { designFrameViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
 import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
 import { say, sayCount } from '../designText.js';
 
@@ -278,7 +278,6 @@ export function designComponentCover(
  */
 export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia): DesignWorkCover {
   const ids = work.roots.flatMap((root) => frameIdsUnder(work, root));
-  const viewports = designViewports(work);
   return {
     work,
     ...(media ? { media } : {}),
@@ -287,7 +286,7 @@ export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia
     frames: ids.slice(0, COVER_FRAMES).flatMap((id) => {
       const frame = work.frames[id];
       if (!frame) return [];
-      const viewport = viewports.find((item) => item.id === frame.viewportId) ?? viewports[0];
+      const [viewport] = designFrameViewports(work, id);
       const aspect = viewport ? viewport.width / viewport.height : 16 / 10;
       return [{ id, aspect, blocks: coverBlocks(frame.layerTree) }];
     }),

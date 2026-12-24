@@ -46,6 +46,21 @@ describe('Formats', () => {
     expect(designToggledViewports({ viewports: [custom, story], frames: { card: { viewportId: 'poster' } } }, custom.id)).toBeNull();
     expect(designToggledViewports({ viewports: [custom], frames: {} }, 'unknown')).toBeNull();
   });
+
+  it('gives every frame a size that came with one, and leaves it to that frame when turned off', () => {
+    const frames = { page: {}, card: { viewportId: story.id } };
+    const own = [custom, { ...story, frameOnly: true as const }];
+    expect(designToggledViewports({ viewports: own, frames }, story.id)).toEqual([custom, story]);
+    expect(designToggledViewports({ viewports: [custom, story], frames }, story.id)).toEqual(own);
+    expect(designToggledViewports({ viewports: own, frames }, custom.id)).toBeNull();
+    // A size of the Work's own that one frame uses keeps its row, so it can still be renamed and resized.
+    const square = { id: 'square', name: 'Square', width: 1200, height: 1200, frameOnly: true as const };
+    const work = { ...createPricingWork(), viewports: [custom, square] };
+    const [first, second] = Object.values(work.frames);
+    const pinned = { ...work, frames: { [first!.frameId]: { ...first!, viewportId: undefined }, [second!.frameId]: { ...second!, viewportId: 'square' } } };
+    expect(designFormatRows(pinned).find(row => row.id === 'square')).toMatchObject({ on: false, kept: true });
+    expect(designAddedViewport({ name: 'Post', width: 1200, height: 1200 })(pinned)).toEqual([custom, { id: 'square', name: 'Post', width: 1200, height: 1200 }]);
+  });
 });
 
 describe('Custom sizes', () => {

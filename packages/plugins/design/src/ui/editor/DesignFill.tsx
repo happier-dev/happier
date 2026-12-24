@@ -54,7 +54,7 @@ import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { useDesignRowWindow } from './designRowWindow.js';
-import { designViewports } from './designWorkProjection.js';
+import { designFrameViewports } from './designWorkProjection.js';
 import { say, sayCount, inSentence } from '../designText.js';
 
 /** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
@@ -141,13 +141,7 @@ const sourceFrames = (work: DesignWorkV1): readonly AppliedFrame[] =>
   }));
 
 function viewportOf(work: DesignWorkV1, frameId: string) {
-  const viewports = designViewports(work);
-  return (
-    viewports.find(
-      (viewport) => viewport.id === work.frames[frameId]?.viewportId,
-    ) ??
-    viewports[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 }
-  );
+  return designFrameViewports(work, frameId)[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 };
 }
 
 /** A text value for the new Work's title: the row's first non-empty text parameter. */

@@ -43,7 +43,7 @@ import {
     projectDesignMarkdown, projectDesignTokensCss,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designViewports } from '../ui/editor/designWorkProjection.js';
+import { designViewports, designViewportSize, designWithFrameViewport } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
 // The SDK schema type permits draft extensions that this closed source descriptor does not use.
@@ -575,10 +575,10 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
             work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
         }
         const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
-        if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
+        if (previousViewport && !pluginJsonValuesEqual(designViewportSize(previousViewport), designViewportSize(input.viewport))) {
             fail('design_invalid_edit', 'This viewport already has a different size or name.');
         }
-        if (!previousViewport) work.viewports.push(input.viewport);
+        if (!previousViewport) work.viewports = designWithFrameViewport(work.viewports, input.viewport);
     }
     const id = input.frame.frameId;
     const previous = work.nodes[id];

@@ -11,7 +11,7 @@ import { DESIGN_TARGET_ATTRIBUTE } from './designMarkup.js';
 import { includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { designCopiedFrameParameters } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
-import { designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designViewports, designWithFrameViewport, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
 type Media = Readonly<{ assets: ReadonlyMap<string, DesignPackageAssetV1>; fontFaces: readonly DesignPackageFontFaceV1[] }>;
 
@@ -41,6 +41,9 @@ export function copyDesignFrames(
     const assetIds = new Set<string>();
     const fontFaces = new Map<string, DesignPackageFontFaceV1>();
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
+    const shared = source.work.viewports.filter(item => !item.frameOnly);
+    // An empty design takes the sizes its first frames are drawn at.
+    if (!work.viewports.length && !Object.keys(target.frames).length && shared.length > 1) work.viewports = structuredClone(shared);
     const addViewport = (viewport: DesignWorkV1['viewports'][number]) => {
         const same = work.viewports.find(item => item.width === viewport.width && item.height === viewport.height);
         if (same) return same.id;
@@ -50,14 +53,14 @@ export function copyDesignFrames(
             return addViewport(viewport);
         }
         const id = work.viewports.some(item => item.id === viewport.id) ? globalThis.crypto.randomUUID() : viewport.id;
-        work.viewports.push({ ...viewport, id });
+        work.viewports = designWithFrameViewport(work.viewports, { ...viewport, id });
         return id;
     };
 
     for (const [sourceId, frameId] of ids) {
         const { frame: original, tokens, assetIds: used, viewport: pinned } = sourceBundles.get(sourceId)!.bundle;
         // A design in one size (a square post) keeps it; one that draws at several widths takes the receiving Work's.
-        const viewport = pinned ?? (source.work.viewports.length === 1 ? source.work.viewports[0] : undefined);
+        const viewport = pinned ?? (shared.length === 1 ? shared[0] : undefined);
         const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = structuredClone(original);
         for (const id of used) assetIds.add(id);
         for (const face of collectDesignFontFaces(source.media?.fontFaces, [frame], tokens.map(mode => mode.tokens))) {

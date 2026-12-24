@@ -582,7 +582,7 @@ describe('Design Fill', () => {
     await act(async () => vi.waitFor(() => expect(kit.drawn()).toHaveLength(4)));
     const saved = DesignWorkV1Schema.parse(JSON.parse(stored));
     expect(saved.viewports).toEqual([...source.viewports,
-      { id: 'social-carousel-square', name: 'Square carousel', width: 1080, height: 1080 }]);
+      { id: 'social-carousel-square', name: 'Square carousel', width: 1080, height: 1080, frameOnly: true }]);
     expect(Object.values(saved.frames).find(frame => frame.viewportId === 'social-carousel-square')?.layerTree)
       .toEqual(source.frames.og?.layerTree);
     expect(saved.parameters).toEqual(source.parameters);

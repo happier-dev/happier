@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { copyDesignFrames } from './designFrameCopy.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignWorkV1Schema } from './designWorkV1.js';
+import { designFramePlacements } from '../ui/editor/designWorkProjection.js';
 
 const work = (title: string) => DesignWorkV1Schema.parse({
     v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title, children: [] } },
@@ -29,4 +30,21 @@ it('keeps the one size a template was drawn in, and lets one drawn at several wi
     };
     expect(placed([square])).toMatchObject({ width: 1080, height: 1080 });
     expect(placed([wide, square])).toBeUndefined();
+});
+
+it('gives the size a template brings to that template alone', () => {
+    const square = { id: 'square', name: 'Square', width: 1080, height: 1080 };
+    const wide = { id: 'desktop', name: 'Desktop', width: 1440, height: 900 };
+    const target = { ...work('Ship faster'), viewports: [wide] };
+    const drawn = (value: typeof target) => value.roots.flatMap(id => designFramePlacements(value, id));
+    const { work: result, frameIds: [added] } = copyDesignFrames(target, { work: { ...work('Launch week'), viewports: [square] } }, { frameRevision: 2 });
+    expect(drawn(result).map(({ frameId, viewport }) => [frameId, viewport.width])).toEqual([['frame', 1440], [added, 1080]]);
+    // Copied on from there, the template still draws in its one size.
+    const onwards = copyDesignFrames(target, { work: result }, { frameRevision: 2, frameIds: [added!] });
+    expect(drawn(onwards.work).map(({ viewport }) => viewport.width)).toEqual([1440, 1080]);
+    // An empty design takes the sizes its first frames follow, and still keeps the template's to itself.
+    const empty = { ...work('Empty'), roots: [], nodes: {}, frames: {} };
+    const phone = { id: 'phone', name: 'Phone', width: 390, height: 844 };
+    const whole = copyDesignFrames(empty, { work: { ...result, viewports: [wide, phone, ...result.viewports.slice(1)] } }, { frameRevision: 2 });
+    expect(drawn(whole.work).map(({ viewport }) => viewport.width)).toEqual([1440, 390, 1080]);
 });

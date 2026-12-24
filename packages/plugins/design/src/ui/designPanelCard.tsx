@@ -31,7 +31,7 @@ import {
   designMixPart,
   type DesignMixPart,
 } from './editor/designNavigation.js';
-import { designViewports } from './editor/designWorkProjection.js';
+import { designFrameViewports, designViewports } from './editor/designWorkProjection.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
 
@@ -221,9 +221,9 @@ const NARROW_PREVIEW = 560;
 
 export function designPreviewViewport(work: DesignWorkV1, frameId: string, narrow = false, viewportId?: string) {
   const frame = work.frames[frameId];
-  const viewports = designViewports(work);
+  const viewports = designFrameViewports(work, frameId);
   return (
-    viewports.find((viewport) => viewport.id === (viewportId ?? frame?.viewportId)) ??
+    (viewportId ? designViewports(work).find((viewport) => viewport.id === viewportId) : undefined) ??
     // Only a frame that follows the Work's sizes can be drawn at another one.
     (narrow && !viewportId && !frame?.viewportId ? viewports.find((viewport) => viewport.width < 480) : undefined) ??
     viewports[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 }
