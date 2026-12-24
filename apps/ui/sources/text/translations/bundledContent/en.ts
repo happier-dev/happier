@@ -276,8 +276,6 @@ export const bundledContentEn = {
                 aManagementTokenFromYourSupabaseAccount: "A management token from your Supabase account, not a project’s anon or service-role key.",
                 projectReference: "Project reference",
                 onlyForAProjectScopedTokenWhich: "Only for a project-scoped token, which can’t create new projects.",
-                previewApplicationDatabase: "Preview application database",
-                previewMigrationDatabase: "Preview migration database",
                 createAPersonalAccessTokenInYour: "Create a personal access token in your [Supabase account access-token settings].",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "Choose the organizations, projects, and permissions needed for the actions you want to use.",
                 copyTheManagementTokenAndPasteIt: "Copy the management token and paste it here. Leave the organization slug empty to choose from the token’s organizations, or enter a slug and project reference for a project-scoped token.",

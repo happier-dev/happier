@@ -272,8 +272,6 @@ export const bundledContentPl = {
                 aManagementTokenFromYourSupabaseAccount: "Token zarządzania z Twojego konta Supabase, a nie klucz anon ani service-role projektu.",
                 projectReference: "Odwołanie do projektu",
                 onlyForAProjectScopedTokenWhich: "Tylko dla tokenu ograniczonego do projektu, który nie może tworzyć nowych projektów.",
-                previewApplicationDatabase: "Baza danych aplikacji podglądu",
-                previewMigrationDatabase: "Baza danych migracji podglądu",
                 createAPersonalAccessTokenInYour: "Utwórz osobisty token dostępu w [ustawieniach tokenów dostępu konta Supabase].",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "Wybierz organizacje, projekty i uprawnienia potrzebne do działań, których chcesz używać.",
                 copyTheManagementTokenAndPasteIt: "Skopiuj token do zarządzania i wklej go tutaj. Pozostaw slug organizacji pusty, aby wybrać spośród organizacji tokenu, lub wpisz slug i identyfikator referencyjny projektu w przypadku tokenu ograniczonego do projektu.",

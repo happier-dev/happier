@@ -272,8 +272,6 @@ export const bundledContentCa = {
                 aManagementTokenFromYourSupabaseAccount: "Un token d’administració del teu compte de Supabase, no la clau anon ni service-role d’un projecte.",
                 projectReference: "Referència del projecte",
                 onlyForAProjectScopedTokenWhich: "Només per a un token limitat a un projecte, que no pot crear projectes nous.",
-                previewApplicationDatabase: "Base de dades de previsualització de l’aplicació",
-                previewMigrationDatabase: "Base de dades de previsualització de migració",
                 createAPersonalAccessTokenInYour: "Crea un token d’accés personal a la [configuració de tokens d’accés del teu compte de Supabase].",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "Tria les organitzacions, els projectes i els permisos necessaris per a les accions que vols fer servir.",
                 copyTheManagementTokenAndPasteIt: "Copia el token de gestió i enganxa’l aquí. Deixa buit l’slug de l’organització per triar entre les organitzacions del token, o introdueix un slug i una referència de projecte per a un token limitat a un projecte.",

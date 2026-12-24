@@ -272,8 +272,6 @@ export const bundledContentRu = {
                 aManagementTokenFromYourSupabaseAccount: "Токен управления из вашего аккаунта Supabase, а не ключ anon или service-role проекта.",
                 projectReference: "Ссылка на проект",
                 onlyForAProjectScopedTokenWhich: "Только для токена, привязанного к проекту, — он не может создавать новые проекты.",
-                previewApplicationDatabase: "База данных приложения для предпросмотра",
-                previewMigrationDatabase: "База данных миграций для предпросмотра",
                 createAPersonalAccessTokenInYour: "Создайте личный токен доступа в [настройках токенов доступа аккаунта Supabase].",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "Выберите организации, проекты и разрешения, необходимые для действий, которыми хотите пользоваться.",
                 copyTheManagementTokenAndPasteIt: "Скопируйте токен управления и вставьте его сюда. Оставьте slug организации пустым, чтобы выбрать из организаций токена, или введите slug и идентификатор проекта для токена, ограниченного проектом.",

@@ -272,8 +272,6 @@ export const bundledContentFr = {
                 aManagementTokenFromYourSupabaseAccount: "Un jeton de gestion de ton compte Supabase, et non la clé anon ou service-role d’un projet.",
                 projectReference: "Référence du projet",
                 onlyForAProjectScopedTokenWhich: "Uniquement pour un jeton limité à un projet, qui ne peut pas créer de nouveaux projets.",
-                previewApplicationDatabase: "Base de données d’application de l’aperçu",
-                previewMigrationDatabase: "Base de données de migration de l’aperçu",
                 createAPersonalAccessTokenInYour: "Crée un jeton d’accès personnel dans les [réglages des jetons d’accès de ton compte Supabase].",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "Choisis les organisations, les projets et les autorisations nécessaires aux actions que tu veux utiliser.",
                 copyTheManagementTokenAndPasteIt: "Copie le jeton de gestion et colle-le ici. Laisse le slug de l’organisation vide pour choisir parmi les organisations du jeton, ou saisis un slug et une référence de projet pour un jeton limité à un projet.",

@@ -272,8 +272,6 @@ export const bundledContentJa = {
                 aManagementTokenFromYourSupabaseAccount: "Supabaseアカウントの管理トークンです。プロジェクトのanonキーやservice-roleキーではありません。",
                 projectReference: "プロジェクト参照",
                 onlyForAProjectScopedTokenWhich: "新しいプロジェクトを作成できない、プロジェクト単位のトークンの場合にのみ使います。",
-                previewApplicationDatabase: "プレビュー用のアプリケーションデータベース",
-                previewMigrationDatabase: "プレビュー用のマイグレーションデータベース",
                 createAPersonalAccessTokenInYour: "[Supabase アカウントのアクセストークン設定]で個人用アクセストークンを作成してください。",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "使いたい操作に必要な組織、プロジェクト、権限を選択してください。",
                 copyTheManagementTokenAndPasteIt: "管理用トークンをコピーして、ここに貼り付けてください。トークンで利用できる組織から選ぶ場合は、組織スラッグを空欄にしてください。プロジェクト限定のトークンの場合は、スラッグとプロジェクト参照 ID を入力してください。",

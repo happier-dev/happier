@@ -70,8 +70,9 @@ export const plugin = definePlugin({
         id: { kind: 'literal', value: 'database' },
         purpose: { kind: 'literal', value: 'data.connection' },
         audience: { kind: 'input', name: 'preview', path: ['audience'] },
+        // Saved with the connections as their names, so plain text.
         secrets: { kind: 'literal', value: {
-          DATABASE_URL: { label: { key: 'bundledPlugins.deploymentSupabase.text.previewApplicationDatabase', fallback: 'Preview application database' } }, DIRECT_URL: { label: { key: 'bundledPlugins.deploymentSupabase.text.previewMigrationDatabase', fallback: 'Preview migration database' } },
+          DATABASE_URL: { label: 'Preview application database' }, DIRECT_URL: { label: 'Preview migration database' },
         } },
       } } },
   } },

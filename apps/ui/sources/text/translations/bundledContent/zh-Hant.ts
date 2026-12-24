@@ -272,8 +272,6 @@ export const bundledContentZhHant = {
                 aManagementTokenFromYourSupabaseAccount: "來自你的 Supabase 帳戶的管理權杖，而不是專案的 anon 或 service-role 金鑰。",
                 projectReference: "專案參照",
                 onlyForAProjectScopedTokenWhich: "僅適用於專案範圍的權杖，此類權杖無法建立新專案。",
-                previewApplicationDatabase: "預覽應用程式資料庫",
-                previewMigrationDatabase: "預覽移轉資料庫",
                 createAPersonalAccessTokenInYour: "在你的 [Supabase 帳戶存取權杖設定]中建立個人存取權杖。",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "選擇你要使用的動作所需的組織、專案和權限。",
                 copyTheManagementTokenAndPasteIt: "複製管理權杖並貼到這裡。組織 slug 留空，即可從該權杖的組織中選擇；若是僅限單一專案的權杖，請輸入 slug 和專案參考 ID。",

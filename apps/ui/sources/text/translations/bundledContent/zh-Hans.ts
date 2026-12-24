@@ -272,8 +272,6 @@ export const bundledContentZhHans = {
                 aManagementTokenFromYourSupabaseAccount: "来自你的 Supabase 账户的管理令牌，而不是项目的 anon 或 service-role 密钥。",
                 projectReference: "项目引用",
                 onlyForAProjectScopedTokenWhich: "仅适用于项目范围的令牌，此类令牌无法创建新项目。",
-                previewApplicationDatabase: "预览应用程序数据库",
-                previewMigrationDatabase: "预览迁移数据库",
                 createAPersonalAccessTokenInYour: "在你的 [Supabase 账户访问令牌设置]中创建个人访问令牌。",
                 chooseTheOrganizationsProjectsAndPermissionsNeeded: "选择你要使用的操作所需的组织、项目和权限。",
                 copyTheManagementTokenAndPasteIt: "复制管理令牌并粘贴到此处。组织 slug 留空可从该令牌的组织中选择；如果是仅限单个项目的令牌，请输入 slug 和项目引用 ID。",
