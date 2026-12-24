@@ -4098,6 +4098,7 @@ const ja: typeof en = {
     },
     reportToSession: 'このセッションに報告',
     startsWhenYouSend: ({ count }) => count > 1 ? `送信すると ${count} 件のレビューが始まります` : '送信すると始まります',
+    changesFiles: ({ agent, role }) => `${agent} はレビュー中にファイルを変更することがあり、ロール「${role}」では許可されていません。「委任のみ」がオフのロールを選んでください。`,
     thisFolder: 'このフォルダ',
     offline: ({ machine }) => `${machine} はオフラインです。エージェントはそこで始まります。戻るまで下書きはここに残ります。`,
     menu: {

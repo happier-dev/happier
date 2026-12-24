@@ -284,7 +284,9 @@ function reviewAgentProjection() { return PluginProjectionV2Schema.parse({ v: 2,
         // The Machine producer projects each Agent's declared connected accounts, qualified by its plugin (projectAgentConnectedAccounts).
         connectedAccounts: (BUNDLED_CANONICAL_AGENT_DECLARATIONS[agentId]?.connectedAccounts ?? []).map(purpose => ({ ...purpose,
             service: qualifyPluginContributionReferenceV1(purpose.service, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId) })),
-        capabilities: { surfaces: [], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+        // Every bundled reviewer but DeepSec declares that it can be kept from changing files.
+        capabilities: { surfaces: [], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
+            ...(agentId === 'deepsec' ? {} : { workspaceWrites: 'deny' }) } },
     }])), actionsById: {},
     // Match the Machine producer's declaration projection, using the canonical
     // bundled definitions rather than a test-owned compatibility contract.
@@ -443,6 +445,12 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionInteracti
     });
     await settle();
     return screen;
+}
+/** DeepSec can't be kept from changing files, so it needs a Reviewer whose Hands-off is off. */
+async function letReviewerChangeFiles() {
+    roleOverrides = { reviewer: { roleId: 'reviewer', workspaceWrites: 'allow' } };
+    await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
+    invalidateRoleCatalog();
 }
 async function type(text: string) { await act(async () => changeTextTestInstance(input(), text)); }
 async function send(text = 'Inspect this', waitForCompletion = true) {
@@ -1140,6 +1148,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await screen.pressByTestIdAsync(`contextual-start-change:${row.id}`);
         }
 
+        if (engineId === 'deepsec') await letReviewerChangeFiles();
         await mount(launch);
         await openReviewer();
         if (text) {
@@ -1630,6 +1639,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
+        await letReviewerChangeFiles();
         await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
         await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
         expect(composer().isSendDisabled).toBe(true);
@@ -1648,6 +1658,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
         const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } };
+        await letReviewerChangeFiles();
         await mount(launch);
         await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
         const settings = getStorage().getState().settings;
@@ -3711,6 +3722,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await chooseRole('scout');
         expect(selectedAgentIds()[0]).toBe(codex.id);
     });
+    it('says before sending that a reviewer which can change files needs a role that allows it', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        const start = { intent: 'review' as const, initialActionInput: { reviewers: [
+            { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } };
+        await mount(start);
+        await waitFor(() => expect(screen.findByTestId('review-start-problem')).not.toBeNull());
+        await type('Review this');
+        expect(composer().isSendDisabled).toBe(true);
+        await screen.unmount();
+        await letReviewerChangeFiles();
+        await mount(start);
+        await type('Review this');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(screen.findByTestId('review-start-problem')).toBeNull();
+    });
+
     it('names the implicit Reviewer role while leaving an unchosen roleId absent from the start', async () => {
         await mount({ intent: 'review' });
         await waitFor(() => expect(roleLabel()).toBe('roles.builtInNames.reviewer'));

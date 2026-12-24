@@ -16,6 +16,8 @@ export type RoleRailItem = Readonly<{
     /** The Agent the role's engine names; a caller compares it with the running one. */
     agentTargetKey?: string;
     runsAs?: 'session' | 'background_run';
+    /** The role may not change files, so only an Agent that can be held to that may take it. */
+    handsOff?: true;
     /**
      * Why the role cannot be chosen as it stands: its engine names an Agent this Account has not
      * enabled (`engine`: choose an engine), or no layer resolves it any more (`role`: removed, or no

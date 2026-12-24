@@ -4139,6 +4139,7 @@ const ca: typeof en = {
     },
     reportToSession: 'Informa aquesta sessió',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisions comencen quan envies` : 'Comença quan envies',
+    changesFiles: ({ agent, role }) => `${agent} pot canviar fitxers mentre revisa i el rol ${role} no ho permet. Tria un rol amb «Sense editar» desactivat.`,
     thisFolder: 'aquesta carpeta',
     offline: ({ machine }) => `${machine} està fora de línia. L’agent hi comença; el teu esborrany es queda aquí fins que torni.`,
     menu: {

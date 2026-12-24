@@ -22,6 +22,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
@@ -53,6 +54,8 @@ type Props = Readonly<{
         details?: React.ComponentProps<typeof ContextualStartComposerBody>['details'];
         whoAccessory?: React.ComponentProps<typeof ContextualStartComposerBody>['whoAccessory'];
     }>;
+    /** Why this roster can't start, said under the reviewers it is about. */
+    problem?: string | null;
     children?: React.ReactNode;
     narrator?: ReviewStartOptionsProps['narrator'];
     credentials?: React.ReactNode;
@@ -232,6 +235,7 @@ export function ReviewStartBody(props: Props) {
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
             transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
             presentReviewer={presentReviewer} renderWho={renderWho} />
+        {props.problem ? <SurfaceStateCard testID="review-start-problem" size="line" kind="denied" title={props.problem} /> : null}
         {props.children}
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
             onThenChange={then => props.onChange(previous => ({ ...previous, then }))}

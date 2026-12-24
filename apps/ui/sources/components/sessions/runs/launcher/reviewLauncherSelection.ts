@@ -2,6 +2,9 @@ import * as React from 'react';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveReviewCostConsentDefaultV1 } from '@happier-dev/protocol/reviews/reviewEngines';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
+import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -141,6 +144,26 @@ export function readReviewLauncherCostConsents(
         const accepted = resolveReviewCostConsentDefaultV1(explicit === undefined ? undefined : explicit === true, preference);
         return [{ stepIndex, reviewerIndex, choice, consent, accepted }];
     }));
+}
+
+/**
+ * The first reviewer the Machine will refuse because its role is hands-off and its Agent declares no way to keep
+ * from changing files. The Machine still decides; this only says it before sending.
+ */
+export function readReviewLauncherHandsOffRefusal(
+    input: Record<string, unknown>,
+    choices: readonly ExecutionRunLauncherBackendChoice[],
+    roles: readonly RoleRailItem[],
+): Readonly<{ agent: string; role: string }> | null {
+    for (const reviewer of readReviewLauncherSteps(input).flatMap(step => step.reviewers)) {
+        if (reviewer.kind !== 'engine') continue;
+        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
+        const capabilities = choice?.agentCatalogEntry?.capabilities;
+        if (choice && role?.handsOff && capabilities
+            && !supportsAgentWorkspaceWriteDenial(capabilities.sessions ?? capabilities.executionRuns)) return { agent: choice.title, role: role.name };
+    }
+    return null;
 }
 
 /** Existing launch controls receive only the roster of the step they edit. */

@@ -4174,6 +4174,7 @@ const fr: typeof en = {
     },
     reportToSession: 'Rendre compte à cette session',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} relectures démarrent à l’envoi` : 'Démarre à l’envoi',
+    changesFiles: ({ agent, role }) => `${agent} peut modifier des fichiers pendant la relecture, ce que le rôle ${role} n’autorise pas. Choisissez un rôle où « Sans les mains » est désactivé.`,
     thisFolder: 'ce dossier',
     offline: ({ machine }) => `${machine} est hors ligne. L’agent démarre là-bas ; ton brouillon reste ici jusqu’à son retour.`,
     menu: {

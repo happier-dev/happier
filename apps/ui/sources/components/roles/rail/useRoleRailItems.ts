@@ -70,6 +70,7 @@ export function useRoleRailCatalog(
                 name: roleDisplayName(role),
                 purpose: describeRolePurpose(role),
                 runsAs: role.runsAs.kind,
+                ...(role.workspaceWrites === 'deny' ? { handsOff: true as const } : {}),
                 ...(engine.label ? { engineLabel: engine.label } : {}),
                 ...(engine.icon ? { engineIcon: engine.icon } : {}),
                 ...(role.engine ? { agentTargetKey: role.engine.agentTargetKey } : {}),

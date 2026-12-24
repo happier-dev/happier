@@ -145,7 +145,7 @@ import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/r
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { compileReviewLauncherInput, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, reviewLauncherStartInheritsSession } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherHandsOffRefusal, reviewLauncherStartInheritsSession } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -523,10 +523,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewCostConsents = React.useMemo(() => intent === 'review'
         ? readReviewLauncherCostConsents(actionInput, options.backendChoices, reviewEngineInventory, exactSettings?.paidAutomaticWorkV1) : [],
     [actionInput, exactSettings?.paidAutomaticWorkV1, intent, options.backendChoices, reviewEngineInventory]);
+    const { items: roles, status: rolesStatus } = useRoleRailCatalog();
+    const reviewHandsOffRefusal = React.useMemo(() => intent === 'review'
+        ? readReviewLauncherHandsOffRefusal(actionInput, options.backendChoices, roles) : null, [actionInput, intent, options.backendChoices, roles]);
     const reviewStartBlocked = intent === 'review' && !selectingReviewInput && (
         (startsRun && reviewInventory.status !== 'ready')
         || reviewProfileRefusal !== null
         || reviewCostConsents.some(cost => !cost.accepted)
+        || reviewHandsOffRefusal !== null
         || (props.comparisonReview != null && !comparisonReview.plan.canStart)
     );
     /**
@@ -901,7 +905,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // The role this start runs (lab `convo-S1/S2`): the one chosen here, else the role the run-start
     // owner gives its intent (a review is the Reviewer's). Only a chosen role travels as `roleId`; the
     // target Session's admission resolves it and stamps its engine.
-    const { items: roles, status: rolesStatus } = useRoleRailCatalog();
     const engineConfiguration = intent === 'review' ? reviewLauncherEngineConfiguration(actionInput) : actionInput;
     // A Role that runs as its own Session can't take background work, so it isn't offered.
     const offeredRoles = React.useMemo(() => roles.filter(item => item.runsAs !== 'session'), [roles]);
@@ -1571,6 +1574,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}
                 subject={reviewSubject} more={sheetMore}
+                problem={reviewHandsOffRefusal ? t('agentStart.changesFiles', reviewHandsOffRefusal) : null}
                 narrator={reviewNarrator}>
                 {startQuestion}
             </ReviewStartBody> : <ContextualStartComposerBody model={contextualComposer}
