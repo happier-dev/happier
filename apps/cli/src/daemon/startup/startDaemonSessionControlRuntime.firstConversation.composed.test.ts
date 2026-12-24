@@ -177,6 +177,8 @@ it('composes the admitted agent Session with requester data and refuses a differ
         api.hooks.register('context', async ({ sessionId }, { services, signal }) => {
           const session = await services.sessions.get(sessionId, { signal });
           const summary = await session?.summary({ signal });
+          const current = await services.sessions.current?.summary({ signal });
+          if (current?.id !== sessionId) return { additionalInstructions: 'Missing current Session' };
           const otherSession = await services.sessions.get('installed-private-session', { signal });
           return { additionalInstructions: otherSession ? 'Unexpected foreign Session' : summary?.title ?? 'Missing requester Session' };
         });

@@ -1279,9 +1279,9 @@ it('includes a Project-only Keyword List in an ordinary Session with no Sites', 
             declaredToolIds: [], declaredPromptAssetIds: [] },
     }, {
         session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
-        services: { ...services, sessions: { get: async () => ({
+        services: { ...services, sessions: { current: {
             summary: async () => ({ id: 'session', projectId, serverId: 'server' }),
-        }) }, actions: { async execute(ref: string, input: JsonValue) {
+        } }, actions: { async execute(ref: string, input: JsonValue) {
             if (ref !== 'projects.list') throw new Error(`Unexpected Action ${ref}`);
             const spec = getActionSpec(ref);
             const projected = projectProjectListV1({
@@ -1324,9 +1324,9 @@ it('adds attached keywords and the current takeaways to the matching Project Ses
             declaredToolIds: [], declaredPromptAssetIds: [] },
     }, {
         session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
-        services: { ...services, sessions: { get: async () => ({
+        services: { ...services, sessions: { current: {
             summary: async () => ({ id: 'session', projectId, machineId: 'history', serverId: 'server' }),
-        }) } },
+        } } },
     } as unknown as PluginInvocationContext);
     const result = await resolveFor('project');
     expect(result).toMatchObject({ additionalInstructions: expect.stringContaining('searchable headline') });
@@ -1415,9 +1415,9 @@ ${takeaways}` } };
             declaredToolIds: [], declaredPromptAssetIds: [] },
     }, {
         session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
-        services: { ...services, actions: { ...services.actions, execute: read }, sessions: { get: async () => ({
+        services: { ...services, actions: { ...services.actions, execute: read }, sessions: { current: {
             summary: async () => ({ id: 'session', projectId, machineId: 'history', serverId: 'server' }),
-        }) } },
+        } } },
     } as unknown as PluginInvocationContext);
 
     await expect(resolveFor('other-project')).resolves.toEqual({});

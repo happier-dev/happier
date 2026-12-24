@@ -53,8 +53,8 @@ export async function composeSeoProjectContext(event: unknown, context: PluginIn
     );
     if (!parsed.success) return {};
     const { services, signal } = context;
-    const session = await services.sessions.get(parsed.data.sessionId, { signal });
-    const summary = await session?.summary({ signal });
+    // The host binds this Turn's Session; getting it by id first would read it twice.
+    const summary = await services.sessions.current?.summary({ signal });
     if (!summary?.projectId) return {};
 
     const sites: Site[] = [];

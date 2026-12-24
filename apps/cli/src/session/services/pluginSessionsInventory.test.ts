@@ -29,12 +29,13 @@ import type { PluginSubagentsHostService } from '@/session/subagents/pluginSubag
 import type { HostExternalSessionsAuthorService } from '@/session/external/privateContract';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
-import type { Disposable } from '@happier-dev/plugin-sdk';
+import type { Disposable, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import * as sessionSockets from '@/api/session/sockets';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
+import { composeSeoProjectContext } from '../../../../../packages/plugins/seo/src/projectContext';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/api/session/sockets', async (importOriginal) => ({
@@ -792,6 +793,21 @@ describe('plugin sessions inventory public service boundary', () => {
     expect(localSummary).toMatchObject({ id: 'session-bound', state: 'active', serverId: 'srv_bound_home' });
     expect(localSummary).not.toHaveProperty('address');
     expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it('gives the SEO Turn context its Session with one current read per Turn', async () => {
+    const fetchById = vi.fn(async () => rawSession({ id: 'session-bound', active: true,
+      metadata: JSON.stringify({ machineId: 'machine-a', flavor: 'claude' }) }));
+    const sessions = createTestPluginSessionsInventory({ credentials, currentSessionId: 'session-bound',
+      isCurrent: () => true, readStoragePolicy: async () => 'optional', fetchById,
+      fetchPage: async () => ({ sessions: [], nextCursor: null, hasNext: false }) });
+    const composeTurn = () => composeSeoProjectContext({ payload: { sessionId: 'session-bound', agentId: 'claude',
+      runtimeFamily: 'hostSession', declaredToolIds: [], declaredPromptAssetIds: [] } },
+    { services: { sessions }, signal: new AbortController().signal } as unknown as PluginInvocationContext);
+    await composeTurn();
+    expect(fetchById).toHaveBeenCalledTimes(1);
+    await composeTurn();
+    expect(fetchById).toHaveBeenCalledTimes(2);
   });
 
   it('fails closed when no final Session HostAccess scope was bound', async () => {
