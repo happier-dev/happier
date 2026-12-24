@@ -89,7 +89,7 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
   'artifact.public_link.comments.reply': ['Reply to link comment', 'Reply as the owner of the document.'],
   'artifact.public_link.list': ['List document links', 'See a document’s links for the selected audience.', { titleKey: 'workflows.actionTitles.artifactLinks' }],
-  'artifact.public_link.revoke': ['Turn off document public link', 'People who have it can no longer open the document.', { titleKey: 'workflows.actionTitles.artifactRevoke' }],
+  'artifact.public_link.revoke': ['Turn off document link', 'The link stops working. People who already joined with it keep their access.', { titleKey: 'workflows.actionTitles.artifactRevoke' }],
   'artifact.public_link.audit': ['Read document public link activity', 'See when a document\'s public link was opened.', { titleKey: 'workflows.actionTitles.artifactAudit' }],
   'artifact.public_link.join': ['Open signed-in document link', 'Join a signed-in document link with Can copy access.'],
 } as const satisfies Record<ArtifactActionIdV1, readonly [title: string, summary: string, localization?: Readonly<{ titleKey: string }>]>;
@@ -97,6 +97,15 @@ export const ARTIFACT_ACTION_COPY = {
 const ARTIFACT_SORT_LABELS = {
   updated_desc: 'Recently updated', created_desc: 'Recently created', title_asc: 'Title', size_desc: 'Largest first',
 } satisfies Record<ArtifactListSortV1, string>;
+
+/** Which document a link belongs to, and who can use it. */
+const PUBLIC_LINK_SUBJECT_FIELDS = [
+  { path: 'artifactId', title: 'approvals.publicLinkFields.document', widget: 'text', required: true },
+  { path: 'audience', title: 'approvals.publicLinkFields.audience', widget: 'select', options: [
+    { value: 'anonymous', label: 'Anyone with the link', labelKey: 'approvals.publicLinkFields.anonymous' },
+    { value: 'signed_in', label: 'Signed-in viewers', labelKey: 'approvals.publicLinkFields.signedIn' },
+  ] },
+] satisfies NonNullable<PreNormalizedActionSpec['inputHints']>['fields'];
 
 export function isAnsweringClientArtifactExport(input: unknown): boolean {
   return Object.hasOwn(readRecord(input), 'portable') || readRecord(input).destination === 'client';
@@ -178,13 +187,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { projectObservationOutput: projectPublicLinkCreationObservation } : {}),
     approvalPresentation: { summary: () => ARTIFACT_ACTION_COPY[id][1],
       // The confirm already names the document; the link's raw share id stays exact under Technical details.
-      ...(id === 'artifact.public_link.revoke' ? { technicalInputPaths: ['shareId'] } : {}),
+      ...(id === 'artifact.public_link.revoke' ? { technicalInputPaths: ['shareId'], inputHints: { fields: [...PUBLIC_LINK_SUBJECT_FIELDS,
+        { path: 'shareId', title: 'Link', widget: 'text' }] } } : {}),
       ...(id === 'artifact.public_link.create' ? { inputHints: { fields: [
-      { path: 'artifactId', title: 'approvals.publicLinkFields.document', widget: 'text', required: true },
-      { path: 'audience', title: 'approvals.publicLinkFields.audience', widget: 'select', options: [
-        { value: 'anonymous', label: 'Anyone with the link', labelKey: 'approvals.publicLinkFields.anonymous' },
-        { value: 'signed_in', label: 'Signed-in viewers', labelKey: 'approvals.publicLinkFields.signedIn' },
-      ] },
+      ...PUBLIC_LINK_SUBJECT_FIELDS,
       { path: 'expiresAt', title: 'session.sharing.expiresOn', widget: 'number' },
       { path: 'maxUses', title: 'session.sharing.maxUsesLabel', widget: 'number' },
       { path: 'isConsentRequired', title: 'approvals.publicLinkFields.consent', widget: 'boolean' },
