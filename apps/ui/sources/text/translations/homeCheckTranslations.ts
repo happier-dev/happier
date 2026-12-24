@@ -40,6 +40,9 @@ const en = {
   alertMonthUsed: 'This month’s included starts are used up.',
   alertRetries: 'Your Home tries again while the check keeps failing.',
   editBody: 'What a failure starts stays as it is.',
+  pause: 'Pause check',
+  resume: 'Resume check',
+  deleteKeepsWorkflow: 'The Workflow it starts stays in Workflows.',
 };
 
 type HomeCheckTranslations = typeof en;
@@ -81,6 +84,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Ja s’han fet servir els inicis inclosos d’aquest mes.',
     alertRetries: 'El teu Home ho torna a provar mentre la comprovació continuï fallant.',
     editBody: 'El que engega una fallada no canvia.',
+    pause: 'Posa la comprovació en pausa',
+    resume: 'Reprèn la comprovació',
+    deleteKeepsWorkflow: 'El flux de treball que inicia es conserva a Fluxos de treball.',
   },
   de: {
     subtitle: 'Sie prüft weiter, auch wenn deine Computer aus sind.',
@@ -117,6 +123,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Die enthaltenen Starts dieses Monats sind aufgebraucht.',
     alertRetries: 'Dein Home versucht es erneut, solange die Prüfung fehlschlägt.',
     editBody: 'Was ein Fehler startet, bleibt unverändert.',
+    pause: 'Check pausieren',
+    resume: 'Check fortsetzen',
+    deleteKeepsWorkflow: 'Der Workflow, den er startet, bleibt unter Workflows.',
   },
   es: {
     subtitle: 'Sigue comprobando aunque tus ordenadores estén apagados.',
@@ -153,6 +162,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Se han agotado los inicios incluidos de este mes.',
     alertRetries: 'Tu Home vuelve a intentarlo mientras la comprobación siga fallando.',
     editBody: 'Lo que inicia un fallo no cambia.',
+    pause: 'Pausar comprobación',
+    resume: 'Reanudar comprobación',
+    deleteKeepsWorkflow: 'El flujo de trabajo que inicia se queda en Flujos de trabajo.',
   },
   fr: {
     subtitle: 'Elle continue même quand vos ordinateurs sont éteints.',
@@ -189,6 +201,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Les démarrages inclus de ce mois sont épuisés.',
     alertRetries: 'Votre Home réessaie tant que la vérification échoue.',
     editBody: 'Ce qu’un échec démarre ne change pas.',
+    pause: 'Mettre la vérification en pause',
+    resume: 'Reprendre la vérification',
+    deleteKeepsWorkflow: 'Le workflow qu’elle lance reste dans Workflows.',
   },
   it: {
     subtitle: 'Continua a controllare anche quando i tuoi computer sono spenti.',
@@ -225,6 +240,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Gli avvii inclusi di questo mese sono esauriti.',
     alertRetries: 'Il tuo Home riprova finché il controllo continua a fallire.',
     editBody: 'Ciò che un errore avvia non cambia.',
+    pause: 'Metti in pausa il controllo',
+    resume: 'Riprendi il controllo',
+    deleteKeepsWorkflow: 'Il workflow che avvia resta in Workflow.',
   },
   ja: {
     subtitle: 'コンピューターの電源が切れていてもチェックを続けます。',
@@ -261,6 +279,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: '今月の起動回数を使い切りました。',
     alertRetries: 'チェックが失敗している間、Home が再試行します。',
     editBody: '失敗時に開始する内容は変わりません。',
+    pause: 'チェックを一時停止',
+    resume: 'チェックを再開',
+    deleteKeepsWorkflow: '開始するワークフローは「ワークフロー」に残ります。',
   },
   pl: {
     subtitle: 'Sprawdza dalej, nawet gdy twoje komputery są wyłączone.',
@@ -297,6 +318,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Wykorzystano uruchomienia dostępne w tym miesiącu.',
     alertRetries: 'Home ponawia próbę, dopóki sprawdzenie się nie powodzi.',
     editBody: 'To, co uruchamia błąd, pozostaje bez zmian.',
+    pause: 'Wstrzymaj sprawdzenie',
+    resume: 'Wznów sprawdzenie',
+    deleteKeepsWorkflow: 'Uruchamiany przez nie workflow pozostanie w sekcji Workflow.',
   },
   pt: {
     subtitle: 'Continua a verificar mesmo com os seus computadores desligados.',
@@ -333,6 +357,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Os inícios incluídos deste mês esgotaram-se.',
     alertRetries: 'O seu Home tenta de novo enquanto a verificação continuar a falhar.',
     editBody: 'O que uma falha inicia não muda.',
+    pause: 'Pausar verificação',
+    resume: 'Retomar verificação',
+    deleteKeepsWorkflow: 'O fluxo de trabalho que ela inicia fica em Fluxos de trabalho.',
   },
   ru: {
     subtitle: 'Проверяет, даже когда ваши компьютеры выключены.',
@@ -369,6 +396,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: 'Запуски, включённые в этом месяце, исчерпаны.',
     alertRetries: 'Ваш Home повторяет попытку, пока проверка не проходит.',
     editBody: 'То, что запускает сбой, не меняется.',
+    pause: 'Приостановить проверку',
+    resume: 'Возобновить проверку',
+    deleteKeepsWorkflow: 'Рабочий процесс, который она запускает, останется в разделе рабочих процессов.',
   },
   'zh-Hans': {
     subtitle: '即使你的电脑都关机，也会继续检查。',
@@ -405,6 +435,9 @@ export const homeCheckTranslations = {
     alertMonthUsed: '本月包含的启动次数已用完。',
     alertRetries: '检查持续失败时，你的 Home 会重试。',
     editBody: '失败时启动的内容保持不变。',
+    pause: '暂停检查',
+    resume: '继续检查',
+    deleteKeepsWorkflow: '它启动的工作流会保留在“工作流”中。',
   },
   'zh-Hant': {
     subtitle: '即使你的電腦都關機，也會繼續檢查。',
@@ -441,5 +474,8 @@ export const homeCheckTranslations = {
     alertMonthUsed: '本月包含的啟動次數已用完。',
     alertRetries: '檢查持續失敗時，你的 Home 會重試。',
     editBody: '失敗時啟動的內容保持不變。',
+    pause: '暫停檢查',
+    resume: '繼續檢查',
+    deleteKeepsWorkflow: '它啟動的工作流程會保留在「工作流程」中。',
   },
 } satisfies Record<SupportedLanguage, HomeCheckTranslations>;

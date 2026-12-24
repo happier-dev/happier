@@ -40,10 +40,8 @@ import type {
   PluginEventAutomationEditSeed,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { Modal } from '@/modal';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappyError } from '@/utils/errors/errors';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -77,15 +75,10 @@ import { HomeHeartbeatAddress } from './HomeHeartbeatAddress';
 import { useEnvironmentName } from './useEnvironmentName';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 import { SERVICES_ROUTE } from './deploymentNavigation';
-import { removeCheckFromSharedHealthSource } from './useDeploymentSavedChecks';
+import { homeCheckOf, sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 
 const k = 'projects.deployments.services' as const;
 const m = 'projects.deployments.monitoring' as const;
-
-/** The check the Home runs by itself, when this is one. */
-function homeCheckOf(row: ManagedConfiguredCheckRow | null) {
-  return row?.definitionFacts.kind === 'available' ? row.definitionFacts.home ?? null : null;
-}
 
 function useCheckHomeName(row: ManagedConfiguredCheckRow | null): string | null {
   const offer = useActiveHomeAlwaysOnOffer(row && homeCheckOf(row) ? row.scope.serverId : null);
@@ -270,10 +263,6 @@ export function ServiceCheckDetail(
   // The collector reads the saved window. The observer remains the owner of the persisted Check result.
   const collectorTrend = serviceCheckListFacts(row).collectorTrend;
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorTrend?.collectorMachineId ?? null);
-  const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
-  const [deleting, setDeleting] = React.useState(false);
-  const pausing = pendingPaused !== null;
-  const enabled = pendingPaused === null ? row.native.enabled : !pendingPaused;
   const addressRowKey = `${row.automationId}\n${row.triggerId}`;
   const [addressEditState, setAddressEdit] = React.useState<Readonly<{
     rowKey: string;
@@ -320,78 +309,26 @@ export function ServiceCheckDetail(
     const { enabled: _enabled, ...trigger } = result.trigger;
     saveSource({ ...trigger, eventRef: seed.eventRef });
   };
-  const setPaused = async (paused: boolean) => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (pausing || deleting || savingAddress || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
-    setPendingPaused(paused);
-    try {
-      await updateWorkflowTrigger({
-        automationId: row.automationId,
-        expectedRevision: row.native.templateVersion,
-        patch: { enabled: !paused },
-      }, { accountLifetime: lifetime });
-    } catch (error) {
-      if (lifetime.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(error).message);
-    } finally {
-      setPendingPaused(null);
-    }
-  };
   const savingAddress = Boolean(addressEdit?.submission && !addressEdit.submission.error);
-  const sharedCheckWatcher = row.native.observationOnly && seed?.observation.kind === 'checkpointedPull'
-    ? seed.observation.watcherMaterializationRef : null;
-  const deleteCheck = async () => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    const saved = home ? { triggerId: home.triggerId, name: definition?.targetLabel ?? row.native.name } : seed && settings
-      ? { triggerId: seed.triggerId, name: settings.address ?? settings.label } : null;
-    if (deleting || pausing || savingAddress || !saved || !lifetime
-      || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
-    setDeleting(true);
-    try {
-      if (home || settings?.sourceCheckCount === 1) {
-        // The computer's source that waited for this check goes with it, unless it holds more.
-        const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
-        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
-        // An observation-only Automation with no other trigger can be withdrawn as a whole.
-        if (row.native.observationOnly && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting)) {
-          await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
-        } else {
-          // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation.
-          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`), saved.name,
-            { confirmText: t('common.delete'), destructive: true });
-          if (!confirmed) return;
-          for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
-            await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
-          }
-        }
-      } else {
-        if (!sharedCheckWatcher || !settings) return;
-        const outcome = await removeCheckFromSharedHealthSource(lifetime, {
-          automationId: row.automationId, triggerId: saved.triggerId, checkId: settings.run.check.checkId,
-          machineId: sharedCheckWatcher.machineId,
-        });
-        if (outcome.status !== 'removed') return;
-      }
-      if (!lifetime.isCurrent()) return;
-      publishHomeAccountChange(lifetime.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
-      // Deployments lists what machines watch; a check the Home runs is listed on Monitoring.
-      router.replace(home ? '/monitoring' : SERVICES_ROUTE);
-    } catch (error) {
-      if (lifetime.isCurrent() && !(error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.approval))) {
-        void Modal.alert(t(`${k}.deleteCheck`), resolveWorkflowProblemPresentation(error).message);
-      }
-    } finally {
-      setDeleting(false);
-    }
-  };
+  const actions = useServiceCheckActions(row, {
+    checkId: retainedCheckId, seeds: { seed, placementSeed }, blocked: savingAddress,
+    // Deployments lists what machines watch; a check the Home runs is listed on Monitoring.
+    onDeleted: () => router.replace(home ? '/monitoring' : SERVICES_ROUTE),
+  });
+  const { enabled } = actions;
   // The shared header menu, so a phone's bar folds its rows into the one "⋯" instead of nesting a second one.
   const menu = <PageHeaderMenu triggerTestID="services.check.menu" actions={[
     ...(home && !canEditHomeCheck(home) ? [] : [
       { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() }]),
+    { id: 'pause', testID: 'services.check.menu.pause', title: t(enabled ? `${m}.homeCheck.pause` : `${m}.homeCheck.resume`),
+      disabled: actions.busy, onSelect: () => void actions.setPaused(enabled) },
     { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true,
-      disabled: deleting || pausing || savingAddress || !(home || settings)
-        || ((settings?.sourceCheckCount ?? 1) > 1 && !sharedCheckWatcher),
-      onSelect: () => void deleteCheck() },
+      disabled: actions.busy || !(home || settings)
+        || ((settings?.sourceCheckCount ?? 1) > 1 && !sharedCheckWatcherMachineId(row)),
+      onSelect: () => void actions.remove() },
   ]} />;
+  // Only a Machine's check has Check now; one the Home runs, or whose settings can't be read, still has its menu.
+  const headed = settings !== null || home !== null || seedUnavailable;
   const rowForPresence = React.useMemo(() => [row], [row]);
   // The pane says its Machine is offline at rest, not only once an editor opens (PAGE-ACCEPT-176 R10-D4).
   const offlineObservers = useServiceCheckOfflineObservers(rowForPresence, row.scope, true);
@@ -494,7 +431,7 @@ export function ServiceCheckDetail(
           the actions) it holds only what Check now says while it waits and Investigate, else nothing, so the bars stand
           right under the header (lab A3). */}
       {(props.metaInHeader || meta === null)
-        && (props.renderHeader ? checkNow.state.kind === 'idle' : !settings) && !(failing && investigateSubject) ? null : (
+        && (props.renderHeader ? checkNow.state.kind === 'idle' : !headed) && !(failing && investigateSubject) ? null : (
       <ItemGroup surface="none" testID="services.check.head">
         {props.metaInHeader || meta === null ? null : (
           <Text
@@ -506,11 +443,11 @@ export function ServiceCheckDetail(
           </Text>
         )}
         <View style={styles.actions}>
-          {settings ? (
+          {headed ? (
             <View style={styles.checkNow}>
               {props.renderHeader ? null : (
                 <View style={styles.headerActions}>
-                  <CheckNowButton checkNow={checkNow} />
+                  {settings ? <CheckNowButton checkNow={checkNow} /> : null}
                   {menu}
                 </View>
               )}
@@ -607,8 +544,8 @@ export function ServiceCheckDetail(
             <Switch
               testID="services.check.settings.paused.switch"
               value={!enabled}
-              disabled={pausing || deleting || savingAddress}
-              onValueChange={(value) => void setPaused(value)}
+              disabled={actions.busy}
+              onValueChange={(value) => void actions.setPaused(value)}
             />
           }
         />

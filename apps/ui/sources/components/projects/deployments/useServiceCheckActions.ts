@@ -1,0 +1,129 @@
+import * as React from 'react';
+
+import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { Modal } from '@/modal';
+import type {
+  HealthCheckMonitorPlacementEditSeed,
+  PluginEventAutomationEditSeed,
+} from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { sync } from '@/sync/sync';
+import { t } from '@/text';
+
+import { readServiceCheckSettings, serviceCheckShownDefinition } from './serviceCheckPresentation';
+import { removeCheckFromSharedHealthSource } from './useDeploymentSavedChecks';
+
+const k = 'projects.deployments.services' as const;
+const h = 'projects.deployments.monitoring.homeCheck' as const;
+
+export type ServiceCheckSeeds = Readonly<{
+  seed: PluginEventAutomationEditSeed | null;
+  placementSeed: HealthCheckMonitorPlacementEditSeed | null;
+}>;
+
+/** The check the Home runs by itself, when this is one. */
+export function homeCheckOf(row: ManagedConfiguredCheckRow | null) {
+  return row?.definitionFacts.kind === 'available' ? row.definitionFacts.home ?? null : null;
+}
+
+/** The Machine that can take one check out of a source holding several; null when only the whole source can go. */
+export function sharedCheckWatcherMachineId(row: ManagedConfiguredCheckRow): string | null {
+  const trigger = row.native.observationOnly ? row.native.triggers.find(candidate => candidate.id === row.triggerId) : undefined;
+  return isPluginEventAutomationTrigger(trigger) && trigger.observation?.kind === 'checkpointedPull'
+    ? trigger.observation.watcher?.machineId ?? null : null;
+}
+
+/**
+ * Pause and delete a saved check, the same from its page, the pane beside the list and its row's menu. The page hands
+ * over the saved settings it already read; a row reads them when Delete is pressed.
+ */
+export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, options: Readonly<{
+  checkId?: string | null;
+  seeds?: ServiceCheckSeeds;
+  /** The check's settings are being saved: neither runs until that is done. */
+  blocked?: boolean;
+  onDeleted?: () => void;
+}> = {}) {
+  const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+  const busy = pendingPaused !== null || deleting || options.blocked === true;
+  const setPaused = async (paused: boolean) => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    setPendingPaused(paused);
+    try {
+      await updateWorkflowTrigger({
+        automationId: row.automationId,
+        expectedRevision: row.native.templateVersion,
+        patch: { enabled: !paused },
+      }, { accountLifetime: lifetime });
+    } catch (error) {
+      if (lifetime.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(error).message);
+    } finally {
+      setPendingPaused(null);
+    }
+  };
+  const remove = async () => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    setDeleting(true);
+    try {
+      const home = homeCheckOf(row);
+      const checkId = options.checkId ?? null;
+      const read = options.seeds ? null : await sync.getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId);
+      const seed = options.seeds ? options.seeds.seed : read?.editSeed ?? null;
+      const placementSeed = options.seeds ? options.seeds.placementSeed : read?.placementSeed ?? null;
+      if (!lifetime.isCurrent()) return;
+      const settings = readServiceCheckSettings(seed, checkId);
+      const shown = serviceCheckShownDefinition(row.definitionFacts, checkId);
+      const saved = home ? { triggerId: home.triggerId, name: (shown.kind === 'available' ? shown.definition?.targetLabel : null) ?? row.native.name }
+        : seed && settings ? { triggerId: seed.triggerId, name: settings.address ?? settings.label } : null;
+      if (!saved) {
+        void Modal.alert(t(`${k}.deleteCheck`), t(`${k}.checkEditSourceUnreachable`));
+        return;
+      }
+      if (home || settings?.sourceCheckCount === 1) {
+        // The computer's source that waited for this check goes with it, unless it holds more.
+        const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
+        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
+        // An observation-only Automation with no other trigger can be withdrawn as a whole.
+        if (row.native.observationOnly && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting)) {
+          await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
+        } else {
+          // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation, which
+          // says that a saved Workflow stays: it may be the person's own, and its Runs belong to it.
+          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`),
+            row.native.workflowDefinitionId ? `${saved.name}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : saved.name,
+            { confirmText: t('common.delete'), destructive: true });
+          if (!confirmed) return;
+          for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
+            await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
+          }
+        }
+      } else {
+        const machineId = sharedCheckWatcherMachineId(row);
+        if (!machineId || !settings) return;
+        const outcome = await removeCheckFromSharedHealthSource(lifetime, {
+          automationId: row.automationId, triggerId: saved.triggerId, checkId: settings.run.check.checkId, machineId,
+        });
+        if (outcome.status !== 'removed') return;
+      }
+      if (!lifetime.isCurrent()) return;
+      publishHomeAccountChange(lifetime.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
+      options.onDeleted?.();
+    } catch (error) {
+      if (lifetime.isCurrent() && !(error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.approval))) {
+        void Modal.alert(t(`${k}.deleteCheck`), resolveWorkflowProblemPresentation(error).message);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
+  return { busy, enabled: pendingPaused === null ? row?.native.enabled ?? false : !pendingPaused, setPaused, remove };
+}

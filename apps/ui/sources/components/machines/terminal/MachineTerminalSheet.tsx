@@ -81,7 +81,9 @@ const MachineTerminalModal = React.memo(function MachineTerminalModal(
         machineId={props.machineId}
         terminalKey={terminalKey}
       />
-      {controller.personShell ? <SessionTerminalTrustNotice testID="machine-terminal-authority" notice={describePersonTerminalAuthority(controller.personShell)} /> : null}
+      {controller.personShell ? <View style={styles.authority}>
+        <SessionTerminalTrustNotice testID="machine-terminal-authority" notice={describePersonTerminalAuthority(controller.personShell)} />
+      </View> : null}
       <EmbeddedTerminalPane
         title={describeMachineTerminalTitle(props.machineName)}
         controller={{ ...controller, onOpenApproval }}
@@ -95,10 +97,12 @@ const MachineTerminalModal = React.memo(function MachineTerminalModal(
   );
 });
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
   frame: {
     flex: 1,
     minHeight: 360,
     minWidth: 0,
   },
+  // The card header's own inset, so the line stands under the title.
+  authority: { paddingHorizontal: theme.space.s16 },
 }));

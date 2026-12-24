@@ -46,13 +46,14 @@ await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
 const { ServiceCheckPage } = await import('./ServiceCheckPage');
+const { ServiceCheckList } = await import('./ServiceCheckList');
 const { renderAccountScreen } = await import('@/dev/testkit/render/renderAccountScreen');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { useManagedInventory } = await import('@/components/store/inventory/useManagedInventory');
 const { renderHook } = await import('@/dev/testkit');
 const { sync } = await import('@/sync/sync');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { buildServiceCheckHref } = await import('./deploymentNavigation');
 const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { readPluginEventAutomationPrivateDetail } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');
@@ -278,7 +279,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
     && trigger.eventRef.localId === HOME_MONITOR_EVENT_REFS_V1.monitor.localId
     ? [{ triggerId: trigger.id, ...JSON.parse(trigger.triggerDefinitionEnvelope) as { definition: object; previousStatus?: string } }] : []);
   await vi.waitFor(() => expect(choice()).toBeDefined());
-  return { screen, rerender, choice, choose, apply, save, notice, placements, events, has, text, scope, automations, source, homeChecks };
+  return { screen, row, rerender, choice, choose, apply, save, notice, placements, events, has, text, scope, automations, source, homeChecks };
 }
 
 const h = 'projects.deployments.monitoring.homeCheck' as const;
@@ -471,6 +472,63 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await view.screen.pressByTestIdAsync(approve);
       await vi.waitFor(() => expect(view.automations.rows.has(id)).toBe(false));
     } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  /** The check as a trigger of a saved Workflow: what the Add check sheet saves when a failure starts an Agent. */
+  const inSavedWorkflow = (row: ManagedConfiguredCheckRow): ManagedConfiguredCheckRow =>
+    ({ ...row, native: { ...row.native, observationOnly: undefined, workflowDefinitionId: 'workflow-investigate' } as never });
+
+  it('beside the list, a check the Home runs can be paused and deleted, and deleting says its Workflow stays', async () => {
+    const view = await mount('pro', { home: HOME_DEFINITION });
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
+    const pane = await renderScreen(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
+      nowMs={NOW} metaInHeader /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.delete')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu.delete');
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(confirm.mock.calls[0]![1]).toContain(t(`${h}.deleteKeepsWorkflow`));
+      expect(view.homeChecks()).toHaveLength(1);
+      await pane.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu.pause');
+      await vi.waitFor(() => expect(view.automations.rows.get(id)?.enabled).toBe(false));
+    } finally {
+      confirm.mockReset();
+      await pane.unmount();
+      await view.screen.unmount();
+    }
+  });
+
+  it('a saved check\'s row pauses and deletes it as its page does; a colleague\'s row offers neither', async () => {
+    const view = await mount('pro', { home: HOME_DEFINITION });
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValue(true);
+    const own = inSavedWorkflow(view.row());
+    const shared = { ...own, kind: 'sharedCheck', key: 'shared', automationId: 'colleague', native: { ...own.native, id: 'colleague' },
+      setUpBy: 'Sam', environment: { id: 'staging', title: 'Staging' } } as never;
+    const list = await renderScreen(<ModalProvider><ServiceCheckList testID="monitoring.checks" rows={[own, shared]} scope={view.scope}
+      selection={{ selectedKey: null, onSelect: () => {}, onSelectedRow: () => {} }} accessibilityLabel="Checks" /></ModalProvider>);
+    type Menu = { secondaryActions: readonly { id: string; label: string }[]; onSecondaryAction: (action: string) => void };
+    const menu = (automationId: string) => list.root.findAll(node => typeof node.props.onSecondaryAction === 'function'
+      && node.props.testID === `services.checks.row.${automationId}.${homeTriggerId}`)[0]?.props as Menu | undefined;
+    try {
+      expect(menu(id)?.secondaryActions.map(action => action.label)).toEqual(expect.arrayContaining([
+        t(`${h}.pause`), t('projects.deployments.services.deleteCheck')]));
+      expect(menu('colleague')?.secondaryActions.map(action => action.id) ?? []).not.toEqual(expect.arrayContaining(['delete']));
+      expect(menu('colleague')?.secondaryActions.map(action => action.id) ?? []).not.toEqual(expect.arrayContaining(['pause']));
+      await act(async () => menu(id)!.onSecondaryAction('pause'));
+      await vi.waitFor(() => expect(view.automations.rows.get(id)?.enabled).toBe(false));
+      await act(async () => menu(id)!.onSecondaryAction('delete'));
+      await vi.waitFor(() => expect(view.homeChecks()).toEqual([]));
+      expect(confirm.mock.calls[0]![1]).toContain(t(`${h}.deleteKeepsWorkflow`));
+      expect(routerMock.module.router.replace).not.toHaveBeenCalledWith('/monitoring');
+    } finally {
+      confirm.mockReset();
+      await list.unmount();
       await view.screen.unmount();
     }
   });

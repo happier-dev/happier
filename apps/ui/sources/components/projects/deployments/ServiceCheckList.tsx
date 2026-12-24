@@ -7,6 +7,7 @@ import {
   Status,
   useHappierCollection,
   type CollectionAnatomy,
+  type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -34,6 +35,7 @@ import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServic
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 import {
   SERVICE_CHECK_ROW_BARS,
   formatServiceCheckLatency,
@@ -127,6 +129,28 @@ export function useServiceCheckSelection(active: boolean) {
     [meta, openCheckPage, shown],
   );
   return { selection, details, closeCheck };
+}
+
+/** The saved sources that hold more than one of the listed checks. */
+const SharedSourcesContext = React.createContext<ReadonlySet<string>>(new Set());
+const sourceKeyOf = (row: ServiceCheckRow) => `${row.automationId}\n${row.triggerId}`;
+const NO_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+
+/** A saved check's row menu: the pause and delete its page has. A colleague's check offers neither. */
+function useCheckRowActions(row: ServiceCheckRow): CollectionRowActions {
+  const saved = row.kind === 'configuredCheck' ? row : null;
+  const { busy, enabled, setPaused, remove } = useServiceCheckActions(saved, { checkId: saved?.checkId });
+  const inSharedSource = React.useContext(SharedSourcesContext).has(sourceKeyOf(row));
+  if (!saved) return NO_ROW_ACTIONS;
+  return {
+    busy,
+    secondaryActions: [
+      { id: 'pause', label: t(enabled ? `${m}.homeCheck.pause` : `${m}.homeCheck.resume`), disabled: busy },
+      { id: 'delete', label: t(`${k}.deleteCheck`), destructive: true,
+        disabled: busy || saved.definitionFacts.kind !== 'available' || (inSharedSource && !sharedCheckWatcherMachineId(saved)) },
+    ],
+    onSecondaryAction: id => void (id === 'pause' ? setPaused(enabled) : remove()),
+  };
 }
 
 type RowInput = Readonly<{
@@ -373,14 +397,24 @@ function ServiceCheckListBody(
       columnTitles: { title: t(`${k}.columnCheck`) },
     };
   }, [causeStatedFor, facts, inCard, input, scope, offlineObservers, settling, theme]);
+  const sharedSources = React.useMemo(() => {
+    const seen = new Set<string>();
+    const several = new Set<string>();
+    for (const row of rows) (seen.has(sourceKeyOf(row)) ? several : seen).add(sourceKeyOf(row));
+    return several;
+  }, [rows]);
   return (
+    <SharedSourcesContext.Provider value={sharedSources}>
     <ServicesPageList<ServiceCheckRow>
       testID={props.testID}
       model={model}
       anatomy={anatomy}
       accessibilityLabel={props.accessibilityLabel}
       presentation={props.presentation ?? 'list'}
+      // A Home card only shows its checks; the list and the check's page act on them.
+      {...(inCard ? {} : { useRowActions: useCheckRowActions })}
     />
+    </SharedSourcesContext.Provider>
   );
 }
 
