@@ -2385,7 +2385,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
         && (pluginExecution.unverified || selectionOffline) ? {
         retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
-        ...(openMachinePicker ? { chooseMachine: {
+        // With every computer off, or no other one, there is nothing to choose.
+        ...(openMachinePicker && !everyMachineOff ? { chooseMachine: {
             label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
         } } : {}),
         ...(everyMachineOff ? { addMachine: missingMachine.action } : {}),

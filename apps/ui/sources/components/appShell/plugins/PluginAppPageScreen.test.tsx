@@ -1192,11 +1192,17 @@ describe('plugin app page host route (EU-5b)', () => {
             phase: 'retainedOffline', interactionEnabled: false,
         }]).pluginUiProjection!;
         const { act } = await import('react-test-renderer');
-        await act(async () => { storage.setState({ machines: { 'machine-1': offline },
-            machineListByServerId: { 'server-1': [offline] } }); });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const showMachines = (list: readonly typeof machine[]) => act(async () => {
+            await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [...list]);
+        });
+        await showMachines([offline]);
         await screen.update(render(offlineModel));
         const surface = reactNativeSurfaceProps.at(-1) as { surfaceId: string };
         await vi.waitFor(() => expect(screen.findByTestId(`plugin-surface-machine-unavailable:${surface.surfaceId}`)).toBeTruthy());
+        // The only computer is the one that is off: Retry stands alone until there is another to choose.
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.targetSelection.chooseAnother');
+        await showMachines([offline, { ...machine, id: 'machine-2' }]);
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseAnother');
         await screen.pressByTestIdAsync(`plugin-surface-machine-unavailable:${surface.surfaceId}-secondary-action`);
         expect(screen.findByTestId('plugin-page-execution.picker-list')).toBeTruthy();
