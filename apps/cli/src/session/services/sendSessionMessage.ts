@@ -2378,7 +2378,7 @@ export async function sendSessionMessage(
         // Automatic admission unless this send crosses a stopped Session's hold.
         executionAuthority: 'account_automation',
         crossesStopHold,
-        ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode } } : {}),
+        ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness?.mode ?? 'e2ee' } } : {}),
         ...(params.wait === true ? { waitForReady: true } : {}),
         ...(params.incomingResumeOptions ? { incomingOptions: params.incomingResumeOptions } : {}),
         metadata: decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)
