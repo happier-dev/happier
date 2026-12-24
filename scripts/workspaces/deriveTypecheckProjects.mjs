@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import ts from 'typescript';
@@ -55,6 +56,17 @@ function sharedDeclaration(file, readSource) {
   return contributesAmbientTypes(file, readSource);
 }
 
+/** What a file's own text says does not depend on the program that asks. Dozens of
+ * compiler contexts read the same sources, so each text is parsed once per process. */
+function oncePerText(parse) {
+  const known = new Map();
+  return (file, text) => {
+    const digest = hash('sha1', text);
+    if (known.get(file)?.digest !== digest) known.set(file, { digest, value: parse(file, text) });
+    return known.get(file).value;
+  };
+}
+
 function readAmbientSource(file, readSource = readSourceText) {
   if (!/\.[cm]?tsx?$/.test(file)) return;
   const text = readSource(file);
@@ -63,13 +75,18 @@ function readAmbientSource(file, readSource = readSourceText) {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 }
 
-function contributesAmbientTypes(file, readSource) {
-  const source = readAmbientSource(file, readSource);
+function contributesAmbientTypes(file, readSource = readSourceText) {
+  const text = /\.[cm]?tsx?$/.test(file) ? readSource(file) : undefined;
+  return text !== undefined && textContributesAmbientTypes(file, text);
+}
+
+const textContributesAmbientTypes = oncePerText((file, text) => {
+  const source = readAmbientSource(file, () => text);
   if (!source) return false;
   return (source.isDeclarationFile && !ts.isExternalModule(source)) || source.statements.some(statement =>
     ts.isModuleDeclaration(statement) && (ts.isStringLiteral(statement.name)
       || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)));
-}
+});
 
 export function readTypecheckAmbientModules(file, readSource) {
   const source = readAmbientSource(file, readSource);
@@ -127,7 +144,7 @@ function isTypecheckSource(resolved, allowJs) {
       && /\.(?:[cm]?js|jsx)$/.test(resolved.resolvedFileName));
 }
 
-function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule }) {
+const readImportSpecifiers = oncePerText((file, text) => {
   // The compiler follows require() only in JavaScript files. Following it in
   // TypeScript adds roots the program never loads (Metro-only dev shims).
   const info = ts.preProcessFile(text, true, /\.[cm]?jsx?$/.test(file));
@@ -143,17 +160,23 @@ function readTypecheckImportEdges(file, text, { options, moduleCache, primary, r
         && ts.isStringLiteralLike(statement.moduleSpecifier)) specifiers.add(statement.moduleSpecifier.text);
     }
   }
-  const dependencies = [...specifiers].flatMap(fileName => {
+  return { specifiers: [...specifiers], referencedFiles: info.referencedFiles.map(({ fileName }) => fileName),
+    typeReferences: info.typeReferenceDirectives.map(({ fileName }) => fileName) };
+});
+
+function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule }) {
+  const { specifiers, referencedFiles, typeReferences } = readImportSpecifiers(file, text);
+  const dependencies = specifiers.flatMap(fileName => {
     const resolved = ts.resolveModuleName(fileName, file, options, ts.sys, moduleCache).resolvedModule;
     record(fileName, resolved?.resolvedFileName);
     return resolved && acceptsModule(resolved) ? [resolve(resolved.resolvedFileName)] : [];
   });
-  for (const { fileName } of info.referencedFiles) {
+  for (const fileName of referencedFiles) {
     const path = resolve(dirname(file), fileName);
     record(fileName, path);
     dependencies.push(path);
   }
-  for (const { fileName } of info.typeReferenceDirectives) {
+  for (const fileName of typeReferences) {
     // A program's primary type directive wins over a dependency's secondary
     // reference, just as in the canonical producer compiler environment.
     const resolved = primary.has(fileName) ? primary.get(fileName)

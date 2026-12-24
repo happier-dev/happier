@@ -23,7 +23,7 @@ test('names new type errors with the commit that made them, and never calls an u
     const run = spawnSync(process.execPath, command, { cwd: repo, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     const messages = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-    return { ...messages.at(-1).state.types, events: messages.flatMap(({ events = [] }) => events), checked: messages.flatMap(({ now }) => now ?? []) };
+    return { ...messages.at(-1).state.types, events: messages.flatMap(({ events = [] }) => events), checked: [...new Set(messages.flatMap(({ now }) => now ?? []))] };
   };
   const typecheck = 'cat messages; test ! -s messages';
   write('package.json', JSON.stringify({ private: true }));
@@ -74,7 +74,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
   const interrupted = spawn(process.execPath, command, { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
-  for await (const line of createInterface({ input: interrupted.stdout })) if (JSON.parse(line).now === 'packages/b') break;
+  for await (const line of createInterface({ input: interrupted.stdout })) if (JSON.parse(line).now?.includes('packages/b')) break;
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
@@ -97,6 +97,6 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   assert.match(render({ types: { failures: {}, stopped: 'only 7 GB disk free' } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'new', failures: { x: { text: 'x fails', known: true, since: 'new' }, y: { file: 'apps/a/b/c/d/e/f.ts', text: 'y fails', since: 'new' } } } }, { restart: 'R' }),
     /New at this revision \(1\)\n\n### no Lane \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);
-  assert.match(render({ types: { sha: 'new', failures: {}, packages: { 'packages/a': { sha: 'old' } } } }, { running: { name: 'types', now: 'packages/a', since: 0 }, restart: 'R' }),
-    /Running now: types of packages\/a, since 1970-01-01 00:00 UTC[\s\S]*types\*\*: NOT COMPLETE[\s\S]*1 packages at this revision/u);
+  assert.match(render({ types: { sha: 'new', failures: {}, packages: { 'packages/a': { sha: 'old' } } } }, { running: { name: 'types', now: new Map([['packages/a', 0]]) }, restart: 'R' }),
+    /Running now: types of packages\/a since 1970-01-01 00:00 UTC[\s\S]*types\*\*: NOT COMPLETE[\s\S]*1 packages at this revision/u);
 });

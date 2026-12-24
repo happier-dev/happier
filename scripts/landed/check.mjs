@@ -44,6 +44,12 @@ function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
   });
 }
 
+/** How much of the unit's memory its programs hold, files that are only cached left out. */
+function usedShare() {
+  const group = `/sys/fs/cgroup${/^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))[1]}`;
+  return /^anon (\d+)$/mu.exec(readFileSync(`${group}/memory.stat`, 'utf8'))[1] / readFileSync(`${group}/memory.max`, 'utf8');
+}
+
 function needRoom() {
   const { bavail, bsize } = statfsSync(root);
   if (bavail * bsize < FREE_DISK) throw new Error(`only ${(bavail * bsize / 2 ** 30).toFixed(1)} GB disk free on the worker, ${FREE_DISK / 2 ** 30} GB must stay free`);
@@ -137,6 +143,7 @@ export function diagnostics(output, folder) {
   return found;
 }
 
+const SLOWEST = 'apps/cli';
 const FIRST = ['packages/protocol', 'apps/cli', 'apps/server', 'apps/ui'];
 
 /** The packages whose types can differ after a change: the changed ones and all that depend on them. No change list means all. */
@@ -172,9 +179,11 @@ async function types({ entry, sha, tell }) {
   // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
   const { writeGenerated } = await import('./generated.mjs');
   if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
-  for (const folder of due) {
+  const active = new Set();
+  const read = async folder => {
     needRoom();
-    tell({ now: folder });
+    while (active.size && usedShare() > 0.5) await new Promise(next => setTimeout(next, 5_000));
+    tell({ now: [...active.add(folder)] });
     const started = Date.now();
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
     const found = diagnostics(run.output, folder);
@@ -190,8 +199,13 @@ async function types({ entry, sha, tell }) {
     entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, errors: [...found.values()].reduce((sum, { times }) => sum + times, 0), seconds: Math.round((Date.now() - started) / 1000),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
-    tell({ events });
-  }
+    active.delete(folder);
+    tell({ events, now: [...active] });
+  };
+  // The CLI compiles some hundred other projects before its own. The rest does not wait for that.
+  const line = async folders => { for (const folder of folders) await read(folder); };
+  await line(due.filter(folder => folder === FIRST[0]));
+  await Promise.all([line(due.filter(folder => folder === SLOWEST)), line(due.filter(folder => folder !== SLOWEST && folder !== FIRST[0]))]);
 }
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
@@ -236,7 +250,7 @@ async function tests({ entry, sha, tell }) {
   const groups = Map.groupBy(chosen, file => /^(?:apps|packages)\/(?:plugins\/)?[^/]+/u.exec(file)[0]);
   const out = mkdtempSync(join(tmpdir(), 'landed-tests-'));
   for (const [folder, group] of groups) {
-    tell({ now: folder });
+    tell({ now: [folder] });
     const report = join(out, `${folder.replaceAll('/', '-')}.json`);
     const config = existsSync(join(root, folder, 'vitest.config.ts')) ? 'vitest.config.ts' : join(root, 'vitest.config.ts');
     if (folder === 'apps/cli') {
@@ -308,7 +322,7 @@ async function step(name) {
   const tell = message => {
     writeFileSync(`${stateFile}.new`, JSON.stringify(state));
     renameSync(`${stateFile}.new`, stateFile);
-    process.stdout.write(`${JSON.stringify(message?.now ? message : { state, ...message })}\n`);
+    process.stdout.write(`${JSON.stringify({ state, ...message })}\n`);
   };
   tell();
   try {
@@ -354,7 +368,7 @@ const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running, landing, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', ''];
-  if (running) out.push(`Running now: ${running.name}${running.now ? ` of ${running.now}` : ''}, since ${clock(running.since)}. Everything below is what was finished before.`, '');
+  if (running) out.push(`Running now: ${running.name}${running.now?.size ? ` of ${[...running.now].map(([folder, since]) => `${folder} since ${clock(since)}`).join(', ')}` : ` since ${clock(running.since)}`}. Everything below is what was finished before.`, '');
   const gaps = [];
   for (const name of STEPS) {
     const entry = state[name];
@@ -368,11 +382,11 @@ export function render(state, { running, landing, restart }) {
     const count = Object.keys(entry.failures).length;
     const partial = entry.stopped || gaps.some(gap => gap.startsWith(name));
     out.push(`- **${name}**: ${partial ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
-    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || one.errors || one.reason || running?.now === folder);
+    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || one.errors || one.reason || running?.now?.has(folder));
     if (shown.length) out.push('', '| package | errors | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || (b[1].errors ?? 0) - (a[1].errors ?? 0))) {
-      const now = running?.now === folder ? `running since ${clock(running.since)}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
+      const now = running?.now?.has(folder) ? `running since ${clock(running.now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
       out.push(`| ${folder} | ${one.errors ?? ''} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
@@ -423,7 +437,7 @@ async function follow(folder) {
       const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp ${settings} && exec node scripts/landed/check.mjs --step ${name} ${name === steps[0] ? 'newest' : ''}`;
       const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
         const message = JSON.parse(line);
-        if (message.now) running = { name, since: Date.now(), now: message.now };
+        if (message.now) running.now = new Map(message.now.map(one => [one, running.now?.get(one) ?? Date.now()]));
         if (message.state) state = message.state;
         const now = clock(Date.now());
         if (message.events?.length) appendFileSync(join(folder, 'LANDED.log'), message.events.map(event => `${now} ${event}\n`).join(''));
