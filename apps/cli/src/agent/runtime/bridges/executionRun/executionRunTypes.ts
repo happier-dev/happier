@@ -330,6 +330,8 @@ export type ExecutionRunState = Readonly<{
     acpSessionModeId?: string;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunLaunchOrigin;
+    /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
+    workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     /** Whoever last gave this Run work; its finished update returns under their name. */
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;

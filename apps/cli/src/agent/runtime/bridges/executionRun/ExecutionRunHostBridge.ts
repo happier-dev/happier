@@ -22,6 +22,7 @@ import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparis
 import {
   type ExecutionRunHostRuntime,
   type ExecutionRunHostRuntimeEvent,
+  type ExecutionRunNativeInputContext,
 } from './executionRunHostRuntime';
 import type {
   ExecutionRunHistoryDeleteResult,
@@ -167,7 +168,7 @@ import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPu
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
-import { resolveExecutionRunRequester } from './takeExecutionRunInput';
+import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
@@ -534,6 +535,7 @@ type ExecutionRunTurnInput = Readonly<{
   pendingInput?: Readonly<{
     acceptance: Promise<DurableProviderInputAcceptanceV1>;
     observe: (outcome: SessionProviderInputOutcome) => void;
+    senderLimits?: ExecutionRunNativeInputContext['senderLimits'];
   }>;
 }>;
 type RequestedTurnInput = ExecutionRunTurnInput & Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
@@ -1180,7 +1182,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const admit = host.session.enqueueSessionUserMessageWithDisposition;
           if (!admit) return { status: 'rejected', code: 'execution_run_not_allowed', message: 'Canonical retained continuation admission is unavailable' };
           const result = await admit.call(host.session, { text: instructions, localId,
-            inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, this.runs.get(runId)?.launch?.actionRequestAttributionV1),
+            inputAdmission: this.buildRunInputAdmission(runId),
             recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'enqueue' } });
           return result.status === 'rejected' || result.status === 'outcomeUnknown'
             ? { status: result.status, code: result.code } : { status: 'accepted' };
@@ -2982,6 +2984,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
+  /** The host's own input to a Run goes on with the work it has, for its person and within its limits. */
+  private buildRunInputAdmission(runId: string): ReturnType<typeof buildTrustedHostSessionInputAdmissionV1> {
+    const launch = this.runs.get(runId)?.launch;
+    return buildTrustedHostSessionInputAdmissionV1(null, launch?.actionRequestAttributionV1, launch?.workPermissionAuthority?.admittedPermissionCeiling);
+  }
+
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
     if (input.parentRunId && shouldWakeParentForExecutionRunUpdate(input)) {
       const session = this.sessionInteractionHost?.session;
@@ -2992,7 +3000,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           text: renderWorkerUpdatePromptBlockV1(input.update),
           recipient: { kind: 'execution_run', runId: input.parentRunId },
           requestedAction: { v: 1, kind: 'enqueue' },
-          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1),
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
+            input.causalPermissionAuthority?.admittedPermissionCeiling),
         });
         if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
           this.projectWorkerUpdate(input).acknowledgeAccepted();
@@ -3061,6 +3070,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return {
       kind: 'worker_update', localId: input.localId, update: input.update,
       ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
+      ...(input.causalPermissionAuthority ? { causalPermissionAuthority: input.causalPermissionAuthority } : {}),
       recheckAdmission: async (signal) => !signal.aborted && this.workerUpdates.get(input.localId) === input,
       acknowledgeAccepted: () => {
         this.workerUpdateAcknowledgements = this.workerUpdateAcknowledgements.then(async () => {
@@ -3663,7 +3673,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 return await this.sessionInteractionHost!.session.enqueueSessionUserMessageWithDisposition!({
                   text,
                   localId,
-                  inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, this.runs.get(runId)?.launch?.actionRequestAttributionV1),
+                  inputAdmission: this.buildRunInputAdmission(runId),
                   recipient: { kind: 'execution_run', runId },
                   startsExecutionRun: true,
                   requestedAction,
@@ -3769,6 +3779,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     sidechainId: string;
     startedAtMs: number;
     params: ExecutionRunManagerStartParams;
+    initialSenderLimits?: ExecutionRunNativeInputContext['senderLimits'];
     initialInputAdmission?: Readonly<{
       resolve: () => void;
       reject: (error: Error) => void;
@@ -3990,6 +4001,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(resumedRun.profileSourceCustody ? { profileSourceCustody: resumedRun.profileSourceCustody } : {}),
             resumeHandle: resumedRun.resumeHandle,
           },
+          initialSenderLimits: params.pendingInput?.senderLimits,
           initialInputAdmission: {
             resolve: resolveAdmission,
             reject: rejectAdmission,
@@ -4445,7 +4457,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true,
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
-            pendingInput: { acceptance, observe: outcome => observe(outcome) },
+            pendingInput: { acceptance, observe: outcome => observe(outcome),
+              senderLimits: input.inputAdmissionReceipt?.callerInputConstraints },
           });
           if (!result.ok) return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
             diagnostic: { code: result.errorCode ?? 'execution_run_failed', message: result.error, severity: 'error' }, retryable: false };
@@ -5143,8 +5156,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}) }),
             waitForTerminal: (id: string, signal: AbortSignal) => this.waitForTerminal(id, { signal }),
             enqueueInput: async ({ runId: id, text, localId }: Readonly<{ runId: string; text: string; localId: string }>): Promise<ReviewNarrationInputAdmission> => {
-              if (this.runs.get(id)?.sessionId !== null) return enqueue!.call(this.sessionInteractionHost!.session,
-                { text, localId, ...(requester ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester) } : {}),
+              const target = this.runs.get(id);
+              // The owner's own request isn't limited. Anybody else's names its limits, or gets no more than the Run itself.
+              const work = target && (opts?.causalPermissionAuthority || opts?.requestedBy !== 'account_owner')
+                ? readExecutionRunWorkAuthority(target, opts?.causalPermissionAuthority) : undefined;
+              if (target?.sessionId !== null) return enqueue!.call(this.sessionInteractionHost!.session,
+                { text, localId, ...(requester || work ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester,
+                  work?.admittedPermissionCeiling) } : {}),
                   recipient: { kind: 'execution_run' as const, runId: id }, requestedAction: { v: 1 as const, kind: 'enqueue' as const } });
               // Detached turns use the incumbent Run sender and its exact input custody.
               const sent = await this.takeTurn(id, { message: text, localInputId: localId, requestedBy,

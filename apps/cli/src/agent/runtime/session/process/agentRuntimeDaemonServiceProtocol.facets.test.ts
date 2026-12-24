@@ -57,6 +57,17 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse({ ...response,
       result: { ...response.result, delivery: { ...delivery, accountContentRoot: 'excess' } },
     }).success).toBe(false);
+
+    // A turn the Workflow starts keeps the person and the limits of the work that started it.
+    const runId = '018f47ac-7a0b-7cc2-8f00-112233445566';
+    const cause = { causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
+        persona: { serverId: 'home', sessionId: 'origin' }, origin: null } };
+    const caused = { ...response, result: { ...response.result, delivery: { ...delivery,
+      steps: [{ localInputId: 'step', text: 'Continue', workDepth: 0, workflowInvocation: { runId, invocationRecordId: runId }, ...cause }],
+      workers: [{ update: { v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'failed', wake: 'finished', headline: 'Failed', canInspect: true },
+        revision: 1, attentionRequired: false, wake: true, ...cause }] } } };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(caused)).toEqual(caused);
   });
 
   it('transports the exact host request cause with its turn admission witness', () => {

@@ -63,6 +63,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     result: { kind: 'failed' } | { kind: 'cancelled' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string; awaitsHome?: true }
       | { kind: 'message'; text: string; meta?: Readonly<Record<string, unknown>> };
   }>) => Promise<void>;
+  /** What Home's receipt lets the sender of the first input choose. */
+  initialSenderLimits?: ExecutionRunNativeInputContext['senderLimits'];
   /** Admission result for a caller that recovered this bounded Run together with its next input. */
   initialInputAdmission?: Readonly<{
     resolve: () => void;
@@ -294,15 +296,18 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnCancelEpoch = null;
       const localInputId = managedChildJobWake ? `managed-job-wake:${randomUUID()}` : params.localInputId;
       // The host's own later turns go on for the person the Run belongs to by then.
-      const actionRequestAttributionV1 = (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined)
-        ?? params.actionRequestAttributionV1;
+      const latestWork = continuing ? args.runs?.get(runId)?.launch : undefined;
+      const actionRequestAttributionV1 = latestWork?.actionRequestAttributionV1 ?? params.actionRequestAttributionV1;
+      const causalPermissionAuthority = latestWork?.workPermissionAuthority ?? params.causalPermissionAuthority;
+      const senderLimits = continuing ? undefined : args.initialSenderLimits;
       const sendPromptPromise = sendTurnPrompt(input,
-        params.causalPermissionAuthority || localInputId || managedChildJobWake || actionRequestAttributionV1
-          ? { ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+        causalPermissionAuthority || localInputId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
+          ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(localInputId ? { localId: localInputId } : {}),
               ...(localInputId && !continuing && exactTurnId ? { turnId: exactTurnId } : {}),
               ...(localInputId && params.resultContract ? { resultContract: params.resultContract } : {}),
               ...(managedChildJobWake ? { managedChildJobWake } : {}),
+              ...(senderLimits ? { senderLimits } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }
           : undefined);
       continuing = true;

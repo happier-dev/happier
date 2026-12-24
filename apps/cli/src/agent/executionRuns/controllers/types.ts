@@ -152,6 +152,8 @@ export type ExecutionRunBackendController = {
   hostWorkPending?: boolean;
   /** A profile-authored continuation is preparing or awaiting native acceptance. */
   pendingHostInput?: string;
+  /** The Run's instructions as the host queued them for this controller. */
+  initialHostInput?: string;
   /**
    * Readiness of this admitted long-lived occurrence. Detached sends arriving
    * before a runtime exists wait here so they cannot overtake the initial

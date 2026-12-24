@@ -40,6 +40,8 @@ import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActi
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { notifyDaemonSessionActivityChanged } from './controlClient';
@@ -805,6 +807,7 @@ const RetainedWorkerUpdateSchema = z.strictObject({
   wakeParent: z.optional(z.boolean()),
   runReportPolicy: z.optional(FollowPolicyV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
 });
 export type RetainedExecutionRunWorkerUpdate = z.infer<typeof RetainedWorkerUpdateSchema>;
 

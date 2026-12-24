@@ -12,6 +12,8 @@ vi.mock('node:fs', async importOriginal => {
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { withSessionInputRequestV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
@@ -76,6 +78,9 @@ describe('present-user attached Run admission', () => {
                 const result = ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
                     SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId }, { verifiedPeerAuthority: 'present_user' }));
                 expect(result.run).toMatchObject({ status: 'succeeded', permissionMode: 'read_only' });
+                // Its report wakes the Session in the Session's own mode for the owner, and within any limit the caller had.
+                expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.workPermissionAuthority)
+                    .toEqual({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: narrowed ? 'read-only' : 'yolo' });
             } finally {
                 await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: started.runId },
                     { verifiedPeerAuthority: 'present_user' });
@@ -128,6 +133,7 @@ it.each([
     { sender: 'unverified owner', modes: ['read-only', 'safe-yolo'], models: null, refused: null },
     // A collaborator's receipt carries what sharing allows, which has never been compared with the Run.
     { sender: 'shared editor', modes: ['read-only'], models: null, refused: null },
+    { sender: 'shared editor', modes: NON_BYPASSING_SESSION_PERMISSION_MODES, models: null, refused: null },
 ] as const)('takes a message with limits (%j) only within them, and keeps the Run open', { timeout: 75_000 }, async limits => {
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, runPendingSender: limits.sender,
         runPendingLimits: { models: limits.models && [...limits.models], permissionModes: limits.modes && [...limits.modes] },
@@ -158,6 +164,9 @@ it.each([
                     native.complete('Done');
                 }
                 await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+                // What the Run reports back works in the Session, whose own mode is Full access, within these limits.
+                if (!limits.refused) await vi.waitFor(async () => expect(limits.modes)
+                    .toContain((await readRetainedExecutionRunRecord(runId))?.state.launch?.workPermissionAuthority?.admittedPermissionCeiling));
             } finally {
                 await bridge.stop(runId);
             }
@@ -210,6 +219,46 @@ it.each(['shared editor', 'unverified owner', 'plugin caller'] as const)(
         });
     },
 );
+
+it('keeps the outside source for a Run’s own instructions and drops it for a collaborator’s message', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, runPendingSender: 'shared editor', run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { actions, bridge, context, runtimeAccountId } = admittedRunActions(fixture);
+        const sessionId = fixture.session.sessionId;
+        const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+        const admitted = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } as const;
+        const outside = { ...admitted, sourceAuthority: { kind: 'mediatedExternal', mediatorPluginId: fixture.agentIdentity.pluginId,
+            sourceRef: 'conversation-1', sourceRevisionOrEpoch: '1', admittedPermissionCeiling: 'read-only', remoteApprovalMaxScope: 'request' } } as const;
+        const started = await actions.execute('execution.run.start', {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Answer the chat.',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+            modelSelection: null, connectedServices: null,
+        }, { surface: 'agent', authority: 'account_automation', runtimeAccountId, actionCaller: caller, callerPermissionMode: 'read-only',
+            defaultSessionId: sessionId, defaultSessionMachineId: context.machineId, causalPermissionAuthority: outside,
+            agentStartContext: { caller, baseline: { machineId: context.machineId, directory: context.cwd },
+                ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' } });
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const turn = async (localId: string, authority: typeof admitted | typeof outside) => {
+            await vi.waitFor(() => expect(native.inputs.at(-1)).toMatchObject({ inputIds: [localId] }), { timeout: 30_000 });
+            expect(native.inputs.at(-1)?.causalPermissionAuthority).toEqual(authority);
+            await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(localId, runId)).toBe('accepted'));
+            native.complete(`Completed ${localId}`);
+            await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+            await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.workPermissionAuthority).toEqual(authority));
+        };
+        try {
+            await turn(resolveExecutionRunInitialInputLocalId(runId), outside);
+            // An API message names the same producer as the host's own input.
+            await enqueuePersonMessage(fixture, runId, 'collaborator',
+                { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: { requestedPermissionCeiling: 'read-only' } });
+            await turn('collaborator', admitted);
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
+});
 
 it('keeps the Session ceiling for a person’s Pending input to an agent-started Run', { timeout: 75_000 }, async () => {
     await withAdmittedSessionRun({

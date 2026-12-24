@@ -139,7 +139,8 @@ describe('origin workflow current-state pull', () => {
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         throw new Error('unexpected source mutation');
       } }, onError: error => { throw error; } });
-    expect(await port.take(new AbortController().signal)).toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution });
+    expect(await port.take(new AbortController().signal)).toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: opened.content.authorization.admittedPermissionCeiling } });
   });
 
   it('pulls only after its own Session wakes, never per input pass or for a sibling Session', async () => {

@@ -44,6 +44,7 @@ type WorkerOffer = Readonly<{
   attentionRequired: boolean;
   wake: boolean;
   actionRequestAttributionV1?: HostContextOnlySourceInput['actionRequestAttributionV1'];
+  causalPermissionAuthority?: HostContextOnlySourceInput['causalPermissionAuthority'];
 }>;
 type WorkerRevision = Readonly<{
   runId: string;
@@ -168,7 +169,12 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const encryption = await requireEncryption(WorkflowRunSummaryV1Schema.parse(source.run).id, signal);
         const { run, accepted } = openSnapshot(source, encryption);
         const attribution = accepted.origin?.actionRequestAttributionV1;
-        const startedBy = attribution ? { actionRequestAttributionV1: attribution } : {};
+        const { admittedPermissionCeiling, sourceAuthority } = accepted.authorization;
+        const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+          causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1Schema.parse({
+            kind: 'admittedSessionInputV1', admittedPermissionCeiling,
+            ...(sourceAuthority ? { sourceAuthority: { kind: 'mediatedExternal', ...sourceAuthority, admittedPermissionCeiling } } : {}),
+          }) };
         if (source.hasOriginInputCandidates === true && accepted.machineId === options.machineId) {
           let invocationCursor: string | undefined;
           do {
@@ -186,12 +192,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
               if (!rowMatchesOrigin(run, row, localInputId)) continue;
               const authored = WorkflowAuthoredInputV1Schema.parse(row.progress.input);
               if (authored.renderedText === undefined) throw new Error('workflow_delivery_input_not_frozen');
-              const { admittedPermissionCeiling, sourceAuthority } = accepted.authorization;
-              const causalPermissionAuthority = SessionInputCausalPermissionAuthorityV1Schema.parse({
-                kind: 'admittedSessionInputV1', admittedPermissionCeiling,
-                ...(sourceAuthority ? { sourceAuthority: { kind: 'mediatedExternal', ...sourceAuthority, admittedPermissionCeiling } } : {}),
-              });
-              steps.push({ localInputId, text: authored.renderedText, causalPermissionAuthority,
+              steps.push({ localInputId, text: authored.renderedText,
                 workDepth: accepted.workDepth, workflowInvocation: { runId: run.id, invocationRecordId: row.index.id }, ...startedBy });
             }
             invocationCursor = typeof rowPage.nextCursor === 'string' ? rowPage.nextCursor : undefined;
@@ -296,7 +297,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           options.onError(error);
         }
       }
-      for (const { update, revision, attentionRequired, wake, actionRequestAttributionV1 } of page.workers) {
+      for (const { update, revision, attentionRequired, wake, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
         const runId = update.workerId;
         if ((pendingAcks.get(runId) ?? 0) >= revision) continue;
         const worker = { localId: `workflow-run:${runId}:${revision}`, update,
@@ -304,7 +305,8 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           acknowledgeAccepted: () => { pendingAcks.set(runId, Math.max(pendingAcks.get(runId) ?? 0, revision)); },
         } satisfies PreparedWorkerContextItem;
         workers.push(worker);
-        if (wake && !wakeWorker) wakeWorker = { ...worker, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) };
+        if (wake && !wakeWorker) wakeWorker = { ...worker, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+          ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}) };
       }
       cursor = page.nextCursor;
     } while (cursor && !signal.aborted);

@@ -18,6 +18,8 @@ import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWo
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AgentSessionModelSelectionSourceV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
@@ -65,6 +67,7 @@ const RetainedRunStateSchema = z.strictObject({
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+    workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),

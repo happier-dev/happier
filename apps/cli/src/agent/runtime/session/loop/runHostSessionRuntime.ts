@@ -2802,29 +2802,29 @@ async function runHostedSessionRuntime(
       if (source) {
         const localId = source.kind === 'workflow_step' ? source.localInputId : source.localId;
         const startedBy = source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {};
-        const mode = {
-          permissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
-          suppressUserEcho: true, providerPromptAlreadyResolved: true,
-        };
+        // The turn goes on with the work that started it: in the Session's current mode, and never above that work's own ceiling.
+        const authority = source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {};
+        const admittedMode = resolvePermissionModeForQueueingUserMessage({
+          currentPermissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
+          messagePermissionModeRaw: undefined, ...authority,
+        });
+        if (!admittedMode.ok) throw new PluginError({ code: admittedMode.reason, message: admittedMode.reason, retryable: false });
+        const mode = { permissionMode: admittedMode.queuePermissionMode, ...authority,
+          suppressUserEcho: true, providerPromptAlreadyResolved: true };
         if (source.kind === 'workflow_step') {
-          const admittedMode = resolvePermissionModeForQueueingUserMessage({
-            currentPermissionMode: mode.permissionMode, messagePermissionModeRaw: undefined,
-            causalPermissionAuthority: source.causalPermissionAuthority,
-          });
-          if (!admittedMode.ok) throw new PluginError({ code: admittedMode.reason, message: admittedMode.reason, retryable: false });
           await workflowStepWithdrawal.offerWorkflowStepInput({ localInputId: localId });
           return {
-            message: { text: source.text, localId, ...startedBy, causalPermissionAuthority: source.causalPermissionAuthority, hostContextOnly: {
+            message: { text: source.text, localId, ...startedBy, ...authority, hostContextOnly: {
               ...source, withdrawal: workflowStepWithdrawal,
               isWorkflowStepDeliverable: async (input) => await readWorkflowInputPort()?.isWorkflowStepDeliverable(input) ?? false,
               commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE }),
             } },
-            mode: { ...mode, permissionMode: admittedMode.queuePermissionMode, causalPermissionAuthority: source.causalPermissionAuthority },
+            mode,
             isolate: true, hash: localId,
           };
         }
         return {
-          message: { text: '', localId, ...startedBy, hostContextOnly: {
+          message: { text: '', localId, ...startedBy, ...authority, hostContextOnly: {
             kind: source.kind, update: source.update, recheckAdmission: source.recheckAdmission,
             acknowledgeAccepted: source.acknowledgeAccepted,
             commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId, events ?? [{ localId, update: source.update }], { type: 'worker-update', update: source.update }),

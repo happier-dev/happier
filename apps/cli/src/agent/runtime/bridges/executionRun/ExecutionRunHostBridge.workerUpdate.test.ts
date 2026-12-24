@@ -466,10 +466,12 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
   it('wakes its Session after a restart under the person whose turn started the Run', async () => {
     const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
       persona: { serverId: 'home', sessionId: 'parent_session' }, origin: null });
-    await retainTerminalRun(undefined, undefined, 'failed', undefined, undefined, undefined, { actionRequestAttributionV1: attribution });
+    const workPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } as const;
+    await retainTerminalRun(undefined, undefined, 'failed', undefined, undefined, undefined,
+      { actionRequestAttributionV1: attribution, workPermissionAuthority });
     const restarted = await createBridge();
     expect(await restarted.takeWorkerUpdate('parent_session', new AbortController().signal))
-      .toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution });
+      .toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution, causalPermissionAuthority: workPermissionAuthority });
   });
 
   it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {

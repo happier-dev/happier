@@ -504,10 +504,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
 
   const runCompletionLoop = async (): Promise<void> => {
     const admitNextInput = async ({ instructions, localId }: Readonly<{ instructions: string; localId: string }>) => {
-      const actionRequestAttributionV1 = args.runs.get(args.runId)?.launch?.actionRequestAttributionV1;
+      const { actionRequestAttributionV1, workPermissionAuthority } = args.runs.get(args.runId)?.launch ?? {};
+      const causalPermissionAuthority = workPermissionAuthority ?? args.params.causalPermissionAuthority;
       const result = await sendBackendLongLivedRun({ ...args,
         params: { message: instructions, localInputId: localId, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
-          ...(args.params.causalPermissionAuthority ? { causalPermissionAuthority: args.params.causalPermissionAuthority } : {}),
+          ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
           ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}) },
       });
       return result.ok ? { status: 'accepted' as const } : {

@@ -47,6 +47,7 @@ import { readScmComparisonOperations, runWithScmComparisonOperations } from '@/s
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
+import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { projectExecutionRunInputTurn } from './runOccurrenceWitness';
 import type {
   ExecutionRunManagerStartParams,
@@ -833,6 +834,7 @@ async function startAdmittedExecutionRunInWorkspace(
       : {}),
     ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
     ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
+    workPermissionAuthority: readExecutionRunWorkAuthority(args.params, args.params.causalPermissionAuthority),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
       ? { codingPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides } : {}),
     ...(launchModelId ? { modelId: launchModelId } : {}),
@@ -1569,6 +1571,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.instructions
       : '';
     const retainedInitialInputLocalId = resolveExecutionRunInitialInputLocalId(runId, args.params.localInputId);
+    if (initialInstructions.trim().length > 0) ctrl.initialHostInput = retainedInitialInputLocalId;
     const retainedSessionInputWasKnownAtStart = ctrl.backend.interaction != null && args.params.sessionId != null;
     let retainedInitialPendingCustodyError: unknown;
     let retainedInitialPendingCustodyFailed = false;

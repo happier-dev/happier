@@ -1,6 +1,7 @@
 import { composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
+import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -64,7 +65,8 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
   const attribution = run.launch?.actionRequestAttributionV1;
-  const startedBy = attribution ? { actionRequestAttributionV1: attribution } : {};
+  const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+    causalPermissionAuthority: readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority) };
   // Start has no addressed input reply obligation. Its own terminal occurrence
   // wakes the launching Session through the existing WorkerUpdate turn intake.
   if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...startedBy, wakeParent: true };

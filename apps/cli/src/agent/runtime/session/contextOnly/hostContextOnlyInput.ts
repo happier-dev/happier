@@ -6,10 +6,12 @@ import { measureSessionFollowUtf8Bytes } from '../follow/sessionFollowContextBud
 
 export type WorkflowInvocationIdentity = Readonly<{ runId: string; invocationRecordId: string }>;
 
-/** Work a turn started returns under that turn's person. */
+/** Work a turn started returns under that turn's person, and may do at most what that turn could. */
 export type HostContextOnlySourceInput = Readonly<{ actionRequestAttributionV1?: ActionRequestAttributionV1 }> & (
   | Readonly<{
       kind: 'worker_update'; localId: string; update: WorkerUpdateV1;
+      /** Absent only on an update an older host retained. */
+      causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
       acknowledgeAccepted: () => void;
     }>

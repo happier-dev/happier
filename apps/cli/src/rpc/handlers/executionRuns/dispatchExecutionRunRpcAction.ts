@@ -338,6 +338,17 @@ function readRunRequestAttribution(
     persona: { serverId, sessionId }, origin: null };
 }
 
+/** The owner's own request, unless something limits it, may do in the Session whatever the Session's mode allows once the Run reports back. */
+function readRunRequestAuthority(
+  requestedBy: ExecutionRunRequestedBy,
+  caller: ExecutionRunCallerLimits | undefined,
+  admitted: SessionInputCausalPermissionAuthorityV1 | undefined,
+): Readonly<{ causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }> {
+  if (admitted) return { causalPermissionAuthority: admitted };
+  return requestedBy === 'account_owner' && caller?.callerPermissionMode === undefined && caller?.callerInputConstraints === undefined
+    ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } } : {};
+}
+
 /** The same answer for a Run call its host receives outside the Action executor. */
 export function readRpcRunRequestedBy(host: ExecutionRunRpcActionContext, caller: Parameters<typeof buildActionExecutorContextForRpc>[0] | undefined): ExecutionRunRequestedBy {
   const context = buildActionExecutorContextForRpc({ ...caller });
@@ -805,9 +816,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined));
+      const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const started = await params.manager.start({
         ...runStartRequest,
-        requestedBy: readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId),
+        requestedBy,
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
@@ -847,9 +859,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         sessionId,
         backendTarget: backendTarget ?? undefined,
         ...(hasNormalizedReviewIntentInput ? { intentInput: normalizedReviewIntentInput } : {}),
-        ...(actionOptions?.causalPermissionAuthority
-          ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
-          : {}),
+        ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
         ...(actionOptions?.actionCaller?.kind === 'workflowRun' && actionOptions.actionRequestId
           ? { actionRequestId: actionOptions.actionRequestId,
               ...(typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
@@ -1073,21 +1083,21 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Workflow observation requires an exact local input id' };
       }
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
+      const requestedBy = readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
+        readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId);
       const sent = await params.manager.send(parsed.runId, {
         admittedRun: run,
         message: parsed.message,
         resume: parsed.resume,
         delivery: parsed.delivery,
-        requestedBy: readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
-          readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId),
+        requestedBy,
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(parsed.localInputId ? { localInputId: parsed.localInputId } : {}),
         ...(actionOptions?.actionRequestId ? { actionRequestId: actionOptions.actionRequestId } : {}),
         ...(parsed.resultContract ? { resultContract: parsed.resultContract } : {}),
         ...(parsed.structuredInput ? { structuredInput: parsed.structuredInput } : {}),
-        ...(actionOptions?.causalPermissionAuthority
-          ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
-          : {}),
+        ...(actionOptions?.effectiveCallerPermissionMode === undefined || actionOptions.causalPermissionAuthority
+          ? readRunRequestAuthority(requestedBy, actionOptions?.runtimeAccountContext, actionOptions?.causalPermissionAuthority) : {}),
         ...(actionOptions?.effectiveCallerPermissionMode !== undefined
           ? { effectiveCallerPermissionMode: actionOptions.effectiveCallerPermissionMode }
           : {}),

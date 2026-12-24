@@ -465,6 +465,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1,
       ...(external ? { issuer: 'authenticatedMachine' }
         : { issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner' }),
+      // A collaborator restarts the Run within what sharing lets them choose.
+      ...(entryPoint === 'attached_bounded_recovery'
+        ? { sessionRelationship: 'sharedEditor', callerInputConstraints: { models: null, permissionModes: ['read-only'] } } : {}),
       admittedTarget: { homeId: serverIdentityId, accountId: 'account-1', sessionId,
         machineId: 'machine-1', installationId: 'waiter-installation' } });
     const credentials = { token: 'fixture', encryption: null };
@@ -555,7 +558,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const homeStatuses: { path: string; status: number }[] = [];
     app.addHook('onRequest', async request => { homePaths.push(new URL(request.url, origin).pathname); });
     app.addHook('onResponse', async (request, reply) => { homeStatuses.push({ path: new URL(request.url, origin).pathname, status: reply.statusCode }); });
-    const metadata = createTestMetadata({ machineId: 'machine-1', path: directory });
+    const metadata = createTestMetadata({ machineId: 'machine-1', path: directory,
+      ...(entryPoint === 'attached_bounded_recovery' ? { permissionMode: 'yolo', permissionModeUpdatedAt: 1 } : {}) });
     const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(runtimeCredentials);
     app.get('/v1/account/encryption/currentness', async () => (await readCurrentness()).data);
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
@@ -1040,6 +1044,10 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(nativeInputs).toEqual(boundedRecovery ? [['initial-input'], [localId]] : [[localId]]);
       if (boundedRecovery) {
         expect(manager.getPublic(recipient.runId)).toMatchObject({ status: 'succeeded' });
+        if (entryPoint === 'attached_bounded_recovery') {
+          expect((await readRetainedExecutionRunRecords()).find(record => record.state.runId === recipient.runId)?.state.launch?.workPermissionAuthority)
+            .toEqual({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' });
+        }
       }
       expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
       expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
@@ -2334,6 +2342,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     await harness.manager.stop('run-2');
     await harness.firstEnqueuedInput;
     expect(harness.enqueueSessionUserMessageWithDisposition).toHaveBeenCalledOnce();
+    // Nobody named their limits, so the narrator's report may do no more in the Session than the narrator itself.
+    expect(harness.enqueueSessionUserMessageWithDisposition.mock.calls[0]![0]).toMatchObject({
+      inputAdmission: { request: { permission: { requestedPermissionCeiling: 'read-only' } } } });
     if (outcome === 'rejected' || outcome === 'outcomeUnknown') {
       await vi.waitFor(() => expect(harness.manager.get(result.runId)).toMatchObject({ error: {
         code: outcome === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown' : 'session_input_target_unavailable' } }));

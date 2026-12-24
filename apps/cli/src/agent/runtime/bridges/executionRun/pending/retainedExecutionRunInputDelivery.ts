@@ -21,7 +21,8 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
-import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
+import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
+import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
 
@@ -93,6 +94,17 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
         >;
     }>;
 }>;
+
+/**
+ * The outside source of work the host itself goes on with: this Run's, or that of the child Run whose report it hands
+ * over. The host knows its own input by id; an input only names its producer. Anybody else's input is new work.
+ */
+function readContinuedWorkSource({ controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions, localId: string) {
+    const reporting = [...runs.values()].find(run => run.parentRunId === runId && run.terminalOccurrenceId
+        && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === localId);
+    if (!reporting && localId !== controller.pendingHostInput && localId !== controller.initialHostInput) return undefined;
+    return reporting?.launch?.workPermissionAuthority?.sourceAuthority ?? runs.get(runId)?.launch?.workPermissionAuthority?.sourceAuthority;
+}
 
 /**
  * Deliver one admitted input into the exact retained Agent Session runtime.
@@ -309,9 +321,11 @@ export function createRetainedExecutionRunInputDelivery(
         const refusal = await readProviderEffectRefusal();
         if (refusal) return refusal;
 
-        const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
+        const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
+        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, readContinuedWorkSource(options, localId));
+        const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
@@ -360,6 +374,7 @@ export function createRetainedExecutionRunInputDelivery(
             const meta = {
                 localId,
                 ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+                ...(senderLimits ? { senderLimits } : {}),
                 ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
             };
             if (sessionRunContext || profileContext) {

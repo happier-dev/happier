@@ -17359,7 +17359,8 @@ describe('runHostSessionRuntime', () => {
         backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
         instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
         runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true,
-        launch: { actionRequestAttributionV1: typedBy('owner', 'owner-start').actionRequestAttributionV1 } as never,
+        launch: { actionRequestAttributionV1: typedBy('owner', 'owner-start').actionRequestAttributionV1,
+          workPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } } as never,
         status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, terminalOccurrenceId: 'owner-run-end', latestToolResult: 'Done.',
       } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
       const update = composeExecutionRunWorkerUpdate(run, 'owner-run-end');
@@ -17384,8 +17385,10 @@ describe('runHostSessionRuntime', () => {
       harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
       harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
       const turns: { localId?: string; refused: boolean }[] = [];
-      harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ localId?: string;
+      const permissions: { localId?: string; authority: unknown }[] = [];
+      harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ localId?: string; causalPermissionAuthority?: unknown;
         actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1 }>) => {
+        permissions.push({ localId: meta?.localId, authority: meta?.causalPermissionAuthority });
         turns.push({ localId: meta?.localId, refused: readAccountChangeRefusalV1({ runtimeAccountId: 'owner',
           actionCaller: { kind: 'session', sessionId: harness.session.sessionId },
           ...(meta?.actionRequestAttributionV1 ? { actionRequestAttributionV1: meta.actionRequestAttributionV1 } : {}) }) !== null });
@@ -17409,6 +17412,9 @@ describe('runHostSessionRuntime', () => {
         ...(typedLast === 'owner' ? [{ localId: 'owner-message', refused: false }] : []),
         { localId: update.localId, refused },
       ]);
+      // Without the authority of the turn behind the Run, the Agent's file changes are refused without a question.
+      expect(permissions.at(-1)).toEqual({ localId: update.localId,
+        authority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } });
       // Home is asked only while nobody typed in this process yet, and only where other people can write.
       expect(readLastTypedSender).toHaveBeenCalledTimes(typedIn === 'the process before' ? 1 : 0);
     } finally {

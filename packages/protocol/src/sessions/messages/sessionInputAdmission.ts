@@ -720,6 +720,8 @@ export const SESSION_INPUT_ADMISSION_WORKFLOW_PROTOCOL_VERSION = 2 as const;
 export function buildTrustedHostSessionInputAdmissionV1(
   surface: keyof ActionSurfaces | null | undefined,
   actionRequestAttributionV1?: ActionRequestAttributionV1,
+  /** Work the host goes on with for someone keeps what that person's own input was admitted for. */
+  requestedPermissionCeiling?: SessionInputCausalPermissionAuthorityV1['admittedPermissionCeiling'],
 ): Readonly<{
   provenance: SessionMessageProvenanceV1;
   request: SessionInputRequestV1;
@@ -744,7 +746,7 @@ export function buildTrustedHostSessionInputAdmissionV1(
       v: 1,
       producer,
       caller: { kind: 'host' },
-      permission: {},
+      permission: requestedPermissionCeiling ? { requestedPermissionCeiling } : {},
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
     }),
   });

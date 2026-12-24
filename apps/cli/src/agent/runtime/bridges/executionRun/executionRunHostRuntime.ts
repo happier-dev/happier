@@ -6,6 +6,7 @@ import type {
     SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 import type { AgentSessionInput, AgentSessionSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
@@ -19,6 +20,8 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     resultContract?: ExecutionRunResultContractV1;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
+    /** What Home's receipt lets the sender choose. It bounds what the Run's report may do in the Session, not this turn. */
+    senderLimits?: Pick<CallerInputConstraintsV1, 'permissionModes'>;
     /** A terminal managed job wakes the bounded Run through its native checkpoint. */
     managedChildJobWake?: true;
 }>;
