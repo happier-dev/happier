@@ -9,7 +9,7 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServer
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { createServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { logger } from '@/ui/logger';
-import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { borrowServerHttpRuntimeHomeTunnel, publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import {
   applyDaemonHomeDescriptorRefresh,
@@ -363,6 +363,51 @@ describe('prepareDaemonHomeIrohTransport', () => {
       });
     } finally {
       warn.mockRestore();
+      envScope.restore();
+      reloadConfiguration();
+    }
+  });
+
+  it('keeps its connection when a restarted Home only reports new addresses', async () => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    let unpublish = () => {};
+    try {
+      await withTempDir('happier-daemon-home-restart-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const at = (revision: number, address: string, relay = 'https://relay.example.test') => ({ ...descriptor, revision,
+          endpoints: [{ kind: 'https' as const, url: descriptor.canonicalServerUrl },
+            { ...descriptor.endpoints[0]!, directAddresses: [address], relayUrls: [relay] }] });
+        const connected = at(4, '10.200.0.1:33465');
+        const profile = await addServerProfile({ name: 'daemon-home', serverUrl: descriptor.canonicalServerUrl,
+          webappUrl: descriptor.canonicalServerUrl, use: true });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: connected });
+        const homeTarget = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id });
+        // This computer is connected over Iroh, and its other helpers borrow that connection.
+        unpublish = publishServerHttpRuntimeOrigin('http://127.0.0.1:43235', 'iroh', { descriptor: connected,
+          acquire: async () => ({ homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: 'c'.repeat(64), status: 'ready',
+            runtimeOrigin: 'http://127.0.0.1:43235', observedPath: 'relay', isConnectionActive: async () => true, release: async () => {} }) }, profile.id);
+        const requestReconnect = vi.fn();
+        const report = (published: typeof connected) => applyDaemonHomeDescriptorRefresh({ homeTarget, requestReconnect,
+          features: FeaturesResponseSchema.parse({ features: {}, homeConnectionDescriptor: published,
+            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }) });
+
+        const restarted = at(5, '10.200.0.1:41002');
+        expect(await report(restarted)).toBe('updated');
+        expect((await getServerProfile(profile.id)).homeConnectionDescriptor).toEqual(restarted);
+        expect(requestReconnect).not.toHaveBeenCalled();
+        expect(await borrowServerHttpRuntimeHomeTunnel(restarted)).toMatchObject({ runtimeOrigin: 'http://127.0.0.1:43235' });
+
+        const moved = at(6, '10.200.0.1:41002', 'https://other-relay.example.test');
+        expect(await report(moved)).toBe('updated');
+        expect(requestReconnect).toHaveBeenCalledOnce();
+        expect(await borrowServerHttpRuntimeHomeTunnel(moved)).toBeNull();
+      });
+    } finally {
+      unpublish();
       envScope.restore();
       reloadConfiguration();
     }

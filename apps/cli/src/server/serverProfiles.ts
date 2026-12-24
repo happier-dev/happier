@@ -14,6 +14,7 @@ import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/o
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
+import { isSameHomeEndpoint, isSameHomeRoute } from './homeConnectionRoute';
 
 function normalizeServerUrlForEnvId(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
@@ -638,6 +639,7 @@ export async function reconcileActiveServerProfileHomeConnectionDescriptor(
 ): Promise<Readonly<{
   profile: ServerProfile;
   outcome: 'updated' | 'unchanged' | 'stale';
+  keepsRoute: boolean;
 }>> {
   const active = await getActiveServerProfile();
   return await adoptServerProfileHomeConnectionDescriptor({
@@ -668,6 +670,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 }>): Promise<Readonly<{
   profile: ServerProfile;
   outcome: 'updated' | 'unchanged' | 'stale';
+  /** An update that leaves every connection to this Home valid. */
+  keepsRoute: boolean;
 }>> {
   const incoming = HomeConnectionDescriptorV1Schema.parse(opts.descriptor);
   const expectedProfileId = opts.expectedProfileId ? asStringId(opts.expectedProfileId) : null;
@@ -676,6 +680,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   }
   let resolvedId = '';
   let outcome: 'updated' | 'unchanged' | 'stale' = 'unchanged';
+  let keepsRoute = false;
   let adoptedProfile!: ServerProfile;
 
   await updateSettings((current: any) => {
@@ -697,10 +702,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       const knownUrls = [owner.serverUrl, owner.localServerUrl, saved.canonicalServerUrl,
         ...saved.endpoints.flatMap(endpoint => endpoint.kind === 'https' ? [endpoint.url] : [])];
       const isKnownUrl = (url: string) => knownUrls.some(known => known && urlsReferToSameServer(known, url));
-      // A Home republishes its direct addresses whenever its network changes. They are
-      // route hints; the endpoint id and relays are what make it the known endpoint.
-      const isKnownIrohEndpoint = (endpoint: HomeConnectionDescriptorV1['endpoints'][number]) => saved.endpoints.some(known => isDeepStrictEqual(
-        { ...known, directAddresses: undefined }, { ...endpoint, directAddresses: undefined }));
+      const isKnownIrohEndpoint = (endpoint: HomeConnectionDescriptorV1['endpoints'][number]) =>
+        saved.endpoints.some(known => isSameHomeEndpoint(known, endpoint));
       if (opts.observation !== 'exact' || !isKnownUrl(incoming.canonicalServerUrl)
         || !incoming.endpoints.every(endpoint => endpoint.kind === 'https'
           ? isKnownUrl(endpoint.url) : isKnownIrohEndpoint(endpoint))) {
@@ -787,6 +790,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const origin = new URL(descriptor.canonicalServerUrl);
     const requestedWebappUrl = opts.webappUrl?.trim();
     outcome = 'updated';
+    keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor);
     const nextProfile = {
       ...(existing ? {
         ...rawExisting,
@@ -814,7 +818,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     };
   });
 
-  return { profile: await withProfileUsage(adoptedProfile, opts.use === true ? Date.now() : undefined), outcome };
+  return { profile: await withProfileUsage(adoptedProfile, opts.use === true ? Date.now() : undefined), outcome, keepsRoute };
 }
 
 export async function findServerProfileIdentityConflicts(): Promise<ServerProfileIdentityConflict[]> {

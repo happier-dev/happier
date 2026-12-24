@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isDeepStrictEqual } from 'node:util';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import type { NodeIrohHomeTunnelLease } from '@happier-dev/iroh-native/node';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
+import { isSameHomeRoute } from '@/server/homeConnectionRoute';
 
 import { resolveLoopbackHttpUrl } from './loopbackUrl';
 
@@ -119,7 +119,7 @@ export async function borrowServerHttpRuntimeHomeTunnel(
   if (
     publication?.carrier !== 'iroh'
     || !publication.homeTunnelOwner
-    || !isDeepStrictEqual(publication.homeTunnelOwner.descriptor, descriptor)
+    || !isSameHomeRoute(publication.homeTunnelOwner.descriptor, descriptor)
   ) return null;
   const cancellationError = () => new DOMException('Iroh Home tunnel acquisition was cancelled', 'AbortError');
   if (signal?.aborted) throw cancellationError();

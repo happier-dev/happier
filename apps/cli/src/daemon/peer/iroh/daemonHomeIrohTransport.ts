@@ -653,6 +653,7 @@ export async function applyDaemonHomeDescriptorRefresh(input: Readonly<{
   homeTarget?: ResolvedHomeTarget;
   reconcileDescriptor?: (descriptor: HomeConnectionDescriptorV1) => Promise<Readonly<{
     outcome: 'updated' | 'unchanged' | 'stale';
+    keepsRoute?: boolean;
   }>>;
   onExactDescriptorAdopted?: (descriptor: HomeConnectionDescriptorV1) => Promise<void> | void;
   requestReconnect: () => Promise<void> | void;
@@ -689,7 +690,8 @@ export async function applyDaemonHomeDescriptorRefresh(input: Readonly<{
     if (reconciliation.outcome === 'updated' || reconciliation.outcome === 'unchanged') {
       await input.onExactDescriptorAdopted?.(descriptor);
     }
-    if (reconciliation.outcome === 'updated') await input.requestReconnect();
+    // The next dial reads the saved addresses, so new ones alone don't end a working connection.
+    if (reconciliation.outcome === 'updated' && !reconciliation.keepsRoute) await input.requestReconnect();
     return reconciliation.outcome;
   } catch (error) {
     if (error instanceof HomeTargetResolutionError || error instanceof ServerProfileIdentityMismatchError

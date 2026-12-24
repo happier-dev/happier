@@ -315,6 +315,28 @@ describe('ApiMachineClient transports', () => {
     }
   });
 
+  it('does not wait as after a failure when it reconnects on purpose', async () => {
+    vi.useFakeTimers();
+    let client: ApiMachineClient | undefined;
+    try {
+      const sockets = Array.from({ length: 4 }, () => createApiSessionSocketStub());
+      bindApiSessionSocketSequenceMock(mockIo, sockets);
+      client = new ApiMachineClient('fake-token', { id: 'test-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      client.connect({ prepareServerTransportForReconnect: async () => ({ status: 'ready' }) });
+      for (let reconnect = 1; reconnect <= 3; reconnect += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sockets[reconnect - 1]!.connected).toBe(true);
+        expect(client.requestServerTransportReconnect()).toBe(true);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(mockIo).toHaveBeenCalledTimes(reconnect + 1);
+      }
+    } finally {
+      await client?.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it('reconnects the real machine socket through the replacement Home carrier', async () => {
     const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
     const firstHttp = createServer();

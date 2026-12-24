@@ -7202,6 +7202,8 @@ export class ApiMachineClient {
         const supervisor = this.connectionSupervisor;
         const scope = supervisor?.captureProbeReportScope?.();
         if (!supervisor?.reportProbeResult || !scope) return false;
+        // This connection works; replacing it on purpose doesn't wait as after a failure.
+        supervisor.resetRetryBackoff?.();
         supervisor.reportProbeResult({
             status: 'server_unreachable',
             errorMessage: 'The active Home transport descriptor changed',
