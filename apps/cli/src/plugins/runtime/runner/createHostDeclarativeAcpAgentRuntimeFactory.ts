@@ -16,7 +16,7 @@ export function createHostDeclarativeAcpAgentRuntimeFactory(
         const resolveCloudDescriptor = cloudSessions.resolveCloudSourceDescriptor.bind(cloudSessions);
         const local = createAcpAgentRuntime(runtime, { ...options,
             openCloudSession: (request, sessionContext) => cloudSessions.open(request, sessionContext) });
-        return Object.freeze({ ...local, sessions: Object.freeze({
+        return Object.freeze({ sessions: Object.freeze({
             ...local.sessions!,
             ...(cloudSessions.cloudCredentialPurpose ? { cloudCredentialPurpose: cloudSessions.cloudCredentialPurpose } : {}),
             resolveCloudSourceDescriptor(selection) {
