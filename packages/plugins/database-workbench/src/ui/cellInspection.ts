@@ -7,7 +7,7 @@ export type JsonCellInspection =
     | Readonly<{ status: 'unavailable'; reason: 'not_json' | 'invalid_json' }>;
 
 /** Format tokens, rather than round-tripping JS numbers, to preserve database JSON precision. */
-function formatJson(value: string): string | undefined {
+export function formatJson(value: string): string | undefined {
     try { JSON.parse(value); } catch { return undefined; }
     const tokens: string[] = [];
     const tokenPattern = /["{}\[\],:]|[^\s"{}\[\],:]+/gu;

@@ -60,6 +60,7 @@ import { CellText, presentCell, presentGridCell, previewCellText, RESTING_CELL_P
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { FullValueDisclosure, InspectedValue, type CellInspector } from './InspectedValue.js';
+import { formatJson } from '../cellInspection.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -415,13 +416,19 @@ function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): b
 /** Every keystroke lays the whole field out again, so a text past what a page draws at once is only read here.
  * The Console writes under the same permission as this row, so it is the way forward. */
 function isTooLongToEdit(cell: DatabaseCellV1 | undefined): boolean {
-  return cell?.type === 'text' && cell.value.length > HAPPIER_DRAWN_TEXT_CHARACTERS;
+  return (cell?.type === 'text' || cell?.type === 'json') && cell.value.length > HAPPIER_DRAWN_TEXT_CHARACTERS;
 }
 
-/** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
+/** A whole text, number, true/false, time or JSON value edits in its row; binary and cut values are only read here. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
-  return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes'
-    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
+  return column !== undefined && column.kind !== 'bytes'
+    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary';
+}
+
+/** The text a value is edited as: JSON is laid out to be read, everything else as the database wrote it. */
+function editedText(cell: DatabaseCellV1 | undefined): string {
+  if (cell === undefined || cell.type === 'partial') return '';
+  return cell.type === 'json' ? formatJson(cell.value) ?? cell.value : parameterInput(cell).text;
 }
 
 const RowField = React.memo(function RowField(
@@ -454,7 +461,9 @@ const RowField = React.memo(function RowField(
   const isNull = current?.type === 'null';
   // A long text is read in place of its field; setting it to NULL stays here, since only typing in it is slow.
   const tooLong = editable && isTooLongToEdit(current);
-  const display = editable ? current?.type === 'text' && !props.column.allowedValues ? current.value : '' : shown.text;
+  const editing = React.useMemo(() => editable && !tooLong ? editedText(current) : '', [editable, tooLong, current]);
+  const display = !editable ? shown.text : current?.type === 'json' ? tooLong ? current.value : editing
+    : current?.type === 'text' && !props.column.allowedValues ? current.value : '';
   const preview = display.length > RESTING_CELL_PREVIEW_CHARACTERS ? previewCellText(display) : undefined;
   const editorOpen = editorDisclosure?.request === props.editRequest ? editorDisclosure.open : props.editRequest !== null;
   const editorHidden = editable && preview !== undefined && !editorOpen && !tooLong;
@@ -474,7 +483,7 @@ const RowField = React.memo(function RowField(
     tooLong ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
       : props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
-  const text = shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
+  const text = editable && current?.type === 'json' ? preview ?? display : shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
   const multiline = text.includes('\n');
   const long = text.length > INLINE_VALUE_MAX_CHARACTERS || multiline;
@@ -524,6 +533,12 @@ const RowField = React.memo(function RowField(
     ? loaded : undefined;
   const textual = props.column.kind === 'text' && (textColumnValue === undefined || textColumnValue.type === 'text');
   const commit = (draft: string) => {
+    // Its own layout read back is the loaded JSON, not a change.
+    if (loaded?.type === 'json' && draft.trim() === editedText(loaded)) {
+      setRefused(false);
+      stage(loaded);
+      return;
+    }
     const next: DatabaseValueV1 | undefined = textual ? { type: 'text', value: draft }
       : readColumnValue({
         nativeType: textColumnValue?.type === 'temporal' ? textColumnValue.nativeType : props.column.typeLabel,
@@ -541,8 +556,8 @@ const RowField = React.memo(function RowField(
           open={editorOpen} onPress={() => setEditorDisclosure({ request: props.editRequest, open: !editorOpen })} /> : null}
         {/* One field edits every value in place and stages on leaving it or on submit. Large text opens this
             same editor on intent, so the complete value and its spaces remain editable. */}
-        {tooLong && current?.type === 'text' ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
-          loaded={current.value} {...(preview === undefined ? {} : { preview })} translate={props.translate} json={false} />
+        {tooLong && (current?.type === 'text' || current?.type === 'json') ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+          loaded={current.value} {...(preview === undefined ? {} : { preview })} translate={props.translate} json={current.type === 'json'} />
           : editorHidden ? <Text value={preview} /> : props.column.kind === 'bool' ? (
           <Select
             presentation="segmented"
@@ -564,10 +579,10 @@ const RowField = React.memo(function RowField(
           />
         ) : <TextField
           presentation="field"
-          {...(long && textual ? { multiline: true, minLines: 1 } : {})}
+          {...(long && (textual || props.column.kind === 'json') ? { multiline: true, minLines: 1 } : {})}
           label={props.column.name}
           focusTarget={focusTarget}
-          value={current === undefined || current.type === 'partial' ? '' : parameterInput(current).text}
+          value={editing}
           {...(isNull ? { placeholder: 'NULL' } : {})}
           {...(refused ? { error: props.translate('plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: props.column.typeLabel }) } : {})}
           onChange={ignoreDraft}

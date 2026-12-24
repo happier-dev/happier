@@ -4229,7 +4229,7 @@ describe('Database workbench surfaces', () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
     const extra = [{ name: 'amount', nativeType: 'int4', semanticType: 'integer', nullable: true }, { name: 'paid', nativeType: 'bool', semanticType: 'boolean', nullable: false },
-      { name: 'metadata', nativeType: 'jsonb', semanticType: 'json', nullable: true }];
+      { name: 'attachment', nativeType: 'bytea', semanticType: 'binary', nullable: true }];
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'typed-values', mountNonce: 'typed-values' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -4247,7 +4247,7 @@ describe('Database workbench surfaces', () => {
         return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
           columns: [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, ...extra],
           rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
-            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'json', value: '{}' }] }],
+            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'binary', encoding: 'base64', value: 'AP8Q' }] }],
           estimate: '1', completeness: { complete: true },
         } });
       } },
@@ -4283,7 +4283,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('Enter a valid int4 value')).toBeUndefined();
       await fixture.press(await fixture.getByRole('radio', { name: 'true' }));
       expect(document.querySelector('input[aria-label="id"]')).toBeNull();
-      expect(document.body.textContent).toContain('jsonb · Read only');
+      expect(document.body.textContent).toContain('bytea · Read only');
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       await settle(10);
       const review = document.body.textContent ?? '';

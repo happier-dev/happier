@@ -10,6 +10,9 @@ export function readDatabaseValueDraft(input: DatabaseValueDraft): DatabaseValue
         : input.type === 'binary' ? { type: input.type, encoding: 'base64', value: input.text }
         : input.type === 'temporal' ? { type: input.type, nativeType: input.nativeType, value: input.text }
         : { type: input.type, value: input.text };
+    if (input.type === 'json') {
+        try { JSON.parse(input.text); } catch { return undefined; }
+    }
     const parsed = DatabaseValueV1Schema.safeParse(value);
     return parsed.success ? parsed.data : undefined;
 }
