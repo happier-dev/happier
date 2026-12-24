@@ -1,3 +1,4 @@
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -29,7 +30,7 @@ export type CloudWorkflowTemplateOutput = Readonly<{
 
 /** Deployed templates bind one Home-run Action and its authored final output at admission. */
 export function prepareCloudWorkflowTemplate(input: Readonly<{
-    automationId: string; workflow: Readonly<{ definition: WorkflowDefinitionV1; title: string; description?: string }>;
+    automationId: string; workflow: Readonly<{ definition: WorkflowDefinitionV1; title: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>;
     inputs: Readonly<Record<string, JsonValue>>;
 }>) {
     const { workflow, automationId, inputs } = input;
@@ -41,7 +42,8 @@ export function prepareCloudWorkflowTemplate(input: Readonly<{
     const accepted = WorkflowAcceptedCloudSnapshotV1Schema.safeParse({
         source: { kind: 'automation', automationId },
         definition: workflow.definition, authoredDefinition: workflow.definition, inputs,
-        metadata: { title: workflow.title, ...(workflow.description === undefined ? {} : { description: workflow.description }) },
+        metadata: { title: resolvePluginLocalizedStringV2Text(workflow.title),
+            ...(workflow.description === undefined ? {} : { description: resolvePluginLocalizedStringV2Text(workflow.description) }) },
         machineId: null, executionTarget: null, workspaceTarget: null, startedBy: 'trigger',
         targetSessionIds: [], workDepth: 0, materializedLeaves: [], frozenChildren: {},
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },

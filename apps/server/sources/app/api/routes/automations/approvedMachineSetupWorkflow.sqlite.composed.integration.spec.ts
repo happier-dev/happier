@@ -23,7 +23,9 @@ import { createAutomationClaimClient } from '../../../../../../cli/src/daemon/au
 import { executeClaimedRun } from '../../../../../../cli/src/daemon/automation/automationRunExecutor';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { signPluginInstallationPublisherHeader } from '../../../../../../cli/src/plugins/installations/publisherProof';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -172,10 +174,14 @@ it('reads populated and explicitly empty lifecycle inventories in one full assig
 
 it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wait through HTTP (%s)', async variant => {
     const machineKey = randomBytes(32);
+    const recoverySecret = new Uint8Array(randomBytes(32));
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'dataKey', machineKey }, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
+        material: { type: 'dataKey', machineKey, contentRoot }, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
     const account = await db.account.create({ data: { encryptionMode: 'e2ee',
-        ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey) } });
+        ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+            tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+    await enrollE2eeFixtureAccount(account.id, recoverySecret);
     const keys = tweetnacl.sign.keyPair();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
         publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
@@ -248,9 +254,10 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
                 envelope: parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope) }))
                 .toMatchObject({ kind: 'available', content: { materializedLeaves: [{ kind: 'wait', blockId: 'review' }] } });
             if (variant === 'stale Run key') {
-                // Retain the Run and wrapped key, but withdraw the envelope's current-recipient proof.
+                // Retain the Run, but wrap its key for keys this Account no longer holds.
                 await db.workflowRunDataKeyEnvelope.updateMany({ where: { runId, recipientAccountId: account.id },
-                    data: { recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` } });
+                    data: { encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+                        contentRoot: randomBytes(32), dataKey: randomBytes(32), randomBytes })) } });
                 const client = runWithServerHttpBaseUrl('http://wait-home.test', () => createAutomationClaimClient({ token,
                     createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: machine.id }) }));
                 const claimed = await client.claimRun({ machineId: machine.id, leaseDurationMs: 30_000, scope: 'workflow' });

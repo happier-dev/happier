@@ -615,8 +615,8 @@ describe("directoryProjectionRepository", () => {
                 metadata: "{}",
                 encryptionMode: "plain",
                 currentStorageState: "hosted",
-                groupGrants: {
-                    create: { teamGroupId: nativeGroup.id, accessLevel: "edit", effectiveAt: new Date("2026-09-12T09:00:00.000Z") },
+                grants: {
+                    create: { principalKind: "group", teamGroupId: nativeGroup.id, accessLevel: "edit", effectiveAt: new Date("2026-09-12T09:00:00.000Z") },
                 },
             },
         });
@@ -1024,7 +1024,7 @@ describe("directoryProjectionRepository", () => {
             },
         })).resolves.toMatchObject({ teamMembershipId: membership.id });
         await expect(db.teamGroup.findUniqueOrThrow({ where: { id: nativeGroup.id } })).resolves.toMatchObject({
-            name: "Engineering",
+            name: storedPlainPrivateLabel("Engineering"),
             archivedAt: null,
         });
         await expect(db.teamGroupMembershipExternalContribution.findUnique({
@@ -1105,7 +1105,7 @@ describe("directoryProjectionRepository", () => {
         await expect(db.teamDirectoryGroup.findUniqueOrThrow({ where: { id: directoryGroup.id } }))
             .resolves.toMatchObject({ state: "deleted" });
         await expect(db.teamGroup.findUniqueOrThrow({ where: { id: nativeGroup.id } }))
-            .resolves.toMatchObject({ name: "Engineering", archivedAt: null });
+            .resolves.toMatchObject({ name: storedPlainPrivateLabel("Engineering"), archivedAt: null });
         await expect(db.teamExternalGroupBinding.findUnique({ where: { id: binding.id } }))
             .resolves.toBeNull();
         await expect(db.teamGroupMembershipExternalContribution.count({

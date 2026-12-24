@@ -1,17 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
-import {
-    AutomationTriggerIdSchema,
-    buildAutomationConversationOccurrenceEvidenceV1,
-    deriveAutomationOccurrenceKeyV1,
-    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
-    sealAutomationRunResultStoredEnvelopeV1,
-    sealEncryptedDataKeyEnvelopeV1,
-    serializeAutomationRunExecutionRecipeV1,
-    signAccountContentKeyBindingV1,
-} from "@happier-dev/protocol";
+import { AutomationTriggerIdSchema, buildAutomationConversationOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, sealAutomationRunResultStoredEnvelopeV1, serializeAutomationRunExecutionRecipeV1 } from "@happier-dev/protocol";
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
@@ -20,7 +10,8 @@ import {
 } from "@happier-dev/protocol/workflows";
 
 import { db } from "@/storage/db";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
@@ -754,16 +745,7 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
         });
 
         // 2. E2EE Run omits usageSummary and adds 0 WorkflowRunInvocation usage reads even when includeUsage: true.
-        const signing = tweetnacl.sign.keyPair();
-        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        const e2eeAccount = await db.account.create({
-            data: {
-                encryptionMode: "e2ee",
-                publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey,
-                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
-            },
-        });
+        const e2eeAccount = await createEnrolledE2eeFixtureAccount();
         const e2eeMachineId = `machine-e2ee-${randomUUID()}`;
         await createTrustedMachineInstallation({
             accountId: e2eeAccount.id,
@@ -774,8 +756,6 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
         const e2eeWitness = deriveAutomationAccountCurrentnessWitness(
             await db.account.findUniqueOrThrow({ where: { id: e2eeAccount.id }, select: automationAccountCurrentnessSelect }),
         )!;
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(await db.account.findUniqueOrThrow({ where: { id: e2eeAccount.id } }));
-        if (readiness.status !== "available") throw new Error("Expected e2ee recipient readiness");
         const runDataKey = new Uint8Array(32).fill(9);
         const e2eeSeal = { mode: "e2ee" as const, runDataKey, randomBytes: (n: number) => new Uint8Array(n).fill(4) };
         const e2eeRunId = randomUUID();
@@ -793,17 +773,7 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
                     acceptedSnapshot,
                 }),
             ),
-            recipientKeyEnvelopes: [{
-                recipientAccountId: e2eeAccount.id,
-                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'workflow-run',
-                    suite: 'legacy',
-                    dataKey: runDataKey,
-                    recipientPublicKey: readiness.binding.contentPublicKey,
-                    randomBytes: e2eeSeal.randomBytes,
-                }))),
-            }],
+            recipientKeyEnvelopes: [await sealEnrolledRecipientKey(e2eeAccount.id, runDataKey, "workflow-run")],
             accountCurrentness: e2eeWitness,
         });
         const claimedE2ee = await claimAutomationRun({ accountId: e2eeAccount.id, machineId: e2eeMachineId, leaseDurationMs: 60_000, scope: "workflow" });

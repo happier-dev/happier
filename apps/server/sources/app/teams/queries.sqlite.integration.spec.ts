@@ -21,7 +21,8 @@ import {
   resolveGrantableTeamsForActorInTx,
 } from './queries';
 
-const sqliteBindingLimit = 999;
+// The portable bound every chunked query keeps to, below SQLite's own 999 (fbcece140fa).
+const sqliteBindingLimit = 950;
 
 function readSourceRowsAtSqliteBoundary(dbPath: string, statement: Prisma.Sql): unknown {
   // Use a separate process for the second SQLite driver so its WAL bookkeeping
@@ -55,7 +56,7 @@ function readSourceRowsAtSqliteBoundary(dbPath: string, statement: Prisma.Sql): 
 // and a Team each have two fields and are checked against both owner and audience.
 const principalBindings = 2 * 2 * 2;
 const teamArmBindings = principalBindings;
-const fixedActorBindings = 1 + principalBindings;
+const fixedActorBindings = principalBindings;
 const teamsThatFitInOneStatement = Math.floor(
   (sqliteBindingLimit - fixedActorBindings) / (teamArmBindings + principalBindings),
 );

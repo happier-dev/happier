@@ -34,12 +34,14 @@ import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecut
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from "@happier-dev/protocol/actions/externalActionApi";
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { projectRequesterAccountActionAuthorization } from "../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection";
 import { installAxiosFastifyAdapter } from "../../../../cli/src/testkit/http/axiosAdapter";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -59,13 +61,17 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'plain', miswired: false, omitCleanup: true },
     ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup)", async ({ mode, miswired, omitCleanup }) => {
         const contentKeys = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(contentKeys.publicKey), encryptionMode: mode } });
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const account = await db.account.create({ data: { encryptionMode: mode,
+            ...createSignedAccountContentBinding(contentKeys.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+        if (mode === 'e2ee') await enrollE2eeFixtureAccount(account.id, recoverySecret);
         const witness = deriveAutomationAccountCurrentnessWitness(account);
         if (!witness) throw new Error("account_currentness_unavailable");
         const encryption: AvailableAutomationAccountEncryptionV1 = witness.mode === 'e2ee' && witness.contentKeyFingerprint
             ? { kind: 'available', witness: { ...witness, mode: 'e2ee', contentKeyFingerprint: witness.contentKeyFingerprint },
                 material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-                    material: { type: 'dataKey', machineKey: contentKeys.secretKey }, dataKeyPublicKey: contentKeys.publicKey }) }
+                    material: { type: 'dataKey', machineKey: contentKeys.secretKey, contentRoot }, dataKeyPublicKey: contentKeys.publicKey }) }
             : { kind: 'available', witness: { ...witness, mode: 'plain', contentKeyFingerprint: null } };
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -104,7 +110,7 @@ describe("composed saved Workflow start admission", () => {
             finalOutput: { kind: "result", producer: { blockId: "child-reply", scope: { kind: "current" } }, path: [] } });
         // R63's authored kinds, binding topology, role and mixed target classes.
         const definition = normalize({ version: 1, inputs: [], defaults: { agentTarget, permissionMode: "default" },
-            roles: [{ roleId: "verifier", name: "Verifier", engine: { agentTargetKey: "agent:external.workflow-test/agent", modelId: "small" }, runsAs: { kind: "session" }, instructions: "Verify the supplied item." }],
+            roles: [{ roleId: "verifier", name: "Verifier", engine: { agentTargetKey: "agent:external.workflow-test/agent", modelId: "small" }, runsAs: { kind: "session" }, instructions: roleInstructionsFromTextV1("Verify the supplied item.") }],
             blocks: [
                 { kind: "step", id: "named-ready", document, result: { kind: "json", schema: { type: "object", properties: { ready: { type: "boolean" } }, required: ["ready"], additionalProperties: false } } },
                 { kind: "if", id: "if-ready", when: { kind: "exists", value: { kind: "result", producer: { blockId: "named-ready", scope: { kind: "current" } }, path: ["ready"] } },
@@ -223,7 +229,7 @@ describe("composed saved Workflow start admission", () => {
         const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
             serverIdentityId: serverId, accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
             actionId: 'workflow.run.start', requestId, target: externalTarget }, input,
-            material: { type: 'dataKey', machineKey: contentKeys.secretKey }, randomBytes: tweetnacl.randomBytes })
+            material: { type: 'dataKey', machineKey: contentKeys.secretKey, contentRoot }, randomBytes: tweetnacl.randomBytes })
             : { v: 1, requestId, target: externalTarget, input };
         const issued = await app.inject({ method: "POST", url: "/v1/actions/workflow.run.start/execution-authorization",
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId,
@@ -234,7 +240,7 @@ describe("composed saved Workflow start admission", () => {
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: "https://workflow-start.test" });
         const authorization = await projectRequesterAccountActionAuthorization({ authorization: proof, serverIdentityId: serverId,
             bootstrap: { credentials: { token, encryption: mode === 'e2ee'
-                ? { type: 'dataKey', machineKey: contentKeys.secretKey, publicKey: contentKeys.publicKey } : null }, serverHttpBaseUrl: "https://workflow-start.test",
+                ? { type: 'dataKey', machineKey: contentKeys.secretKey, publicKey: contentKeys.publicKey, contentRoot } : null }, serverHttpBaseUrl: "https://workflow-start.test",
                 attribution: { serverId, accountId: account.id, machineId, installationId },
                 isCurrent: async () => Boolean(await auth.verifyExternalActionExecutionAuthorization(proof.token)
                     && await verifyCurrentExternalActionPrincipal(proof.binding)),
@@ -305,9 +311,8 @@ describe("composed saved Workflow start admission", () => {
                 // New Run admission consumes the current bearer grant at Home;
                 // it is distinct from worker execution of an admitted Run.
                 const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Workflow admission"),
-                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
-                        actions: { families: [], ids: ["workflow.run.start"] },
-                        targets: { sessions: [], machines: [machineId] } }) });
+                    // An Agent on the person's own computer starts only from a full token (277a8742368).
+                    grant: API_TOKEN_FULL_GRANT_V1 });
                 const patInput = { ...input, runId: randomUUID() };
                 const admitWithPat = (nextInput: typeof patInput) => app.inject({ method: "POST",
                     url: "/v1/actions/workflow.run.start/execution-authorization",

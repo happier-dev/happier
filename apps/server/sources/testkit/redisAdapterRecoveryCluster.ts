@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { createAdapter } from "@socket.io/redis-streams-adapter";
 import { Server } from "socket.io";
@@ -80,8 +81,10 @@ export async function startRedisAdapterRecoveryCluster(options: { redisUrl?: str
             let adapter: ReturnType<typeof owner.getRedisSocketClusterAdapterClient>;
             try {
                 process.env.REDIS_URL = proxy.url;
-                vi.resetModules();
-                owner = await import("@/storage/redis/redis");
+                // Each node owns its Redis clients. A module reset would also hand the caller's later
+                // imports a second, unopened database.
+                const ownerModule = `../storage/redis/redis.ts?recovery-node=${randomUUID()}`;
+                owner = await import(/* @vite-ignore */ ownerModule) as ProductRedisOwner;
                 owners.push(owner);
                 redis = owner.getRedisSocketClusterClient();
                 adapter = owner.getRedisSocketClusterAdapterClient();

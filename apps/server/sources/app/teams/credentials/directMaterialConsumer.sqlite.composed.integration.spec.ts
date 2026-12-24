@@ -182,7 +182,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             const sealed = await create(sealedId, await prepareCurrentE2eePrivateLabelForAccount(author.id,
                 teamCredentialDisplayNamePrivateLabelBindingV1(sealedId), label, { teamIds: [team.id] }));
             // Every request above carried the sharer's own signed Action, including those that kept their record.
-            expect(signedRequests).toEqual(requests);
+            // Only the daemon's own check of the Account's current keys goes out under its sign-in.
+            const withoutKeyChecks = (routes: readonly string[]) => routes.filter(route => !route.startsWith('/v1/account/encryption/currentness'));
+            expect(withoutKeyChecks(signedRequests)).toEqual(withoutKeyChecks(requests));
             const withoutRecord = (routes: readonly string[]) => routes.filter(route => !route.startsWith('/v1/kv')
                 && !route.startsWith('/v1/account/encryption/currentness'));
             const record = await db.userKVStore.findFirst({ where: { accountId: author.id, key: TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } });
@@ -216,7 +218,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 refusedSealed: { ok: false, errorCode: 'invalid_resource_input' },
                 requests: ['/v1/account/private-labels/recipient-census:200', '/v1/teams/credential-resources/create:400'],
             });
-            expect(signedRequests).toEqual(requests);
+            expect(withoutKeyChecks(signedRequests)).toEqual(withoutKeyChecks(requests));
             expect(await db.teamCredentialResource.count({ where: { id: { in: [refusedAuthoredId, refusedSealedId] } } })).toBe(0);
         } finally {
             await app.close();

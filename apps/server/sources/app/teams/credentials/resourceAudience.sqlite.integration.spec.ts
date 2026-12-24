@@ -1,4 +1,4 @@
-import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -25,7 +25,7 @@ describe("Team credential audience mutation", () => {
         const recipientMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "guest" } });
         const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Developers") } });
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id, custodianAccountId: custodian.id, displayName: "Shared connection",
+            teamId: team.id, custodianAccountId: custodian.id, displayName: storedPlainPrivateLabel("Shared connection"),
             disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "pc_source", connectionSecurityFingerprint: "connection-security:v1:source", credentialSlotId: "apiKey" }),
         } });
@@ -113,7 +113,7 @@ describe("Team credential audience mutation", () => {
                     expectedRevision: input.expectedRevision,
                     replacement: {
                         enabled: true,
-                        displayName: f.resource.displayName,
+                        displayName: plainPrivateLabel("Shared connection"),
                         sessionUsePolicy: "personal_allowed",
                         requestPolicy: null,
                         allMembersAllowedRoutes: input.allMembersAllowedRoutes,

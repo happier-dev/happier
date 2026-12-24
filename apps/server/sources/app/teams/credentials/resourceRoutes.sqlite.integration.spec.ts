@@ -1,5 +1,5 @@
-import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEncryptionFixtureAccount } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1185,8 +1185,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
     });
 
     it("authorizes only the assigned external key through the authenticated route without accepting caller proof", async () => {
-        const manager = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const member = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const manager = await createEncryptionFixtureAccount("e2ee");
+        const member = await createEncryptionFixtureAccount("e2ee");
         const team = await db.team.create({ data: { name: "External route qualification", authenticationPolicy: {
             v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
         } } });
@@ -1201,7 +1201,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         } });
         const evidence = [{ kind: "home_method", methodId: "key_challenge" }];
         const keyId = crypto.randomUUID();
-        const label = await prepareE2eePrivateLabelForAccount(manager.id,
+        const label = await prepareCurrentE2eePrivateLabelForAccount(manager.id,
             teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(keyId), "Member's tool", { teamIds: [team.id] });
         const created = await post("/v1/teams/credential-resources/external-keys/create", manager.id, {
             resourceId: resource.id, teamMembershipId: membership.id, keyId, label, expiresAt: null,

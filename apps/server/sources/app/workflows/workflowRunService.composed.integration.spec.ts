@@ -20,7 +20,6 @@ import {
     prepareExternalActionResponseEnvelopeV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     signAccountContentKeyBindingV1,
-    sealEncryptedDataKeyEnvelopeV1,
     openAutomationTemplateStoredV1,
     convertLegacyAutomationRecipeToInlineWorkflowV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
@@ -65,7 +64,6 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { cancelAutomationRun } from "@/app/automations/automationRunService";
 import { claimAutomationRun, heartbeatAutomationRun, toAutomationV3WorkerClaimResponse } from "@/app/automations/automationClaimService";
 import { automationRunWithAutomationSelect } from "@/app/automations/automationPersistenceSelect";
@@ -89,6 +87,9 @@ import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessi
 import { workflowDiscussionRoundPersistenceContracts } from './workflowDiscussionRound.testkit';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 import {
@@ -1280,7 +1281,8 @@ describe("workflowRunService (integration)", () => {
         );
         const followWake = createSessionFollowWakeSignal(() => seeded.sessionId);
         const originOptions = {
-            accountId: seeded.accountId, originSessionId: seeded.sessionId, machineId: seeded.machineId, followWake,
+            accountId: seeded.accountId, originSessionId: seeded.sessionId, machineId: seeded.machineId,
+            deliveryWake: followWake.workflowOrigin,
             resolveEncryption: async (): Promise<ValidatedAutomationAccountEncryptionV1> => {
                 const witness = await accountCurrentness(seeded.accountId);
                 if (witness.mode !== "plain" || witness.contentKeyFingerprint !== null) throw new Error("expected plain fixture Account");
@@ -2920,12 +2922,14 @@ describe("workflowRunService (integration)", () => {
         const seeded = await seed();
         const runId = randomUUID();
         if (mode === "e2ee") {
-            const signing = tweetnacl.sign.keyPair();
+            const recoverySecret = tweetnacl.randomBytes(32);
+            const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
             const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
             await db.account.update({ where: { id: seeded.accountId }, data: {
                 publicKey: Buffer.from(signing.publicKey).toString("hex"), encryptionMode: "e2ee", contentPublicKey,
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
             } });
+            await enrollE2eeFixtureAccount(seeded.accountId, recoverySecret);
             await db.machine.update({ where: { id: seeded.machineId }, data: {
                 metadata: 'encrypted-machine-metadata', dataEncryptionKey: null,
             } });
@@ -3500,12 +3504,7 @@ describe("workflowRunService (integration)", () => {
     }
 
     async function encryptedRunOwnerEnvelope(accountId: string) {
-        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-        if (readiness.status !== "available") throw new Error("Expected an available signed recipient fixture");
-        return { recipientAccountId: accountId, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-            encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: e2eeWorkflowContent.runDataKey,
-                recipientPublicKey: readiness.binding.contentPublicKey, randomBytes: e2eeWorkflowContent.randomBytes }))) };
+        return await sealEnrolledRecipientKey(accountId, e2eeWorkflowContent.runDataKey, "workflow-run");
     }
 
     async function admitWorkflowRun(params: Omit<Parameters<typeof admitWorkflowRunOwner>[0], "accountCurrentness">) {
@@ -3740,7 +3739,8 @@ describe("workflowRunService (integration)", () => {
     });
 
     it("allows unrelated Account version changes but rejects same-mode content-key rotation before storing private workflow bytes", async () => {
-        const signing = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const firstContentKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const account = await db.account.create({
             data: {
@@ -3751,6 +3751,7 @@ describe("workflowRunService (integration)", () => {
             },
             select: { id: true },
         });
+        await enrollE2eeFixtureAccount(account.id, recoverySecret);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             installationId: randomUUID(), metadata: 'encrypted-machine-metadata' }, select: { id: true } });
         const seeded = { accountId: account.id, machineId: machine.id };
@@ -3803,6 +3804,28 @@ describe("workflowRunService (integration)", () => {
             acceptedEnvelope: await encryptedAcceptedEnvelope({ ...seeded, runId: rejectedRunId }),
         })).rejects.toMatchObject({ code: "currentness_conflict" });
         await expect(db.automationRun.findUnique({ where: { id: rejectedRunId } })).resolves.toBeNull();
+    });
+
+    it("returns a failed Run’s private refusal before its start only to its requester", async () => {
+        const seeded = await seedPendingAdmission();
+        const stranger = await seed();
+        const automation = await db.automation.create({ data: { accountId: seeded.accountId,
+            name: "Refused workflow", targetType: null, templateCiphertext: workflowDefinitionEnvelope() } });
+        const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: "plain",
+            correspondence: { automationId: automation.id, runId: seeded.runId }, detail: "Private detail",
+            failureCause: { phase: "workflow.trigger_admission", errorClass: "Error", errorCode: "target_unavailable",
+                httpStatus: null, diagnostic: { reason: "session_unavailable" } } }));
+        await db.automationRun.update({ where: { id: seeded.runId }, data: { originKind: "automation", automationId: automation.id,
+            causeKind: "manual", causeOccurredAt: new Date(), executionInputEnvelope: workflowDefinitionEnvelope(),
+            workflowAcceptedSnapshotEnvelope: null, state: "failed", errorCode: "target_unavailable", errorMessage: envelope } });
+        const reads = (accountId: string) => [
+            () => getWorkflowRun({ accountId, runId: seeded.runId }),
+            () => getWorkflowRunInvocation({ accountId, runId: seeded.runId, invocationId: seeded.invocationId }),
+            () => listWorkflowRunInvocations({ accountId, runId: seeded.runId, progressEnvelopes: true, pageByteLimit: 4096 }),
+        ];
+        for (const read of reads(seeded.accountId)) await expect(read()).rejects.toMatchObject({ code: "target_unavailable",
+            preExecutionFailure: { automationId: automation.id, envelope } });
+        for (const read of reads(stranger.accountId)) await expect(read()).rejects.toMatchObject({ code: "run_not_found" });
     });
 
     it.each([false, true])("admits caller-bound invocation ids once and rejects conflicting or foreign parents (origin Session: %s)", async (withOrigin) => {
@@ -4108,7 +4131,7 @@ describe("workflowRunService (integration)", () => {
             .resolves.toEqual({ lastRunAt: null });
         await expect(db.automationRunEvent.findMany({ where: { runId }, select: { type: true } }))
             .resolves.toEqual([expect.objectContaining({ type: "run_succeeded" })]);
-        const summaryEntityId = buildAutomationRunSummaryChangeEntityIdV1(automation.id);
+        const summaryEntityId = buildAutomationRunSummaryChangeEntityIdV1(automation.id, runId);
         await expect(db.accountChange.findFirst({
             where: { accountId: seeded.accountId, kind: "automation", entityId: summaryEntityId },
             select: { entityId: true },
@@ -4175,7 +4198,7 @@ describe("workflowRunService (integration)", () => {
             .resolves.toEqual([{ type: eventType }]);
         await expect(db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { lastRunAt: true } }))
             .resolves.toEqual({ lastRunAt: null });
-        const summaryEntityId = buildAutomationRunSummaryChangeEntityIdV1(automation.id);
+        const summaryEntityId = buildAutomationRunSummaryChangeEntityIdV1(automation.id, runId);
         await expect(db.accountChange.findFirst({
             where: { accountId: seeded.accountId, kind: "automation", entityId: summaryEntityId },
             select: { entityId: true },
@@ -5555,10 +5578,12 @@ describe("workflowRunService (integration)", () => {
         const creationKey = `workflow:${runId}:${childId}`;
         const operations = createHostActionOperationRuntime({ machineId: seeded.machineId, generateOperationId: () => "original-startup",
             resolveAccountId: async () => seeded.accountId });
-        await operations.observeExecution({ actionId: "session.spawn_new", actionRequestId: creationKey, input: { creationKey },
-            execute: async () => { throw Object.assign(new Error("startup transport failed"), { code: "ECONNABORTED" }); } }).catch(() => undefined);
+        const startup = await operations.observeExecution({ actionId: "session.spawn_new", actionRequestId: creationKey,
+            input: { creationKey, executionTarget: { serverId: "home", machineId: seeded.machineId }, directory: { kind: "path", path: "/repo" },
+                agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } },
+            execute: async () => { throw Object.assign(new Error("startup transport failed"), { code: "ECONNABORTED" }); } }).catch((error: unknown) => error);
         const observed = ActionOperationGetV1ResponseSchema.parse(await operations.handlers.getV2({ operationId: "original-startup" }));
-        if (observed.kind !== "found") throw new Error("Missing produced startup failure");
+        if (observed.kind !== "found") throw new Error(`Missing produced startup failure: ${String(startup)}`);
         const operation = observed.operation;
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
         await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
