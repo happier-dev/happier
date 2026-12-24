@@ -1047,8 +1047,10 @@ function createGithubPlugin(): GithubPlugin {
             id: 'fine-grained-pat',
             kind: 'manual',
             setup: {
-              url: 'https://github.com/settings/personal-access-tokens/new',
-              checklist: ['Generate a [fine-grained personal access token] and choose its resource owner, repositories, and expiration.', 'Grant the repository and organization permissions needed for the actions you want to use; an organization may require approval.', 'Copy the generated token and paste it here.'],
+              // GitHub fills its form from these; the person can still change every choice before generating.
+              // https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+              url: 'https://github.com/settings/personal-access-tokens/new?name=Happier&contents=write&pull_requests=write&issues=write&actions=write&statuses=write&repository_hooks=write',
+              checklist: ['Generate a [fine-grained personal access token] and choose its resource owner, repositories, and expiration.', 'The permissions Happier uses are already chosen; remove any you do not want. An organization may require approval.', 'Copy the generated token and paste it here.'],
               createKeyTitle: 'Open GitHub fine-grained tokens',
             },
             credentialOrigin: 'authentication',

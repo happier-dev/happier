@@ -25,6 +25,7 @@ import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from './actions/hostingActionI
 import { GITHUB_DEPLOYMENT_MONITORING_OPEN_ACTION_ID } from './actions/deploymentMonitoring.js';
 import { GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID } from './actions/deploymentReviewProtocol.js';
 import { LOCAL_ACT_ACTION_IDS } from './actions/local/contracts.js';
+import { GITHUB_CONNECTED_ACCOUNT_ID } from './observations/githubProviderContracts.js';
 import { GITHUB_CI_MOUNTED_ACTION_ID_V1 } from './actions/mounted.js';
 import { GITHUB_OVERVIEW_TARGET_ACTION_ID } from './actions/overviewContracts.js';
 import { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './releases/contracts.js';
@@ -171,6 +172,18 @@ async function readPackedGitHubBrandAsset(): Promise<Buffer> {
 }
 
 describe('GitHub SCM manifest', () => {
+  it('opens the GitHub token page with the rights a pull request preview needs already chosen', () => {
+    const mode = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(account => account.id === GITHUB_CONNECTED_ACCOUNT_ID)
+      ?.authentication.modes.find(candidate => candidate.id === 'fine-grained-pat');
+    if (mode?.kind !== 'manual' || !mode.setup) throw new Error('Expected the fine-grained token guide');
+    const url = new URL(mode.setup.url);
+    expect(url.origin + url.pathname).toBe('https://github.com/settings/personal-access-tokens/new');
+    // The watcher writes the repository webhook and the preview's commit status, and reads the source and pull request.
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      repository_hooks: 'write', statuses: 'write', contents: 'write', pull_requests: 'write',
+    });
+  });
+
   it('registers CI resource navigation on its real destinations without claiming Triage’s SCM card slot', () => {
     const views = PLUGIN_MANIFEST.contributes.ui!.views!;
     expect(views.filter(view => view.container === 'scmPullRequest')).toEqual([]);
