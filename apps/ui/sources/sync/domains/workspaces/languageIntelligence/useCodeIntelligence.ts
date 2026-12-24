@@ -57,7 +57,8 @@ export function useCodeIntelligence(input: UseCodeIntelligenceInput) {
         ? input.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : input.accountLifetime
         : null;
     const serverId = input.scope?.serverId;
-    const machineId = input.scope?.machineId;
+    // A folder on a server has no files on its Machine, so the Machine's language servers can't read it.
+    const machineId = input.scope?.workspace ? undefined : input.scope?.machineId;
     const rootPath = input.scope?.rootPath;
     const hasInlineSuggestions = Boolean(input.inlineSuggestions);
     const controllerInput = React.useMemo<CodeIntelligenceControllerInput | null>(() => {

@@ -18,6 +18,19 @@ describe('retained File-page code intelligence holder', () => {
         try { expect(hook.getCurrent().controller).not.toBeNull(); }
         finally { await hook.unmount(); }
     });
+    it('asks no language server for a folder on a server, whose files the machine does not have', async () => {
+        const accountLifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: 'holder-home', accountId: 'holder-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const scope = { serverId: 'holder-home', machineId: 'machine', rootPath: '/repo',
+            workspace: { kind: 'managed' as const, controller: { machineId: 'machine', installationId: 'installation-1' }, managedId: 'managed-1', rootPath: '/repo' } };
+        const liveValue = { get: () => '# Heading' };
+        const hook = await renderHook(() => useCodeIntelligence({ scope, path: 'a.md', languageId: 'markdown', active: true, editing: true,
+            liveValue, accountLifetime, openLocation() {} }));
+        try { expect(hook.getCurrent().controller).toBeNull(); }
+        finally { await hook.unmount(); }
+    });
     it('keeps controller and subscriptions when command focus leaves and releases them on unmount', async () => {
         const accountListeners = new Set<() => void>();
         const textListeners = new Set<() => void>();
