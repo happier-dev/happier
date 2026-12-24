@@ -2083,10 +2083,12 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                 if (typeof row.Image !== 'string') return nativeRefusal('deployment_generation_unavailable');
                                 await identity.prove(row.Image, pin(service));
                                 if (record(row.State)) {
-                                    const { Status, ExitCode } = row.State;
-                                    input.stageOutput.appendRedacted('stderr', Buffer.from(`\n${service}: ${String(Status)} (exit ${String(ExitCode)})\n`));
-                                    // A restart policy leaves the stopped service "restarting" between two starts.
-                                    if ((Status === 'exited' || Status === 'restarting') && typeof ExitCode === 'number' && Number.isInteger(ExitCode) && ExitCode > 0) {
+                                    // A restart policy leaves the stopped service "restarting" between two starts, then "running" again.
+                                    const runsAgain = row.State.Status === 'running' && generation.restarted(row);
+                                    const Status = runsAgain ? 'restarted' : row.State.Status;
+                                    const ExitCode = runsAgain ? await generation.readPreviousExitCode(row, request.signal) : row.State.ExitCode;
+                                    input.stageOutput.appendRedacted('stderr', Buffer.from(`\n${service}: ${String(Status)} (exit ${String(ExitCode ?? 'unknown')})\n`));
+                                    if ((Status === 'exited' || Status === 'restarting' || Status === 'restarted') && typeof ExitCode === 'number' && Number.isInteger(ExitCode) && ExitCode > 0) {
                                         exits.push({ id: row.Id, service, exitStatus: ExitCode });
                                     }
                                 }
@@ -2118,7 +2120,11 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                 projectActionFailureCauseV1(captureError, 'deployment.logs.capture', { allowUnknownErrorCode: false }));
                         }
                     }
-                    const original = parseActionExecuteFailure(error) ?? (isPluginError(error) ? parseActionExecuteFailure(error.cause) : null);
+                    // Happier's own readiness refusal carries only its reason; Compose's failure carries a typed cause.
+                    const original = parseActionExecuteFailure(error) ?? (isPluginError(error) ? parseActionExecuteFailure(error.cause) ?? {
+                        ok: false as const, errorCode: error.code, error: error.code,
+                        failureCause: projectActionFailureCauseV1(error, 'deployment.native.activate'),
+                    } : null);
                     const command = original && DeploymentFailureRecoveryV1Schema.safeParse(original.details).data?.nativeCompose;
                     const enriched = activationFailure && original?.errorCode === 'native_failed'
                         ? createActionExecuteFailureError({ ...original, details: projectDeploymentFailureRecoveryV1({

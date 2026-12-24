@@ -51,6 +51,17 @@ export function createNativeComposeGenerationProof(input: Readonly<{
     };
     return {
         snapshot: read,
+        /** Restarted since the baseline: Docker reads as running again and no longer shows the exit. */
+        restarted: (row: Container) => row.RestartCount > (baseline?.get(row.Id) ?? 0),
+        /** The exit code of the start before the current one, which Docker keeps in its events only. Both bounds are its own clock. */
+        async readPreviousExitCode(row: Container, signal?: AbortSignal): Promise<number | undefined> {
+            if (typeof row.Created !== 'string' || !record(row.State) || typeof row.State.StartedAt !== 'string') return undefined;
+            const last = (await input.run(['events', '--since', row.Created, '--until', row.State.StartedAt, '--filter', `container=${row.Id}`,
+                '--filter', 'event=die', '--format', '{{json .}}'], signal)).stdout.trim().split('\n').at(-1);
+            const event: unknown = last ? JSON.parse(last) : undefined;
+            const code = record(event) && record(event.Actor) && record(event.Actor.Attributes) ? Number(event.Actor.Attributes.exitCode) : NaN;
+            return Number.isInteger(code) ? code : undefined;
+        },
         async captureBaseline(signal?: AbortSignal) {
             const snapshot = await read(signal);
             baseline = new Map(snapshot.rows.map(row => [row.Id, row.RestartCount]));

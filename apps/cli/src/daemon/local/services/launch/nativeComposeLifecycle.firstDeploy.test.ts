@@ -12,14 +12,14 @@ import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/o
 import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 
-it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'restartLoop', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
+it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'restartLoop', 'restarted', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-first-deploy-'));
     const captures = new Set<ProjectNativeEffectCaptureForHost>();
     try {
         const docker = await createOwnServerDockerBoundary(join(root, 'docker'));
         const image = await docker.registerImage('app', 'first');
         const database = await docker.registerImage('db', 'incumbent');
-        await docker.failImageHealth(image.configDigest);
+        if (mode !== 'restarted') await docker.failImageHealth(image.configDigest);
         if (mode === 'missingVariable' || mode === 'restartLoop') await docker.exitImage(image.configDigest, 78);
         const signal = new AbortController().signal;
         const source = { environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'first', machineId: 'machine',
@@ -63,16 +63,27 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
             if (mode === 'imageCleanupWarning' && request.args[0] === 'image' && request.args[1] === 'rm') {
                 return { exitCode: 1, stdout: '', stderr: 'fixture image removal refused' };
             }
+            // Docker keeps the exit code of an earlier start in its events only.
+            if (mode === 'restarted' && request.args[0] === 'events') {
+                expect(request.args).toContain('--until');
+                return { exitCode: 0, stdout: [1, 78].map(code => JSON.stringify({ Action: 'die', Actor: { Attributes: { exitCode: String(code) } } })).join('\n'), stderr: '' };
+            }
             const output = await realIo.run(request);
             // Between two starts of its restart policy Docker reports the same exit as "restarting".
             if (mode === 'restartLoop' && request.args.includes('inspect')) return { ...output, stdout: output.stdout.replaceAll('"exited"', '"restarting"') };
+            // The restart policy already started it again: it reads as running, and only the count tells.
+            if (mode === 'restarted' && incumbentIds && request.args.includes('inspect') && request.args.includes('container')) {
+                const rows = JSON.parse(output.stdout) as Array<Record<string, unknown> & { Id: string; State: object }>;
+                return { ...output, stdout: JSON.stringify(rows.map(row => incumbentIds.includes(row.Id) ? row : { ...row, RestartCount: 1,
+                    Created: '2026-12-24T04:59:50.772498512Z', State: { ...row.State, StartedAt: '2026-12-24T04:59:54.824683191Z' } })) };
+            }
             if (cancelAfterUp && request.args.includes('up')) candidateController.abort();
             if (mode === 'unprovedRemoval' && request.args[0] === 'container' && request.args[1] === 'rm') removalUnproved = true;
             return output;
         } };
         const native = (services: readonly string[], images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
             files: ['compose.yaml'], services, images, io,
-            ...(mode === 'missingVariable' || mode === 'restartLoop' ? { stageOutput: { appendRedacted() {}, assertWritten() {} } } : {}),
+            ...(mode === 'missingVariable' || mode === 'restartLoop' || mode === 'restarted' ? { stageOutput: { appendRedacted() {}, assertWritten() {} } } : {}),
             storage: { runtimeMachineCount: 1, ...(mode.startsWith('preview')
                 ? { previewDataVolumes: [{ service: 'app', target: '/data' }] } : {}) }, async settleNative() {
                 await Promise.all([...captures].map(capture => capture.waitForSettlement()));
@@ -119,7 +130,7 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 expect(capturedLogs).toHaveLength(2);
                 expect(capturedLogs).toEqual(expect.arrayContaining(incumbentIds));
                 return;
-            } else if (mode === 'restartLoop') {
+            } else if (mode === 'restartLoop' || mode === 'restarted') {
                 const error = await activation.catch((failure: unknown) => failure);
                 const failure = projectDeploymentReceiptFailure(projectDeploymentException(error), 'activate');
                 expect(failure).toMatchObject({ nativeActivation: { service: 'app', exitStatus: 78 } });
