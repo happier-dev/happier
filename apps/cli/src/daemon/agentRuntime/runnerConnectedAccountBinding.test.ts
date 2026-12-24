@@ -97,7 +97,7 @@ it.each(['lent', 'none'] as const)("another person's Session gives its Agent onl
       surface: 'agent', session: { id: 'session' }, signal: new AbortController().signal, isOccurrenceCurrent: () => true }, {
       filesystemRoots: { pluginData: '/tmp/unused', workspace: '/tmp/unused', projects: new Map<string, string>() },
       ...readRunnerConnectedAccountBinding({ sessionId: 'session', connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
-        belongsToAnotherAccount: true, ...(given === 'lent' ? { lentConnectedAccountsOwner: lent.owner } : {}) }).binding,
+        sessionAccountId: 'guest', installedAccountId: 'owner', ...(given === 'lent' ? { lentConnectedAccountsOwner: lent.owner } : {}) }).binding,
       hostAccessRequests: [{ required: true, request: { id: 'primary', capability: 'connectedAccounts', reason: 'Use lent account',
         scope: { serviceRefs: ['account'], operations: ['use'], materializationKinds: ['environment'] } } }],
     });

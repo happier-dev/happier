@@ -524,7 +524,7 @@ const startAsGuestInApp = async ({ rpc, session, requesterWorkAttributionV1: own
       authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_admitted_home',
       machineId: owner.machineId, installationId: owner.installationId, actionId: 'execution.run.start', requestId: 'guest-start',
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: session.sessionId } } }) });
-  const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { sessionId: session.sessionId, ...start, modelSelection: null, connectedServices: null }, {
+  const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { sessionId: session.sessionId, modelSelection: null, connectedServices: null, ...start }, {
     verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' }, rpcContext: { callerInputAuthorization: signed, machineAdmission: { actorAccountId: 'guest', custodianAccountId: owner.accountId,
       machineId: owner.machineId, installationId: owner.installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } });
   expect(raw, JSON.stringify(raw)).toMatchObject({ runId: expect.any(String) });
@@ -533,6 +533,42 @@ const startAsGuestInApp = async ({ rpc, session, requesterWorkAttributionV1: own
 
 const ownerAccounts = { v: 2 as const, bindingsByServiceId: {
   'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'owner-work' } } };
+
+it.each([
+  { starter: 'a guest', title: "a guest, without the Session's account" },
+  { starter: 'a guest', title: "a guest, without the model that account pays for", parentModelSelection: { source: 'connected_account' as const,
+    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, purpose: 'upstream' }, endpointTemplateId: 'responses',
+    agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'paid-model' } },
+  { starter: 'the owner', title: "the owner, with the Session's account" },
+])("starts a Run in the owner's Session for $title, when they name none in the App", async ({ starter, parentModelSelection }) => {
+  const accounts: unknown[] = [];
+  const opened: AgentSessionOpenRequest[] = [];
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools, parentMetadata: { machineId: 'admitted-machine' },
+    parentConnectedServices: ownerAccounts, parentModelSelection, connectedAccounts: request => { accounts.push(request.connectedServices); return { ACME_ACCOUNT: 'owner-work' }; },
+    registerHomeRoutes, async run(fixture) {
+    const { agentIdentity, rpc, session } = fixture;
+    const failures = serveRunAgents(fixture, async (_tools, request) => { opened.push(request); });
+    // The App leaves out the model and the account the person didn't touch.
+    const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Tidy up.',
+      permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', modelSelection: undefined, connectedServices: undefined };
+    let runId: string;
+    if (starter === 'a guest') runId = await startAsGuestInApp(fixture, start);
+    else {
+      const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { sessionId: session.sessionId, ...start },
+        { verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' } });
+      expect(raw, JSON.stringify(raw)).toMatchObject({ runId: expect.any(String) });
+      ({ runId } = raw as { runId: string });
+    }
+    await vi.waitFor(async () => { expect([failures, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+      { signal: new AbortController().signal, callerAuthority: 'present_user' } as never)]).toMatchObject([[], { run: { status: 'succeeded' } }]); },
+    { timeout: 60_000, interval: 500 });
+    const state = (await readRetainedExecutionRunRecord(runId))?.state;
+    expect(state?.launch?.connectedServicesSelection).toEqual(starter === 'a guest' ? null : ownerAccounts);
+    expect(state?.launch?.modelSelection).toBeUndefined();
+    expect(accounts).toEqual(starter === 'a guest' ? [] : [ownerAccounts]);
+    expect(opened).toHaveLength(1);
+  } });
+}, 120_000);
 
 it.each([
   { title: 'a guest continues the owner\'s Run', starter: 'alice', taker: 'guest' },

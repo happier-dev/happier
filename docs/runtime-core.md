@@ -1968,6 +1968,12 @@ known direct Team credential returns `execution_run_child_choice_required`
 with `noRunCreated`. Missing registrations and failed validation still return
 the generic start-context refusal through Actions.
 
+A Run another person starts in the owner's Session without naming an account
+inherits neither the Session's accounts nor a model one of them pays for. It
+starts on the Agent's default model, or on the Session's model when that needs
+no account. An account they name themselves is refused with
+`connected_account_not_lent`, because none travels with such a Run.
+
 Attached SCM summary Runs inherit the applied parent when available; otherwise
 they use the configured summary model with the child Account's default route.
 If that default belongs to another Agent, SCM submits it through canonical

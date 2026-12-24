@@ -14,7 +14,10 @@ export function readRunnerConnectedAccountBinding(input: Readonly<{
   connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
   requester?: Pick<RequesterSessionRuntimeContext, 'connectedAccountsOwner' | 'connectedServiceRuntimeRegistry'>;
   lentConnectedAccountsOwner?: StablePluginConnectedAccountsOwner;
-  belongsToAnotherAccount?: boolean;
+  /** Whom the Session, this Run and this computer belong to. A Run of nobody known has null; one its start didn't name has none. */
+  sessionAccountId?: string;
+  runAccountId?: string | null;
+  installedAccountId?: string;
 }>) {
   const requester = input.requesterWorkAttribution;
   const registry = input.runKey ? input.connectedServiceRuntimeRegistry.scopeToRequester(target =>
@@ -27,9 +30,12 @@ export function readRunnerConnectedAccountBinding(input: Readonly<{
     throw new PluginError({ code: 'credential_scope_denied', retryable: false,
       message: 'Execution Run material belongs to a different requester or Session' });
   }
+  // Accounts chosen for a Run stay with it. Without any, its own person counts, who may be a guest in this Session.
+  const accountId = target?.exactPurposeBindingSubjectId || input.runAccountId === undefined ? input.sessionAccountId : input.runAccountId;
   // The accounts lent to the Session come first, then the person's own. The installed person's are never a substitute.
-  const connectedAccountsOwner = input.lentConnectedAccountsOwner ?? input.requester?.connectedAccountsOwner
-    ?? (input.belongsToAnotherAccount ? noConnectedAccountsOwner : undefined);
+  const ownAccountsOwner = accountId === input.sessionAccountId
+    ? input.lentConnectedAccountsOwner ?? input.requester?.connectedAccountsOwner : undefined;
+  const connectedAccountsOwner = ownAccountsOwner ?? (accountId === input.installedAccountId ? undefined : noConnectedAccountsOwner);
   return {
     target,
     // The scoped view follows the admitted Run's canonical auth refresh, while

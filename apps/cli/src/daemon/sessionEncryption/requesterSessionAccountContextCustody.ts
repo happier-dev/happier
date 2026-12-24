@@ -81,13 +81,17 @@ export function readTrackedRequester(tracked: Pick<TrackedSession, 'requesterWor
     ?? (scoped && { ...scoped.attribution, serverId });
 }
 
+/** The Account a Session on this computer runs for, when its start named one. The Account this daemon runs for otherwise. */
+export function readSessionAccountId(session: Parameters<typeof readTrackedRequester>[0]
+  & Pick<TrackedSession, 'requesterSessionRuntimeContext'>): string | undefined {
+  // Only the Account is read, so the Home needs no name here.
+  return (session.requesterSessionRuntimeContext?.bootstrap.attribution ?? readTrackedRequester(session, ''))?.accountId;
+}
+
 /** Whether a Session on this computer belongs to somebody other than the Account this daemon runs for. */
-export function isAnotherAccountsSession(session: Parameters<typeof readTrackedRequester>[0]
-  & Pick<TrackedSession, 'requesterSessionRuntimeContext'>, custodianAccountId: string | null): boolean {
-  const requester = session.requesterSessionRuntimeContext?.bootstrap.attribution 
-    // Only the Account is compared, so the Home needs no name here.
-    ?? readTrackedRequester(session, '');
-  return requester !== undefined && requester.accountId !== custodianAccountId;
+export function isAnotherAccountsSession(session: Parameters<typeof readSessionAccountId>[0], custodianAccountId: string | null): boolean {
+  const accountId = readSessionAccountId(session);
+  return accountId !== undefined && accountId !== custodianAccountId;
 }
 
 /**

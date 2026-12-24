@@ -87,50 +87,56 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
   }
 });
 
-it('projects the detached OpenCode Run exact profile through its requester Account owner instead of the parent binding', async () => {
-  const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
-    id: 'token', kind: 'manual', outcomeReconciliation: 'none',
-    fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
-  }] });
-  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, {
-    manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
-      connectedAccountDescriptors: [{ id: 'subscription', title: 'Subscription', authentication }],
-      agents: [{ id: 'agent', title: 'OpenCode account binding fixture', runtime: { kind: 'custom' }, primary: 'sessions',
-        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-        connectedAccounts: [{ purpose: 'openai-codex-model-request', service: 'subscription', materializationKinds: ['httpHeaders'] }] }],
-    } }),
-    files: {
-      'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("Binding observation cannot run inference"); } } }; }',
-      'daemon.mjs': `import { factory } from './agent.mjs';
-        export function activate(api) {
-          const unused = async () => { throw new Error('Binding observation cannot invoke account credentials'); };
-          api.connectedAccounts.register('subscription', {
-            authentication: { modes: { token: { kind: 'manual', complete: unused } } },
-            refresh: unused, revoke: unused, status: unused, materialize: unused,
-          });
-          api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
-        }`,
-    },
-  }, createPluginReloadController());
-  const service = { pluginId: h.retainedAgent.pluginId, localId: 'subscription' };
-  const purpose = { consumer: { pluginId: h.retainedAgent.pluginId, localId: h.retainedAgent.localAgentId }, purpose: 'openai-codex-model-request' };
+const accountAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+  id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+  fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+}] });
+const accountAgentPlugin: Parameters<typeof createInstalledProjectAgentDaemonFixture>[3] = {
+  manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
+    connectedAccountDescriptors: [{ id: 'subscription', title: 'Subscription', authentication: accountAuthentication }],
+    agents: [{ id: 'agent', title: 'OpenCode account binding fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'openai-codex-model-request', service: 'subscription', materializationKinds: ['httpHeaders'] }] }],
+  } }),
+  files: {
+    'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("Binding observation cannot run inference"); } } }; }',
+    'daemon.mjs': `import { factory } from './agent.mjs';
+      export function activate(api) {
+        const unused = async () => { throw new Error('Binding observation cannot invoke account credentials'); };
+        api.connectedAccounts.register('subscription', {
+          authentication: { modes: { token: { kind: 'manual', complete: unused } } },
+          refresh: unused, revoke: unused, status: unused, materialize: unused,
+        });
+        api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+      }`,
+  },
+};
+function createAccountOwner(accountIds: readonly string[], defaultAccountId?: string) {
+  const service = { pluginId: 'acme.project-launch', localId: 'subscription' };
+  const purpose = { consumer: { pluginId: service.pluginId, localId: 'agent' }, purpose: 'openai-codex-model-request' };
   // Account metadata transport is the boundary; binding and target resolution stay real.
   const resolver = createPurposeTargetResolver({ available: true,
-    resolveService: async () => ({ service, authentication }),
-    listAccounts: async () => ['parent-profile', 'judge-profile'].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+    resolveService: async () => ({ service, authentication: accountAuthentication }),
+    listAccounts: async () => accountIds.map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
       ref: { service, accountId }, authenticationModeId: 'token', status: 'connected', revisionSemantics: 'revisioned',
       credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
       configurationRevision: null, scopes: [], displayName: accountId,
     })),
   });
   const unused = async () => { throw new Error('Binding observation cannot select or materialize credentials'); };
+  const binding = (accountId: string) => ({ purpose, target: { kind: 'account' as const, account: { service, accountId } } });
   const owner = createConnectedAccountPurposeBindingOwner({
-    store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
+    store: { read: async () => ({ v: 1 as const, bindings: defaultAccountId ? [binding(defaultAccountId)] : [] }), update: unused, subscribe: () => ({ dispose() {} }) },
     resolveTarget: resolver, selectTarget: unused, materializeAccount: unused,
     projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
   });
+  return { owner, purpose, service, binding };
+}
+
+it('projects the detached OpenCode Run exact profile through its requester Account owner instead of the parent binding', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, accountAgentPlugin, createPluginReloadController());
+  const { owner, purpose, service, binding } = createAccountOwner(['parent-profile', 'judge-profile']);
   h.tracked.requesterSessionRuntimeContext = { ...h.requester, connectedAccountsOwner: owner };
-  const binding = (accountId: string) => ({ purpose, target: { kind: 'account' as const, account: { service, accountId } } });
   const parentLease = owner.activatePurposeBindings({ subject: { kind: 'session', sessionId: h.sessionId },
     purposes: [purpose], bindings: [binding('parent-profile')] });
   const runId = 'judge-with-exact-connected-profile';
@@ -345,4 +351,32 @@ it.each([
     expect(refused.json()).toMatchObject({ code: 'plugin_services_retained_generation_untrusted' });
   }
   phase = 'complete';
+});
+
+it.each([
+  { starter: 'a guest', accountId: 'guest', expected: null },
+  { starter: 'the owner', accountId: 'custodian', expected: 'owner-default' },
+  { starter: "the owner's Agent", accountId: null, expected: 'owner-default' },
+] as const)("gives a Run of $starter in the owner's Session only that person's account", async ({ accountId, expected }) => {
+  const { owner, purpose } = createAccountOwner(['owner-default'], 'owner-default');
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, accountAgentPlugin, createPluginReloadController(),
+    { ordinaryAccountSession: true, pluginRuntimeOptions: { connectedAccounts: owner } });
+  const snapshot = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId },
+    ...(accountId ? { nativeRequester: { kind: 'isolated', separationRequired: accountId === 'guest',
+      requester: { ...h.requester.bootstrap.attribution, accountId } } } : {}) });
+  if (!snapshot.ok || snapshot.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
+  const { snapshotId } = snapshot.result;
+  const run = () => h.operationBase('run-without-account');
+  try {
+    expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...run(), executionRunCwd: h.cwd }, snapshotId)).toMatchObject({ ok: true });
+    const selected = await h.dispatch({ kind: 'plugin_connected_accounts.get_binding_v1', ...run(), purpose: purpose.purpose }, snapshotId);
+    if (!selected.ok || selected.result.kind !== 'plugin_services.result_v1') throw new Error(`Missing connected binding: ${JSON.stringify(selected)}`);
+    const binding = decodeRunnerDaemonPluginServiceWireValueV1(selected.result.value);
+    if (expected) expect(binding).toMatchObject({ account: { accountId: expected } });
+    else expect(binding).toBeNull();
+  } finally {
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...run() }, snapshotId);
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+  }
 });

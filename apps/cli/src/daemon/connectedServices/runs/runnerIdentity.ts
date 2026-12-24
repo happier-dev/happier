@@ -6,9 +6,9 @@ import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
-import { keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
-import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader } from '../sessionGrants/lentConnectedAccounts';
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession } from '../sessionGrants/lentConnectedAccounts';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
@@ -85,8 +85,12 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const runnerIdentity = resolveTrackedSessionRunnerIdentity(tracked);
     const runnerStartTimeMs = runnerIdentity?.processStartTimeMs;
     if (runId !== undefined && (!runnerIdentity || runnerIdentity.pid !== runnerPid)) return null;
+    // The Run's own person, when its start named one. The accounts of this Machine's owner stay theirs.
+    const runRequester = record?.state.nativeRequester;
+    const othersRun = runRequester !== undefined && ![readSessionAccountId(tracked), params.externalActionAccountId]
+      .some(accountId => accountId !== undefined && accountId === runRequester?.requester.accountId);
     return Object.freeze({ identity: tracked, parentSessionId,
-      ...(keepsAccountContentClosed(tracked, params.externalActionAccountId)
+      ...(othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
         ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),
       isCurrent: () => {
         const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);

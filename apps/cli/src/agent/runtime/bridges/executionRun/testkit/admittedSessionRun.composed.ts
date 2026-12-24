@@ -130,6 +130,7 @@ type AdmittedSessionRunOptions = Readonly<{
   }>;
   fork?: boolean;
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
+  parentModelSelection?: Extract<import('@happier-dev/protocol/providers/selection/v2').PersonalSessionModelRef, { source: 'connected_account' }>;
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
@@ -1119,7 +1120,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler,
       ...(options?.resume ? { readAppliedChildSelection: async () => ({ status: 'applied' as const,
-        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, connectedServices: null }) } : {}),
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: options.parentModelSelection?.modelId ?? null,
+        ...(options.parentModelSelection ? { modelSelection: options.parentModelSelection } : {}), connectedServices: options.parentConnectedServices ?? null }) } : {}),
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot });
   }
   const rpc = session.rpcHandlerManager;

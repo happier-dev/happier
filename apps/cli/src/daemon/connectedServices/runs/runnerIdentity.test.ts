@@ -10,6 +10,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 
 let directory: string;
@@ -66,4 +67,28 @@ it.each([
   if (!lends) return expect(identity.lentConnectedAccounts).toBeUndefined();
   expect(read('own')).toMatchObject({ ok: true });
   expect(read('of-the-owner')).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+});
+
+it.each([
+  { starter: 'a guest', accountId: 'guest', ownersAccounts: false },
+  { starter: 'the owner', accountId: 'owner', ownersAccounts: true },
+  { starter: "the owner's Agent", accountId: undefined, ownersAccounts: true },
+  { starter: 'nobody known', accountId: null, ownersAccounts: false },
+])("looks up an account named for a Run of $starter in the owner's Session among that person's accounts", async ({ accountId, ownersAccounts }) => {
+  const tracked = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242, processStartTimeMs: 1,
+    startedBy: 'daemon' as const, happySessionId: 'session' };
+  await retainExecutionRunState({ ...run('running'), sessionId: 'session', requesterWorkAttributionV1: undefined,
+    ...(accountId === undefined ? {} : { nativeRequester: accountId === null ? null : { kind: 'isolated' as const,
+      separationRequired: accountId === 'guest', requester: { ...run('running').requesterWorkAttributionV1!, accountId } } }) });
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: 'owner', trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), isCurrent: () => true,
+    getApiMachineForSessions: () => null });
+  const identity = await capture({ runnerPid: 4242, runId: 'run-b' });
+  if (!identity || !('identity' in identity)) throw new Error('The Run was not captured');
+  expect(identity.parentSessionId).toBe('session');
+  // Without a reader of lent accounts the name is looked up among the Session's, here the owner's.
+  const answer = identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'of-the-owner' } } });
+  if (ownersAccounts) expect(answer).toBeUndefined();
+  else expect(answer).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
 });

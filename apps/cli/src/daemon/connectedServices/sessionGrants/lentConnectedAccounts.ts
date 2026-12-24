@@ -79,6 +79,11 @@ export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignIns
   };
 }
 
+/** A Run in somebody else's Session has none: no account comes along with it, and the Session's belong to its own person. */
+export const readConnectedAccountsInOthersSession: ReadLentConnectedAccounts = connectedServices =>
+  parseConnectedServiceBindingSelections(connectedServices).length === 0 ? { ok: true, accounts: new Map() }
+    : refuse('connected_account_not_lent', "This Session belongs to somebody else, so your Run here can't use the chosen AI account. Start your own Session with your account.");
+
 /** The incumbent account owners on top of the lent accounts. Throws the typed refusal. */
 export async function openLentConnectedAccounts(input: Readonly<{
   read: ReadLentConnectedAccounts;

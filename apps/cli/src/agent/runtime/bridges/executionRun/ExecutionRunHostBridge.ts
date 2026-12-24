@@ -3231,8 +3231,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   /** A Run started by another Run's Agent takes that Run's selection. A side question continues the Session's own conversation. */
   private readAppliedParentSelectionReader(params: ExecutionRunManagerStartParams): ExecutionRunAppliedParentSelectionReader | undefined {
     const callingRunId = params.intent === 'side_question' ? undefined : params.workerUpdateParentRunId;
-    return callingRunId ? () => readExecutionRunAppliedChildSelection(this.runs.get(callingRunId))
-      : this.sessionInteractionHost?.readAppliedChildSelection;
+    if (callingRunId) return () => readExecutionRunAppliedChildSelection(this.runs.get(callingRunId));
+    const read = this.sessionInteractionHost?.readAppliedChildSelection;
+    const { nativeRequester } = params;
+    if (!read || nativeRequester === undefined || nativeRequester?.requester.accountId === this.runtimeAccountId) return read;
+    // The Session's accounts belong to its own person. Somebody else's Run takes neither those nor a model they pay for.
+    return async options => {
+      const selection = await read(options);
+      if (selection.status !== 'applied') return selection;
+      const { modelSelection } = selection;
+      return modelSelection && 'source' in modelSelection
+        ? { status: 'applied', backendTarget: selection.backendTarget, modelId: null, connectedServices: null }
+        : { ...selection, connectedServices: null };
+    };
   }
 
   private readStartLimits(runId: string): AgentStartCallerLimitsV1 {
