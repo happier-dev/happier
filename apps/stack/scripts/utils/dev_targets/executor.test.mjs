@@ -40,11 +40,7 @@ writeFileSync(join(sourceFixtureDir, 'apps/cli/src/test-setup.unit.ts'),
 test.after(() => rmSync(sourceFixtureDir, { recursive: true, force: true }));
 
 function runDevTargetCommand(options, dependencies) {
-  return runDevTargetCommandImpl({ sourceDir: sourceFixtureDir, ...options,
-    // Transport fixtures do not inherit real host cut records. Tests of naming
-    // supply their own storage and clear the forwarded result explicitly.
-    env: { HAPPIER_STACK_RETAINED_QA_CUTS: '[]', ...(options.env ?? process.env) },
-  }, dependencies);
+  return runDevTargetCommandImpl({ sourceDir: sourceFixtureDir, ...options }, dependencies);
 }
 
 const target = {
@@ -130,7 +126,7 @@ createInterface({input: process.stdin}).on('line', line => {
     alias: target.ssh, cliHomeDir: target.cliHomeDir, executorRepoDir: '/home/dev/executor', config: '/dev/null',
     hostMemoryFloorKiB: 2048, hostDiskFloorBytes: 3_000_000_000,
   } }, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, EXACT_TRACE: trace,
-    EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
+    EXACT_NODE: process.execPath, EXACT_PEER: peer },
   signal: AbortSignal.any([stop.signal, t.signal]),
   onCapacity(change) {
     if (change.kind === 'baseline') {
@@ -211,7 +207,7 @@ createInterface({input: process.stdin}).on('line', line => {
   const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
     alias: target.ssh, cliHomeDir: target.cliHomeDir, executorRepoDir: '/home/dev/executor', config: '/dev/null',
   } }, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, EXACT_TRACE: trace,
-    EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
+    EXACT_NODE: process.execPath, EXACT_PEER: peer },
   signal: AbortSignal.any([stop.signal, t.signal]) });
   try {
     const result = await scope.attempt({ attemptId: 'require-configured-floor',
@@ -260,26 +256,18 @@ for (const platform of ['posix', 'windows']) test(`entry graph preparation reach
   writeFileSync(join(sourceDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
   writeFileSync(join(sourceDir, 'apps/cli/package.json'), JSON.stringify({ name: '@fixture/cli' }));
   const trace = fixture.path('requests');
-  const stacksRoot = fixture.path('stacks');
-  const stateDir = join(stacksRoot, 'controller', 'qa-green');
-  mkdirSync(stateDir, { recursive: true });
-  const namedRevisions = ['1', '2', '3'].map(value => value.repeat(40));
-  writeFileSync(join(stateDir, 'checks.log'), namedRevisions.map(revision => `today NAMED rev=${revision}\n`).join(''));
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content:
     '#!/bin/sh\nfor arg in "$@"; do last=$arg; done\nprintf "%s\\n" "$last" >> "$TRACE"\n' });
   const result = await runDevTargetCommand({ target: { ...target, platform }, sourceDir,
     stackBaseDir: fixture.root, commandArgs: ['node', 'apps/stack/scripts/perf/entry-load.mjs'],
     dependencyAdmission: 'skip', syncAlreadyVerified: true, provenance: 'skip',
-    env: { ...process.env, HAPPIER_STACK_STORAGE_DIR: stacksRoot, HAPPIER_STACK_RETAINED_QA_CUTS: '',
+    env: { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
       TRACE: trace, PATH: `${binDir}:${process.env.PATH}` },
   });
   assert.equal(result.code, 0);
   const requests = readFileSync(trace, 'utf8').trim().split('\n').map(request => platform === 'windows'
     ? Buffer.from(request.split(' ').at(-1), 'base64').toString('utf16le') : request).join('\n');
   assert.match(requests, /remote_validation_preparation\.mjs[\s\S]*--preparation-scope=entry-loads[\s\S]*entry-load\.mjs/);
-  assert.ok(requests.includes('HAPPIER_STACK_RETAINED_QA_CUTS'));
-  assert.ok(requests.includes(namedRevisions[1]) && requests.includes(namedRevisions[2]));
-  assert.ok(!requests.includes(namedRevisions[0]), 'the remote command consumes only the two retained names');
   if (platform === 'posix') assert.ok(requests.indexOf('--preparation-scope=entry-loads') < requests.indexOf('--heavyweight-admission'));
 });
 

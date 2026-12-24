@@ -253,7 +253,7 @@ test('explicit fresh controlled QA uses the native automatic selector over its o
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', stackBaseDir: join(root, 'qa'), sourceDir: '/repo', env }, {
       runCaptureResult: async (command, args, options) => {
         // A committed source checkout has no prepared packages, so it cannot launch the probe itself.
-        assert.equal(command, fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url)));
+        assert.equal(command, fileURLToPath(new URL('../../../bin/hstack-exec-exact', import.meta.url)));
         const projection = JSON.parse(await readFile(options.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
         assert.deepEqual(projection.commandExecution.targets, ['linux2', 'linux3']);
         assert.equal(projection.commandExecution.includeLocal, false);

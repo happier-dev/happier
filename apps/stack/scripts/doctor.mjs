@@ -214,7 +214,7 @@ async function main() {
       if (process.platform !== 'win32') {
         const { config, path } = await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
         if (config.targets.some((target) => target.name === 'mac-host' && target.platform === 'posix')) {
-          const result = await runCaptureResult(fileURLToPath(new URL('../bin/hstack-exec', import.meta.url)), [
+          const result = await runCaptureResult(fileURLToPath(new URL('../bin/hstack-exec-exact', import.meta.url)), [
             '--target=mac-host', '--', 'node', 'apps/stack/scripts/ghops_credential_broker.mjs', '--status',
           ], { env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path } });
           const parsed = result.exitCode === 0 ? JSON.parse(result.out) : { health: { ok: false }, status: 'unavailable' };

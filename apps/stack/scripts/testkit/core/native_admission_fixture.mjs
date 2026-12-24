@@ -127,7 +127,7 @@ async function writeOwnedForward(checkout, path, ownerPath) {
 }
 
 export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores, hostLoad,
-  launcherSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec'),
+  launcherSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec-exact'),
   admissionStateSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_STATE || join(sourceRoot, 'apps/stack/scripts/utils/proc/native_host_admission_state.sh'),
   admissionBrokerSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_BROKER || join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_broker.mjs'),
   admissionClientSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_CLIENT || join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_client.mjs'),
@@ -483,7 +483,7 @@ export function installWorkspaceAdmissionProcessAdapter({ launcher, binDir = nul
   const originalSpawn = childProcess.spawn;
   const originalFork = childProcess.fork;
   const originalExecve = process.execve;
-  const canonicalLauncher = join(sourceRoot, 'apps/stack/bin/hstack-exec');
+  const canonicalLauncher = join(sourceRoot, 'apps/stack/bin/hstack-exec-exact');
   const custodyModule = join(sourceRoot, 'apps/stack/scripts/utils/proc/proc.mjs');
   const remapCommand = command => command === canonicalLauncher ? launcher : command;
   // A real package build prepends its Node/tool bins. Restore the fixture's
@@ -537,7 +537,7 @@ export async function installNativeAdmissionControllerFixture(t, root, { env: ba
   };
   let source = await readFile(native.launcher, 'utf8');
   source = replaceOnce(source, 'script_dir=$(CDPATH= cd -- "$launcher_dir" && pwd -P) || exit 1',
-    `script_dir=${shellQuote(dirname(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec')))}`);
+    `script_dir=${shellQuote(dirname(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec-exact')))}`);
   for (const entry of ['native_host_admission_state.sh', 'native_admission_client.sh']) {
     source = replaceOnce(source, `. "$script_dir/../scripts/utils/proc/${entry}" || exit 1`,
       `. ${shellQuote(join(proc, entry))} || exit 1`);

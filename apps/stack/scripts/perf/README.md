@@ -545,7 +545,7 @@ site when available. Digests are scoped to one process. A correlated
 that event. The regular SQL count response header carries only the count.
 
 Run against a signed-in disposable browser that you own. Start it with the
-Stack browser owner and supply its CDP endpoint and page ID. For named cuts,
+Stack browser owner and supply its CDP endpoint and page ID. For committed revisions,
 verify the loaded Home and daemon revision and the served export before and
 after each run. Pass the full verified revision and use the same fixture
 name only for captures with the same seeded data, actions and measurement
@@ -655,10 +655,10 @@ budgets for `small` and `large`. The synthetic weighted pool uses
 standalone census uses the same lookup for saved and live captures. Use
 `--budgets FILE` to check a separately calibrated capture.
 Use exact Home/daemon/session-host measurements as post-commit inputs and
-named-cut browser measurements for UI regressions. Deploy the registrations
+browser measurements for UI regressions. Deploy the registrations
 through the existing rolling worker below. A registration can select a
 registry-owned invariant using `journeys: ["idleVisible"]` instead of inline
-budgets. A named-cut browser capture belongs in a paired inbox submission.
+budgets. A browser capture belongs in a paired inbox submission.
 Exit 1 identifies an overage and exit 2 identifies missing coverage.
 
 ### Native and Tauri ADE replay

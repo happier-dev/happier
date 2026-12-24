@@ -71,7 +71,7 @@ const NO_TARGET_LIFECYCLE = Symbol('NO_TARGET_LIFECYCLE');
  * worker; only the existing restart owner may subsequently retire services.
  */
 export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDir, repoDir, placement, args, env, signal, serverRequested, onPhase, onLog, sourceStartRequestId,
-  sourceRevisionDescriptorPath, uiExportAdmission, controlPreparation },
+  sourceRevisionDescriptorPath, controlPreparation },
   { runProcess = runDevTargetControlProcess, executorDependencies = {}, transferFile = transferRuntimeFile } = {}) {
   env = { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: repoDir, HAPPIER_STACK_PROCESS_KIND: 'infra',
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: placement.authority.producerStackName
@@ -142,7 +142,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
         commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
           './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker',
           JSON.stringify({ stackName, stackBaseDir: paths.stackBaseDir, repoDir: plan.target.repoDir, args: hostArgs,
-            sourceStartRequestId, uiExportAdmission, stackControl })],
+            sourceStartRequestId, stackControl })],
         environment: { ...serverConfig.environment, HAPPIER_DB_PROVIDER: serverConfig.dbProvider,
           ...(plan.services.server ? sourceWebExportDiagnosticEnv(env) : {}),
           ...projectRemoteGuestCliPayloadEnvironment(env),
@@ -686,7 +686,7 @@ export async function startStackDevTargets(
     }
   };
   const retireRemoteTarget = (target, options, { probeBeforeStop = true } = {}) => retireStackDevTarget({
-    target, options, sourceDir, sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop,
+    target, options, sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop,
   }, { runProcess, logger });
   const retireAndPublishTarget = async (plan, preserveDaemon) => {
     const { target, services } = plan;

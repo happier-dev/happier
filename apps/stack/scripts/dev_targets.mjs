@@ -830,7 +830,7 @@ async function main() {
       if (!target && (flags.has('--flush') || flags.has('--tty') || wrapperArgs.some((arg) => arg === '--env' || arg.startsWith('--env=')))) {
         throw new Error('[dev-targets] auto execution does not accept --flush, --tty, or --env; choose an exact target for those controls');
       }
-      const launcher = resolve(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec');
+      const launcher = resolve(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec-exact');
       const launcherArgs = target ? [
         '--allow-target', `--target=${target.name}`,
         ...(flags.has('--tty') ? ['--tty'] : []),

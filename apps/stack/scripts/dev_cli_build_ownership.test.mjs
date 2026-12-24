@@ -45,21 +45,14 @@ test('source-dev shared dependency publication runs outside the Stack owner proc
   });
 
   assert.deepEqual(result, { synced: true, reason: 'completed' });
-  assert.equal(
-    invocation?.command,
-    fileURLToPath(new URL('../bin/hstack-exec', import.meta.url)),
-  );
+  assert.equal(invocation?.command, process.execPath);
   assert.deepEqual(invocation?.args, [
-    '--local',
-    '--',
-    process.execPath,
     join(scriptsDir, 'syncSharedDepsForDev.mjs'),
     '--json',
     '--no-runtime-dependencies',
     'protocol',
     'agents',
   ]);
-  assert.equal(invocation?.env.HAPPIER_HSTACK_DISPATCH_CONTROL, '1');
   assert.equal(invocation?.options.cwd, root);
 });
 

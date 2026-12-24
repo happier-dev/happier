@@ -711,12 +711,16 @@ test('a refreshed seat keeps its Stack storage, ports and service flags and runs
   const next = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   execFileSync('git', ['-C', source, 'push', '--quiet', join(fixture.state, 'source.git'), 'HEAD:refs/heads/next']);
   writeFileSync(fixture.env.TEST_STACK_CALLS, '');
+  const selections = join(fixture.root, 'stack-state', 'app-seat-demo', 'source-runtime');
+  mkdirSync(selections, { recursive: true });
+  for (const component of ['server', 'daemon']) writeFileSync(join(selections, `selected-${component}.json`), '{}');
 
   const refresh = owner => spawnSync('bash', [worker, 'refresh', fixture.root, owner, 'both', 'demo', next],
     { env: fixture.env, encoding: 'utf8' });
   const foreign = refresh('lane-b');
   assert.notEqual(foreign.status, 0);
   assert.match(foreign.stderr, /does not belong/u);
+  assert.equal(existsSync(join(selections, 'selected-daemon.json')), true);
   const refreshed = refresh('lane-a');
   assert.equal(refreshed.status, 0, refreshed.stderr);
   assert.equal(refreshed.stdout.trimEnd().split('\n').at(-1), `SOURCE ${next}`);
@@ -726,6 +730,8 @@ test('a refreshed seat keeps its Stack storage, ports and service flags and runs
   assert.match(readFileSync(fixture.env.TEST_STOPS, 'utf8'), /^app-seat-demo-server\.service$/mu);
   assert.deepEqual(readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8').split('\n').filter(Boolean), ['env'],
     'refresh reuses the Stack instead of creating it again');
+  assert.equal(existsSync(join(selections, 'selected-daemon.json')), false, 'the next daemon start builds the new revision');
+  assert.equal(existsSync(join(selections, 'selected-server.json')), true);
   const env = readFileSync(join(fixture.root, 'stack-state', 'app-seat-demo', 'env'), 'utf8');
   assert.equal(env.match(/^HAPPIER_STACK_EXPO_PINNED_REVISION=.*$/gmu).at(-1), `HAPPIER_STACK_EXPO_PINNED_REVISION=${next}`);
   assert.equal(env.match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);

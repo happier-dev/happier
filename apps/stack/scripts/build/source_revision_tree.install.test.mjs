@@ -13,7 +13,6 @@ import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/exe
 import { adoptDependencyInstallation, inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { readSourceRevisionDescriptor, resolveSourceRevision } from './source_revision.mjs';
 import { captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs } from './build_source_runtime.mjs';
-import { nameQaCut, resolveQaGreenStateDir } from '../stack/qa_green.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { extractRevision, prepareRevisionInstall, resolveRevisionDependencyRoot, REVISION_DEPENDENCIES_MISMATCH_CODE } from './source_revision_install.mjs';
 import { prepareSourceRevisionBase, recordSourceTreeBases, resolveSourceTreeRevision, setSourceRevisionTreeWritable, writeSourceRevisionArchive } from './source_revision_tree.mjs';
@@ -482,9 +481,6 @@ for (const ui of ['--no-ui', '--ui=export']) {
     const archivePath = fixture.path('revision.tar.gz');
     await writeSourceRevisionArchive({ repoDir, revision: descriptor.revision, outputPath: archivePath });
     await publishCheckoutInstall({ repoDir, env });
-    if (ui === '--ui=export') {
-      await nameQaCut({ repoDir, stateDir: await resolveQaGreenStateDir({ repoDir, env }), ref: descriptor.revision });
-    }
     await rm(join(repoDir, '.git'), { recursive: true });
     let requests = 0;
     let admitted;

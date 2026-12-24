@@ -262,16 +262,11 @@ async function main() {
     noUi: flags.has('--no-ui'), consumerStackName: autostart.stackName,
     producerStackName: process.env.HAPPIER_STACK_EXPO_SOURCE_STACK }) : null;
   let functionalWebRevision;
-  if (sourceUi === 'export' && !reuseSourceRuntime && !json) {
-    const { admitQaUiExport } = await import('./stack/qa_green.mjs');
+  if (sourceUi === 'export' && flags.has('--ui-export-functional-qa') && !reuseSourceRuntime && !json) {
     const { resolveSourceRevisionIdentity, parseSourceOverlayPaths } = await import('./build/source_revision.mjs');
     const repoDir = getRepoDir(rootDir);
-    const revision = await resolveSourceRevisionIdentity({ repoDir, rev: kv.get('--rev') || 'HEAD',
+    functionalWebRevision = await resolveSourceRevisionIdentity({ repoDir, rev: kv.get('--rev') || 'HEAD',
       overlay: parseSourceOverlayPaths(kv.get('--overlay') ?? process.env.HAPPIER_STACK_SOURCE_OVERLAY ?? '') });
-    // The existing Stack process tee retains candidate diagnostics from stdout.
-    const admitted = await admitQaUiExport({ repoDir, revision, candidateReason: kv.get('--ui-export-candidate'),
-      functionalQa: flags.has('--ui-export-functional-qa'), env: process.env });
-    if (admitted.functionalQa) functionalWebRevision = revision;
   }
   if (sourceSnapshot && controlledPlacement?.target) {
     await runControlledRemoteStack({ rootDir, argv, flags, json, autostart, runtimeSnapshot: null,

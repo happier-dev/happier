@@ -29,7 +29,6 @@ import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../u
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
-import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { deriveOverlayServerClients, deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionIdentity, sourceRevisionKey, sourceRevisionTargetDescriptor, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
@@ -569,16 +568,15 @@ function revisionCloneStack(stacksRoot, treeDir) {
 }
 
 /**
- * Retain HEAD, named cuts and bases still referenced by Stack trees.
+ * Retain HEAD, the newest and previous base, and bases still referenced by Stack trees.
  * Runs on new-base creation, on Stack release and when a worker is short of space
  * (`satisfied` then ends it at the free-space target, oldest first); there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
 export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, processReferences, retiredBundles = [],
-  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts, guestPayloadRoot, satisfied = () => false }) {
+  result = { bases: [], bytes: 0 }, stackCloneIsStopped, guestPayloadRoot, satisfied = () => false }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
-  const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ repoDir, stacksRoot });
   let head;
   if (repoDir) {
     const env = { ...process.env };
@@ -591,7 +589,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
       });
   }
   let headBase = head;
-  const retainedRevision = revision => revision === head || revision === headBase || namedCuts.has(revision);
+  const retainedRevision = revision => revision === head || revision === headBase;
   liveCommands ??= await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return [];
   const pinned = dir => liveCommands.includes(dir + sep)
@@ -722,7 +720,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   // live holder, a markerless base or staging directory is a failed or killed build.
   for (const { dir, baseDir } of unpublished) {
     if (satisfied()) break;
-    if (namedCuts.has(basename(baseDir)) || (dir === baseDir ? basePinned(baseDir) : clonePinned(dir))
+    if ((dir === baseDir ? basePinned(baseDir) : clonePinned(dir))
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       if (dir === baseDir && await readJson(join(baseDir, BASE_MARKER))) return;
@@ -931,7 +929,7 @@ export async function setSourceRevisionTreeWritable(directory) {
 export function selectsSourceTreeReload({ env = process.env, revisionPinned = false } = {}) {
   const selection = String(env.HAPPIER_STACK_SOURCE_TREES ?? '').trim();
   return selection ? selection === '1'
-    : revisionPinned || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot' || isManagedQaSourceStack(env);
+    : revisionPinned || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot' || Boolean(env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim());
 }
 
 export { sourceRevisionTreesRoot } from './source_revision_install.mjs';

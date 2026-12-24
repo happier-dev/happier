@@ -1,38 +1,25 @@
 $ErrorActionPreference = 'Stop'
 
-$invocation = @($args)
-if ($invocation.Count -gt 0 -and $invocation[0] -eq '--local') {
-    $invocation = @($invocation | Select-Object -Skip 1)
+# Windows runs every command here; see hstack-exec for the options.
+$command = @($args)
+$script = $null
+while ($command.Count -gt 0 -and "$($command[0])".StartsWith('--')) {
+    $option = "$($command[0])"
+    $command = @($command | Select-Object -Skip 1)
+    if ($option -eq '--') { break }
+    if ($option -like '--script=*') { $script = $option.Substring(9); break }
+    if ($option -like '--cwd=*') { Set-Location (Join-Path "$PSScriptRoot/../../.." $option.Substring(6)) }
+    if ($option -like '--env=*=*') { $name, $value = $option.Substring(6) -split '=', 2; Set-Item "env:$name" $value }
 }
-$allowTarget = $invocation.Count -gt 0 -and $invocation[0] -eq '--allow-target'
-if ($allowTarget) {
-    $invocation = @($invocation | Select-Object -Skip 1)
-}
-if ($invocation.Count -gt 0 -and ($invocation[0] -eq '--target' -or $invocation[0].StartsWith('--target='))) {
-    if ($allowTarget) {
-        [Console]::Error.WriteLine('[preferred-execution] hstack-exec on Windows runs locally. Use hstack dev-targets exec for exact remote execution.')
-    } else {
-        [Console]::Error.WriteLine('[preferred-execution] --target requires --allow-target; use the automatic dispatcher with hstack-exec -- COMMAND [ARG...]')
-    }
-    exit 64
-}
-if ($invocation.Count -gt 0 -and $invocation[0].StartsWith('--script=')) {
-    $script = $invocation[0].Substring('--script='.Length)
-    $rest = @($invocation | Select-Object -Skip 1)
-    if ($rest.Count -gt 0 -and $rest[0] -eq '--') {
-        $rest = @($rest | Select-Object -Skip 1)
-    }
-    & node "$PSScriptRoot/../../../scripts/workspaces/execPnpmCommand.mjs" run --silent $script @rest
+if ($script) {
+    if ($command.Count -gt 0 -and $command[0] -eq '--') { $command = @($command | Select-Object -Skip 1) }
+    & node "$PSScriptRoot/../../../scripts/workspaces/execPnpmCommand.mjs" run --silent $script @command
     exit $LASTEXITCODE
 }
-if ($invocation.Count -gt 0 -and $invocation[0] -eq '--') {
-    $invocation = @($invocation | Select-Object -Skip 1)
+if ($command.Count -eq 0) {
+    [Console]::Error.WriteLine('[hstack-exec] name a command after --, or --script=NAME')
+    exit 64
 }
-if ($invocation.Count -eq 0) {
-    Write-Error '[preferred-execution] provide --script=NAME or COMMAND [ARG...] after --'
-    exit 1
-}
-$command = $invocation[0]
-$rest = @($invocation | Select-Object -Skip 1)
-& $command @rest
+$rest = @($command | Select-Object -Skip 1)
+& $command[0] @rest
 exit $LASTEXITCODE

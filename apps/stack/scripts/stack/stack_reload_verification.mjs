@@ -102,9 +102,8 @@ export async function runVerifiedStackStart({ rootDir, stackName, scriptPath, ar
 }
 
 /** The started Stack's probes, in order, each settling the verdict at the first check that fails. They run inside the
- * start's own readiness budget: a probe that never answers (a UI that never sends its first API request, a CLI that
- * never prints its envelope) settles NOT_READY at its check instead of holding the verify, and a QA green check's lock,
- * forever (P03-QA-TRAIN-2). */
+ * start's own readiness budget: a probe that never answers (a UI that never loads, a CLI that
+ * never prints its envelope) settles NOT_READY at its check instead of holding the verify forever. */
 export async function verifyStartedStack({ rootDir, stackName, info, beforeManagedCli, start, startedAt, run, smokeWebBoot, requireSharedUi = false }) {
   let check = 'daemon_tree';
   const { resolveBackgroundReadyTimeoutMs } = await import('./run_script_with_stack_env.mjs');
@@ -126,24 +125,19 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
       const { readStackInfoSnapshot } = await import('./stack_info_snapshot.mjs');
       info = await readStackInfoSnapshot({ rootDir, stackName });
     }
-    // Overlap independent reload-record, validity-env, auth-status CLI, and key-login HTTP probes
+    // Overlap independent reload-record, auth-status CLI, and key-login HTTP probes
     // while preserving exact daemon_tree -> auth -> sign_in check attribution and error precedence.
     const runtimeMode = info?.runtime?.mode;
     const serverUrl = String(info?.urls?.canonicalServerUrl ?? info?.urls?.internalServerUrl ?? '').replace(/\/+$/, '');
-    const [reloadResult, validityResult, statusResult, signInResult] = await Promise.allSettled([
+    const [reloadResult, statusResult, signInResult] = await Promise.allSettled([
       readThisReloadRecord({ stackBaseDir: info?.baseDir, startedAt }),
-      info?.envPath
-        ? import('../utils/env/read.mjs').then(async ({ readEnvObjectFromFile }) => (await readEnvObjectFromFile(info.envPath))?.HAPPIER_STACK_QA_TRAIN === '1')
-        : Promise.resolve(false),
       runRetainedRuntimeCli({ rootDir, stackName, args: ['auth', 'status'], kind: 'auth_status', runtimeMode, run, timeoutMs: remainingMs() }),
       serverUrl
         ? import('./qa_bed.mjs').then(({ probeKeyLogin }) => probeKeyLogin(serverUrl))
         : Promise.resolve({ status: null }),
     ]);
     if (reloadResult.status === 'rejected') throw reloadResult.reason;
-    if (validityResult.status === 'rejected') throw validityResult.reason;
     const reload = reloadResult.value;
-    const enforceValidity = validityResult.value;
     check = 'auth';
     if (statusResult.status === 'rejected') throw statusResult.reason;
     // Keep the envelope private: only the owner's authenticated boolean is exposed.
@@ -153,14 +147,14 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
     if (signInResult.status === 'rejected') throw signInResult.reason;
     const signIn = signInResult.value;
     // Spawn the probe Agent only on an otherwise ready, signed-in runtime.
-    const verdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, reload, signIn, enforceValidity, requireSharedUi });
+    const verdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, reload, signIn, requireSharedUi });
     if (verdict.status === 'NOT_READY' && verdict.check !== 'agent') {
       return { ...verdict, durationMs: Date.now() - startedAt };
     }
     check = 'agent';
     const agent = await probeStackAgentStart({ rootDir, stackName, runtimeMode, machineId: status.data?.machineId, run, remainingMs });
     // Resolve all non-render failures before acquiring a managed browser.
-    const agentVerdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, reload, signIn, enforceValidity, requireSharedUi });
+    const agentVerdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, reload, signIn, requireSharedUi });
     if (agentVerdict.status === 'NOT_READY' && agentVerdict.check !== 'render') {
       return { ...agentVerdict, durationMs: Date.now() - startedAt };
     }
@@ -173,8 +167,8 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
       process.once('SIGINT', cancel);
       process.once('SIGTERM', cancel);
       try {
-        const api = await smoke({ repoDir: info.repo?.dir, stackName, url: info.urls.uiUrl, signal: AbortSignal.any([cancellation.signal, budget]), observeApiOrigin: enforceValidity });
-        render = { status: 'ready', processStartedAt: info.runtime.borrowedExpo?.runtimeStartedAt ?? info.runtime.startedAt, ...api };
+        await smoke({ repoDir: info.repo?.dir, stackName, url: info.urls.uiUrl, signal: AbortSignal.any([cancellation.signal, budget]) });
+        render = { status: 'ready', processStartedAt: info.runtime.borrowedExpo?.runtimeStartedAt ?? info.runtime.startedAt };
       } catch (error) {
         if (!budget.aborted || cancellation.signal.aborted) throw error;
         render = { status: 'timed_out' };
@@ -183,7 +177,7 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
         process.removeListener('SIGTERM', cancel);
       }
     }
-    return { ...projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, render, reload, signIn, enforceValidity, requireSharedUi }),
+    return { ...projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, render, reload, signIn, requireSharedUi }),
       durationMs: Date.now() - startedAt };
   } catch (error) {
     // Never expose command output, auth envelopes or environment values in a verdict.

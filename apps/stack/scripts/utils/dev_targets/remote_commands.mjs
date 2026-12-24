@@ -1,6 +1,5 @@
 import { readPlacedStackControl } from '../../runtime/shared/source_selection_rollback.mjs';
 import { resolveStackSourceRuntimeDir } from '../../runtime/shared/runtime_paths.mjs';
-import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { projectRemoteGuestCliPayloadEnvironment } from '../../runtime/shared/source_bundle_record.mjs';
 export { projectRemoteGuestCliPayloadEnvironment };
 import { createHash } from 'node:crypto';
@@ -3389,8 +3388,7 @@ function remoteStackLauncher(invocation, { quiet = false, scriptPath } = {}) {
 }
 
 export function buildRemoteStackStopCommand(target, options) {
-  const { runtimeMode = 'source', attended = false, preserveDaemon = false, retainedQaCuts } = options;
-  const retainedCuts = retainedQaCuts ? JSON.stringify(retainedQaCuts) : null;
+  const { runtimeMode = 'source', attended = false, preserveDaemon = false } = options;
   const preserveDaemonArg = preserveDaemon === true ? ' --preserve-daemon' : '';
   // Retirement uses recorded Stack custody, not the service configuration
   // required to start it. Share the identity owner with startup and probes.
@@ -3404,7 +3402,6 @@ export function buildRemoteStackStopCommand(target, options) {
       target,
       [
         ...buildWindowsRemoteStackPrelude(target, invocation),
-        ...(retainedCuts === null ? [] : [`$env:${RETAINED_QA_CUTS_ENV} = ${powershellQuote(retainedCuts)}`]),
         "$env:HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES = '0'",
         "$env:HAPPIER_STACK_UPDATE_CHECK = '0'",
         `${remoteStackLauncher(invocation, { quiet: true })} stack stop ${powershellQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
@@ -3416,7 +3413,6 @@ export function buildRemoteStackStopCommand(target, options) {
     target,
     [
       ...buildPosixRemoteStackPrelude(target, invocation),
-      ...(retainedCuts === null ? [] : [`export ${RETAINED_QA_CUTS_ENV}=${posixQuote(retainedCuts)}`]),
       'export HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=0',
       'export HAPPIER_STACK_UPDATE_CHECK=0',
       `exec ${remoteStackLauncher(invocation, { quiet: true })} stack stop ${posixQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,

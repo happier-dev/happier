@@ -3,7 +3,6 @@ import { dirname, join } from 'node:path';
 import { reclaimSourceBundles } from '../../build/build_source_runtime.mjs';
 import { withBaseLock } from '../../build/source_revision_install.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../proc/jsonOwnerFileLock.mjs';
-import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
@@ -29,9 +28,6 @@ async function reclaimRunLogs(repoDir) {
 
 /** One sweep of this worker, started by the hourly clean-up. */
 async function reclaimWorkerDisk({ repoDir, cacheBaseDir }) {
-  // A worker's mirror has no naming authority. Without the controller's list,
-  // named cuts would look removable.
-  if (!process.env[RETAINED_QA_CUTS_ENV]) throw new Error(`${RETAINED_QA_CUTS_ENV} is required`);
   const hostRoot = resolveStacksStorageRoot({});
   const run = async () => {
     const free = () => observeWorkerFilesystem(cacheBaseDir).availableBytes;

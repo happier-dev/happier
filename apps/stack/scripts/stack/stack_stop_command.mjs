@@ -8,7 +8,6 @@ import { getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { stopStackWithEnv } from '../utils/stack/stop.mjs';
 import { redactFailureDiagnostic } from '../utils/proc/proc.mjs';
 
-import { RETAINED_QA_CUTS_ENV } from './qa_green.mjs';
 import { withStackEnv } from './stack_environment.mjs';
 
 export function resolveStackStopOptions(passthrough) {
@@ -25,7 +24,7 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
   const { noDocker, aggressive, sweepOwned, preserveDaemon } = resolveStackStopOptions(passthrough);
   const baseDir = resolveStackEnvPath(stackName).baseDir;
   assertStackTestLifecycleScope(process.env, { baseDir });
-  const { out, repoDir, sourceMirror } = await withStackEnv({
+  const { out, repoDir } = await withStackEnv({
     stackName,
     fn: async ({ env }) => {
       const repoDir = getRepoDir(rootDir, env);
@@ -48,8 +47,7 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
       for (const failure of result.errors ?? []) {
         failure.error = redactFailureDiagnostic(failure.error, env);
       }
-      const sourceMirror = [env.HAPPIER_STACK_SOURCE_MIRROR, process.env.HAPPIER_STACK_SOURCE_MIRROR].includes('1');
-      return { out: result, repoDir, sourceMirror };
+      return { out: result, repoDir };
     },
   });
 
@@ -60,7 +58,7 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
     const { releaseStackSourceTrees } = await import('../build/source_revision_tree.mjs');
     await releaseStackSourceTrees({ stackBaseDir: baseDir, repoDir, components: preserveDaemon ? ['server'] : ['server', 'daemon'] });
     const stacksRoot = dirname(baseDir);
-    if ((!sourceMirror || process.env[RETAINED_QA_CUTS_ENV]) && existsSync(join(stacksRoot, 'source-bundles'))) {
+    if (existsSync(join(stacksRoot, 'source-bundles'))) {
       try {
         const { reclaimSourceBundles } = await import('../build/build_source_runtime.mjs');
         await reclaimSourceBundles({ stacksRoot, repoDir, dryRun: false });

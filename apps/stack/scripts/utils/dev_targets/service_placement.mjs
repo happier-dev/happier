@@ -176,7 +176,7 @@ async function probeControlledPlacement({ config, env, targetName, observeMemory
       ? { mode: 'prefer-target', target: targetName, fallback: 'local' }
       : { ...qa, includeLocal: false };
     await writeJsonAtomic(path, parseDevTargetsConfig({ ...config, commandExecution }));
-    return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec'), [
+    return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec-exact'), [
       ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
       HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
     ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path } });

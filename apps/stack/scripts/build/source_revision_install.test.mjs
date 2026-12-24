@@ -8,7 +8,6 @@ import { dirname, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
 import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, releaseRevisionInstallPins, resolveRevisionDependencyRoot, revisionInstallDir, revisionReclaimableBytes } from './source_revision_install.mjs';
@@ -336,11 +335,9 @@ test('maintenance releases the guest payload of an old base that only agent sess
   assert.equal(existsSync(selected.payload), true);
 });
 
-test('source-bundle maintenance protects HEAD and named cuts over a newer unrelated revision base', {
+test('source-bundle maintenance protects HEAD over a newer unrelated revision base', {
   skip: process.platform === 'win32',
 }, async t => {
-  // This fixture owns the cut log even when a worker inherited the controller's selections.
-  withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });
   const { default: filesystem } = await import('node:fs');
   const { syncBuiltinESMExports } = await import('node:module');
   const readFileSync = filesystem.readFileSync;
@@ -357,13 +354,9 @@ test('source-bundle maintenance protects HEAD and named cuts over a newer unrela
   git('-c', 'user.name=Retention Test', '-c', 'user.email=retention@example.invalid',
     'commit', '-qm', 'HEAD', '--allow-empty');
   const head = git('rev-parse', 'HEAD');
-  const cut = 'a'.repeat(40);
   const unrelated = 'b'.repeat(40);
-  const cutState = join(stacksRoot, 'repo-fixture', 'qa-green');
-  await mkdir(cutState, { recursive: true });
-  await writeFile(join(cutState, 'checks.log'), `2026-12-07T18:00:00Z NAMED rev=${cut}\n`);
   const previous = 'c'.repeat(40);
-  for (const [index, revision] of [head, cut, unrelated, previous].entries()) {
+  for (const [index, revision] of [head, unrelated, previous].entries()) {
     const base = join(treesRoot, revision);
     await mkdir(base, { recursive: true });
     await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt: new Date(index * 1000).toISOString() }));
@@ -378,7 +371,6 @@ test('source-bundle maintenance protects HEAD and named cuts over a newer unrela
   assert.equal(existsSync(join(treesRoot, unrelated)), false);
   assert.equal(existsSync(abandonedHeadStaging), false);
   assert.equal(existsSync(join(treesRoot, head)), true);
-  assert.equal(existsSync(join(treesRoot, cut)), true);
   git('-c', 'user.name=Retention Test', '-c', 'user.email=retention@example.invalid',
     'commit', '-qm', 'next HEAD', '--allow-empty');
   await reclaimSourceBundles({ stacksRoot, repoDir, dryRun: false });

@@ -7,7 +7,6 @@ import {
   resolveSignalExitCode,
 } from './runPlaywrightWithHeartbeat.shared.mjs';
 
-import { resolvePlaywrightUiAdmissionClass } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { exitWithCommandResult, runCommand } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolvePlaywrightWrapperTimeoutFallbackMs } from './playwrightWrapperTimeout.mjs';
@@ -22,7 +21,7 @@ if (!config) {
   process.exit(2);
 }
 
-if (process.platform === 'linux' && !process.env.CI && !process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) {
+if (process.platform === 'linux' && !process.env.CI && !process.env.HSTACK_RUNNING && !process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) {
   const cwd = process.cwd();
   const relativeCwd = relative(repoRoot, cwd);
   const relativeConfig = relative(repoRoot, resolve(cwd, config));
@@ -39,10 +38,7 @@ if (process.platform === 'linux' && !process.env.CI && !process.env.HAPPIER_HEAV
     || Object.keys(process.env).some(name => hostOptions.test(name) && process.env[name])
     || passThrough.some(arg => isAbsolute(arg) || /^(--headed|--debug|--ui|--last-failed|--output=\/)/u.test(arg));
   if (local) {
-    const resourceClass = resolvePlaywrightUiAdmissionClass(relativeConfig) ?? 'validation';
-    exitWithCommandResult(await runCommand(launcher, [
-      '--heavyweight-admission', `--class=${resourceClass}`, '--', process.execPath, ...args,
-    ], options));
+    exitWithCommandResult(await runCommand(launcher, ['--', process.execPath, ...args], options));
   } else {
     // Only launcher discovery and local transport settings enter AUTO.
     const launcherEnv = Object.fromEntries([
@@ -50,7 +46,7 @@ if (process.platform === 'linux' && !process.env.CI && !process.env.HAPPIER_HEAV
       'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'XDG_STATE_HOME',
       'HAPPIER_EXEC_CONFIG_PATH', 'HAPPIER_STACK_HOME_DIR', 'HAPPIER_STACK_STORAGE_DIR',
     ].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
-    exitWithCommandResult(await runCommand(launcher, ['--', 'node', ...args], { ...options, env: launcherEnv }));
+    exitWithCommandResult(await runCommand(launcher, ['--worker', '--', 'node', ...args], { ...options, env: launcherEnv }));
   }
 } else {
   const childArgs = ['exec', 'playwright', 'test', '-c', config, ...passThrough];

@@ -21,6 +21,7 @@ import { isDevStartupSourceDrift } from '../utils/dev/devReloadCoordinator.mjs';
 import { Writable } from 'node:stream';
 import { prepareDevDaemonSourceRuntime, startDevDaemon } from '../utils/dev/daemon.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
+import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from '../utils/proc/admission_socket.mjs';
 
 test('reload defaults to last-green adoption and preserves an explicit fix boundary', async () => {
@@ -1108,41 +1109,44 @@ test('a plain reload adopts the latest built revision after HEAD moves; --rev=HE
   assert.equal(await compiles(), 2);
 });
 
-test('QA reload selects the current verified ref before HEAD or latest built, preserving explicit selections', { skip: process.platform !== 'linux' }, async t => {
+test('a QA reload selects the newest built revision, else HEAD, whatever an old green record says', { skip: process.platform !== 'linux' }, async t => {
   const { native, repoDir, entry, env, stacks, fixture } = await createProducerFixture(t);
   const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
   gitIn('init', '--quiet');
   await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
   gitIn('add', '-A');
-  gitIn('commit', '--quiet', '-m', 'verified');
-  const verified = gitIn('rev-parse', 'HEAD').toString().trim();
-  gitIn('update-ref', 'refs/happier/verified/v0.3', verified);
+  gitIn('commit', '--quiet', '-m', 'old');
+  const old = gitIn('rev-parse', 'HEAD').toString().trim();
+  // Left behind by the removed green check.
+  const greenDir = join(resolveRepoStackIdentity({ repoRoot: repoDir, stacksStorageRoot: dirname(stacks[0]) }).stackBaseDir, 'qa-green');
+  await mkdir(greenDir, { recursive: true });
+  await writeFile(join(greenDir, 'green.json'), JSON.stringify({ revision: old, checkedAt: '2026-12-06T00:00:00Z' }));
   await writeFile(entry, 'export const value = 2;');
-  gitIn('commit', '--quiet', '-am', 'unchecked');
+  gitIn('commit', '--quiet', '-am', 'new');
   const head = gitIn('rev-parse', 'HEAD').toString().trim();
-  await native.build({ repoDir, component: 'daemon', env, stackBaseDir: stacks[1], sourceRevision: { rev: head } });
   const reload = async (args = [], extraEnv = {}) => {
     let capture;
     await native.prepareReload({ repoDir, stackName: 'qa-one', stackBaseDir: stacks[0], onHost: true,
       args: ['--no-ui', '--no-server', ...args],
-      env: { ...env, HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://127.0.0.1:45454', ...extraEnv },
+      env: { ...env, HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker', HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://127.0.0.1:45454', ...extraEnv },
       onPrepared({ sourceCaptures }) { capture = sourceCaptures.daemon; } });
     return capture;
   };
-  assert.equal((await reload()).revision, verified, 'a newer built HEAD never displaces the verified commit');
-  assert.equal((await reload(['--rev=HEAD'])).revision, head);
-  assert.equal((await reload(['--overlay='])).revision, head, 'an explicit empty overlay still selects source explicitly');
+  assert.equal((await reload()).revision, head, 'nothing is built yet, so HEAD');
+  gitIn('commit', '--quiet', '--allow-empty', '-m', 'newer');
+  const newer = gitIn('rev-parse', 'HEAD').toString().trim();
+  assert.equal((await reload()).revision, head, 'the newest built revision');
+  assert.equal((await reload([`--rev=${old}`])).revision, old);
+  assert.equal((await reload(['--overlay='])).revision, newer, 'an explicit empty overlay still selects source explicitly');
   await writeFile(entry, 'export const value = 3;');
   const overlay = await reload(['--overlay=apps/cli/src/index.ts']);
-  assert.equal(overlay.revision, head);
+  assert.equal(overlay.revision, newer);
   assert.ok(overlay.overlayDigest, 'the explicit overlay remains part of the selected descriptor');
   assert.equal((await reload([], { HAPPIER_STACK_SOURCE_OVERLAY: 'apps/cli/src/index.ts' })).overlayDigest, overlay.overlayDigest);
   const { resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } = await import('./source_revision.mjs');
   const descriptor = await writeSourceRevisionDescriptor({ repoDir,
     identity: await resolveSourceRevisionIdentity({ repoDir, rev: head, overlay: [] }), outputDir: fixture.path('descriptor') });
   assert.equal((await reload([`--source-revision=${descriptor}`])).revision, head, 'a recorded controller descriptor wins');
-  gitIn('update-ref', 'refs/happier/verified/v0.3', head);
-  assert.equal((await reload()).revision, head, 'the next reload resolves the advanced ref again');
   const live = await native.build({ repoDir, component: 'daemon', env,
     stackBaseDir: join(dirname(stacks[0]), 'repo-producer') });
   assert.equal(live.sourceCapture.revision, undefined, 'source-dev retains checkout capture');

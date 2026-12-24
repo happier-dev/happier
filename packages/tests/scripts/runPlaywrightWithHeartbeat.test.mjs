@@ -23,7 +23,7 @@ test('managed Playwright defaults to the asynchronous workspace loader', () => {
   assert.equal(overridden.env.PLAYWRIGHT_FORCE_ASYNC_LOADER, '');
 });
 
-test('direct Playwright entry takes validation admission before launching the browser runner', {
+test('direct Playwright entry goes to a worker, or runs here when its inputs are here', {
   skip: process.platform !== 'linux',
 }, async t => {
   const fixture = await mkdtemp(join(tmpdir(), 'playwright-placed-'));
@@ -61,14 +61,14 @@ test('direct Playwright entry takes validation admission before launching the br
 
   await assert.rejects(invoke(), { code: 27 });
   assert.deepEqual((await readFile(mark, 'utf8')).trimEnd().split('\n'),
-    ['--', 'node', 'scripts/run-playwright-with-heartbeat.mjs', ...args]);
+    ['--worker', '--', 'node', 'scripts/run-playwright-with-heartbeat.mjs', ...args]);
 
   assert.equal(await readFile(join(fixture, 'caller-only-env'), 'utf8'), '');
 
   for (const env of [{ HAPPIER_E2E_PLUGIN_UI_CURRENT_STACK: '1' }, { HAPPIER_DEV_TARGET_EXECUTION: '1' }]) {
     await assert.rejects(invoke(env), { code: 27 });
     assert.deepEqual((await readFile(mark, 'utf8')).trimEnd().split('\n'),
-      ['--heavyweight-admission', '--class=validation', '--', process.execPath,
+      ['--', process.execPath,
         'scripts/run-playwright-with-heartbeat.mjs', ...args]);
     assert.equal(await readFile(join(fixture, 'caller-only-env'), 'utf8'), 'fixture-local-value');
   }
@@ -78,7 +78,7 @@ test('direct Playwright entry takes validation admission before launching the br
     HAPPIER_CI_DIAGNOSTIC_PATH: join(fixture, 'diagnostic.ndjson'),
     PLAYWRIGHT_FIXTURE_RESULT: join(fixture, 'result'),
   };
-  await assert.rejects(invoke({ ...runEnv, HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: 'fixture-owned-slot' }), { code: 19 });
+  await assert.rejects(invoke({ ...runEnv, HSTACK_RUNNING: 'here' }), { code: 19 });
   await assert.rejects(invoke({ ...runEnv, CI: 'true' }), { code: 19 });
   assert.match(await readFile(join(fixture, 'result'), 'utf8'), /playwright-artifacts-/);
   assert.deepEqual(await readdir(scratch), []);

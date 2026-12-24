@@ -2,8 +2,6 @@ import { buildRemoteStackOperationCommand, buildRemoteStackRetirementProbeComman
 import { runDevTargetControlProcess } from './sync_project.mjs';
 import { resolveDevTargetSshDiagnostic } from './ssh_transport.mjs';
 import { describeStackRuntimeCleanupFailure } from '../stack/stop_failure.mjs';
-import { readRetainedNamedQaCuts } from '../../stack/qa_green.mjs';
-import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 
 export function projectStackDevTargetRetirement({ services, preserveDaemon, retirement, previousDaemonStatus }) {
   const daemonPreserved = preserveDaemon && services.daemon === true && retirement?.daemonPreserved !== false;
@@ -21,7 +19,7 @@ export function projectStackDevTargetRetirement({ services, preserveDaemon, reti
 
 // Startup replacement, supervisor shutdown and an interrupted parent stop all
 // delegate retirement to the native Stack owner. Transport loss is not cleanup.
-export async function retireStackDevTarget({ target, options, sourceDir, sshArgs = [], env, probeBeforeStop = true },
+export async function retireStackDevTarget({ target, options, sshArgs = [], env, probeBeforeStop = true },
   { runProcess = runDevTargetControlProcess, logger = console } = {}) {
   // Lifecycle control remains reachable when a shared master is saturated.
   // Do not retire the master: other jobs and synchronization still own it.
@@ -32,16 +30,7 @@ export async function retireStackDevTarget({ target, options, sourceDir, sshArgs
   // receipt when the controller has daemon custody to reconcile.
   const needsDaemonDisposition = options.preserveDaemon === true && options.services?.daemon === true;
   if (probeBeforeStop && !needsDaemonDisposition && (await probe())?.code === 0) return;
-  let stopOptions = options;
-  if (sourceDir && options.runtimeMode === 'source-snapshot') {
-    try {
-      const cuts = await readRetainedNamedQaCuts({ repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env });
-      stopOptions = { ...options, retainedQaCuts: [...cuts] };
-    } catch (error) {
-      logger.warn?.(`[dev-targets] ${target.name}: source retention cuts unavailable (${error.code ?? error.message})`);
-    }
-  }
-  const result = await invoke(buildRemoteStackStopCommand(target, stopOptions));
+  const result = await invoke(buildRemoteStackStopCommand(target, options));
   if (result?.code === 0) {
     let stopped;
     try { stopped = JSON.parse(result.out ?? ''); } catch { /* Older successful Stop has no JSON result. */ }

@@ -54,7 +54,7 @@ test('public touched entry reports real compiler errors only against the explici
     const child = spawn(process.execPath, [fileURLToPath(new URL('./typecheckTouched.mjs', import.meta.url)),
       '--baseline', baseline, packagePath, `${packagePath}/touched.ts`], { cwd: repoRoot,
       // A controller's absolute package-manager path is not a worker tool path.
-      env: { ...process.env, npm_execpath: join(repoRoot, 'controller-only', 'pnpm') },
+      env: { ...process.env, HSTACK_RUNNING: 'here', npm_execpath: join(repoRoot, 'controller-only', 'pnpm') },
       stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -118,7 +118,7 @@ test('public touched entry retains the missing preparation input while redacting
   const secret = 'private-preparation-fixture-value';
   const child = spawn(process.execPath, [fileURLToPath(new URL('./typecheckTouched.mjs', import.meta.url)),
     '--baseline', baseline, packagePath, `${packagePath}/touched.ts`], { cwd: repoRoot,
-    env: { ...process.env, HAPPIER_TEST_SECRET: secret }, stdio: ['ignore', 'pipe', 'pipe'] });
+    env: { ...process.env, HSTACK_RUNNING: 'here', HAPPIER_TEST_SECRET: secret }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });

@@ -83,7 +83,7 @@ export async function runTouchedTypecheck({ repoRoot, packagePath, paths, baseli
   const pnpm = resolvePnpmCommandInvocation(['--dir', normalizedPackage, 'run', 'typecheck'], { preferPath: true });
   const routed = process.platform !== 'win32' && shouldRouteTypeScriptCliThroughHstack({ args: [], env: process.env });
   const command = routed ? resolve(repoRoot, 'apps/stack/bin/hstack-exec') : pnpm.command;
-  const args = routed ? ['--', 'env', 'HAPPIER_TYPECHECK_LOCATIONS_ONLY=1', pnpm.command, ...pnpm.args] : pnpm.args;
+  const args = routed ? ['--env=HAPPIER_TYPECHECK_LOCATIONS_ONLY=1', `--cwd=${normalizedPackage}`, '--script=typecheck'] : pnpm.args;
   const child = spawnForegroundCommand(command, args, { cwd: repoRoot, ownedProcessGroup: true,
     stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HAPPIER_TYPECHECK_LOCATIONS_ONLY: '1',
       ...(routed ? { HAPPIER_TYPECHECK_SELECTION: dispatchIdentity } : {}) },
@@ -95,7 +95,7 @@ export async function runTouchedTypecheck({ repoRoot, packagePath, paths, baseli
   const readers = [child.stdout, child.stderr].map(stream => {
     const reader = createInterface({ input: stream });
     reader.on('line', line => {
-      const placement = /^\[preferred-execution\] selected ([A-Za-z0-9_-]+) \(/u.exec(line);
+      const placement = /^\[hstack-exec\] running on ([A-Za-z0-9_-]+)$/u.exec(line);
       if (placement) executionTarget = placement[1];
       const reasonLine = line.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '').trimStart();
       if (executorReason.test(reasonLine)) {

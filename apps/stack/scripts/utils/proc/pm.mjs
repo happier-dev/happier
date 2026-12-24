@@ -931,20 +931,8 @@ export async function syncSharedDepsForSourceDev(repoRoot, {
     ...(!includeRuntimeDependencies ? ['--no-runtime-dependencies'] : []),
     ...normalizedWorkspaceNames,
   ];
-  // Source-dev dependency publication is CPU/filesystem-heavy. On Linux, reuse
-  // the canonical protected local-dispatch path so a rescue-priority Stack
-  // owner cannot leak its scheduling priority into the publisher and its
-  // compiler children. This startup-critical publication must keep progressing
-  // under load, so it intentionally does not enter the heavyweight wait queue.
-  const command = platform === 'linux'
-    ? fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url))
-    : process.execPath;
-  const args = platform === 'linux'
-    ? ['--local', '--local-reason=publishes dependencies for the local stack', '--', process.execPath, ...sourceDevSyncArgs]
-    : sourceDevSyncArgs;
   const childEnv = {
     ...(env ?? process.env),
-    ...(platform === 'linux' ? { HAPPIER_HSTACK_DISPATCH_CONTROL: '1' } : {}),
     ...(heldLockValue ? { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue } : {}),
     ...(lockPath ? { HAPPIER_SOURCE_DEV_SHARED_DEPS_LOCK_PATH: lockPath } : {}),
   };
@@ -954,7 +942,7 @@ export async function syncSharedDepsForSourceDev(repoRoot, {
   let diagnosticErr = '';
   let failureDiagnosticTruncated = false;
   const resultPrefix = '__HAPPIER_SOURCE_DEV_SYNC_RESULT__=';
-  const child = spawnProcImpl('local', command, args, childEnv, {
+  const child = spawnProcImpl('local', process.execPath, sourceDevSyncArgs, childEnv, {
     cwd: repoRoot,
     silent: Boolean(quiet),
     lineFilter: ({ stream, line }) => {

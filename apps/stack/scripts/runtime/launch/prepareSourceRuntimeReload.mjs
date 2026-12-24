@@ -33,7 +33,6 @@ import { recordSourceSelectionRollback } from '../shared/source_selection_rollba
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
-import { admitQaUiExport, isManagedQaSourceStack, readVerifiedQaRevision } from '../../stack/qa_green.mjs';
 
 /** A placed reload worker receives the non-secret server projection; the placed
  * start retained the database connection in this host's Stack env file. Only that
@@ -74,38 +73,19 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
     overlay: overlayValue == null ? undefined : parseSourceOverlayPaths(overlayValue) };
 }
 
-/** `--rev` (default: the verified QA ref, else the previous producer/HEAD selection)
- * plus `--overlay` / the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`. An overlay layers on HEAD
- * unless `--rev` names another revision. Every host then prepares this exact revision. */
-async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green }) {
+/** `--rev`, else HEAD for an overlay (`--overlay` or the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`),
+ * else the newest built revision, else HEAD. Every host then prepares this exact revision. */
+async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env }) {
   const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
-  const explicitRev = request.rev ?? (request.overlay !== undefined ? 'HEAD' : undefined);
-  const verified = !explicitRev && !overlay.length ? await readVerifiedQaRevision({ repoDir }) : null;
-  const rev = selectReloadSourceRevision({ rev: explicitRev, overlay, verified, green,
-    latestBuilt: explicitRev || overlay.length || verified || green ? null : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) });
+  const rev = request.rev ?? (request.overlay !== undefined || overlay.length ? 'HEAD'
+    : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) ?? 'HEAD');
   return await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
-}
-
-/** A plain QA reload takes the producer-owned verified commit. Until that ref exists,
- * preserve the previous green/producer selection. `--rev` names any commit; an overlay is a
- * lane's uncommitted edit written against HEAD, so it stays on HEAD. */
-export function selectReloadSourceRevision({ rev, overlay, verified, green, latestBuilt }) {
-  return rev ?? (overlay.length ? 'HEAD' : verified ?? green?.revision ?? latestBuilt ?? 'HEAD');
-}
-
-/** The controller selects the proven cut for managed QA stacks and the QA train. */
-async function readReloadGreen({ request, repoDir, env }) {
-  if (!isManagedQaSourceStack(env)) return null;
-  if (request.rev) return null;
-  const { readQaGreen, resolveQaGreenStateDir } = await import('../../stack/qa_green.mjs');
-  try { return await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir, env }) }); }
-  catch (error) { console.error(`[reload] green pointer unreadable (${error?.code ?? error?.message}); selecting as before`); return null; }
 }
 
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive, retainedHostStack = true, uiExportAdmission, stackControl, incumbentWasRunning }) {
+  requestBaseArchive, retainedHostStack = true, stackControl, incumbentWasRunning }) {
   const started = performance.now();
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
@@ -114,6 +94,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   }
   let revisionDir;
   args = request.args;
+  const functionalQa = flags.has('--ui-export-functional-qa');
   const uiMode = resolveSourceQaUiMode({ uiMode: kv.get('--ui') ?? (flags.has('--ui') ? '' : undefined),
     noUi: flags.has('--no-ui'), consumerStackName: stackName, producerStackName: env.HAPPIER_STACK_EXPO_SOURCE_STACK });
   const serverComponent = getServerComponentName({ kv, env });
@@ -168,10 +149,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     const descriptor = request.revisionDescriptorPath
       ? await readSourceRevisionDescriptor(request.revisionDescriptorPath) : null;
     const selectsLocalRevision = !descriptor && await canResolveSourceRevisions({ repoDir, env });
-    const green = selectsLocalRevision ? await readReloadGreen({ request, repoDir, env }) : null;
     const selectedRevision = descriptor
       ? sourceRevisionIdentity(descriptor)
-      : selectsLocalRevision ? await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green }) : null;
+      : selectsLocalRevision ? await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env }) : null;
     // The controller records which runtime the worker must prepare.
     const sourceTree = descriptor ? descriptor.fullTree === true : selectsSourceTreeReload({ env,
       revisionPinned: resolveStackRuntimeMode({ argv: args, env }).mode === 'source-snapshot',
@@ -179,10 +159,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     if (sourceTree && !selectedRevision) {
       throw Object.assign(new Error('[reload] authored source requires a Git revision selected by the controller'),
         { code: 'source_revision_required' });
-    }
-    if (uiMode === 'export' && !uiExportAdmission) {
-      uiExportAdmission = await admitQaUiExport({ repoDir, revision: selectedRevision,
-        candidateReason: kv.get('--ui-export-candidate'), functionalQa: flags.has('--ui-export-functional-qa'), env, log });
     }
     // Activation starts this live launcher after incumbent retirement. Exercise
     // its real load now, while refusal can still preserve the incumbent.
@@ -207,9 +183,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       await log(`[reload] source tree ${treeRevision.revision} = base ${treeRevision.base} + ${treeRevision.commitPaths} committed path(s); no bundle build`);
     }
     const revision = request.revisionDescriptorPath || sourceTree ? null : selectedRevision;
-    if (green && !request.rev && [treeRevision?.revision, revision?.revision].includes(green.revision)) {
-      await log(`[reload] green commit ${green.revision} (proven ${green.checkedAt}); --rev=HEAD selects HEAD instead`);
-    }
     let sourceRevision = request.revisionDescriptorPath ? { descriptorPath: request.revisionDescriptorPath }
       : revision ? { rev: revision.revision, overlay: Object.keys(revision.overlay) } : undefined;
     if (uiMode === 'export' && connection.startServer && !placement?.target && !sourceTree && sourceRevision) {
@@ -269,7 +242,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
           const sourceTarget = placement.syncTargets.find(target => target.name === 'nl3');
           await reuseSourceWebPublicationFromTarget({ sourceTarget,
             destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
-            producerStackName: placement.authority.producerStackName, revision: webRevision, functionalQa: uiExportAdmission?.functionalQa, controlPreparation,
+            producerStackName: placement.authority.producerStackName, revision: webRevision, functionalQa, controlPreparation,
             env, signal: pending.signal, logger,
             buildOnSource: webRevision.overlayDigest ? undefined : async () => {
               const { readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
@@ -280,7 +253,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
               await prepareSourceRuntimeProducerOnTarget({ target: sourceTarget, repoDir,
                 producerStackBaseDir: placement.authority.producerStackBaseDir, producerStackName: placement.authority.producerStackName,
                 components: [], sourceRevisionDescriptorPath: descriptorPath, controlPreparation,
-                web: { revision: webRevision.revision, functionalQa: uiExportAdmission?.functionalQa,
+                web: { revision: webRevision.revision, functionalQa,
                   uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: webRevision.revision }) },
                 env, signal: pending.signal, logger });
             } });
@@ -298,7 +271,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
             env: { ...env, HAPPIER_STACK_SERVER_COMPONENT: serverComponent,
               HAPPIER_SERVER_URL: connection.startServer
                 ? (await resolveStackServerEndpoint({ env, stackName })).internalServerUrl : connection.internalServerUrl },
-            sourceStartRequestId: pending.requestId, uiExportAdmission,
+            sourceStartRequestId: pending.requestId,
             signal: pending.signal, onPhase: (target, phase) => pending.setPhase(phase, target),
             onLog: message => { retainLog(`${message}\n`); } });
         }
@@ -325,7 +298,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       // On a source tree it is built from that server tree, never the moving checkout.
       const serverTree = sourceTree ? components.server : null;
       const ui = components.server ? (await prepareSourceQaWebUi({ mode: uiMode, repoDir, baseDir: sourceRoot,
-        stackBaseDir, pending, retainsSelection: true, env, signal: pending.signal, sourceCapturedAfter, functionalQa: uiExportAdmission?.functionalQa,
+        stackBaseDir, pending, retainsSelection: true, env, signal: pending.signal, sourceCapturedAfter, functionalQa,
         sourceRevision: serverTree ? { ...sourceRevision, treeDir: serverTree.sourceTree.dir } : sourceRevision,
         requireLastGreen: sourceCapturedAfter == null,
         revision: serverTree ? { revision: serverTree.sourceCapture.revision, overlayDigest: serverTree.sourceCapture.overlayDigest ?? null }

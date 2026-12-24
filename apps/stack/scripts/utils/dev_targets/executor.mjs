@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readRetainedNamedQaCuts, RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
-import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -656,9 +654,6 @@ export async function runDevTargetCommand(
     environment: {
       ...environment,
       ...(toolingRepoDir ? { HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir } : {}),
-      [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
-        repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
-      })]),
       ...(sourceTree ? { HAPPIER_ADMISSION_SOURCE_TREE: sourceTree } : {}),
       ...(durationP99 === null ? {} : {
         HAPPIER_ADMISSION_DURATION_CLASS: commandPolicy.commandClass,

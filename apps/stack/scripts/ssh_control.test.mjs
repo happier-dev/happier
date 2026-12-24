@@ -10,7 +10,7 @@ import { LONG_LIVED_SSH_SERVER_ALIVE } from './utils/dev_targets/ssh_liveness.mj
 // The transport boundary models a dead shared master and a healthy fresh link.
 test('native SSH payload succeeds independently of a dead shared master', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-ssh-payload-' });
-  const launcher = await readFile(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || new URL('../bin/hstack-exec', import.meta.url), 'utf8');
+  const launcher = await readFile(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || new URL('../bin/hstack-exec-exact', import.meta.url), 'utf8');
   const start = launcher.indexOf('run_selected_ssh() {');
   const end = launcher.indexOf('\ncustody_pipe=', start);
   assert.ok(start > 0 && end > start);
@@ -46,7 +46,7 @@ test('admitted native payloads end on the canonical SSH keepalive budget whateve
     // A host without a keepalive policy (OpenSSH default 0) must not keep a
     // payload to a dead or rebooted target open forever (linux1, 2026-11-17).
     await writeFile(config, 'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\n');
-    const launcherSource = await readFile(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || new URL('../bin/hstack-exec', import.meta.url), 'utf8');
+    const launcherSource = await readFile(process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || new URL('../bin/hstack-exec-exact', import.meta.url), 'utf8');
     const start = launcherSource.indexOf('run_selected_ssh() {');
     const end = launcherSource.indexOf('\ncustody_pipe=', start);
     assert.ok(start >= 0 && end > start);

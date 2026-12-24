@@ -616,6 +616,9 @@ refresh_seat() {
   if [[ $mode != home ]]; then
     node "$hstack" stack env "$stack" set "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" >&2
   fi
+  # The service below selects its own Home but starts no daemon. Without this,
+  # the owner's next daemon start would reuse the previous revision's build.
+  rm -f "$HAPPIER_STACK_STORAGE_DIR/$stack/source-runtime/selected-daemon.json"
   start_seat_service
   flock -u 8
   if [[ $mode == both ]]; then

@@ -47,7 +47,7 @@ export function shouldRouteTypeScriptCliThroughHstack(params) {
   if (params.args.length === 1 && ['--version', '-v', '--help', '-h'].includes(params.args[0])) return false;
   if (params.env.HAPPIER_DEV_TARGET_EXECUTION === '1') return false;
   if (params.env.HAPPIER_HSTACK_EXECUTION === '1') return false;
-  if (params.env.HAPPIER_TYPECHECK_DISPATCHED === '1') return false;
+  if (params.env.HAPPIER_TYPECHECK_DISPATCHED === '1' || params.env.HSTACK_RUNNING) return false;
   // Keep already-admitted build descendants on their selected machine. This
   // only selects transport; the native admission owner still validates tokens.
   if (params.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) return false;
@@ -56,6 +56,8 @@ export function shouldRouteTypeScriptCliThroughHstack(params) {
 }
 
 export function requiresTypeScriptAdmission({ env = process.env, platform = process.platform } = {}) {
+  // hstack-exec already waited for a place and limits this run's memory.
+  if (env.HSTACK_RUNNING) return false;
   return platform === 'linux' && !isWorkspaceBuildStartup({ env }) && (!env.CI || env.HAPPIER_DEV_TARGET_EXECUTION === '1'
     || env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED === '1' || Boolean(env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN));
 }

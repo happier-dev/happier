@@ -106,9 +106,7 @@ export function resolveWorkspaceBuildAdmissionInvocation({ command, args = [], l
     // Keep startup on its selected host. The worker coordinates Linux
     // capacity and publication custody before it starts the producer.
     const workerArgs = [workerPath, '--dev-startup', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args];
-    return process.platform === 'win32'
-      ? { command: process.execPath, args: workerArgs }
-      : { command: '/bin/sh', args: [launcherPath, '--local', '--local-reason=stack startup builds for its selected host', '--', process.execPath, ...workerArgs] };
+    return { command: process.execPath, args: workerArgs };
   }
   return process.platform === 'win32' || !admissionRequired
     ? { command: process.execPath, args: [workerPath, '--standalone', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args] }

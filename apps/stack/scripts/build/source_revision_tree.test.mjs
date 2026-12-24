@@ -1354,9 +1354,9 @@ test('managed QA reloads share authored bases and the producer keeps its compile
   const storage = fixture.path('stacks');
   const env = extra => ({ HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer', ...extra });
   const select = (stack, extra = {}) => selectsSourceTreeReload({ stackBaseDir: join(storage, stack), repoDir: fixture.root, env: env(extra) });
-  assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_TRAIN: '1' }), true);
+  assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker' }), true);
   assert.equal(select('one-off-qa-sample', { HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot' }), true,
-    'ordinary revision-pinned QA uses the same authored tree without train metadata');
+    'ordinary revision-pinned QA uses the same authored tree');
   assert.equal(select('repo-producer'), false);
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker', HAPPIER_STACK_SOURCE_TREES: '0' }), false);
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);

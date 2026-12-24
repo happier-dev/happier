@@ -15,7 +15,6 @@ import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 
 async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourceCapture) {
   const directory = join(stacksRoot, 'source-bundles', `runtime-${name}`);
@@ -280,103 +279,6 @@ test('publishing a checkout product reclaims superseded checkout and committed p
     assert.equal(existsSync(obsoleteCommit.directory), false, 'an older committed product shares the same retention budget');
     assert.ok(existsSync(retainedCommit.entrypoint), 'the previous slot keeps the newest committed build');
     assert.ok(existsSync(entrypoint), 'the new checkout product remains reusable');
-  });
-
-test('maintenance retains unselected compiled, source and web products of the latest two named cuts',
-  { skip: process.platform !== 'linux' }, async t => {
-    withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });
-    const fixture = await createTempFixture(t, { prefix: 'hstack-named-retention-' });
-    const stacksRoot = fixture.path('stacks');
-    const stateDir = join(stacksRoot, 'repo-controller', 'qa-green');
-    await mkdir(stateDir, { recursive: true });
-    const revisions = ['1', '2', '3', '4', '5'].map(value => value.repeat(40));
-    await writeFile(join(stateDir, 'checks.log'), [
-      `2026-12-01 READY rev=${revisions[0]} phase=systemic_ruling`,
-      `2026-12-02 NAMED rev=${revisions[1]}`,
-      `2026-12-03 NAMED rev=${revisions[2]}`,
-      // Proof of an older cut must not make it the newest named cut.
-      `2026-12-04 READY rev=${revisions[0]} phase=systemic_ruling`,
-    ].join('\n') + '\n');
-    const products = [];
-    for (const kind of ['runtime', 'bundle', 'web', 'private-bundle']) {
-      for (const [index, revision] of revisions.entries()) {
-        const directory = kind === 'private-bundle'
-          ? join(stacksRoot, 'agent-qa-legacy', 'source-runtime', `bundle-${revision}`)
-          : join(stacksRoot, 'source-bundles', `${kind}-${revision}`);
-        await mkdir(directory, { recursive: true });
-        await writeFile(join(directory, 'entry.mjs'), 'export {};');
-        await writeFile(join(directory, 'source-bundle.json'), JSON.stringify({
-          component: kind === 'web' ? 'ui' : kind === 'bundle' ? 'daemon' : 'server',
-          sourceCapture: { revision }, entrypoint: join(directory, 'entry.mjs'),
-        }));
-        await utimes(join(directory, 'source-bundle.json'), index + 1, index + 1);
-        products.push({ directory, index, kind });
-      }
-    }
-    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
-    await reclaimSourceBundles({ stacksRoot, dryRun: false });
-    for (const { directory, index, kind } of products) {
-      assert.equal(existsSync(directory), index === 1 || index === 2 || index === 4 || (kind !== 'private-bundle' && index === 3),
-        `${kind}: latest two named cuts and ordinary committed fallbacks survive`);
-    }
-    // Once another cut is named, the older protected cut is eligible again.
-    await writeFile(join(stateDir, 'checks.log'), `2026-12-05 NAMED rev=${revisions[4]}\n`, { flag: 'a' });
-    await reclaimSourceBundles({ stacksRoot, dryRun: false });
-    for (const { directory, index, kind } of products) {
-      assert.equal(existsSync(directory), index === 2 || index === 4 || (kind !== 'private-bundle' && index === 3),
-        `${kind}: older named cut falls back to normal retention`);
-    }
-  });
-
-test('remote retention consumes the controller named-cut result without a host-local naming record',
-  { skip: process.platform !== 'linux' }, async t => {
-    const fixture = await createTempFixture(t, { prefix: 'hstack-remote-named-retention-' });
-    const stacksRoot = fixture.path('stacks');
-    const revision = 'a'.repeat(40);
-    const protectedProduct = await completedBundle(stacksRoot, 'named', 1000, { revision });
-    const obsolete = await completedBundle(stacksRoot, 'unnamed', 2000, { revision: 'b'.repeat(40) });
-    const previous = await completedBundle(stacksRoot, 'previous', 2500, { revision: 'd'.repeat(40) });
-    await completedBundle(stacksRoot, 'newest', 3000, { revision: 'c'.repeat(40) });
-    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
-    withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([revision]) });
-    await reclaimSourceBundles({ stacksRoot, dryRun: false });
-    assert.equal(existsSync(protectedProduct.directory), true);
-    assert.equal(existsSync(previous.directory), true);
-    assert.equal(existsSync(obsolete.directory), false);
-  });
-
-test('maintenance retains a named revision base and a stopped clone serving that named revision',
-  { skip: process.platform !== 'linux' }, async t => {
-    const fixture = await createTempFixture(t, { prefix: 'hstack-named-revision-bases-' });
-    const stacksRoot = fixture.path('stacks');
-    const treesRoot = join(stacksRoot, 'source-revision-trees');
-    const named = 'a'.repeat(40);
-    const cloneBase = 'b'.repeat(40);
-    const obsolete = 'c'.repeat(40);
-    const newest = 'd'.repeat(40);
-    const clone = join(stacksRoot, 'agent-qa-legacy', 'source-runtime', 'tree-server-deadbeef');
-    const previous = 'e'.repeat(40);
-    for (const [index, revision] of [named, cloneBase, obsolete, previous, newest].entries()) {
-      const base = join(treesRoot, revision);
-      await mkdir(base, { recursive: true });
-      await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({
-        revision, builtAt: new Date(index + 1).toISOString(),
-      }));
-    }
-    const baseDir = join(treesRoot, cloneBase);
-    await mkdir(clone, { recursive: true });
-    await writeFile(join(clone, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir, revision: named }));
-    await mkdir(`${baseDir}.refs`);
-    await writeFile(join(`${baseDir}.refs`, 'clone.json'), JSON.stringify({ treeDir: clone }));
-    withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([named]) });
-    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
-    const preview = await reclaimSourceBundles({ stacksRoot });
-    assert.deepEqual(preview.revisions.bases, [join(treesRoot, obsolete)]);
-    await reclaimSourceBundles({ stacksRoot, dryRun: false });
-    assert.ok(existsSync(join(treesRoot, named)));
-    assert.ok(existsSync(clone));
-    assert.ok(existsSync(join(treesRoot, newest)));
-    assert.equal(existsSync(join(treesRoot, obsolete)), false);
   });
 
 test('maintenance evaluates agent QA legacy bundles and preserves selection, previous and open readers',

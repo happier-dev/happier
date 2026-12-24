@@ -393,8 +393,6 @@ test('the Agent probe distinguishes unavailable Machine inventory from known non
   }
 });
 
-// Usage 4 / O-DEPLOY D6 (owner 2026-11-18, QA train): three QA windows were invalidated after READY by a stale
-// daemon, a UI talking to another server, and sign-in that did not work. READY now proves each one.
 function validInput() {
   const info = readyInfo();
   const revision = 'a'.repeat(40);
@@ -403,51 +401,23 @@ function validInput() {
     signIn: { status: 200 } };
 }
 
-test('READY requires the daemon to run this reload\'s own revision tree', () => {
+test('READY reports a daemon from another revision tree and a failing QA sign-in', () => {
   const input = validInput();
-  assert.equal(projectStackReloadVerification(input).status, 'READY');
+  const validity = () => {
+    const verdict = projectStackReloadVerification(input);
+    assert.equal(verdict.status, 'READY');
+    return verdict.validity;
+  };
+  assert.equal(validity(), undefined);
   input.reload.sourceCaptures.daemon.revision = 'b'.repeat(40);
-  assert.equal(projectStackReloadVerification(input).check, 'daemon_tree');
-  delete input.reload.sourceCaptures.daemon;
-  assert.equal(projectStackReloadVerification(input).check, 'daemon_tree');
-  const stale = validInput();
-  stale.reload.fresh = false;
-  assert.equal(projectStackReloadVerification(stale).check, 'daemon_tree');
-  delete stale.reload;
-  assert.equal(projectStackReloadVerification(stale).check, 'daemon_tree');
-});
-
-test('READY requires a QA sign-in to work against the stack\'s own server', () => {
-  const input = validInput();
+  assert.deepEqual(Object.keys(validity()), ['daemon_tree']);
+  delete input.reload;
+  assert.deepEqual(Object.keys(validity()), ['daemon_tree']);
   input.signIn = { status: 503 };
-  assert.deepEqual(projectStackReloadVerification(input), { status: 'NOT_READY', check: 'sign_in', evidence: { status: 503 } });
-  delete input.signIn;
-  assert.equal(projectStackReloadVerification(input).check, 'sign_in');
+  assert.deepEqual(validity().sign_in, { status: 'failed', evidence: { status: 503 } });
 });
 
-test('READY requires the QA URL\'s API requests to reach the server that URL names', () => {
-  const input = validInput();
-  input.info.urls = { uiUrl: 'http://qa.localhost:8081/?server=http%3A%2F%2Fqa.localhost%3A3101' };
-  input.render = { status: 'ready', expectedApiOrigin: 'http://qa.localhost:3101', apiOrigins: ['http://repo-dev.localhost:3005'] };
-  assert.equal(projectStackReloadVerification(input).check, 'api_origin');
-  input.render.apiOrigins = [];
-  assert.equal(projectStackReloadVerification(input).check, 'api_origin');
-  input.render.apiOrigins = ['http://qa.localhost:3101'];
-  assert.equal(projectStackReloadVerification(input).status, 'READY');
-});
-
-test('outside the QA train canary the validity checks are reported with READY, not enforced', () => {
-  const input = validInput();
-  input.signIn = { status: 503 };
-  input.enforceValidity = false;
-  const verdict = projectStackReloadVerification(input);
-  assert.equal(verdict.status, 'READY');
-  assert.deepEqual(verdict.validity, { sign_in: { status: 'failed', evidence: { status: 503 } } });
-});
-
-// P03-QA-TRAIN residual: the API-origin wait (and every other post-start probe) had no budget, so a UI that never
-// sent an API request held `--verify`, and with it the QA green check's lock, forever. The probes run inside the
-// start's own readiness budget and settle NOT_READY at the probe that did not answer.
+// The probes run inside the start's own readiness budget and settle NOT_READY at the probe that did not answer.
 test('a post-start probe that never answers settles NOT_READY within the start\'s readiness budget', { timeout: 20_000 }, async t => {
   const info = readyInfo();
   info.urls = { uiUrl: 'http://qa-ui' };
@@ -457,7 +427,7 @@ test('a post-start probe that never answers settles NOT_READY within the start\'
     'session stop': { ok: true, kind: 'session_stop', data: { sessionId: 'probe-1', stopped: true } },
     'session archive': { ok: true, kind: 'session_archive', data: { sessionId: 'probe-1' } },
   });
-  // The browser is the boundary: this page renders but never sends its first API request.
+  // The browser is the boundary: this page never finishes loading.
   const smokeWebBoot = ({ signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   withPatchedProcessEnv(t, { HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS: '300' });
   const startedAt = Date.now();

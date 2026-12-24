@@ -64,22 +64,19 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 1700000
   };
   const admit = availableBytes => admitWorkerDiskBudget({
     repoDir: mirror, cacheBaseDir, commandClass: 'validation', procRoot: join(root, 'proc'),
-    diskReclaim: { repoDir: mirror, retainedQaCuts: '[]' },
     observeFilesystem: () => ({ device: 'fixture', totalBytes: 1_700e9, availableBytes }),
   });
-  // The hourly clean-up starts the sweep on the worker with the controller's named cuts.
+  // The hourly clean-up starts the sweep on the worker.
   const sweepArgs = ['--conditions=happier-source', '--import', join(mirror, 'packages/cli-common/registerSourceRuntime.mjs'),
     join(mirror, 'apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs'), JSON.stringify({ repoDir: mirror, cacheBaseDir })];
-  const sweepEnv = cuts => ({ ...process.env, HAPPIER_STACK_RETAINED_QA_CUTS: cuts && JSON.stringify(cuts) });
   const lock = join(home, '.happier/stacks/worker-disk-reclaim.lock');
-  return { root, treesRoot, base, log, admit, sweepArgs, sweepEnv, lock, started, freed, release };
+  return { root, treesRoot, base, log, admit, sweepArgs, lock, started, freed, release };
 }
 
-test('the sweep stops at 200 GB and keeps everything in use, named or recent', {
+test('the sweep stops at 200 GB and keeps everything in use or recent', {
   skip: process.platform !== 'linux',
 }, async t => {
   const f = await fixture(t);
-  const named = await f.base('a', 90);
   const live = await f.base('b', 80, { live: true });
   const locked = await f.base('c', 70);
   await writeFile(`${locked}.lock`, JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), updatedAtMs: Date.now() }));
@@ -96,19 +93,19 @@ test('the sweep stops at 200 GB and keeps everything in use, named or recent', {
   t.after(() => reader.close());
   await writeFile(f.freed, oldest);
 
-  const sweep = () => once(spawn(process.execPath, f.sweepArgs, { env: f.sweepEnv(['a'.repeat(40)]), stdio: 'inherit' }), 'exit');
+  const sweep = () => once(spawn(process.execPath, f.sweepArgs, { stdio: 'inherit' }), 'exit');
   await writeFile(f.release, '');
   assert.deepEqual(await sweep(), [0, null]);
   assert.equal(existsSync(oldest), false);
 
   for (const path of [expired, expiredUi]) assert.equal(existsSync(path), false, path);
-  for (const path of [named, live, locked, next, previous, newest, recent, recentUi, opened]) assert.ok(existsSync(path), path);
+  for (const path of [live, locked, next, previous, newest, recent, recentUi, opened]) assert.ok(existsSync(path), path);
 
   // A small host never reaches the target: the sweep takes all that is removable and stops.
   await writeFile(f.freed, f.root);
   assert.deepEqual(await sweep(), [0, null]);
   assert.equal(existsSync(next), false);
-  for (const path of [named, live, locked, previous, newest]) assert.ok(existsSync(path), path);
+  for (const path of [live, locked, previous, newest]) assert.ok(existsSync(path), path);
 });
 
 test('a short worker admits a job without starting a sweep', { skip: process.platform !== 'linux' }, async t => {
@@ -119,18 +116,6 @@ test('a short worker admits a job without starting a sweep', { skip: process.pla
   assert.equal(existsSync(f.started), false);
 });
 
-test('the sweep removes nothing without the named QA cuts of the controller', { skip: process.platform !== 'linux' }, async t => {
-  const f = await fixture(t);
-  const named = await f.base('a', 90);
-  const expired = await f.log('expired', 8);
-  await writeFile(f.release, '');
-  await writeFile(f.freed, f.root);
-  const result = spawnSync(process.execPath, f.sweepArgs, { encoding: 'utf8', env: f.sweepEnv() });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /HAPPIER_STACK_RETAINED_QA_CUTS/u);
-  for (const path of [named, expired]) assert.ok(existsSync(path), path);
-});
-
 test('a short host runs one sweep at a time', { skip: process.platform !== 'linux' }, async t => {
   const f = await fixture(t);
   const expired = await f.log('expired', 8);
@@ -138,7 +123,7 @@ test('a short host runs one sweep at a time', { skip: process.platform !== 'linu
   await writeFile(f.freed, f.root);
   await mkdir(dirname(f.lock), { recursive: true });
   await writeFile(f.lock, JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), updatedAtMs: Date.now() }));
-  const result = spawnSync(process.execPath, f.sweepArgs, { encoding: 'utf8', env: f.sweepEnv([]) });
+  const result = spawnSync(process.execPath, f.sweepArgs, { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(expired), 'the running sweep keeps sole ownership');
 });
