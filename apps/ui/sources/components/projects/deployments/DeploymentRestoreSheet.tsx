@@ -35,6 +35,8 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { randomUUID } from '@/platform/randomUUID';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
+import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { backupSourceTitle } from './databasePresentation';
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
@@ -56,6 +58,8 @@ export type DeploymentRestoreSheetInput = Readonly<{
   /** The backup to restore; with `loadChoices` it is the person's pick instead. */
   backup?: DeploymentRetainedBackup;
   operands?: DeploymentRestoreOperands;
+  /** The Environment's links, so a linked database reads by its name among the restore points. */
+  targetLinks?: DeploymentEnvironmentReadDetailV1['targetLinks'];
   uploadTarget?: Readonly<{
     scope: Readonly<{ serverId: string; accountId: string }>;
     operands: Omit<DeploymentRestoreOperands, 'source' | 'destination'>;
@@ -467,11 +471,7 @@ function DeploymentRestoreSheet(
               const kind = choice.kind === 'beforeMigration'
                 ? t('projects.deployments.restorePointBeforeMigration') : t('projects.deployments.restorePointScheduled');
               const source = choice.backupSource;
-              const label = source?.kind === 'dump'
-                ? t('projects.deployments.backupSourceDump', { service: source.service })
-                : source?.kind === 'volume'
-                  ? t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })
-                  : kind;
+              const label = source ? backupSourceTitle(source, props.targetLinks) : kind;
               const chosen = choice.restore;
               const description = chosen?.operands.destination?.kind === 'freshDatabase'
                 ? t('projects.deployments.settingsSections.restoreExtended.freshChoice', { backup: label }) : label;

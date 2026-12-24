@@ -483,6 +483,7 @@ export function DeploymentDatabasePage(
     showDeploymentRestoreSheet({
       serverId: detail.environment.serverId,
       name: detail.content?.name ?? title,
+      targetLinks: detail.targetLinks,
       machine: machineName(restoreMachineId),
       loadChoices,
       ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),

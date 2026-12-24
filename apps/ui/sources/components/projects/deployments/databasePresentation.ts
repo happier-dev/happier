@@ -1,5 +1,6 @@
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
-import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { readPlatformResourceName, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentBackupSourceV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentDatabaseSizeV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation';
 
@@ -26,6 +27,21 @@ const engineNames: Record<Database['engine'], string> = {
 export function databaseEngineTitle(data: Readonly<{ engine: string; version?: string }>): string {
   const names: Readonly<Record<string, string>> = engineNames;
   return `${names[data.engine] ?? data.engine}${data.version ? ` ${data.version}` : ''}`;
+}
+
+type TargetLinks = DeploymentEnvironmentReadDetailV1['targetLinks'];
+
+/** A database linked from its provider: the name the provider gave it, else its engine. */
+export function managedDatabaseTitle(content: TargetLinks[number]['content'] | undefined): string {
+  return readPlatformResourceName(content ?? undefined) ?? databaseEngineTitle(content?.data ?? { engine: 'postgres' });
+}
+
+/** What a backup copies, in a person's words. A linked database is stored by its link id, which is not a name. */
+export function backupSourceTitle(source: DeploymentBackupSourceV1, targetLinks: TargetLinks = []): string {
+  if (source.kind === 'volume') return t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume });
+  const linkId = readDeploymentBackupManagedTargetLinkIdV1([source]);
+  return t('projects.deployments.backupSourceDump', { service: linkId === undefined ? source.service
+    : managedDatabaseTitle(targetLinks.find(row => row.targetLink.id === linkId)?.content) });
 }
 
 /**

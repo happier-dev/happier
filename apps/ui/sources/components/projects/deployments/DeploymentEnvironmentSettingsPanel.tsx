@@ -55,7 +55,7 @@ import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
-import { databaseEngineTitle } from './databasePresentation';
+import { backupSourceTitle, databaseEngineTitle, managedDatabaseTitle } from './databasePresentation';
 import type { DeploymentRestoreOpen, DeploymentRetainedBackup } from './deploymentRestore';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { DeploymentTabState } from './DeploymentTabState';
@@ -76,7 +76,7 @@ import {
   deploymentBackupAttention,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1, readPlatformResourceName } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1 } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
@@ -927,9 +927,7 @@ function BackupRows(props: SectionProps) {
       <Item
         testID={`${props.testID}.sources`}
         title={t('projects.deployments.backupSources')}
-        subtitle={[backup.sources.map((source) => source.kind === 'dump'
-          ? t('projects.deployments.backupSourceDump', { service: managedLink ? readPlatformResourceName(managedLink.content ?? undefined) ?? source.service : source.service })
-          : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })).join(', '),
+        subtitle={[backup.sources.map((source) => backupSourceTitle(source, props.detail.targetLinks)).join(', '),
         // The nightly backup does this too, so it is said where backups are read, not only while setting them up.
         ...(pausedServices ? [t('projects.deployments.backupPausesService', { services: pausedServices })] : [])].join(' · ')}
         mode="info"
@@ -964,7 +962,7 @@ function BackupRows(props: SectionProps) {
           subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(data.service)} />
       ))}
       {managedLink && props.onOpenDatabase ? <Item testID={`${props.testID}.database.${managedLink.targetLink.id}`}
-        title={readPlatformResourceName(managedLink.content ?? undefined) ?? databaseEngineTitle({ engine: 'postgres' })}
+        title={managedDatabaseTitle(managedLink.content)}
         subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(managedLink.targetLink.id)} /> : null}
       {/* The owner-approved missed/failed notice: an overdue unstarted run first, then a latest backup that failed. */}
       {operationsHere ? <Item

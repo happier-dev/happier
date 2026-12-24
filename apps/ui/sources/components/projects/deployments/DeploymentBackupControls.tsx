@@ -19,7 +19,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createDeploymentActions } from './deploymentActions';
-import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1, readPlatformResourceName } from '@happier-dev/deployments';
+import { backupSourceTitle } from './databasePresentation';
+import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { readDeploymentActionError, useDeploymentChangePress } from './deploymentActionOutcome';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -848,12 +849,9 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     {props.sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
       {props.sourceChoices.map(choice => {
         const managedLinkId = readDeploymentBackupManagedTargetLinkIdV1([choice]);
-        const managedLink = props.detail.targetLinks.find(row => row.targetLink.id === managedLinkId);
-        const service = managedLink ? readPlatformResourceName(managedLink.content ?? undefined) ?? choice.service : choice.service;
         return <Item key={choice.sourceId} testID={`${id}.source.${choice.sourceId}`}
-          title={choice.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service })
-            : t('projects.deployments.backupSourceVolume', { service, volume: choice.volume })}
-          subtitle={choice.kind === 'volume' ? t('projects.deployments.backupPausesService', { services: service }) : undefined}
+          title={backupSourceTitle(choice, props.detail.targetLinks)}
+          subtitle={choice.kind === 'volume' ? t('projects.deployments.backupPausesService', { services: choice.service }) : undefined}
           mode="info" rightElement={<Switch value={sourceIds.includes(choice.sourceId)} disabled={locked}
             onValueChange={include => {
               if (!include) setSourceIds(current => current.filter(value => value !== choice.sourceId));

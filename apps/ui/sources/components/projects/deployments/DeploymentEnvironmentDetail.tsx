@@ -1205,6 +1205,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       showDeploymentRestoreSheet({
         serverId: detail.environment.serverId,
         name: detail.content.name,
+        targetLinks: detail.targetLinks,
         machine: machineName(restoreOperands?.machineId ?? uploadTarget?.operands.machineId ?? restoreTarget!.machineId),
         ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices, ...(knownChoice ? { fallbackChoice: knownChoice } : {}) } : {}),
         ...(retainedBackup && restoreOperands ? { backup: retainedBackup, operands: restoreOperands } : {}),

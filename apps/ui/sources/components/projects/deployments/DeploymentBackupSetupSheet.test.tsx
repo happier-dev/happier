@@ -161,6 +161,19 @@ describe('Backup destination setup fields', () => {
         });
     });
 
+    it('names a linked database in the words of its page, not by its link id', async () => {
+        const base = environmentDetail();
+        const row = base.targetLinks[0]!;
+        const linkId = row.targetLink.id;
+        const detail = { ...base, targetLinks: [{ ...row, content: { v: 1 as const, data: { engine: 'postgres' as const, version: '17' } } }] };
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
+            sourceChoices={[{ kind: 'dump', sourceId: 'managed', service: linkId, managedTargetLinkId: linkId, consistency: 'logical' }]}
+            machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configured} onChanged={() => {}}
+            onClose={() => {}} testID="setup" />);
+        expect(screen.getTextContent()).toContain(t('projects.deployments.backupSourceDump', { service: 'PostgreSQL 17' }));
+        expect(screen.getTextContent()).not.toContain(linkId);
+    });
+
     it('retries schedule authoring without replaying the settled Configure write', async () => {
         const detail = environmentDetail();
         const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));

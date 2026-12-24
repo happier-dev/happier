@@ -26,6 +26,7 @@ import type { DeploymentFailureRecoveryNextActionV1 } from '@happier-dev/protoco
 import type { MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import type { DeploymentRecoveryAddress } from '@/components/projects/deployments/deploymentRecoveryNavigation';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
+import { backupSourceTitle } from '@/components/projects/deployments/databasePresentation';
 import { describeProjectCommandSource } from '@/components/projects/projectSetup/projectScriptPresentation';
 import { presentManagedDeleteWarning } from '@/components/machines/managed/managedDeleteResultPresentation';
 
@@ -205,8 +206,7 @@ function succeededResultFacts(snapshot: ActionOperationSnapshot, value: unknown 
 
 function backupSourceLabel(source: DeploymentBackupSourceV1 | undefined, sourceId: string): string {
     if (!source) return sourceId;
-    return source.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service: source.service })
-        : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume });
+    return backupSourceTitle(source);
 }
 
 /** A completed backup run says what it saved (each source and its size) and opens the Environment's Backups. */
