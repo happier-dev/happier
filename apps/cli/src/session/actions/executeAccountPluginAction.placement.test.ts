@@ -304,6 +304,30 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
             const dispatched = machines.length;
             expect(await executeAsAgent(signed)).toMatchObject({ matched: true, result: { ok: false, errorCode: 'authorityChanged' } });
             expect(machines).toHaveLength(dispatched);
+            // A Run's call, signed by its Session on this Account's own computer, for whoever asked.
+            const ownHost = { ...host, token, credentials };
+            const own = createCliActionExecutorHarness(ownHost);
+            const inRun = (requesterAccountId: string, actionId: 'action.invoke' | 'action.spec.get', input: object, custodian = accountId) => {
+                const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+                const sessionActionOrigin = { v: 1 as const, caller, sourceTurnId: 'run-turn', callerPermissionMode: null, requestId: 'run-call' };
+                return executeAccountPluginAction({ host: ownHost, deps: own.deps, detachedAgent: true, actionId, input,
+                    context: { surface: 'agent', authority: 'account_automation', actionCaller: caller, runtimeRunId: 'run', runtimeAccountId: accountId,
+                        serverId: serverIdentityId, serverIdentityId, actionRequestId: 'run-call', defaultSessionId: sessionId,
+                        defaultSessionMachineId: 'session-machine', sessionActionOrigin, signExternalActionApprovalInput: () => 'signed',
+                        actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: serverIdentityId, accountId: requesterAccountId },
+                            persona: { serverId: serverIdentityId, sessionId }, origin: null },
+                        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...signed, token: 'run-call',
+                            binding: { ...signed.binding, custodianAccountId: custodian, actionId, requestId: 'run-call', sessionActionOrigin,
+                                sessionActionSource: { machineId: 'session-machine', installationId: 'agent-host-installation' } } }) },
+                });
+            };
+            const accountOnly = { action: { pluginId: authored.pluginId, localId: 'account-scope' }, input: {} };
+            for (const requesterAccountId of [accountId, 'guest']) {
+                expect(await inRun(requesterAccountId, 'action.spec.get', { id: `${authored.pluginId}/actions/account-scope` })).toEqual({ matched: true, result: expect.objectContaining({ ok: true }) });
+                expect(await inRun(requesterAccountId, 'action.invoke', accountOnly)).toEqual({ matched: true, result: expect.objectContaining({ ok: true }) });
+            }
+            expect(await inRun(accountId, 'action.invoke', accountOnly, 'another-custodian'))
+                .toMatchObject({ matched: true, result: { ok: false, errorCode: 'authorityChanged' } });
         }
         sessionHasMachine = false;
         machines.length = 0;

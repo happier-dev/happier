@@ -171,6 +171,14 @@ export async function readAccountPluginActionDefinition(host: AccountPluginActio
   return 'definition' in resolved ? resolved.definition : null;
 }
 
+/** A Session signs the calls of its own Runs. When it runs as this computer's Account, its signature isn't another caller's; the binding check decides about it. */
+function withoutOwnSessionActionRoot(context: RpcActionExecutorContext): RpcActionExecutorContext {
+  const root = context.externalActionExecutionAuthorization?.binding;
+  if (!root?.sessionActionOrigin || !('authentication' in root) || root.accountId !== root.custodianAccountId) return context;
+  const { externalActionExecutionAuthorization: _root, sessionActionOrigin: _origin, ...rest } = context;
+  return rest;
+}
+
 /** Selects Account custody for both invocation and host-private declaration reads. */
 async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
   params: AccountPluginActionRuntimeRequest,
@@ -221,7 +229,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     const home = detachedContext.serverIdentityId ?? detachedContext.serverId;
     if ((home && home !== params.host.serverIdentityId && home !== serverId)
       || (detachedContext.expectedAccountId && detachedContext.expectedAccountId !== accountId)
-      || (!requesterOperation && !await canUseLocalRuntimeAccount(detachedContext, accountId, serverId))) return authorityChanged;
+      || (!requesterOperation && !await canUseLocalRuntimeAccount(withoutOwnSessionActionRoot(detachedContext), accountId, serverId))) return authorityChanged;
   }
   if (requesterOperation && admittedBinding) {
     const hostAccountId = readAccountIdFromToken(hostCredentials.token);
