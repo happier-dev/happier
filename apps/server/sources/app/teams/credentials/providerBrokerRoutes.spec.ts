@@ -254,7 +254,10 @@ describe('Team credential Provider broker HTTP routes', () => {
                 headers: { 'x-test-user-id': requester.id },
                 payload: openPayload,
             });
-            expect(response.json()).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            expect(response.json()).toEqual({ ok: false, reasonCode: 'broker_unavailable', failureCause: {
+                phase: 'providers.team_credential.broker_admission', errorClass: 'Error',
+                errorCode: 'broker_computer_unavailable', httpStatus: null,
+            } });
             expect(forwardRpcForUser).toHaveBeenCalledWith(expect.objectContaining({
                 userId: custodian.id,
                 method: `${broker.id}:daemon.providers.teamCredentialBroker.eligibility`,

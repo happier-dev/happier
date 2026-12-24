@@ -421,6 +421,12 @@ async function createBrokerFixture(
 }
 
 
+/** The caller learns why: its own reasons exactly, the sharer's computers and Pools as one code. */
+const brokerUnavailable = (errorCode: string) => ({
+    ok: false, reasonCode: 'broker_unavailable',
+    failureCause: { phase: 'providers.team_credential.broker_admission', errorClass: 'Error', errorCode, httpStatus: null },
+});
+
 describe('Team credential Provider broker admission', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -899,12 +905,12 @@ describe('Team credential Provider broker admission', () => {
         await expect(expireSessionPublisherCandidates({
             candidates: [{ sessionId: session.id, observedFence: registration.committedFence }],
         })).resolves.toMatchObject([{ status: 'expired' }]);
-        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
-        await expect(fixture.open(input)).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(refresh()).resolves.toEqual(brokerUnavailable('session_presence_unavailable'));
+        await expect(fixture.open(input)).resolves.toEqual(brokerUnavailable('session_presence_unavailable'));
         await expect(fixture.catalog({ authority: opened.authority, resource }))
-            .resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            .resolves.toEqual(brokerUnavailable('session_presence_unavailable'));
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'offline', generation: true }))
-            .resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            .resolves.toEqual(brokerUnavailable('session_presence_unavailable'));
         await expect(db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).resolves.toBe(0);
 
         await expect(publisher.touchPublisher({ socket })).resolves.toMatchObject({ status: 'touched' });
@@ -1107,7 +1113,7 @@ describe('Team credential Provider broker admission', () => {
             await expect(open({ readCurrentPresence: async () => {
                 presenceReads += 1;
                 throw new Error('private transport failure never logged');
-            } })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            } })).resolves.toEqual(brokerUnavailable('presence_read_failed'));
             expect(presenceReads).toBe(1); // A refused request settles without re-polling.
             expectRecord('presence_read_failed');
             const opened = await open();
@@ -1145,13 +1151,13 @@ describe('Team credential Provider broker admission', () => {
             await expect(open({ readCurrentPresence: async () => ({
                 initiatorPresence: { state: 'known', machineIds: new Set([fixture.worker.id]) },
                 brokerPresence: { state: 'known', machineIds: new Set<string>() },
-            }) })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            }) })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
             expectRecord('broker_offline');
 
             await expect(open({ readCurrentPresence: async () => ({
                 initiatorPresence: { state: 'known', machineIds: new Set([fixture.worker.id]) },
                 brokerPresence: { state: 'unavailable' },
-            }) })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            }) })).resolves.toEqual(brokerUnavailable('broker_presence_unknown'));
             expectRecord('broker_presence_unknown');
 
             await db.teamMembership.update({
@@ -1182,14 +1188,7 @@ describe('Team credential Provider broker admission', () => {
             sink.mockClear();
 
             await db.machine.update({ where: { id: fixture.worker.id }, data: { operationProtocolCapabilities: {} } });
-            const missingEndpoint = {
-                ok: false,
-                reasonCode: 'broker_unavailable',
-                failureCause: {
-                    phase: 'providers.team_credential.broker_admission', errorClass: 'Error',
-                    errorCode: 'initiator_endpoint_missing', httpStatus: null,
-                },
-            };
+            const missingEndpoint = brokerUnavailable('initiator_endpoint_missing');
             await expect(open()).resolves.toEqual(missingEndpoint);
             expectRecord('initiator_endpoint_missing');
             sink.mockImplementationOnce(() => { throw new Error('diagnostic sink unavailable'); });
@@ -1231,7 +1230,7 @@ describe('Team credential Provider broker admission', () => {
             await expect(open({ readPoolSourceEligibility: async () => {
                 eligibilityReads += 1;
                 throw new Error('private eligibility failure never logged');
-            } })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            } })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
             expect(eligibilityReads).toBe(1);
             expect(sink.mock.calls).toEqual([[{
                 module: 'provider-broker-admission', operation: 'open',
@@ -1240,7 +1239,7 @@ describe('Team credential Provider broker admission', () => {
             sink.mockClear();
             const abort = new AbortController();
             abort.abort();
-            await expect(open({ signal: abort.signal })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            await expect(open({ signal: abort.signal })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
             expect(sink.mock.calls).toEqual([[{
                 module: 'provider-broker-admission', operation: 'open',
                 reasonCode: 'broker_unavailable', refusalReason: 'eligibility_aborted',
@@ -1248,7 +1247,7 @@ describe('Team credential Provider broker admission', () => {
             sink.mockClear();
             await expect(open({ readPoolSourceEligibility: async () => ({
                 eligibleMachineIds: new Set<string>(), reasons: new Map(),
-            }) })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            }) })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
             expect(sink.mock.calls).toEqual([[{
                 module: 'provider-broker-admission', operation: 'open',
                 reasonCode: 'broker_unavailable', refusalReason: 'no_pool_candidates',
@@ -3987,7 +3986,7 @@ describe('Team credential Provider broker admission', () => {
             data: { enabled: false },
         });
         releaseEligibility();
-        await expect(racingOpen).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(racingOpen).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
         await db.machinePoolMember.update({
             where: { poolId_machineId: { poolId: pool.id, machineId: fallback.id } },
             data: { enabled: true },
@@ -4193,7 +4192,7 @@ describe('Team credential Provider broker admission', () => {
                 throw new Error('revoked refresh must not rerank pool');
             },
             readProviderProjection: async () => projection,
-        })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
         await db.machine.update({ where: { id: fallback.id }, data: { revokedAt: null } });
 
         // A materialized Runner keeps the exact Machine its creator reviewed
@@ -4254,7 +4253,7 @@ describe('Team credential Provider broker admission', () => {
         await expect(refreshRunner({ application: { ...application, endpointTemplateId: 'other-endpoint' } }))
             .resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
         await db.machine.update({ where: { id: reviewedRunnerMachineId }, data: { revokedAt: new Date() } });
-        await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(refreshRunner()).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
         await db.machine.update({ where: { id: reviewedRunnerMachineId }, data: { revokedAt: null } });
         await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
         await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
@@ -4321,7 +4320,7 @@ describe('Team credential Provider broker admission', () => {
                 request: { ...admissionRequest, requestId, expectedResourceRevision },
                 observedAt: new Date('2026-09-11T10:01:00.000Z'),
                 verifyAuthority: candidate => candidate.payload.grantId === opened.authority.payload.grantId,
-            })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            })).resolves.toEqual(brokerUnavailable('broker_computer_unavailable'));
         }
     });
 

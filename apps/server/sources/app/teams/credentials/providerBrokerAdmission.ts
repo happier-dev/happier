@@ -205,14 +205,26 @@ export type TeamCredentialExecutionRunCurrentnessResolver = (input: Readonly<{
 >;
 
 function failure(reasonCode: Failure['reasonCode'], usageLimit?: TeamCredentialUsageLimitDenialV1): Failure {
-    return {
-        ok: false, reasonCode, ...(usageLimit ? { usageLimit } : {}),
-        ...(reasonCode === 'broker_unavailable' ? { refusalReason: 'binding_broker_unavailable' as const } : {}),
-    };
+    if (reasonCode === 'broker_unavailable') return brokerUnavailable('binding_broker_unavailable');
+    return { ok: false, reasonCode, ...(usageLimit ? { usageLimit } : {}) };
 }
 
+/** Reasons about the caller's own computer or Session, or about a presence check Home couldn't finish. */
+const CALLER_VISIBLE_BROKER_REASONS: ReadonlySet<BrokerRefusalReason> = new Set<BrokerRefusalReason>([
+    'initiator_endpoint_missing', 'initiator_offline', 'initiator_presence_unknown',
+    'session_presence_unavailable', 'presence_read_failed', 'broker_presence_unknown',
+]);
+
+/**
+ * The caller learns its own reasons exactly. Everything about the sharer's computers or Machine Pool
+ * reaches it as one code; the exact reason stays in Home's log.
+ */
 function brokerUnavailable(refusalReason: BrokerRefusalReason): Failure {
-    return { ok: false, reasonCode: 'broker_unavailable', refusalReason };
+    return { ok: false, reasonCode: 'broker_unavailable', refusalReason, failureCause: {
+        phase: 'providers.team_credential.broker_admission', errorClass: 'Error',
+        errorCode: CALLER_VISIBLE_BROKER_REASONS.has(refusalReason) ? refusalReason : 'broker_computer_unavailable',
+        httpStatus: null,
+    } };
 }
 
 function closedFailure(reasonCode: Failure['reasonCode'], refusalReason: BrokerRefusalReason): Failure {
@@ -601,15 +613,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         machineId: request.initiatorMachineId,
         sessionId,
     });
-    if (!initiatorEndpoint) {
-        const refusalReason = 'initiator_endpoint_missing';
-        return { ...brokerUnavailable(refusalReason), failureCause: {
-            phase: 'providers.team_credential.broker_admission',
-            errorClass: 'Error',
-            errorCode: refusalReason,
-            httpStatus: null,
-        } };
-    }
+    if (!initiatorEndpoint) return brokerUnavailable('initiator_endpoint_missing');
     return {
         request,
         ...(borrowed ? { poolRequest: borrowed.poolRequest } : {}),
@@ -1196,7 +1200,7 @@ async function readActiveBrokerJobInTx(
     // A resource that names no broker any more (its Machine or Pool was
     // removed) has no route for this job, whatever revision is presented.
     const placementFingerprint = resolveTeamCredentialBrokerPlacementFingerprint(resource);
-    if (placementFingerprint === null) return bindingFailure('broker_unavailable', 'broker_unavailable');
+    if (placementFingerprint === null) return brokerUnavailable('placement_missing');
     if (resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision)
         !== grant.brokerPlacementFingerprint) return closedFailure('operation_not_current', 'broker_job_resource_moved');
     // The broker evaluates this request's model against the revision it sends;
