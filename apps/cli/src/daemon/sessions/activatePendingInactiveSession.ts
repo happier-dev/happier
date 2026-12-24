@@ -336,6 +336,46 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     if (!(error instanceof PersistedProviderResumeBindingError)) throw error;
     result = buildProviderSpawnErrorResult(error.providerError);
   }
+  const outcome = classifyPendingActivationSpawnResult(result, params.sessionId);
+  if (outcome.status === 'not-needed' && result.type === 'error' && isSessionSpawnBrokerUnavailable(result)
+    && await params.retryAfterEndpointPublication) {
+    // Re-enter the existing activation owner for this exact demand, without
+    // repeating discovery or waiting for other Sessions' recovery to settle.
+    return activatePendingInactiveSession({ ...params, retryAfterEndpointPublication: undefined });
+  }
+  if (outcome.status !== 'rejected') return outcome;
+  const { reason, spawnErrorCode, runtimeReason } = outcome.failureDetails;
+  return await rejectTerminal(reason, outcome.failure, spawnErrorCode, runtimeReason);
+}
+
+type PendingActivationSpawnOutcome =
+  | Readonly<{ status: 'activated' }>
+  | Readonly<{ status: 'not-needed'; reason: 'spawn-retryable' | 'spawn-ambiguous' }>
+  | Readonly<{
+      status: 'rejected';
+      failure?: SpawnFailureV1;
+      failureDetails: PendingActivationFailureDetailsV1 & Readonly<{ reason: 'session-directory-missing' | 'spawn-rejected' }>;
+    }>;
+
+/** What a launch for a waiting message means for that message: it runs, it keeps waiting, or its person is told why not. */
+export function classifyPendingActivationSpawnResult(result: SpawnSessionResult, sessionId: string): PendingActivationSpawnOutcome {
+  if (
+    (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT)
+    || (result.type === 'success' && result.sessionId !== sessionId)
+  ) {
+    return { status: 'not-needed', reason: 'spawn-ambiguous' };
+  }
+  if (result.type === 'success') return { status: 'activated' };
+  if (result.type === 'error' && (
+    result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
+    || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED && (
+      result.runtimeFailureReason === 'transport_unavailable'
+      || readSessionAutoResumeRefusalV1(result.errorDetail) !== null
+    )
+    || isSessionSpawnBrokerUnavailable(result)
+  )) {
+    return { status: 'not-needed', reason: 'spawn-retryable' };
+  }
   const errorDetail = result.type === 'error' ? normalizeSpawnSessionErrorDetail(result.errorDetail) : null;
   const failureDetail = errorDetail?.kind === 'spawn_failure' ? errorDetail : undefined;
   const failure = failureDetail ? { reason: failureDetail.reason, ...(failureDetail.errno ? { errno: failureDetail.errno } : {}) } : undefined;
@@ -347,32 +387,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     : credentialCause === 'connected_service_credential_reconnect_required'
       || credentialCause === 'connected_service_credential_refresh_unavailable'
       ? credentialCause : result.type === 'error' ? result.runtimeFailureReason : undefined;
-  if (
-    (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT)
-    || (result.type === 'success' && result.sessionId !== params.sessionId)
-  ) {
-    return { status: 'not-needed', reason: 'spawn-ambiguous' };
-  }
-  const brokerUnavailable = result.type === 'error' && isSessionSpawnBrokerUnavailable(result);
-  if (brokerUnavailable && await params.retryAfterEndpointPublication) {
-    // Re-enter the existing activation owner for this exact demand, without
-    // repeating discovery or waiting for other Sessions' recovery to settle.
-    return activatePendingInactiveSession({ ...params, retryAfterEndpointPublication: undefined });
-  }
-  if (result.type === 'error' && (
-    result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
-    || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED && (
-      result.runtimeFailureReason === 'transport_unavailable'
-      || readSessionAutoResumeRefusalV1(result.errorDetail) !== null
-    )
-    || brokerUnavailable
-  )) {
-    return { status: 'not-needed', reason: 'spawn-retryable' };
-  }
-  if (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) {
-    return await rejectTerminal('session-directory-missing', failure, result.errorCode, runtimeReason);
-  }
-  if (result.type !== 'success') return await rejectTerminal('spawn-rejected', failure, result.type === 'error' ? result.errorCode : undefined,
-    runtimeReason);
-  return { status: 'activated' };
+  return { status: 'rejected', ...(failure ? { failure } : {}), failureDetails: {
+    reason: result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING
+      ? 'session-directory-missing' : 'spawn-rejected',
+    ...(result.type === 'error' ? { spawnErrorCode: result.errorCode } : {}),
+    ...(runtimeReason ? { runtimeReason } : {}),
+  } };
 }

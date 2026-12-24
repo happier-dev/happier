@@ -25121,6 +25121,27 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('tells the guest why their waiting message could not reopen their own Session, and no other one', async () => {
+            const { app, guest, sessionId, sibling, ownersSession, installedBearer, runtimeProof } = await startGuestSession();
+            try {
+                const requestedAt = 1_000;
+                for (const id of [sessionId, sibling.id, ownersSession.id]) {
+                    await db.session.update({ where: { id }, data: { active: false, pendingActivationRequestId: 'waiting-input',
+                        pendingActivationRequestedAt: new Date(requestedAt), pendingActivationStatus: 'waiting' } });
+                }
+                const report = (id: string, proofFor: string | null) => app.inject({ method: 'POST',
+                    url: `/v2/sessions/${id}/pending/activation/fail`, payload: { requestId: 'waiting-input', requestedAt, failureCode: 'runtime_start_failed' },
+                    headers: { authorization: `Bearer ${installedBearer}`, ...(proofFor === null ? {} : runtimeProof(proofFor)) } });
+                for (const refused of [await report(sessionId, null), await report(sibling.id, sessionId), await report(ownersSession.id, sessionId)]) {
+                    expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+                }
+                const told = await report(sessionId, sessionId);
+                expect(told.statusCode, told.body).toBe(200);
+                expect(told.json()).toEqual({ ok: true, didFail: true });
+                expect(guest.id).toBeTruthy();
+            } finally { await app.close(); }
+        });
+
         it('records the guest process\'s usage for the guest, never the Machine owner, and only for its own Session', async () => {
             const { app, fixture, guest, sessionId, sibling, connectGuestSocket } = await startGuestSession();
             const client = await connectGuestSocket();

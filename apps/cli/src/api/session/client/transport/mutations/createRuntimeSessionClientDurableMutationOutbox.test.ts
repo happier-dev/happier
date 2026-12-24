@@ -31,7 +31,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const { configurationMock } = vi.hoisted(() => ({
-    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid' },
+    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid', organizationPolicy: { status: 'absent' } },
 }));
 
 vi.mock('@/configuration', () => ({ configuration: configurationMock }));
@@ -945,6 +945,33 @@ describe('runtime session client durable mutation outbox', () => {
             releaseAcknowledgements.resolve();
             await Promise.all(outboxes.map(outbox => outbox.close()));
             vi.unstubAllEnvs();
+        }
+    });
+
+    it('settles the end of another person\'s Session with the proof its own runner reads that Session with', async () => {
+        const sessionId = 'ended-guest-session';
+        const refused = Object.assign(new Error('Not found'), { response: { status: 404 } });
+        const post = vi.spyOn(axios, 'post').mockRejectedValue(refused);
+        // The Home shows this Session to the Machine's bearer only beside that proof.
+        const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+            if (new Headers(config?.headers as Record<string, string>).get('x-happier-machine-signature') !== 'detail-proof') throw refused;
+            return { status: 200, data: { session: { id: sessionId, active: false, activeAt: 1 } } };
+        });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'machine-bearer', sessionDetailProof: { 'x-happier-machine-signature': 'detail-proof' }, sessionId,
+            initiallyActive: false, flushOnReady: false, getSocket: () => null, requestReconnect: () => {},
+        });
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueSessionEnd({ v: 1, sessionId, mutationId: 'guest-end', source: 'session_end', observedAt: Date.now() });
+            await outbox.activateDelivery();
+            await outbox.flush('flush');
+            // An end that never settles would hold back everything the reopened Session writes after it.
+            expect(await loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+        } finally {
+            await outbox.close();
+            post.mockRestore();
+            get.mockRestore();
         }
     });
 

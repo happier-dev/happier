@@ -73,14 +73,15 @@ export async function createBaseSessionForAttach(opts: Readonly<{
     ? correspondence.data.recipe.agentTarget
     : null;
   const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(opts.metadata);
-  const freshForegroundBirth = !correspondence.success
-    && attach.snapshot?.sessionCreationOutcome?.disposition === 'created';
+  // A restricted runner can't read the birth target; its signed start names the Agent the daemon launched.
+  const admittedLaunchAgent = !correspondence.success
+    && (attach.snapshot?.sessionCreationOutcome?.disposition === 'created' || restrictedRuntime !== undefined);
   // A committed birth can precede the first runtime publication. The Session
-  // client needs the Agent from its immutable birth target or its fresh
-  // foreground admission before the ordinary startup merge runs.
+  // client needs the Agent from its immutable birth target or its
+  // admitted launch before the ordinary startup merge runs.
   const metadata = (identity.basis === 'none' || identity.basis === 'birth') && !identity.ambiguousVendorResumeKeys
     && !readAcpConfiguredBackendV1FromMetadata(persistedMetadata)
-    && runnerAgentId && (freshForegroundBirth || (birthTarget
+    && runnerAgentId && (admittedLaunchAgent || (birthTarget
       && (!birthTarget.definitionId || runtimeDescriptor?.agent.definitionId === birthTarget.definitionId)))
     ? projectCurrentAgentSessionView(persistedMetadata, {
       agentId: runnerAgentId,

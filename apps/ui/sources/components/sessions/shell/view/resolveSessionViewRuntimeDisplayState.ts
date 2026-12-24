@@ -25,8 +25,6 @@ type Input = Readonly<{
     isMachineReachable: boolean;
     machineReachability: SessionMachineReachability;
     allowInputWhileInactive: boolean;
-    /** Home's fact: this Machine runs the person's Session without their sign-in, so it can't reopen it. */
-    runsWithoutRequesterSignIn: boolean;
     localLaunchStarting?: boolean;
     /** A non-terminal external import or takeover operation exists (its card owns the way forward). */
     externalOperationBlocksNewOperation: boolean;
@@ -63,7 +61,6 @@ function buildCacheKey(input: Input): string {
         input.isMachineReachable ? 1 : 0,
         input.machineReachability,
         input.allowInputWhileInactive ? 1 : 0,
-        input.runsWithoutRequesterSignIn ? 1 : 0,
         input.localLaunchStarting === true,
         hasExternalWayForward(input) ? 1 : 0,
         input.providerName,
@@ -105,8 +102,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         : inactiveUi.noticeKind === 'not-resumable'
         ? {
             title: t('session.inactiveNotResumableNoticeTitle'),
-            body: input.runsWithoutRequesterSignIn ? t('errors.stoppedSessionOnOthersMachine')
-                : t('session.inactiveNotResumableNoticeBody', { provider: input.providerName }),
+            body: t('session.inactiveNotResumableNoticeBody', { provider: input.providerName }),
         }
         : inactiveUi.noticeKind === 'machine-offline'
             ? {

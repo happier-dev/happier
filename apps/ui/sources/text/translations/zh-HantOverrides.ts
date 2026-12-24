@@ -7527,7 +7527,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineOwnerShareWriteIncomplete: "尚未完成，請再次點選「共享」。",
         machineOwnerShareAgain: "再次分享",
         sessionOnOthersMachineUnavailable: "暫時無法在他人的電腦上使用",
-        stoppedSessionOnOthersMachine: "此工作階段在他人的電腦上執行，沒有使用你的登入資訊。如果它已停止，請開始新的工作階段以繼續。",
+        stoppedSessionOnOthersMachine: "此工作階段在他人的電腦上執行，沒有使用你的登入資訊。如果它已停止，傳送一則訊息即可繼續。",
         apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
         secretSaveClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試儲存機密資料。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',

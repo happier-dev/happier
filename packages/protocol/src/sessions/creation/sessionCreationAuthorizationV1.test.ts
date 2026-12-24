@@ -21,14 +21,16 @@ describe('Session start sealed to another person\'s installation', () => {
     const registered = { installationId: 'installation', installationPublicKey: encodeCanonicalBase64Url(new Uint8Array(32).fill(3)),
       installationXWingPublicKey: encodeCanonicalBase64Url(installationXWing.publicKey) };
     const dataKey = new Uint8Array(32).fill(9);
-    const seal = (installation: Parameters<typeof sealRestrictedSpawnSessionDataKeyV1>[0]['installation']) =>
-      sealRestrictedSpawnSessionDataKeyV1({ binding, installation, dataKey, sessionId: 'session', randomBytes });
+    const seal = (installation: Parameters<typeof sealRestrictedSpawnSessionDataKeyV1>[0]['installation'], actionId = binding.actionId) =>
+      sealRestrictedSpawnSessionDataKeyV1({ binding: { ...binding, actionId }, installation, dataKey, sessionId: 'session', randomBytes });
 
     const envelope = await seal({ ...registered, accessClass: 'full' });
     if (!envelope) throw new Error('Expected a Full installation to receive the Session key');
     await expect(openMachineInstallationDataKeyEnvelopeV1({ envelope, installationXWing, scope: { purpose: 'session', sessionId: 'session' },
       recipient: { homeId: 'srv_sharedHome', accountId: 'custodian', machineId: 'machine', installationId: 'installation' } }))
       .resolves.toEqual(dataKey);
+    // Only an Action that starts work under its own key gets one sealed.
+    await expect(seal({ ...registered, accessClass: 'full' }, 'session.message.send')).resolves.toBeNull();
 
     const recoverySecret = new Uint8Array(32).fill(1);
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,

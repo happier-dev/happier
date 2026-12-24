@@ -7,6 +7,8 @@ import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBas
 
 export async function reportPendingSessionActivationFailure(params: Readonly<{
   token: string;
+  /** The proof of another person's Session running on this Machine. */
+  authorizationHeaders?: Readonly<Record<string, string>>;
   sessionId: string;
   requestId: string;
   requestedAt: number;
@@ -22,7 +24,7 @@ export async function reportPendingSessionActivationFailure(params: Readonly<{
     `${resolveServerHttpBaseUrl()}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending/activation/fail`,
     body,
     {
-      headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${params.token}`, ...params.authorizationHeaders, 'Content-Type': 'application/json' },
       timeout: configuration.sessionControlHttpTimeoutMs,
       ...(params.failureDetails ? { params: { failureDetails: JSON.stringify(PendingActivationFailureDetailsV1Schema.parse(params.failureDetails)) } } : {}),
     },

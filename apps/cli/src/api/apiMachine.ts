@@ -14,6 +14,7 @@ import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/cr
 import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { addScopedSessionHomeCallProof } from '@/daemon/spawn/scopedSessionHomeCalls';
 import { ensureAcceptedManagedWorkspaceTarget, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { readAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { z } from 'zod/mini';
@@ -6822,7 +6823,15 @@ export class ApiMachineClient {
         return entry;
     }
 
+    /** Home takes the end of another person's turn only with the start it signed for them. The end is kept either way. */
+    private async authorizeDaemonTerminalSessionCalls(sessionId: string): Promise<void> {
+        await addScopedSessionHomeCallProof({ token: this.token, serverId: this.machineRuntimeServerId,
+            serverHttpBaseUrl: resolveServerHttpBaseUrl() }, sessionId)
+            .catch(error => logger.warn('[API MACHINE] A scoped Session could not be authorized', { sessionId, error: serializeAxiosErrorForLog(error) }));
+    }
+
     async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
+        await this.authorizeDaemonTerminalSessionCalls(mutation.sessionId);
         const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
         entry.pendingAdmissions += 1;
         try {
@@ -6867,6 +6876,7 @@ export class ApiMachineClient {
         retainedSessionIds = usageBindings.retainedSessionIds;
         for (const sessionId of sessionIds) {
             if (isShuttingDown()) break;
+            await this.authorizeDaemonTerminalSessionCalls(sessionId);
             const { outbox } = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
             if (isShuttingDown()) break;
             await outbox.awaitReady();

@@ -3592,6 +3592,22 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     });
                 };
             }
+            const daemonKeepsConversation = !protectedRunner && openRequest.kind === 'create' && params.attestSessionOpen !== undefined
+                && hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false;
+            if (daemonKeepsConversation) {
+                // This runner can't save the conversation on the Session, so only the daemon's record can reopen it.
+                const observeExternalIdentity = observeProviderSessionId;
+                let reportedProviderSessionId: string | null = null;
+                observeProviderSessionId = (providerSessionId, nativeSessionLogPath) => {
+                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
+                    if (reportedProviderSessionId === providerSessionId) return;
+                    reportedProviderSessionId = providerSessionId;
+                    void attestOpenOutcome('commit', { providerSessionId }).catch(() => {
+                        if (reportedProviderSessionId === providerSessionId) reportedProviderSessionId = null;
+                        logger.warn('[NativeAgentSession] Native conversation could not be recorded by the daemon', { sessionId });
+                    });
+                };
+            }
             const deferForkAttestation = openRequest.kind === 'fork' && params.attestSessionOpen
                 ? hostRuntimeParams.deferNativeForkOpenAttestation : undefined;
             deferredForkAttestation = deferForkAttestation && daemonOpenIdentityPublication
@@ -3741,7 +3757,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,
                     ...(observeProviderSessionId ? { observeProviderSessionId } : {}),
-                    ...(daemonOpenIdentityPublication === 'create' ? { observeProviderSessionIdOnStartup: true } : {}),
+                    ...(daemonOpenIdentityPublication === 'create' || daemonKeepsConversation ? { observeProviderSessionIdOnStartup: true } : {}),
                     scmCommandRunner: params.scmCommandRunner,
                     ...(params.scmCheckpointPhaseRunner ? { scmCheckpointPhaseRunner: params.scmCheckpointPhaseRunner } : {}),
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),

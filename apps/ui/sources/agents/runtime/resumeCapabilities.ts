@@ -27,6 +27,7 @@ import {
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 
 export type ResumeCapabilityOptions = {
     accountSettings?: Record<string, unknown> | null;
@@ -327,8 +328,11 @@ export type SessionResumeEligibility = 'eligible' | 'ineligible' | 'unknown';
 export function resolveSessionResumeEligibility(
     metadata: SessionMetadata | null | undefined,
     options?: ResumeCapabilityOptions,
+    machine?: Parameters<typeof isMachineStartedByWaitingInput>[0],
 ): SessionResumeEligibility {
     if (!metadata) return 'unknown';
+    // Such a Machine keeps the conversation itself and reopens it for the next message.
+    if (isMachineStartedByWaitingInput(machine)) return 'eligible';
     return canResumeOrContinueSessionWithOptions(metadata, options) ? 'eligible' : 'ineligible';
 }
 

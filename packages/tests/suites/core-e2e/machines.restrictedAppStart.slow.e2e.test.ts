@@ -1,6 +1,7 @@
+// @happier-test-required-tools docker
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -180,7 +181,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
 }
 
 it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Session as its guest (%s)', async (mode) => {
-  const { accept, fixture, member, owner, permissionPath, shareAs, start, vendor } =
+  const { accept, fixture, machine, member, owner, permissionPath, shareAs, start, vendor } =
     await shareMachineWithMember(undefined, { plain: mode === 'plain', permissionPrompt: true });
   await shareAs('full');
   const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
@@ -207,21 +208,7 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
   const { original, nativeConversationId } = await member.withPersonActionClient(async execute => {
     await send(execute, 'First message: write the agreed file');
 
-    let ask: Readonly<{ requestId: string; turnId: string }> | undefined;
-    await waitFor(async () => {
-      const { agentState } = await member.readSessionCrypto(sessionId, { includeAgentState: true });
-      const requests = agentState && typeof agentState === 'object' && 'requests' in agentState ? agentState.requests : null;
-      if (!requests || typeof requests !== 'object') return false;
-      for (const [requestId, request] of Object.entries(requests)) {
-        if (request && typeof request === 'object' && 'tool' in request && request.tool === 'Write'
-            && 'turnId' in request && typeof request.turnId === 'string') {
-          ask = { requestId, turnId: request.turnId };
-          return true;
-        }
-      }
-      return false;
-    }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest sees an Agent Write Ask with its turn' });
-    if (!ask) throw new Error('Agent Write Ask did not identify its turn');
+    const ask = await waitForWriteAsk(member, sessionId);
     expect(existsSync(permissionPath)).toBe(false);
     // The installation's owner cannot read the guest's pending Ask or Session.
     // Use their own Home request without replacing the mounted guest App.
@@ -250,22 +237,121 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     return { original, nativeConversationId };
   });
 
-  // An encrypted guest's stopped Session can't be reopened on that Machine yet: it holds no sign-in of theirs.
-  if (mode === 'encrypted') return;
-
   // Open the conversation from a new App connection, after the first one closed.
-  await member.withPersonActionClient(async execute => {
-    await accept(execute('session.open', { sessionId, intent: 'resume' }), 'Guest Resume');
+  await member.withPersonActionClient(async (execute, composeMessage) => {
+    const seen = new Set([original.invocationId]);
+    const expectSameConversation = async (message: string) => {
+      const resumed = await waitForFakeClaudeInvocation(vendor.logPath,
+        invocation => invocation.mode === 'sdk' && !seen.has(invocation.invocationId));
+      seen.add(resumed.invocationId);
+      expect(resumed.argv).toContain('--resume');
+      expect(resumed.argv[resumed.argv.indexOf('--resume') + 1]).toBe(nativeConversationId);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: resumed.invocationId });
+    };
+    // The stand-in Agent asks to write in the first turn of each process, so every reopened one shows that
+    // its Ask reaches the guest, their Allow reaches it, and the Home hears how it ended.
+    const expectAnswerableWork = async () => {
+      await rm(permissionPath, { force: true });
+      const { requestId, turnId } = await waitForWriteAsk(member, sessionId);
+      await accept(execute('session.permission.respond', { sessionId, requestId, turnId, decision: 'allow' }), 'Allow after reopening');
+      await waitFor(() => existsSync(permissionPath), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'approved Write reaches the reopened Agent' });
+      await waitForSettledAsk(member, sessionId, requestId);
+    };
+    // That Machine holds no sign-in of an encrypted guest, so their waiting message itself reopens the Session.
+    if (mode === 'plain') await accept(execute('session.open', { sessionId, intent: 'resume' }), 'Guest Resume');
+    // Sends as the message field does; the person's own setting decides whether a Session that ended starts again.
+    const compose = async (message: string) => {
+      const sent = await composeMessage(sessionId, message);
+      expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+    };
+    const resumeAfterSending = async (value: 'when_available' | 'manual') =>
+      void await accept(execute('settings.set', { anchor: 'session.composer.inactiveResume', value }), `Resume after sending: ${value}`);
+    const readSession = () => fetchSessionV2(baseUrl, member.auth.token, sessionId);
+    const ended = (context: string) => waitFor(async () => !(await readSession()).active,
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context });
     // A reopened Agent starts its process with the next input.
     const message = 'Third message: continue after reopening';
-    await send(execute, message);
-    const resumed = await waitForFakeClaudeInvocation(vendor.logPath,
-      invocation => invocation.mode === 'sdk' && invocation.invocationId !== original.invocationId);
-    expect(resumed.argv).toContain('--resume');
-    expect(resumed.argv[resumed.argv.indexOf('--resume') + 1]).toBe(nativeConversationId);
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: resumed.invocationId });
+    await compose(message);
+    await expectSameConversation(message);
+    if (mode === 'plain') return;
+    await expectAnswerableWork();
+
+    process.kill(await readRunnerPid(machine.homeDir, sessionId), 'SIGKILL');
+    await ended('crashed guest Session ends at Home');
+    const afterCrash = 'Fourth message: continue after the runner crashed';
+    await send(execute, afterCrash);
+    await expectSameConversation(afterCrash);
+    await expectAnswerableWork();
+
+    await resumeAfterSending('when_available');
+    const whileOff = 'Fifth message: sent while that computer was off';
+    const runnerPid = await readRunnerPid(machine.homeDir, sessionId);
+    await machine.restart(async () => {
+      if (isRunning(runnerPid)) process.kill(runnerPid, 'SIGKILL');
+      await ended('guest Session ends at Home while its computer is off');
+      await compose(whileOff);
+    });
+    await expectSameConversation(whileOff);
+    await expectAnswerableWork();
+
+    await resumeAfterSending('manual');
+    await accept(execute('session.stop', { sessionId }), 'Guest Stop before a message that waits');
+    await ended('Guest Session stops again at Home');
+    await compose('Sixth message: wait until I resume');
+    const { data } = await listPendingQueueV2({ baseUrl, token: member.auth.token, sessionId });
+    expect(data.pending).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' }, status: 'queued' })]);
+    expect((await readSession()).pendingActivationAuthorization ?? null).toBeNull();
   });
 });
+
+/** The Ask a person's Agent waits on before it writes. */
+async function waitForWriteAsk(person: Pick<Awaited<ReturnType<typeof shareMachineWithMember>>['member'], 'readSessionCrypto'>, sessionId: string) {
+  let ask: Readonly<{ requestId: string; turnId: string }> | undefined;
+  await waitFor(async () => {
+    const { agentState } = await person.readSessionCrypto(sessionId, { includeAgentState: true });
+    const requests = agentState && typeof agentState === 'object' && 'requests' in agentState ? agentState.requests : null;
+    if (!requests || typeof requests !== 'object') return false;
+    for (const [requestId, request] of Object.entries(requests)) {
+      if (request && typeof request === 'object' && 'tool' in request && request.tool === 'Write'
+          && 'turnId' in request && typeof request.turnId === 'string') {
+        ask = { requestId, turnId: request.turnId };
+        return true;
+      }
+    }
+    return false;
+  }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest sees an Agent Write Ask with its turn' });
+  if (!ask) throw new Error('Agent Write Ask did not identify its turn');
+  return ask;
+}
+
+/** Waits until the Agent no longer waits on an Ask that was answered. */
+async function waitForSettledAsk(person: Pick<Awaited<ReturnType<typeof shareMachineWithMember>>['member'], 'readSessionCrypto'>, sessionId: string,
+  requestId: string) {
+  await waitFor(async () => {
+    const { agentState } = await person.readSessionCrypto(sessionId, { includeAgentState: true });
+    const requests = agentState && typeof agentState === 'object' && 'requests' in agentState ? agentState.requests : null;
+    return !requests || typeof requests !== 'object' || !(requestId in requests);
+  }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the answered Ask is settled at the Home' });
+}
+
+/** The process that runs a Session on an enrolled Machine, as its daemon recorded it. An ended runner's record can stay behind. */
+async function readRunnerPid(homeDir: string, sessionId: string): Promise<number> {
+  const directory = join(homeDir, 'tmp');
+  for (const name of await readdir(directory, { recursive: true })) {
+    if (!/daemon-sessions[^/\\]*[/\\][^/\\]+\.json$/u.test(name)) continue;
+    const marker = JSON.parse(await readFile(join(directory, name), 'utf8')) as { happySessionId?: unknown; pid?: unknown };
+    if (marker.happySessionId === sessionId && typeof marker.pid === 'number' && marker.pid > 1 && isRunning(marker.pid)) return marker.pid;
+  }
+  throw new Error(`No runner is recorded for Session ${sessionId}`);
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
 
 async function startScopedMemberSession() {
   const shared = await shareMachineWithMember();

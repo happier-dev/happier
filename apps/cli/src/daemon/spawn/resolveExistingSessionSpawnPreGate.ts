@@ -7,6 +7,7 @@ import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTarget
 import {
   SPAWN_SESSION_ERROR_CODES,
   projectSpawnValidationFailure,
+  type SpawnSessionOptions,
   type SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
 import { waitForExistingSessionExitIfStopRequested } from '../sessions/waitForExistingSessionExitIfStopRequested';
@@ -148,8 +149,10 @@ export function resolveExistingRunnerWorkspaceConflict(params: Readonly<{
     'This session is already starting or running. Reopen it to see its current folder, or stop it before choosing another.');
 }
 
-export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
+export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
   existingSessionId: string | undefined;
+  /** Reopens a Session of a person whose sign-in this Machine doesn't hold, so only its process is asked here. */
+  scopedSessionReopen?: Pick<NonNullable<SpawnSessionOptions['scopedSessionReopen']>, 'sessionId'>;
   providerConversation?: Readonly<{ backendTarget: BackendTargetRefV2; resumeId: string }>;
   trackedSessionsByKey: ReadonlyTrackedSessionMap;
   probeSessionRunnerPresence: (sessionId: string) => Promise<SessionRunnerPresenceProbe>;
@@ -161,6 +164,8 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   requiredWorkspaceDirectory?: string;
   onAlreadyRunning?: (sessionId: string) => Promise<ExistingSessionAlreadyRunningDecision | void>;
 }>): Promise<ResolveExistingSessionSpawnPreGateResult> {
+  const params = input.scopedSessionReopen ? { ...input, existingSessionId: input.scopedSessionReopen.sessionId,
+    pendingSessionStartup: undefined, onAlreadyRunning: undefined } : input;
   const normalizedExistingSessionId = typeof params.existingSessionId === 'string' ? params.existingSessionId.trim() : '';
   const conversation = params.providerConversation;
   if (conversation?.resumeId) {

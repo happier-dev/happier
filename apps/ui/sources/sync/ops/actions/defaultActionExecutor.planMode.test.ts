@@ -594,14 +594,15 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
-  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text queued after Stop', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const isText = kind.startsWith('text') || composer;
     const afterStop = kind.startsWith('text after Stop') || kind === 'text queued after Stop' || composer;
+    const ended = afterStop || kind === 'text after a crash';
     const queued = kind === 'text queued after Stop';
     const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
-    if (afterStop || kind === 'text while starting') {
+    if (ended || kind === 'text while starting') {
       installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
         active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(metadata,
           { v: 1, cause: 'explicit_stop', requestId: 'stop-before-send', requestedAtMs: 1 }) : metadata }));
@@ -622,16 +623,20 @@ describe('default Action executor mode and catalog contracts', () => {
       access: { ...access, sessionStart: 'scoped' } } }] } });
     const baseline = createRootLayoutFeaturesResponse();
     const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
-      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } });
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } } });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const pendingPath = `/v2/sessions/${sessionId}/pending`;
-    homes.answer(serverId, `POST ${pendingPath}`, { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } });
+    const waitingInputs: unknown[] = [];
+    homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
+      waitingInputs.push(input);
+      return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } };
+    } });
     homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
     // Text goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
     if (isText) storage.setState({ sessions: {} });
     const send = { sessionId, message: 'Go on', localId: 'without-sign-in',
-      ...(afterStop && !queued && !composer ? {} : { requestedAction: { v: 1, kind: queued ? 'enqueue' : 'send_now' } }) };
+      ...(ended && !queued && !composer ? {} : { requestedAction: { v: 1, kind: queued ? 'enqueue' : 'send_now' } }) };
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     let execute = createFrontDoorActionExecute(createDefaultActionExecutor());
     if (kind === 'files') {
@@ -645,24 +650,18 @@ describe('default Action executor mode and catalog contracts', () => {
     const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
       : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
         ...(kind === 'files' ? { structuredInput: { v: 1, sessionAttachments: [] } } : {}) }, context());
-    if (afterStop && !queued) {
-      expect(result).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable', effectAttempted: false,
-        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    if (kind === 'files' || kind === 'reply') {
+      // The Session still runs, so only this request is unavailable: nothing tells the person to start another.
       const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
       const { t } = await import('@/text');
-      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.stoppedSessionOnOthersMachine'));
-    } else {
-      expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
-        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-      if (kind === 'files' || kind === 'reply') {
-        // The Session still runs, so only this request is unavailable: nothing tells the person to start another.
-        const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
-        const { t } = await import('@/text');
-        expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
-      }
+      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
     }
-    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST'))
-      .toHaveLength(isText && (!afterStop || queued) ? 1 : 0);
+    expect(waitingInputs).toHaveLength(isText ? 1 : 0);
+    // The person's message starts a Session that no longer runs; one they only queued doesn't.
+    if (ended && !queued) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
+    if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });

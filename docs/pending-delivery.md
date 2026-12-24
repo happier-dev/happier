@@ -12,15 +12,24 @@ runtime execution; archive withdraws Session activation eligibility. Pending kee
 its queued or blocked custody until its ordinary acceptance, discard, or recovery
 transition; unarchiving alone does not prove delivery.
 
-The App submits ordinary input for a running scoped Session to Home, including
-input that arrives while the Session starts. When the person has stopped that
-Session and the Machine has no admitted requester custody to reopen it, Send
-returns `requester_session_custody_unavailable` before Home takes new input.
-The App shows the cause and preserves the draft. An API token's Send to that
+The App submits ordinary input for a scoped Session to Home, including input
+that arrives while the Session starts. The Machine holds no sign-in of that
+person, so only Home can ask it to start the Session again after a Stop, a crash
+or a restart of the computer. The composer asks as the sender's **Automatic
+resume after sending** setting says; the send Action asks whenever the Session
+isn't running. The daemon runs the start that Home signed at the beginning again,
+in the same Agent conversation. It leaves a living runner alone and waits for one
+that is stopping. If the start fails, the person reads the cause beside their
+waiting message. A message sent while the Guard stops such a Session, but the
+composer still shows it as running, asks for no start: the daemon can't ask again
+in that person's name, so the message stays queued with **Process when online**.
+Known gap: for a guest with an encrypted Account, a composer message to a stopped
+Session is accepted and queued but doesn't start the Session yet.
+An API token's Send to a
 stopped Session is refused by the daemon before it opens the request, with
-`requester_account_material_unavailable` and the same
-`session_runs_without_requester_sign_in` reason. An explicit Queue without a
-wake request can still leave input in Pending.
+`requester_account_material_unavailable` and the
+`session_runs_without_requester_sign_in` reason. An explicit Queue stays in
+Pending and starts nothing.
 
 A definite Machine refusal during resume-and-send settles the carried input as
 failed through the existing Pending discard owner (`resume_failed`), for every

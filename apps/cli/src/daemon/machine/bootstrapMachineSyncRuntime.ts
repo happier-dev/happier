@@ -68,6 +68,7 @@ import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
+import { reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -2234,6 +2235,10 @@ export async function bootstrapMachineSyncRuntime(
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
       };
+      const scopedReopenHost = (retryAfterEndpointPublication?: Promise<boolean>) => ({
+        token: credentials.token, serverId: followHome.serverId, machineId: params.machineId, serverHttpBaseUrl: followHome.serverUrl,
+        deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
+        retryAfterEndpointPublication });
       const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
         const target = hint.target;
         let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
@@ -2248,15 +2253,16 @@ export async function bootstrapMachineSyncRuntime(
               || descriptor.target.installationId !== target.installationId || target.accountId !== followAccountId
               || target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return;
             ownBootstrap = descriptor;
-          } else {
+          } else if (hint.requestedAt === undefined || !await reopenScopedSessionAtHomeRequest(scopedReopenHost(retryAfterEndpointPublication), {
+            target, request: { requestId: hint.requestId, requestedAt: hint.requestedAt } })) {
             await activateRequesterSession({ sessionId: target.sessionId, attribution: {
               serverId: params.requesterServerId, accountId: target.accountId,
               machineId: target.machineId, installationId: target.installationId,
             } }, hint, retryAfterEndpointPublication, descriptor ? { descriptor,
               consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId,
                 requestId: descriptor.requestId }) } : undefined);
-            return;
           }
+          if (!ownBootstrap) return;
         }
         const result = await activatePendingInactiveSession({
           credentials,
@@ -2356,7 +2362,8 @@ export async function bootstrapMachineSyncRuntime(
               })(),
             ]);
           }));
-          await Promise.all([followRecovery, pendingRecovery]);
+          await Promise.all([followRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
+            .catch(error => logger.warn('[DAEMON RUN] Stopped scoped Sessions could not be checked for waiting messages', serializeAxiosErrorForLog(error)))]);
         },
       });
       const stopPendingHints = connectedApiMachine.onPendingSessionActivationHint(pendingSessionActivationRecovery.activateHint);

@@ -1,9 +1,12 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
+import { digestScopedSessionKey } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
+import { opensWaitingSessionMessage } from '@/session/transport/encryption/openWaitingSessionMessage';
 import { resolveSessionTransportContextFromMaterial, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
@@ -14,6 +17,8 @@ type RestrictedDaemonSessionRead = Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
+  /** Which key the person's sealed start brought. An encrypted Session under any other key does not open. */
+  sessionKeyDigest: string | undefined;
   signal?: AbortSignal;
 }>;
 
@@ -54,6 +59,11 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
     if (!recipient || recipient.accountId !== binding.custodianAccountId) return null;
     const key = await openInstallationSealedDataKey({ envelope: detail.machineEnvelope, scope: { purpose: 'session', sessionId },
       homeServerIdentityId: homeId, machineId, ...recipient });
+    // Anyone can seal a key to this installation, so the Home's answer alone doesn't say whose key it is.
+    if (key && digestScopedSessionKey(sessionId, key) !== input.sessionKeyDigest) {
+      key.fill(0);
+      return null;
+    }
     return key ? { rawSession, material: { mode: 'e2ee', dataEncryptionKey: key } } : null;
   } catch {
     signal?.throwIfAborted();
@@ -61,13 +71,21 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
   }
 }
 
-export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead) {
+/** With `waitingMessageId` an encrypted Session attaches only when that message opens with its key. */
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string }>) {
   const opened = await openRestrictedDaemonSession(input);
   if (!opened) return null;
   const { rawSession, material } = opened;
   try {
     const crypto = resolveSessionTransportContextFromMaterial({ rawSession, material });
     if (!crypto.ok) return null;
+    if (input.waitingMessageId !== undefined && crypto.mode === 'e2ee') {
+      const { authority, sessionId, token, signal, waitingMessageId: localId } = input;
+      const proof = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
+      const opens = proof !== null && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
+        crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
+      if (!opens) return { ok: false as const, unopenedMessage: true as const };
+    }
     return await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
   } catch {

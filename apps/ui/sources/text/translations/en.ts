@@ -9117,7 +9117,7 @@ const enErrors = {
   machineOwnerShareWriteIncomplete: "Not finished, press Share again",
   machineOwnerShareAgain: "Share again",
   sessionOnOthersMachineUnavailable: "Not available on someone else’s computer yet",
-  stoppedSessionOnOthersMachine: "This session runs on someone else’s computer without your sign-in. If it has stopped, start a new session to continue.",
+  stoppedSessionOnOthersMachine: "This session runs on someone else’s computer without your sign-in. If it has stopped, send a message to continue.",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',

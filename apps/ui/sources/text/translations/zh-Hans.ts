@@ -8442,7 +8442,7 @@ export const zhHans: TranslationStructure = {
     machineOwnerShareWriteIncomplete: "尚未完成，请再次点击「共享」。",
     machineOwnerShareAgain: "再次共享",
     sessionOnOthersMachineUnavailable: "暂时无法在他人的电脑上使用",
-    stoppedSessionOnOthersMachine: "此会话在他人的电脑上运行，没有使用你的登录信息。如果它已停止，请开始新会话以继续。",
+    stoppedSessionOnOthersMachine: "此会话在他人的电脑上运行，没有使用你的登录信息。如果它已停止，发送一条消息即可继续。",
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',

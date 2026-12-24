@@ -195,6 +195,9 @@ export type DirectMessageLocalPendingProjection = Readonly<{
 
 export type DirectMessageBypassReason = SessionMessageDirectBypassReason;
 
+/** Whether input that waits at the Home also asks for the start: whenever the Machine is back, or only while it can be reached. */
+export type HomeResumeIntent = 'when_available' | 'while_reachable';
+
 export interface SessionSubmitPort {
     blockPendingDelivery(
         sessionId: string,
@@ -219,8 +222,8 @@ export interface SessionSubmitPort {
             onLocalPendingProjectionCreated?: (event: DirectMessageLocalPendingProjection) => void;
             requestedAction: PendingRequestedActionV1;
             resumeWhenAvailable?: true;
-            /** Activation intent for the Action transport if it holds input in Home while offline. */
-            offlineResumeWhenAvailable?: true;
+            /** Activation intent for the Action transport if it holds input in Home, from the sender's own setting. */
+            homeResume?: HomeResumeIntent;
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly SessionPermissionMode[] | null;
             inheritSessionExecutionOptions?: boolean;

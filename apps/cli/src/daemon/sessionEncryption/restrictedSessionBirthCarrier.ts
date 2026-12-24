@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -21,6 +24,21 @@ export function retainRestrictedSessionBirthCarrier(
 
 export function readRestrictedSessionBirthCarrier(authorization: ExternalActionExecutionAuthorizationV1) {
   return admittedStarts.get(authorization);
+}
+
+/** Names a Session's key without revealing it. */
+export function digestScopedSessionKey(sessionId: string, key: Uint8Array): string {
+  return createHash('sha256').update(JSON.stringify(['happier.scoped-session-key.v1', sessionId])).update(key).digest('hex');
+}
+
+/** The key the person's device sealed into this start. Only a Session under that key is theirs. */
+export function readRestrictedSessionKeyDigest(authorization: ExternalActionExecutionAuthorizationV1): string | undefined {
+  const birth = admittedStarts.get(authorization)?.birth;
+  if (!birth?.sessionId) return undefined;
+  const key = decodeBase64(birth.sessionDataKey);
+  try {
+    return digestScopedSessionKey(birth.sessionId, key);
+  } finally { key.fill(0); }
 }
 
 /** The admitted frame retains ciphertext and wrap bytes until the Action is released. */

@@ -617,8 +617,8 @@ async function enqueuePending(
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
                 ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true as const } : {}),
-                ...(inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)
-                    ? { offlineResumeWhenAvailable: true as const } : {}),
+                ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)
+                    ? 'when_available' as const : 'while_reachable' as const } : {}),
                 onLocalPendingProjectionCreated: opts.onOutboundHandoff
                     ? ({ localId }) => {
                         handoffLocalId = localId;

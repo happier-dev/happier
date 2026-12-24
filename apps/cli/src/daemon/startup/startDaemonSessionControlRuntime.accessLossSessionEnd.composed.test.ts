@@ -285,7 +285,7 @@ it.each([
               externalActionExecutionAuthorization: { v: 1, token: 'home-signed-spawn', binding: {
                 actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home-identity', machineId: 'machine',
-                installationId: installation.installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(64),
+                installationId: installation.installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43),
                 target: { kind: 'machine', machineId: 'machine' }, restrictedTarget: true,
               } } } } });
             await persistAcceptedSpawnMarker({

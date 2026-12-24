@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+
+import { hashProcessCommand } from '@happier-dev/cli-common/processInstance';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setTimeout } from 'node:timers';
 
 import { probeSessionRunnerPresence as readRunnerPresence } from '../sessions/isSessionRunnerActive';
@@ -287,6 +290,48 @@ describe('resolveExistingSessionSpawnPreGate', () => {
   });
 });
 
+
+describe('reopening a Session of a person whose sign-in this Machine does not hold', () => {
+  const sessionId = 'guest-session';
+  const reopen = async (tracked: Partial<TrackedSession>, onAlreadyRunning = vi.fn(async () => ({ action: 'use_existing' as const }))) => {
+    const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    onTestFinished(() => { runner.kill('SIGKILL'); });
+    const pid = runner.pid!;
+    const identity = await readProcessIdentityByPid(pid);
+    if (!identity) throw new Error('The test runner has no process identity');
+    const trackingKey = legacyPidSessionTrackingKey(pid);
+    const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[trackingKey, { trackingKey, pid, startedBy: 'daemon',
+      happySessionId: sessionId, childProcess: runner, processStartTimeMs: identity.processStartTimeMs,
+      processCommandHash: hashProcessCommand(identity.command), ...tracked }]]);
+    const readSessionMetadata = vi.fn(async () => { throw new Error('This Machine cannot read that Session'); });
+    const result = resolveExistingSessionSpawnPreGate({
+      existingSessionId: undefined, scopedSessionReopen: { sessionId }, trackedSessionsByKey, onAlreadyRunning,
+      pendingSessionStartup: { spawnAwaiterByKey: new Map(), machineId: 'machine', happyHomeDir: configuration.happyHomeDir, readSessionMetadata },
+      probeSessionRunnerPresence: id => readRunnerPresence({ sessionId: id, trackedSessions: trackedSessionsByKey.values(),
+        readSessionRunnerLockStatus: async () => ({ ok: false, reason: 'not_found' }) }),
+      waitForExitTimeoutMs: 20_000, waitForExitPollIntervalMs: 20, logDebug: vi.fn(), logWarn: vi.fn(),
+    });
+    return { runner, result, onAlreadyRunning, readSessionMetadata };
+  };
+
+  it('leaves a living runner alone without asking whether this Machine can reach that Session', async () => {
+    const { runner, result, onAlreadyRunning, readSessionMetadata } = await reopen({});
+    expect(await result).toEqual({ shortCircuitResult: { type: 'success', sessionId } });
+    expect(onAlreadyRunning).not.toHaveBeenCalled();
+    expect(readSessionMetadata).not.toHaveBeenCalled();
+    expect(runner.exitCode ?? runner.signalCode).toBeNull();
+  });
+
+  it('starts once a runner has ended that its person or the Guard is stopping, not beside it', async () => {
+    const { runner, result } = await reopen({ stopRequestedAtMs: Date.now() });
+    let settled = false;
+    void result.then(() => { settled = true; });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(settled).toBe(false);
+    runner.kill('SIGKILL');
+    expect(await result).toEqual({ shortCircuitResult: null });
+  });
+});
 
 describe('existing-session process evidence admission', () => {
   it('fences Resume when an existing runner lock cannot establish process presence', async () => {

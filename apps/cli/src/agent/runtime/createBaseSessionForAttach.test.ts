@@ -24,7 +24,7 @@ describe('createBaseSessionForAttach', () => {
   it.each(['session.spawn_new', 'session.open'] as const)('uses the exact restricted attachment of a %s as a shared metadata writer and rejects a different Session', async effectActionId => {
     const dir = await createTempDir('happy-placed-attach-');
     envScope.patch({ HAPPIER_HOME_DIR: dir, HAPPIER_SESSION_ATTACH_FILE: undefined });
-    const metadata = createTestMetadata();
+    const metadata = createTestMetadata({ flavor: 'claude' });
     try {
       vi.resetModules();
       const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
@@ -45,7 +45,9 @@ describe('createBaseSessionForAttach', () => {
           sessionAttachFilePath: filePath, state: { controlledByUser: false } });
       };
       const attached = attach('placed');
-      await expect(attached).resolves.toMatchObject({ metadataLayoutVersion: 1, metadataVersion: 1, metadata: { v: 1 } });
+      await expect(attached).resolves.toMatchObject({ metadataLayoutVersion: 1, metadataVersion: 1,
+        // Shared metadata names no Agent; the admitted launch does.
+        metadata: { v: 1, flavor: 'claude' } });
       const session = await attached;
       expect(session.ownerMetadata).toBeUndefined();
       expect(readRestrictedSessionRuntime(session)).toEqual(restrictedSessionRuntime);

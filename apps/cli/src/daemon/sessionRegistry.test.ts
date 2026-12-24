@@ -208,6 +208,43 @@ describe('sessionRegistry', () => {
     expect((await listSessionMarkers())[0]).not.toHaveProperty('scopedSessionRequester');
   });
 
+  it('keeps what a stopped scoped Session needs to run again until it runs again, and nothing for other Sessions', async () => {
+    const { listStoppedScopedSessions, readKeptScopedSession, removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
+    const { readCurrentProcessIdentity } = await import('./processIdentity');
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const scopedSessionRequester = { homeServerIdentityId: 'home', attribution,
+      start: { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const,
+        authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const, accountId: 'guest',
+        custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', requestId: 'start',
+        requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true as const, target: { kind: 'machine' as const, machineId: 'machine' } } },
+      picks: { secretReferenceOverlay: { v: 1 as const, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } } };
+    const respawn = { version: 1 as const, directory: '/tmp/project', vendorResumeId: 'native-conversation-1' };
+    const runner = (await readCurrentProcessIdentity())!;
+    const live = { trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid, happySessionId: 'scoped-stopped',
+      processStartTimeMs: runner.processStartTimeMs, scopedSessionRequester, respawn };
+    // An older runner of the same Session, proven gone by its start time; its exit is not settled yet.
+    const exited = { ...live, trackingKey: legacyPidSessionTrackingKey(12351), pid: 12351, processStartTimeMs: 1234 };
+    const own = { trackingKey: legacyPidSessionTrackingKey(12352), pid: 12352, happySessionId: 'owner-stopped', processStartTimeMs: 1234, respawn };
+    await writeSessionMarker(exited);
+    await writeSessionMarker(own);
+    const stopped = { scopedSessionRequester, respawn: { directory: '/tmp/project' }, conversationId: 'native-conversation-1' };
+    expect(await listStoppedScopedSessions()).toMatchObject([{ sessionId: 'scoped-stopped', ...stopped }]);
+
+    await writeSessionMarker(live);
+    expect(await listStoppedScopedSessions()).toEqual([]);
+    // Settling the older exit must not make the running Session look stopped.
+    await removeSessionMarker(exited.trackingKey);
+    expect(await listStoppedScopedSessions()).toEqual([]);
+    // Its start is still kept: only the start owner decides about a runner that is there.
+    expect(await readKeptScopedSession('scoped-stopped')).toMatchObject(stopped);
+
+    await removeSessionMarker(live.trackingKey);
+    await removeSessionMarker(own.trackingKey);
+    expect(await listStoppedScopedSessions()).toEqual([await readKeptScopedSession('scoped-stopped')]);
+    expect(await readKeptScopedSession('scoped-stopped')).toMatchObject(stopped);
+    expect(await readKeptScopedSession('owner-stopped')).toBeNull();
+  });
+
   it('drops retired nested admission fields while preserving the Session marker across an update', async () => {
     const { listSessionMarkers, writeSessionMarker } = await import('./sessionRegistry');
     const ownership = { trackingKey: legacyPidSessionTrackingKey(12348), pid: 12348, happySessionId: 'session', processStartTimeMs: 1234 };

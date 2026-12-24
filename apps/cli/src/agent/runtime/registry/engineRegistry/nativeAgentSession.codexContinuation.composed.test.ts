@@ -142,6 +142,70 @@ describe('native Codex continuation startup settlement', () => {
             : { rateLimits: { primary: { usedPercent: debitCount === 0 ? 100 : 0, resetsAt } } } });
     });
 
+    it('tells the daemon which conversation a runner without the Session owner opened', async () => {
+        const lifetime = new AbortController();
+        const agentId = 'codex';
+        const sessionId = 'codex-scoped-start';
+        const attestSessionOpen = vi.fn(async () => {});
+        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        await withCodexNativeAttachFixture(async fixture => {
+            osBoundary.home = fixture.directory;
+            const contributions = createExternalContributionFixtures(agentId);
+            const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+            if (!manifest.ok) throw new Error('Invalid Codex manifest');
+            const declaration = manifest.manifest.contributes.agents[0];
+            if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions') throw new Error('Missing Codex Session Agent');
+            const plan = await createNativeAgentRuntimeSessionPlanFixture({
+                generationSignal: lifetime.signal, attestSessionOpen,
+                runtime: await createCodexAgentRuntime({
+                    plugin: { id: 'happier.agent.codex', version: '0.0.0' }, agent: { id: agentId }, signal: lifetime.signal,
+                }),
+                lease: { ...createLease(agentId), pluginId: 'happier.agent.codex' },
+                backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.codex' },
+                agent: {
+                    ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.codex',
+                    richDefinition: {
+                        ...contributions.agent.richDefinition, provenance: 'first_party',
+                        definition: { ...contributions.agent.richDefinition.definition, capabilities: declaration.capabilities },
+                    },
+                },
+                sessionInput: buildPluginSessionBindingInput({
+                    credentials: { token: 'fixture-token', encryption: null }, directory: fixture.directory,
+                    resolveLateEnvironment: async () => ({ environmentVariables: fixture.launchEnvironment.values,
+                        unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [] }),
+                }),
+                createSessionHostServiceOwners,
+                createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: fixture.exec,
+                    logger: { debug() {}, info() {}, error() {}, warn() {}, diagnostic() {} } }),
+            });
+            const session = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({ path: fixture.directory }),
+                overrides: {
+                    canWriteOwnerMetadata: () => false, hasOwnerMetadataAuthority: () => false,
+                    readSessionTurnsProjection: async () => null,
+                },
+            });
+            const permission = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Codex scoped Start fixture]' });
+            const created = await plan.config.createSessionRuntime!({
+                directory: fixture.directory, metadata: {}, machineId: 'fixture-machine', session,
+                transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: permission,
+                getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+            } as never);
+            try {
+                expect(fixture.requests.some(request => request.method === 'thread/start')).toBe(true);
+                // The runner can't save the id on the Session, so the daemon's record is what a reopening uses.
+                await vi.waitFor(() => expect(attestSessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({
+                    phase: 'commit', request: expect.objectContaining({ sessionId, kind: 'create' }),
+                    providerSessionId: expect.any(String),
+                })));
+                // Nobody here can write the owner's part, so the runner must not wait for that.
+                expect(attestSessionOpen).not.toHaveBeenCalledWith(expect.objectContaining({ awaitProviderSessionIdPersistence: true }));
+            } finally {
+                await created.operations.resetOrDisposeRuntime('session_closed');
+                await permission.reset();
+            }
+        });
+    });
+
     it('opens a protected encrypted Session without attempting an Account-owner tuple write', async () => {
         const lifetime = new AbortController();
         const sessionId = 'codex-protected-start';

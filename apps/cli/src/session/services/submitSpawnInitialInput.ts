@@ -38,14 +38,15 @@ type SubmitSpawnInitialInputParams = Readonly<{
 
 /** Opens the requester's new Session through their signed Start, never through the Machine owner's Account. */
 async function openRestrictedStartSession(params: SubmitSpawnInitialInputParams, authorization: ExternalActionExecutionAuthorizationV1) {
-  const [{ readRestrictedSessionHttpAuthority }, { openRestrictedDaemonSession }] = await Promise.all([
+  const [{ readRestrictedSessionHttpAuthority }, { openRestrictedDaemonSession }, { readRestrictedSessionKeyDigest }] = await Promise.all([
     import('@/daemon/spawn/commitRestrictedDaemonSessionBirth'),
     import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach'),
+    import('@/daemon/sessionEncryption/restrictedSessionBirthCarrier'),
   ]);
   const { token } = params.credentials;
   const authority = readRestrictedSessionHttpAuthority(authorization, token);
   return authority && await openRestrictedDaemonSession({ sessionId: params.sessionId, binding: authorization.binding,
-    authority, token, ...(params.signal ? { signal: params.signal } : {}) });
+    authority, token, sessionKeyDigest: readRestrictedSessionKeyDigest(authorization), ...(params.signal ? { signal: params.signal } : {}) });
 }
 
 export async function submitSpawnInitialInput(params: SubmitSpawnInitialInputParams): Promise<SessionSpawnNewInitialInputDispositionV1> {

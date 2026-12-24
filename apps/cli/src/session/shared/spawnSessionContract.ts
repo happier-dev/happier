@@ -151,6 +151,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   resumeActionContext?: ActionExecutorContext;
   /** Verified spawn invocation and its reviewed native children. Never serialized or reused for release. */
   spawnActionContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext;
+  /** Host-only: another person's stopped Session, run again on its signed start. Its launch creates no Session. */
+  scopedSessionReopen?: Readonly<{ sessionId: string; waitingMessageId: string;
+    requester: import('@/daemon/spawn/scopedSessionLaunch').ScopedSessionRequester }>;
   machineId?: string;
   directory: string;
   /** Daemon-owned directory routing fact; filesystem authority comes from the allocation record. */

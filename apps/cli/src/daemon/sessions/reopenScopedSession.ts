@@ -1,0 +1,129 @@
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
+import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { logger } from '@/ui/logger';
+
+import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '../processSupervision/sessionRunnerRespawnDescriptor';
+import { forgetStoppedScopedSessions, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
+import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
+import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
+
+type ScopedReopenHost = Readonly<{
+  token: string;
+  /** The Home this Machine is connected to, and this Machine there. */
+  serverId: string;
+  machineId: string;
+  serverHttpBaseUrl: string;
+  deviceLocalSecretStorage?: DeviceLocalSecretStorage;
+  spawnSession: PendingSessionResumePort;
+  /** Settles once this Machine's endpoint is acknowledged; a start refused before that is tried once more. */
+  retryAfterEndpointPublication?: Promise<boolean>;
+}>;
+
+/** What the Home asked for: it checked the person's access when it accepted their request. */
+type ScopedReopenRequest = Readonly<{ requestId: string; requestedAt: number }>;
+
+type DetailProof = () => Promise<Readonly<Record<string, string>> | null>;
+
+const reopening = new Map<string, Promise<void>>();
+
+/**
+ * Reopens a stopped scoped Session for the person it belongs to, when their Home asks this Machine to. The Machine
+ * holds no sign-in of theirs: it runs again on the start the Home signed, in the same Agent conversation.
+ * The start owner waits for a runner that is ending and leaves a living one alone.
+ * Returns false when this Machine keeps no such Session for them.
+ */
+export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, input: Readonly<{
+  target: SessionInputMachineTargetV1;
+  request: ScopedReopenRequest;
+}>): Promise<boolean> {
+  const { target, request } = input;
+  const stopped = await readKeptScopedSession(target.sessionId);
+  const attribution = stopped?.scopedSessionRequester.attribution;
+  if (!stopped || attribution?.serverId !== target.homeId || attribution.accountId !== target.accountId
+    || attribution.machineId !== target.machineId || attribution.installationId !== target.installationId) return false;
+  await reopenOnce(host, stopped, async () => request);
+  return true;
+}
+
+/** After this Machine was away, reads which of its stopped scoped Sessions still have a request waiting at the Home. */
+export async function reopenWaitingScopedSessions(host: ScopedReopenHost): Promise<void> {
+  for (const stopped of await listStoppedScopedSessions()) {
+    if (stopped.scopedSessionRequester.attribution.machineId !== host.machineId) continue;
+    await reopenOnce(host, stopped, detailProof => readWaitingRequest(host, stopped, detailProof));
+  }
+}
+
+/** Reads the request that waits at the Home. When the Home answers that nobody can use this Session here any more, forgets it. */
+async function readWaitingRequest(host: ScopedReopenHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
+  const { sessionId } = stopped;
+  const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
+    reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof }).catch((error: unknown) => {
+    if (readHomeRefusalCode(error) === 'credential_scope_denied') return null;
+    throw error;
+  });
+  if (!detail) {
+    await forgetStoppedScopedSessions(candidate => candidate.sessionId === sessionId);
+    return null;
+  }
+  const waiting = detail.session.pendingActivationAuthorization;
+  const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
+  return waiting?.status === 'waiting' && waiting.admittedTarget?.machineId === machineId
+    && waiting.admittedTarget.installationId === installationId ? waiting : null;
+}
+
+async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
+  readRequest: (detailProof: DetailProof) => Promise<ScopedReopenRequest | null>): Promise<void> {
+  const { sessionId } = stopped;
+  const running = reopening.get(sessionId);
+  // The runner reads every waiting message itself once it is up.
+  if (running) return await running;
+  const work = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => reopen(host, stopped, readRequest))
+    .catch(error => logger.warn('[DAEMON RUN] Scoped Session could not be reopened; its message keeps waiting', {
+      sessionId, error: error instanceof Error ? error.message : String(error),
+    }))
+    .finally(() => reopening.delete(sessionId));
+  reopening.set(sessionId, work);
+  await work;
+}
+
+async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, readRequest: Parameters<typeof reopenOnce>[2]): Promise<void> {
+  const { sessionId, scopedSessionRequester: requester, respawn, conversationId } = stopped;
+  // The Home admitted the person's request; each read below still carries the signed start, which it checks as always.
+  const signed = await readScopedSessionHomeAuthority(host, requester);
+  if (!signed) return;
+  const { authorization, authority } = signed;
+  const detailProof = () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` });
+  const request = await readRequest(detailProof);
+  if (!request) return;
+
+  const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
+    respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
+  const options: SpawnSessionOptions = {
+    ...restored, ...requester.picks,
+    ...(conversationId ? { resume: conversationId } : {}),
+    spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
+    approvedNewDirectoryCreation: false,
+    scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requester },
+    spawnActionContext: { externalActionExecutionAuthorization: authorization },
+  };
+  let outcome = classifyPendingActivationSpawnResult(await host.spawnSession(options), sessionId);
+  if (outcome.status === 'not-needed' && outcome.reason === 'spawn-retryable' && await host.retryAfterEndpointPublication) {
+    outcome = classifyPendingActivationSpawnResult(await host.spawnSession(options), sessionId);
+  }
+  if (outcome.status !== 'rejected') return;
+  // The Home may have refused because the person's access or the Session ended meanwhile.
+  await readWaitingRequest(host, stopped, detailProof);
+  // The person reads the reason beside their waiting message.
+  const headers = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
+  if (!headers) return;
+  await reportPendingSessionActivationFailure({ token: host.token, authorizationHeaders: headers, sessionId,
+    requestId: request.requestId, requestedAt: request.requestedAt, failureCode: 'runtime_start_failed',
+    failureDetails: outcome.failureDetails });
+}

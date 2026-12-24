@@ -352,7 +352,8 @@ export async function executeSpawnSessionRequest(
     // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
-    const suppliedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.startValues;
+    const suppliedStart = scopedSessionRequester?.startValues
+        ?? (scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.startValues);
     const suppliedProfile = suppliedStart && suppliedStart.launchProfile;
     const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
         ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;
@@ -584,6 +585,7 @@ export async function executeSpawnSessionRequest(
         if (prepared.effectiveResume) {
             const admission = await resolveExistingSessionSpawnPreGate({
                 existingSessionId: prepared.normalizedExistingSessionId,
+                scopedSessionReopen: options.scopedSessionReopen,
                 requiredWorkspaceDirectory: params.requiredWorkspaceDirectory,
                 providerConversation: { backendTarget: prepared.effectiveBackendTargetV2, resumeId: prepared.effectiveResume },
                 trackedSessionsByKey: params.trackedSessionsByKey,

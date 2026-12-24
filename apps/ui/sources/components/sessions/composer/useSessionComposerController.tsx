@@ -191,7 +191,6 @@ import { applyPermissionModeSelection } from "@/sync/domains/permissions/permiss
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
 import { isSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
-import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
 import { shouldShowAbortButtonForSessionState, useSessionStatus } from "@/utils/sessions/sessionUtils";
@@ -3267,8 +3266,8 @@ export function useSessionComposerController({
     });
 
     const resumeEligibility = React.useMemo(
-        () => resolveSessionResumeEligibility(ownerMetadata, resumeCapabilityOptions),
-        [ownerMetadata, resumeCapabilityOptions],
+        () => resolveSessionResumeEligibility(ownerMetadata, resumeCapabilityOptions, sessionMachineRecord),
+        [ownerMetadata, resumeCapabilityOptions, sessionMachineRecord],
     );
     // A scoped recipient cannot read native identity. Send keeps its composer;
     // the canonical resume Action still admits or refuses the actual resume.
@@ -5150,7 +5149,6 @@ export function useSessionComposerController({
         machineReachability,
         allowInputWhileInactive: persistedVoiceComposerRouting?.kind === 'adapter_text'
             || (resumeEligibility === 'unknown' && isResumable),
-        runsWithoutRequesterSignIn: isMachineStartedByWaitingInput(sessionMachineRecord),
         externalOperationBlocksNewOperation: externalSessionOperationShell.blocksNewOperation,
         externalControlFooter,
         providerName,

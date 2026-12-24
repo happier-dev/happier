@@ -26,6 +26,17 @@ export function matchesInstalledRestrictedSpawnScope(
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   const { binding } = authorization;
+  return matchesInstalledRestrictedSpawnBinding(scope, binding)
+    // E2EE starts carry installation input; plain Accounts need no private content.
+    && Boolean(authorization.requesterAccountContext) === (binding.accountEncryptionMode !== 'plain')
+    && !authorization.managedFiniteWake;
+}
+
+/** The signed start itself, without the one-time input its first launch opened. A reopening has only this. */
+export function matchesInstalledRestrictedSpawnBinding(
+  scope: RestrictedMachineCredentialScopeV1 | null | undefined,
+  binding: ExternalActionExecutionAuthorizationV1['binding'],
+): boolean {
   const restrictedDestination = scope === undefined ? binding.restrictedTarget === true
     : scope !== null && scope.homeId === binding.serverIdentityId
       && scope.machineId === binding.machineId && scope.installationId === binding.installationId;
@@ -33,13 +44,10 @@ export function matchesInstalledRestrictedSpawnScope(
     && 'authentication' in binding && binding.authentication.kind === 'account'
     && binding.accountId !== binding.custodianAccountId
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
-    // E2EE starts carry installation input; plain Accounts need no private content.
-    && (binding.accountEncryptionMode === 'plain' ? !authorization.requesterAccountContext
-      : (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-          ? binding.restrictedSessionSpawnCodec === true && binding.restrictedSpawnBeforeActionSelection !== undefined
-          : binding.restrictedReviewStartCodec === true)
-        && authorization.requesterAccountContext)
-    && !authorization.managedFiniteWake
+    && (binding.accountEncryptionMode === 'plain'
+      || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        ? binding.restrictedSessionSpawnCodec === true && binding.restrictedSpawnBeforeActionSelection !== undefined
+        : binding.restrictedReviewStartCodec === true))
     && (binding.actionId === REVIEW_START_ACTION_ID_V1 || (!binding.sessionActionOrigin && !binding.sessionActionSource))
     && !binding.workflowActionOrigin
     && !binding.managedAdmission && !binding.managedContinuation && !binding.managedAccountExecutor

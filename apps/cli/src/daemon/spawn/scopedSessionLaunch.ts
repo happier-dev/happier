@@ -1,11 +1,15 @@
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnBinding, matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
@@ -25,14 +29,46 @@ export function isScopedSessionLaunch(input: Readonly<{
 }
 
 /** Who a scoped Session runs for. The Home signed this start for that person and this installation. */
-export type ScopedSessionRequester = Readonly<{ attribution: RequesterWorkAttributionV1; homeServerIdentityId: string }>;
+export type ScopedSessionRequester = Readonly<{
+  attribution: RequesterWorkAttributionV1;
+  homeServerIdentityId: string;
+  /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
+  start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
+  startValues?: RestrictedSessionStartValuesV1;
+  /** Names the encrypted Session's key, which the Machine doesn't keep. */
+  sessionKeyDigest?: string;
+  picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
+}>;
 
-/** A Session reopened here carries no signed start, so it has no requester to run for. */
-export function readScopedSessionRequester(input: Parameters<typeof isScopedSessionLaunch>[0]): ScopedSessionRequester | undefined {
-  const authorization = input.options.spawnActionContext?.externalActionExecutionAuthorization;
-  if (!authorization || !matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(input.token), authorization)) return undefined;
-  const { serverIdentityId, accountId, machineId, installationId } = authorization.binding;
-  return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId };
+type ScopedLaunchInput = Readonly<{
+  token: string;
+  options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'>;
+}>;
+
+/** The signed start this launch runs on, when it is one for this installation. */
+export function readScopedSessionStart({ token, options }: ScopedLaunchInput): ExternalActionExecutionAuthorizationV1 | undefined {
+  const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
+  const scope = readRestrictedMachineCredentialScope(token);
+  return authorization && (options.scopedSessionReopen ? matchesInstalledRestrictedSpawnBinding(scope, authorization.binding)
+    : matchesInstalledRestrictedSpawnScope(scope, authorization)) ? authorization : undefined;
+}
+
+export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSessionRequester | undefined {
+  const authorization = readScopedSessionStart(input);
+  if (!authorization) return undefined;
+  const { options } = input;
+  if (options.scopedSessionReopen) return options.scopedSessionReopen.requester;
+  const { v, token, binding } = authorization;
+  const { serverIdentityId, accountId, machineId, installationId } = binding;
+  const startValues = readRestrictedSessionBirthCarrier(authorization)?.startValues;
+  const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
+  const { secretReferenceOverlay, teamCredentialBindings } = options;
+  return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId,
+    ...(sessionKeyDigest ? { sessionKeyDigest } : {}),
+    // A started Review has its own owner, which starts it again.
+    ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
+      ...(secretReferenceOverlay || teamCredentialBindings ? { picks: { ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+        ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}) };
 }
 
 /**

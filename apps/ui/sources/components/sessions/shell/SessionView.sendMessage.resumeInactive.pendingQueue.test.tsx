@@ -1716,6 +1716,39 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { policy: 'when_available', machine: 'on', starts: true },
+        { policy: 'when_available', machine: 'off', starts: true },
+        { policy: 'online_only', machine: 'on', starts: true },
+        { policy: 'online_only', machine: 'off', starts: false },
+        { policy: 'manual', machine: 'on', starts: false },
+        { policy: 'online_only', machine: 'on', stopped: true, starts: true },
+        { policy: 'manual', machine: 'on', stopped: true, starts: false },
+    ] as const)('asks the Home to start a Session on a shared Machine as the sender chose ($policy, $machine, $stopped)', async row => {
+        // The guest's own record names the Machine and the folder, never the Agent's conversation there.
+        updateSession({ metadataLayoutVersion: 1, ownerMetadataView: { machineId: 'm-target', host: 'tester.local', path: '/tmp/target', homeDir: '/tmp' } });
+        if ('stopped' in row) await stoppedSession();
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: row.policy } });
+        // That Machine runs the Session without this person's sign-in, so only the Home can ask it to start.
+        storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: row.machine === 'on',
+            activeAt: row.machine === 'on' ? Date.now() : 0,
+            access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
+                accessState: 'ready', sessionStart: 'scoped' } })], true, { sourceServerId: runtime.serverId });
+        observeMachinePresenceForTest(scope(), ['m-target']);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Go on');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(row.starts ? true : undefined);
+            expect(homeSends).toHaveLength(0);
+            expect(resumeCalls()).toHaveLength(0);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it('explains an offline Machine Send now refusal before admission and keeps the unqueued draft', async () => {
         await stoppedSession();
         setMachineOnline(false);

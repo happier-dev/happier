@@ -293,7 +293,7 @@ it.each([
 
 // A guest starts a Session on another person's Machine. Home answers the guest's signed Start and hides
 // the Session from the Machine owner's credential alone, as its Session detail route does.
-async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; retry?: true | 'unreadable' } = {}) {
+async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; homeKeyAfterLaunch?: true; retry?: true | 'unreadable' } = {}) {
   return await withRestrictedMachineStartupClient(async installed => {
     const [sessionId, machineId, homeId, serverHttpBaseUrl] = ['guest-session', 'owner-machine', 'srv_cliFixture', 'http://home.test'];
     const { installationId } = installed;
@@ -320,6 +320,8 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
     let sealedStart = minted;
     let birth: Parameters<typeof retainRestrictedSessionBirthCarrier>[1]['birth'] | undefined;
     let machineEnvelope: string | null = null;
+    const homeKey = new Uint8Array(randomBytes(32));
+    let homeKeyEnvelope: string | null = null;
     if (mode === 'e2ee') {
       birth = { sessionId: 'guest-session', sessionDataKey: encodeBase64(dataKey),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })),
@@ -336,10 +338,14 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       const recipient = { v: 1 as const, homeId, machineId, installationId, accountId: 'machine-owner',
         installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
       const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
-      const sealed = paired && await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient,
-        accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
-      if (!sealed) throw new Error('Expected the Session key sealed to this installation');
-      machineEnvelope = encodeBase64(sealed);
+      const sealSessionKey = async (key: Uint8Array) => {
+        const sealed = paired && await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: key, binding: paired, expected: recipient,
+          accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
+        if (!sealed) throw new Error('Expected the Session key sealed to this installation');
+        return encodeBase64(sealed);
+      };
+      machineEnvelope = await sealSessionKey(dataKey);
+      homeKeyEnvelope = await sealSessionKey(homeKey);
     }
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealedStart, serverId: configuration.activeServerId,
       serverIdentityId: homeId, serverHttpBaseUrl, target, installationId, privateKey: installation.privateKey, rootAdmitted: true,
@@ -383,7 +389,8 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
         if (launched && (options.withholdKeyAfterLaunch || retrying && options.retry === 'unreadable')) {
           return { status: 403, data: { error: 'credential_scope_denied' } };
         }
-        return { status: 200, data: { session: bornSession, restrictedRuntimeAdmission: { v: 1 }, accessKey: { machineEnvelope } } };
+        return { status: 200, data: { session: bornSession, restrictedRuntimeAdmission: { v: 1 },
+          accessKey: { machineEnvelope: launched && options.homeKeyAfterLaunch ? homeKeyEnvelope : machineEnvelope } } };
       }
       // The spawn's own sign-in check is the one read the Machine owner makes.
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'machine-owner' } };
@@ -475,4 +482,10 @@ it("refuses an encrypted guest's first message when this installation has no key
   expect(f.first).toMatchObject({ sessionId: f.sessionId, initialInput: { status: 'rejected', code: 'session_input_target_unavailable' } });
   expect(f.admitted).toEqual([]);
   expect(f.ownerReads).toEqual([]);
+});
+
+it("does not send an encrypted guest's first message under a key the Home sealed to this installation", async () => {
+  const f = await startAsGuest('e2ee', { homeKeyAfterLaunch: true });
+  expect(f.first).toMatchObject({ sessionId: f.sessionId, initialInput: { status: 'rejected', code: 'session_input_target_unavailable' } });
+  expect(f.admitted).toEqual([]);
 });

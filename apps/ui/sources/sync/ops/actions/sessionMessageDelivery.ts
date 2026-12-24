@@ -12,11 +12,11 @@ import { readConflictingSessionMessageArrival } from '@/sync/api/session/session
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1, refuseScopedSessionReopenV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { storage } from '@/sync/domains/state/storage';
 import type { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
@@ -31,7 +31,7 @@ import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
 
 export type SessionMessageDelivery = (
   args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
-  offlineResumeWhenAvailable?: true,
+  homeResume?: HomeResumeIntent,
 ) => ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>;
 
 export function projectSessionMessageTarget({ session, target }: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>) {
@@ -43,7 +43,6 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
   return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false,
-    stoppedByPerson: session.active === false && isSessionHeldByPersonStop(session),
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
@@ -107,7 +106,7 @@ export function createSessionMessageDelivery(params: Readonly<{
   const composerSubmission = params.composerSubmission;
   const readAccountSessionControlTarget = params.readTarget;
   const assertExpectedActionAccount = params.assertExpectedAccount;
-  return async (args, offlineResumeWhenAvailable) => {
+  return async (args, homeResume) => {
     const { sessionId, serverId, localId, signal } = args;
     const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return' || args.wait === true;
     if (composerSubmission && (!composerSubmission.isCurrent() || signal?.aborted)) {
@@ -156,8 +155,9 @@ export function createSessionMessageDelivery(params: Readonly<{
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
       const pendingDuringStart = machine?.managedInputRuntime?.state === 'starting'
         && args.requestedAction?.kind !== 'reset_start';
+      const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       const pendingWhileOffline = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
-        && resolveMachineReachability(account.accountLifetime.scope, machine) === 'unreachable';
+        && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
       // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
@@ -165,10 +165,10 @@ export function createSessionMessageDelivery(params: Readonly<{
       const hiddenByHome = params.authoredInApp === true && args.context.surface === 'ui' && target.stopped && !isRecipient
         && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
-      // A committed Stop distinguishes a closed runtime from a new Session waiting to start.
-      const reopensStoppedSession = target.stoppedByPerson && args.requestedAction?.kind !== 'reset_start'
-        && (args.requestedAction?.kind !== 'enqueue' || offlineResumeWhenAvailable === true);
-      if (pendingWithoutSignIn && !hiddenByHome && reopensStoppedSession) return refuseScopedSessionReopenV1();
+      // A message to a Session that isn't running asks for its start; one that is only queued follows its sender's setting.
+      const asksForStart = args.requestedAction?.kind === 'enqueue'
+        ? homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable'
+        : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // A finished approval's answer may wait at its own Home for an away computer.
       const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
         actionCaller: args.actionCaller, localId });
@@ -209,8 +209,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn)) {
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
-        return await waitAtHome(pendingDuringStart ? true
-          : pendingWhileOffline || pendingWithoutSignIn ? offlineResumeWhenAvailable : undefined);
+        return await waitAtHome(pendingDuringStart || (pendingWhileOffline || pendingWithoutSignIn) && asksForStart ? true : undefined);
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
@@ -335,9 +334,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (queued) return queued;
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
-        if (reopensStoppedSession) return refuseScopedSessionReopenV1();
         if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          return await waitAtHome(offlineResumeWhenAvailable);
+          return await waitAtHome(asksForStart ? true : undefined);
         }
       }
       if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'

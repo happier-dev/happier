@@ -61,6 +61,7 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/block' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/materialize-next' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/pending/activation/fail' },
   { method: 'POST', route: '/v1/sessions/:sessionId/turns/mutations' },
   { method: 'PUT', route: '/v2/sessions/:sessionId/system-records' },
   { method: 'DELETE', route: '/v2/sessions/:sessionId/system-records/record' },

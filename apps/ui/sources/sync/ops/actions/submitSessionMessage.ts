@@ -9,7 +9,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { HappyError } from '@/utils/errors/errors';
 import { projectServerScopedSessionSendMessageResult } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync/domains/session/input/submitSessionUserMessage';
-import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
@@ -19,14 +19,14 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
     const send = async (sessionId: string, text: string, displayText: string | undefined,
         messageMeta: Record<string, unknown> | undefined,
         requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'], localId?: string | null,
-        offlineResumeWhenAvailable?: true) => {
+        homeResume?: HomeResumeIntent) => {
         if (!args.authoredInput || !('message' in args.authoredInput)) throw new HappyError('Invalid message input', false, { code: 'invalid_parameters' });
         const sent = readSendReceipt(completeActionResult(await delivery({ ...args, sessionId, message: text,
             displayText, messageMeta: { ...args.messageMeta, ...messageMeta }, requestedAction, localId: localId ?? args.localId,
             authoredInput: { ...args.authoredInput, sessionId, message: text,
                 messageMeta: { ...args.authoredInput.messageMeta, ...messageMeta }, requestedAction,
                 ...(localId ? { localId } : {}) },
-        }, offlineResumeWhenAvailable)));
+        }, homeResume)));
         if (sent.status === 'outcomeUnknown') throw new HappyError(sent.code, false, { code: sent.code });
         return sent;
     };
@@ -35,7 +35,7 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
         shouldDelegatePendingActivationToDaemon: undefined,
         enqueuePendingMessage: async (sessionId, text, displayText, meta, options) => {
             const sent = await send(sessionId, text, displayText, { ...args.messageMeta, ...meta },
-                options?.requestedAction ?? args.requestedAction, options?.localId, options?.offlineResumeWhenAvailable);
+                options?.requestedAction ?? args.requestedAction, options?.localId, options?.homeResume);
             return sent;
         },
         sendMessage: async (sessionId, text, displayText, meta, options) => {

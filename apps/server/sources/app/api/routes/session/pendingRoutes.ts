@@ -904,6 +904,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 querystring: PendingActivationFailureQueryV1Schema,
             },
             config: {
+                restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
             },
         },

@@ -4809,6 +4809,7 @@ export async function startDaemonSessionControlRuntime(
           const existingSessionPreGate =
             await resolveExistingSessionSpawnPreGate({
               existingSessionId: options.existingSessionId,
+              scopedSessionReopen: options.scopedSessionReopen,
               requiredWorkspaceDirectory,
               trackedSessionsByKey: spawnParams.trackedSessionsByKey,
               probeSessionRunnerPresence: async (sessionId) => await probeSessionRunnerPresence({
@@ -14824,7 +14825,7 @@ export async function startDaemonSessionControlRuntime(
                         reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
                       } : undefined;
                     const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
-                    const identity = tracked.hostedSession && (openedRuntimeDescriptor || providerSessionId !== null)
+                    const identity = tracked.hostedSession && !tracked.scopedSessionRequester && (openedRuntimeDescriptor || providerSessionId !== null)
                       ? {
                         providerSessionId,
                         ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),

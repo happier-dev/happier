@@ -12,7 +12,6 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
-import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -37,7 +36,7 @@ import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSes
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
-import { isScopedSessionLaunch } from './scopedSessionLaunch';
+import { isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
@@ -106,8 +105,6 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const { options } = input;
   const signal = input.signal ?? options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
-  const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
-  const installedScope = readRestrictedMachineCredentialScope(input.credentials.token);
   const offerBirthReceipt = (sessionId: string) => {
     const acceptance = options.projectSetupOperation?.operationAcceptance;
     if (acceptance?.actionId === 'session.spawn_new') {
@@ -116,7 +113,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   };
   if (isScopedSessionLaunch({ token: input.credentials.token, options })) {
     const refuse = () => ({ ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') });
-    if (!authorization || !matchesInstalledRestrictedSpawnScope(installedScope, authorization)) return refuse();
+    const authorization = readScopedSessionStart({ token: input.credentials.token, options });
+    if (!authorization) return refuse();
     const { token } = input.credentials;
     const authority = readRestrictedSessionHttpAuthority(authorization, token);
     const selection = options.secretReferenceOverlay
@@ -139,7 +137,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
     const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
       ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
-    const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
+    const { scopedSessionReopen } = options;
+    // A reopening attaches to the Session its first start created, and to nothing else.
+    const birth = scopedSessionReopen
+      ? { sessionId: scopedSessionReopen.sessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
+      : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
         agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
         ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) }),
@@ -152,9 +154,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     });
     if (!birth) return refuse();
     if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
-    const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
-    offerBirthReceipt(birth.sessionId);
-    await bindingWork;
+    if (!scopedSessionReopen) {
+      const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
+      offerBirthReceipt(birth.sessionId);
+      await bindingWork;
+    }
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
@@ -164,7 +168,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
+      sessionKeyDigest: readScopedSessionRequester({ token, options })?.sessionKeyDigest,
+      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId } : {}),
     });
+    if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
+      ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
     if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
     const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
       await authority.authorizeRequest({ method: 'GET', path }, signal));

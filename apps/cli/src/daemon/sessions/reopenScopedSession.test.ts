@@ -1,0 +1,164 @@
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { AiLaunchProfileV1Schema } from '@happier-dev/protocol/profiles/read';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+
+describe('reopening a stopped Session of another person', () => {
+  const sessionId = 'guest-session';
+  const typedPresetValue = 'typed-into-the-preset';
+  const previousHome = process.env.HAPPIER_HOME_DIR;
+  let home: Server;
+  let homeDir: string;
+  let answer: () => Readonly<{ status: number; body: unknown }>;
+  let asked: string[];
+  let started: SpawnSessionOptions[];
+
+  beforeEach(async () => {
+    asked = [];
+    started = [];
+    homeDir = await mkdtemp(join(tmpdir(), 'happier-scoped-reopen-'));
+    process.env.HAPPIER_HOME_DIR = homeDir;
+    home = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        asked.push(new URL(request.url ?? '', 'http://home.test').pathname);
+        // The Home shows this Session only beside the start it signed.
+        const signed = chunks.length > 0 && decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const { status, body } = signed ? answer() : { status: 404, body: { error: 'Session not found' } };
+        response.writeHead(status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(body));
+      });
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    await new Promise(resolve => home.close(resolve));
+    if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR; else process.env.HAPPIER_HOME_DIR = previousHome;
+    await rm(homeDir, { recursive: true, force: true });
+  });
+
+  /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
+  async function stopGuestSession({ exiting = false } = {}) {
+    const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+    const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId };
+    const { readCurrentProcessIdentity } = await import('@/daemon/processIdentity');
+    const present = exiting ? [(await readCurrentProcessIdentity())!] : [];
+    for (const { pid, processStartTimeMs } of [...[12_351, 12_352].map(pid => ({ pid, processStartTimeMs: 1 })), ...present]) {
+      await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs, happySessionId: sessionId,
+        respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only', vendorResumeId: 'stored-conversation' },
+        scopedSessionRequester: { homeServerIdentityId: 'home', attribution,
+          sessionKeyDigest: 'c'.repeat(64),
+          startValues: { launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
+            environmentVariables: [{ name: 'NOTE', value: typedPresetValue }] }) },
+          picks: { secretReferenceOverlay: { v: 1, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } },
+          start: { v: 1, token: 'signed-start', binding: {
+            actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId,
+            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' } } } } });
+    }
+    await removeSessionMarker(legacyPidSessionTrackingKey(12_351));
+    expect(await readKeptText()).toContain(typedPresetValue);
+    return attribution;
+  }
+
+  async function readKeptText(): Promise<string> {
+    const files = (await readdir(homeDir, { recursive: true })).filter(name => /(?:daemon-sessions|daemon-scoped-sessions)[^/\\]*[/\\].+\.json$/u.test(name));
+    return (await Promise.all(files.map(name => readFile(join(homeDir, name), 'utf8')))).join('\n');
+  }
+
+  async function machine(result: SpawnSessionResult = { type: 'success', sessionId }) {
+    const reopening = await import('./reopenScopedSession');
+    const host = { token: 'machine-bearer', serverId: 'local-home', machineId: 'machine',
+      serverHttpBaseUrl: `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
+      spawnSession: async (options: SpawnSessionOptions) => { started.push(options); return result; } };
+    return { reconnect: () => reopening.reopenWaitingScopedSessions(host),
+      hint: (target: Parameters<typeof reopening.reopenScopedSessionAtHomeRequest>[1]['target']) =>
+        reopening.reopenScopedSessionAtHomeRequest(host, { target, request: { requestId: 'waiting-message', requestedAt: 5 } }) };
+  }
+
+  const detail = (session: Partial<Parameters<typeof createSessionRecordFixture>[0]>) => ({ status: 200, body: {
+    session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
+      ownerMetadata: { t: 'plain', v: { v: 1 } }, ...session }),
+    accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } });
+
+  it('starts it from what this Machine stored, whatever else the Home answers', async () => {
+    const { installationId } = await stopGuestSession();
+    answer = () => detail({ metadata: JSON.stringify({ v: 1, path: '/home/says', claudeSessionId: 'home-conversation', permissionMode: 'yolo' }),
+      pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+        admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ directory: '/stored/folder', permissionMode: 'read-only', resume: 'stored-conversation',
+      secretReferenceOverlay: { bindings: { PROJECT_KEY: { revision: 2 } } },
+      scopedSessionReopen: { sessionId, waitingMessageId: 'waiting-message', requester: { sessionKeyDigest: 'c'.repeat(64) } } });
+    expect(JSON.stringify(started[0])).not.toMatch(/home\/says|home-conversation|yolo/u);
+    // One request to the Home for each stopped Session.
+    expect(asked).toEqual([`/v2/sessions/${sessionId}`]);
+  });
+
+  it.each([
+    ['the person lost access or deleted the Session', { status: 403, body: { error: 'credential_scope_denied' } }, false],
+    ['the Session is gone', { status: 404, body: { error: 'Session not found' } }, false],
+    ['the Home is not answering', { status: 503, body: { error: 'unavailable' } }, true],
+    ['something in between refuses', { status: 403, body: '<html>Forbidden</html>' }, true],
+  ] as const)('after a reconnect while %s', async (_name, refusal, kept) => {
+    await stopGuestSession();
+    answer = () => refusal;
+    await (await machine()).reconnect();
+    expect(started).toEqual([]);
+    const text = await readKeptText();
+    expect(text.includes(typedPresetValue)).toBe(kept);
+    expect(text.includes('signed-start')).toBe(kept);
+  });
+
+  it('hands a message that arrives while its runner is still there to the start owner, which knows that process', async () => {
+    const { installationId } = await stopGuestSession({ exiting: true });
+    const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+    expect(await (await machine()).hint(target)).toBe(true);
+    expect(started).toEqual([expect.objectContaining({ resume: 'stored-conversation',
+      scopedSessionReopen: expect.objectContaining({ sessionId, waitingMessageId: 'waiting-message' }) })]);
+    expect(await readKeptText()).toContain(typedPresetValue);
+  });
+
+  it('forgets it when a reopening finds that the person lost access', async () => {
+    const attribution = await stopGuestSession();
+    answer = () => ({ status: 403, body: { error: 'credential_scope_denied' } });
+    const refused = await machine({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'credential_scope_denied' });
+    expect(await refused.hint({ homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId: attribution.installationId })).toBe(true);
+    expect(started).toHaveLength(1);
+    expect(await readKeptText()).not.toContain(typedPresetValue);
+  });
+
+  it('forgets it when the owner removes the person, and keeps it when someone else is removed', async () => {
+    const { installationId } = await stopGuestSession();
+    const { registerMachineAccessLossReceiver } = await import('../externalActions/registerMachineAccessLossReceiver');
+    const handlers = new Map<string, RpcHandler>();
+    registerMachineAccessLossReceiver({ registerHandler: (method: string, handler: RpcHandler) => { handlers.set(method, handler); } },
+      { serverId: 'local-home', machineId: 'machine', resolveInstallationId: () => installationId });
+    const remove = (subjectAccountId: string) => handlers.get(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS)!({ v: 1, subjectAccountId }, {
+      authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN, signal: new AbortController().signal,
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId,
+        role: 'manage', encryptionMode: 'plain' } } satisfies RpcHandlerContext);
+    expect(await remove('somebody-else')).toEqual({ kind: 'settled' });
+    expect(await readKeptText()).toContain(typedPresetValue);
+    expect(await remove('guest')).toEqual({ kind: 'settled' });
+    expect(await readKeptText()).not.toMatch(/typed-into-the-preset|signed-start/u);
+  });
+});

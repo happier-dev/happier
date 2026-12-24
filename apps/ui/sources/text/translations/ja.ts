@@ -9032,7 +9032,7 @@ localTailscale: {
     machineOwnerShareWriteIncomplete: "完了していません。もう一度「共有」を押してください。",
     machineOwnerShareAgain: "もう一度共有",
     sessionOnOthersMachineUnavailable: "ほかの人のコンピューターではまだ利用できません",
-    stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしでほかの人のコンピューター上で動作しています。停止している場合は、新しいセッションを開始して続けてください。",
+    stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしでほかの人のコンピューター上で動作しています。停止している場合は、メッセージを送信すると続けられます。",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',

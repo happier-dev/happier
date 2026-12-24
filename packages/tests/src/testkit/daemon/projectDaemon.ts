@@ -370,7 +370,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
             try { return await ui.executeVoiceSpawn(input, randomUUID()); }
             finally { await ui.close(); }
           },
-          async withPersonActionClient<T>(run: (execute: ExecuteProjectPersonAction) => Promise<T>,
+          /** `compose` sends as the app's message field does, with the person's own settings. */
+          async withPersonActionClient<T>(run: (execute: ExecuteProjectPersonAction,
+            compose: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['submitSessionMessage']) => Promise<T>,
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;
               surface?: 'coreAction'; confirmation?: 'presented' }> = {}): Promise<T> {
             const { connectUiPersonActionClient, connectUiSignedInActionClient } = await (personActions ?? loadPersonActions());
@@ -394,7 +396,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
                 ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: ui.serverId, serverIdentityId: serverId,
                 actionRequestId: context.actionRequestId ?? randomUUID(),
-              }));
+              }), ui.submitSessionMessage);
             } finally { await ui.close(); }
           },
           executeAsPerson(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {},
@@ -544,9 +546,11 @@ export async function startProjectDaemonFixture(params: Readonly<{
         }
         const daemonIndex = daemons.push(daemon) - 1;
         return { get daemon() { return daemon; }, homeDir, workspaceDir, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
-          async restart() {
-            if (options.preserveRuntimeOnRestart) {
-              daemon = await replaceTestDaemonWithoutStoppingSessions({ ...daemonOptions, originalDaemon: daemon });
+          /** With `whileOff` the daemon is killed, not stopped, and starts again once that has settled. */
+          async restart(whileOff?: () => Promise<void>) {
+            if (options.preserveRuntimeOnRestart || whileOff) {
+              daemon = await replaceTestDaemonWithoutStoppingSessions({ ...daemonOptions, originalDaemon: daemon,
+                ...(whileOff ? { afterOriginalDaemonExit: whileOff } : {}) });
             } else {
               await daemon.stop();
               daemon = await launch();

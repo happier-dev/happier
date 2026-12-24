@@ -51,6 +51,13 @@ describe('Session resume eligibility knowledge', () => {
         expect(resolveSessionResumeEligibility({ flavor: 'claude', claudeSessionId: 'native-1' })).toBe('eligible');
         expect(resolveSessionResumeEligibility({ flavor: 'claude' })).toBe('eligible');
     });
+
+    test('keeps a stopped Session resumable when the Machine that ran it holds its conversation', () => {
+        // The guest's own record never names the conversation there, so its absence says nothing.
+        const guestRecord = { path: '/shared/project' };
+        expect(resolveSessionResumeEligibility(guestRecord)).toBe('ineligible');
+        expect(resolveSessionResumeEligibility(guestRecord, undefined, { access: { sessionStart: 'scoped' } } as never)).toBe('eligible');
+    });
 });
 
 describe('projected external Agent resume capability', () => {

@@ -941,6 +941,11 @@ function createGenericSessionClientDurableMutationOutbox(
                         handles,
                     ).token;
                 },
+                get sessionDetailProof() {
+                    return selectActiveGenericSessionClientDurableMutationOutboxHandle(
+                        handles,
+                    ).sessionDetailProof;
+                },
                 sessionId: params.sessionId,
                 serverUrl: params.serverUrl,
                 persistenceContext: params.persistenceContext,
