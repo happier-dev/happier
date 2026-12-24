@@ -905,7 +905,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
-    // signs the result. `[]` means "checked, none apply"; when nobody could read the rules, the start stops here and says so.
+    // signs the result. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
     it.each(['restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
@@ -974,11 +974,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         // An encrypted guest's Full start is scoped already, so there is nothing to restrict.
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
             .toBe(scenario === 'answers-restrict');
-        expect(sent, JSON.stringify(result)).toEqual(scenario === 'rules-unreadable' ? [] : [[]]);
-        expect(result).toMatchObject(scenario === 'rules-unreadable'
-            ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
-                failureCause: { nativeErrorReason: 'action_automation_selection_unavailable' } }
-            : { ok: false, errorCode: 'credential_scope_denied' });
+        expect(sent, JSON.stringify(result)).toEqual([[]]);
+        expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 
     // Without encryption nothing is sealed either, and that Machine reads neither this person's rules nor their Action

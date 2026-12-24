@@ -462,6 +462,10 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
   });
   expect(await readRestrictedSpawnBeforeActionSelectionV1({ ...context, actionAutomationAdmission: restrictedInvocation }))
     .toEqual([]);
+  // Rules nobody could read don't stop a start; a rule that is known but can't be matched does.
+  const unread = createActionAutomationInvocationV1({ actionId: restrictedSpawnActionId, context,
+    selection: { ...selection, status: 'unavailable', before: [], after: [], privateMatching: undefined }, port: http });
+  expect(await readRestrictedSpawnBeforeActionSelectionV1({ ...context, actionAutomationAdmission: unread })).toEqual([]);
   const unavailable = createActionAutomationInvocationV1({
     actionId: restrictedSpawnActionId, context, selection: { ...selection, privateMatching: undefined }, port: http,
   });

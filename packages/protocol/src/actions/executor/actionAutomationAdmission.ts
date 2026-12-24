@@ -103,8 +103,9 @@ export async function readRestrictedSpawnBeforeActionSelectionV1(
   context: ActionExecutorContext | undefined,
 ): Promise<RestrictedSpawnBeforeActionSelectionV1 | undefined> {
   const invocation = context?.actionAutomationAdmission;
-  if (!context || invocation?.actionId !== 'session.spawn_new' || invocation.selection.status !== 'ready') return undefined;
+  if (!context || invocation?.actionId !== 'session.spawn_new') return undefined;
   const { selection } = invocation;
+  // When the rules couldn't be read, the executor already let this start go on and says so in its result.
   if (selection.before.length === 0) return [];
   if (!context.actionRequestId) return undefined;
   const evidence = projectBeforeActionEvidenceV1(invocation.actionId, context.actionRequestId, context, selection);

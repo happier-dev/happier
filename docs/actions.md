@@ -34,7 +34,9 @@ UI data consumers share the existing demand, cancellation and recovery store.
 In unreleased 0.3 source, a person with a PQ-enrolled or rotated Account can
 start a Session on another person's Machine. The start carries no bearer and no
 Account key, on a Full share too. The person's Before rules run once on the
-sending side, and the Home refuses the start if that result is missing. The
+sending side, and the Home refuses the start if that result is missing. Rules
+that couldn't be read don't stop the start; its result says they weren't
+checked, as on the person's own computer. The
 Machine's owner supplies neither Before rules nor Action settings to it.
 An Account without encryption works the same whenever its start carries no
 sign-in, as on a Restricted share. Its App and CLI apply the rules and settings;
