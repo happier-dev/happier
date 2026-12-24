@@ -300,8 +300,8 @@ describe('W95A-2 Session Follow N+1 elimination, duplicate-read removal & tx ser
             artifactGrantQueries: admitMeasured.countForModel('ArtifactGrant'),
         }));
 
-        expect(attachMeasured.maxConcurrentTxOps).toBe(1);
         expect(attachMeasured.overlaps).toEqual([]);
+        expect(attachMeasured.maxConcurrentTxOps).toBe(1);
         // Previously: 1 (canRead) + 11 (Promise.all over A=11 accounts) + 1 (baseline) + 1 (project) = 14 AutomationRun queries,
         // plus 10 TeamMembership + 10 ArtifactGrant + 10 Artifact queries.
         // Now: batched O(1) audience admission (<= 4 AutomationRun, <= 3 TeamMembership, <= 2 ArtifactGrant).

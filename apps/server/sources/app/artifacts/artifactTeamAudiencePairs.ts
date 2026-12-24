@@ -33,16 +33,15 @@ export function artifactTeamAudienceMembershipWhere(artifactIds: readonly string
 export async function readArtifactTeamAudiencePairsInTx(tx: Tx, input: PairSelection): Promise<ArtifactTeamAudience[]> {
     const selectPairs = async (filters: Readonly<{ artifact: Prisma.ArtifactWhereInput; grant: Prisma.ArtifactGrantWhereInput }>) => {
         const scope = [artifactVisibleWhere, ...(input.artifactWhere ? [input.artifactWhere] : [])];
-        const [teamOwned, teamGranted] = await Promise.all([
-            tx.artifact.findMany({
-                where: { accountId: null, ownerTeamId: { not: null }, AND: [...scope, filters.artifact] },
-                select: { id: true, ownerTeamId: true },
-            }),
-            tx.artifactGrant.findMany({
-                where: { principalKind: 'team', ...filters.grant, artifact: { AND: scope } },
-                select: { artifactId: true, teamId: true },
-            }),
-        ]);
+        // One after the other: a transaction has one connection.
+        const teamOwned = await tx.artifact.findMany({
+            where: { accountId: null, ownerTeamId: { not: null }, AND: [...scope, filters.artifact] },
+            select: { id: true, ownerTeamId: true },
+        });
+        const teamGranted = await tx.artifactGrant.findMany({
+            where: { principalKind: 'team', ...filters.grant, artifact: { AND: scope } },
+            select: { artifactId: true, teamId: true },
+        });
         return [
             ...teamOwned.flatMap(row => row.ownerTeamId ? [{ artifactId: row.id, teamId: row.ownerTeamId, relationship: 'ownership' as const }] : []),
             ...teamGranted.flatMap(row => row.teamId ? [{ artifactId: row.artifactId, teamId: row.teamId, relationship: 'grant' as const }] : []),
