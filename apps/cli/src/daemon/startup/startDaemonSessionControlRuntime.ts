@@ -9818,7 +9818,7 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
-      continueAfterUsageLimitReset: async (intent, { probeRequired }) => {
+      continueAfterUsageLimitReset: async (intent, { probeRequired, requestedResumePromptMode }) => {
         return await withSessionAccountContext(intent.sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
@@ -9873,6 +9873,7 @@ export async function startDaemonSessionControlRuntime(
                   ? accountContext.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check'))
                   ?.checkAccountLimit({ account: { service, accountId: profileId },
                     providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'unavailable' } : {}),
+                requestedResumePromptMode,
                 resolveResumePromptMode: () => resolveContinuationResumePromptMode({
                   serviceId: intent.serviceId,
                   groupId: intent.groupId,

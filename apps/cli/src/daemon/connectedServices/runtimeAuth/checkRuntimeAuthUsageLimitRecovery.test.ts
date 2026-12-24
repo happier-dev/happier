@@ -162,6 +162,35 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     }
   });
 
+  it('goes on once with the choice given to Check now when two checks arrive together', async () => {
+    const sessionId = 'two-checks-session';
+    const dir = await mkdtemp(join(tmpdir(), 'usage-limit-two-checks-'));
+    const wentOnWith: unknown[] = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      durableStore: createRecoveryIntentFileStore(join(dir, 'intents.json')),
+      recover: async () => ({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' }),
+      continueAfterUsageLimitReset: async (_intent, { requestedResumePromptMode }) => {
+        wentOnWith.push(requestedResumePromptMode);
+        return { status: 'continuation_enqueued' };
+      },
+    });
+    try {
+      const attempt = await scheduler.beginClassifiedFailure({ reportId: 'two-checks-report', sessionId, switchesThisTurn: 0,
+        classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+          profileId: 'work', groupId: null, resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+          action: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+      const check = () => checkRuntimeAuthUsageLimitRecovery({
+        scheduler, sessionId, attemptId: attempt.attemptId!, resumePromptMode: 'custom' });
+      await expect(Promise.all([check(), check()])).resolves.toEqual([{ ok: true, status: 'waiting' }, { ok: true, status: 'waiting' }]);
+      expect(wentOnWith).toEqual(['custom']);
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'resumed_awaiting_proof', resumePromptMode: 'custom' });
+    } finally {
+      scheduler.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('ends the wait and asks for a new sign-in when the account refuses its sign-in before the reset', async () => {
     const sessionId = 'refused-account-session';
     const scheduler = new RuntimeAuthRecoveryScheduler({

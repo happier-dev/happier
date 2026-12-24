@@ -86,6 +86,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   metadata: Record<string, unknown>;
   recovery: SessionUsageLimitRecoveryV1;
   resolveResumePromptMode?: () => Promise<SessionUsageLimitRecoveryV1['resumePromptMode']>;
+  /** What the person chose with this Check now; the Home's copy of the wait may still show the earlier choice. */
+  requestedResumePromptMode?: SessionUsageLimitRecoveryV1['resumePromptMode'];
   customResumePrompt?: string | null;
   readiness?: 'provider_ready';
   /** Before the reset the account itself decides; it is asked only while this Session still waits. */
@@ -135,8 +137,9 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   // The wait may outlive a policy change. A failed policy read remains retryable
   // through the recovery scheduler rather than silently enabling continuation.
   // Off adds no prompt; the message that is already queued still starts a stopped Session.
-  const resumePromptMode = currentParsed.success && currentParsed.data.resumePromptMode === 'off' ? 'off'
-    : await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode;
+  const resumePromptMode = input.requestedResumePromptMode
+    ?? (currentParsed.success && currentParsed.data.resumePromptMode === 'off' ? 'off'
+      : await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode);
   const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials: input.credentials,
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}) });
   const enqueued = await dispatcher.enqueueInterruptedOriginContinuation({
@@ -160,7 +163,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
         || source?.groupId !== freshSource?.groupId) return false;
       const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
       return (!current.success && metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] === undefined)
-        || (current.success && !isTerminal(current.data) && (resumePromptMode === 'off' || current.data.resumePromptMode !== 'off')
+        || (current.success && !isTerminal(current.data) && (input.requestedResumePromptMode !== undefined || resumePromptMode === 'off' || current.data.resumePromptMode !== 'off')
         && current.data.armedAtMs <= recovery.armedAtMs
         && (!current.data.runtimeAuthRecoveryAttemptId || current.data.runtimeAuthRecoveryAttemptId === recovery.runtimeAuthRecoveryAttemptId));
     },

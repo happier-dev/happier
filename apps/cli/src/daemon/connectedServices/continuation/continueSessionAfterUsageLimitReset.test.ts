@@ -889,6 +889,16 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(postedModes()).toEqual(['queued_user_input_only']);
   });
 
+  it('goes on with the choice given to Check now while the Home still shows the wait as off', async () => {
+    const input = fixture();
+    const read = http.get.getMockImplementation()!;
+    const metadata = { ...input.metadata, sessionUsageLimitRecoveryV1: { ...recovery, resumePromptMode: 'off' as const } };
+    http.get.mockImplementation(async (url: string) => url.includes(`/v2/sessions/${sessionId}`)
+      ? { status: 200, data: { session: { ...input.rawSession, metadata: JSON.stringify(metadata) } } } : read(url));
+    expect(await continueSessionAfterUsageLimitReset({ ...input, metadata, resolveResumePromptMode: async () => 'off',
+      requestedResumePromptMode: 'standard' })).toEqual({ status: 'continued' });
+  });
+
   it('reads current policy at continuation and leaves an unreadable policy retryable', async () => {
     const input = fixture();
     const read = http.get.getMockImplementation()!;

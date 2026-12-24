@@ -1016,6 +1016,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   readonly #scheduler: DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>;
   readonly #recordDiagnostic: ((event: RuntimeAuthRecoveryDiagnostic) => void) | null;
   readonly #recoveryKeysBySessionId = new Map<string, Set<string>>();
+  readonly #requestedResumePromptModeByKey = new Map<string, 'standard' | 'off' | 'custom'>();
   #pendingVisibleEventDrainTimer: ReturnType<typeof setTimeout> | null = null;
   #pendingVisibleEventDrainInFlight = false;
   readonly #pendingVisibleEventDrainRequested = new Set<string>();
@@ -1039,7 +1040,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       signal: AbortSignal;
       interruptedOriginId?: string;
     }>) => Promise<unknown>;
-    continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: { probeRequired: boolean }) => Promise<unknown>;
+    continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: {
+      probeRequired: boolean;
+      /** The choice given with the Check now that runs this attempt. */
+      requestedResumePromptMode?: 'standard' | 'off' | 'custom';
+    }) => Promise<unknown>;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
   }>) {
@@ -1132,7 +1137,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const result = continueAfterReset
             ? alreadyAwaitingContinuationProof
               ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent, { probeRequired })
+              : await continueAfterReset(intent, { probeRequired,
+                requestedResumePromptMode: this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent)) })
             : await deps.recover({
                 sessionId: intent.sessionId,
                 classification: { ...intent.classification, replayedFailureObservedAtMs: intent.armedAtMs },
@@ -1807,13 +1813,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       });
       if (!intent) return { status: 'inactive' };
     }
+    const key = intent ? this.#keyForIntent(intent) : input.sessionId;
+    if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, input.resumePromptMode);
     const result = await this.#scheduler.wake({
-      sessionId: intent ? this.#keyForIntent(intent) : input.sessionId,
+      sessionId: key,
       reason: input.reason,
       ...(input.attemptId !== undefined ? {
         expectedCurrent: (current: RuntimeAuthRecoveryIntent) => current.attemptId === input.attemptId,
       } : {}),
-    });
+    }).finally(() => { if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.delete(key); });
     if (result.status === 'terminal') {
       const terminal = this.#readForSession(input.sessionId)[0] ?? null;
       this.#emit({
