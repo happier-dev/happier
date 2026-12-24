@@ -1176,7 +1176,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             ...(separateSafetyAccess ? safetyOperands ? { safetyBackup: { environmentId: destination.environmentId,
                                 configuration: safetyOperands.configuration, ...(hasOwnServerBackupDataOperands(safetyOperands) ? { data: safetyOperands.data, restoreTargets: isOwnServerBackupRunOperands(safetyOperands) ? safetyOperands.destinations : [safetyOperands.destination] } : {}) } } : {}
                                 : { safetyBackup: { environmentId: destination.environmentId, configuration: capture.configuration,
-                                data: [{ engine: 'postgres' as const, service: destination.service, logicalBackup: { adapter: 'postgres-v1' as const } }] } }) },
+                                data: [{ engine: 'postgres' as const, service: destination.service, logicalBackup: { adapter: 'postgres-v1' as const } }],
+                                // The way back records its own database, so later settings can't redirect it.
+                                ...(destination.adapter === 'postgres-v1' ? { restoreTargets: [{ service: destination.service,
+                                    adapter: destination.adapter, database: destination.database }] } : {}) } }) },
                         safetyOperands ? await createBackupInput(safetyOperands) : undefined);
                     await reviewSnapshot(prepared.destination);
                     return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation, source: capture.source,

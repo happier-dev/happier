@@ -5070,6 +5070,13 @@ import, Confirm returns `recoveryRequired` with `restore_snapshot_incomplete`
 because objects created after the snapshot can still be present. Inspect the
 linked database and use the retained safety backup if recovery is needed.
 
+A preparation's safety backup is itself a restore point: Inventory and Restore
+read it from the retained preparation, with that preparation's operation as its
+`backupOperationId`. It is never the last successful backup and never counts
+towards backup health. Once the restore has settled, retention can prune it like
+any other snapshot. A linked database's safety backup is taken at Confirm and is
+not in that list.
+
 Preparation selects `source: {kind: 'repository', snapshotId, backupOperationId?,
 origin?}` or an opaque `source: {kind: 'upload', transferId}`, observes the
 current destination, and takes the required safety backup before returning

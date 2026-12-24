@@ -13,8 +13,9 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { OwnServerDeploymentTargetForHost } from '../targets/ownServer/ownServerDeploymentTarget';
 import { OwnServerRestorePreparationForHostSchema } from '../targets/ownServer/restorePreparation';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentException } from '../deploymentFailure';
+import { projectDeploymentBackupHistory } from './backupHistory';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { AdmittedDeploymentRestoreUpload } from '@/transfers/targets/deploymentRestoreUpload';
 import { DeploymentRestoreRecoveryPointV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -182,17 +183,17 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                     const source = input.source;
                     const operations = await host.readBackupOperations?.({ ...input, ...source.origin }, context);
                     if (!operations) return refuse('service_operation_unavailable');
-                    const selected = operations.find(({ snapshot }) => snapshot.operationId === source.backupOperationId
-                        && snapshot.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && snapshot.state === 'succeeded');
+                    const selected = projectDeploymentBackupHistory(operations).restorable
+                        .find(({ snapshot }) => snapshot.operationId === source.backupOperationId);
                     // A copy whose backup ran on another Machine consumes the Run's admitted result as a pointer;
                     // the executor binds it to the source repository and configuration before anything is restored.
                     const carried = !selected && source.origin ? source.backup : undefined;
-                    const result = DeploymentBackupRunReceiptSchema.safeParse(carried ?? selected?.snapshot.result);
-                    const manifest = result.success && result.data.operationId === source.backupOperationId
-                        ? result.data.manifests.find(item => item.snapshot.snapshotId === source.snapshotId) : undefined;
+                    const receipt = carried ? DeploymentBackupRunReceiptSchema.safeParse(carried).data : undefined;
+                    const recorded = selected ?? (receipt?.operationId === source.backupOperationId ? receipt : undefined);
+                    const manifest = recorded?.manifests.find(item => item.snapshot.snapshotId === source.snapshotId);
                     if (!manifest) return refuse('backup_required');
                     if (manifest.schemaVersion === 1 && manifest.mysql && !freshDatabase) return refuse('unsupported_action');
-                    const capture = result.success ? result.data.restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest)) : undefined;
+                    const capture = recorded?.restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest));
                     backup = { manifest, ...(capture ? { capture } : {}), ...(carried ? { carried: true as const } : {}) };
                 }
                 // Fresh MySQL admission requires proof from the current Environment's scoped Run history.

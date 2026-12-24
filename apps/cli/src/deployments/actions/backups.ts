@@ -90,7 +90,7 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 return DeploymentBackupActionResultSchemasV1[actionId].parse({ kind: 'history',
                     environmentId: input.environmentId, configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory }) as DeploymentBackupActionResultV1<TId>;
             }
-            const captures = recorded.captures.flatMap(({ snapshot, manifests, restoreCaptures }) => manifests
+            const captures = recorded.restorable.flatMap(({ snapshot, manifests, restoreCaptures }) => manifests
                 .map(manifest => ({ backupOperationId: snapshot.operationId, manifest,
                     capture: restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest)) })));
             if (actionId === DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1) {

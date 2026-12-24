@@ -1,0 +1,59 @@
+import { expect, it } from 'vitest';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { createDeploymentBackupActionForHost } from './backups';
+import { createDeploymentRestoreActionForHost } from './restore';
+
+const manifest = (id: string, time: string) => ({ schemaVersion: 1 as const, environmentId: 'environment', sourceId: 'db-data',
+  kind: 'volume' as const, configRevision: 1, repositoryId: 'a'.repeat(64),
+  snapshot: { snapshotId: id.repeat(64), treeId: 'd'.repeat(64), hostname: 'host', time, paths: ['/source'], tags: [] },
+  totalBytesProcessed: 10, totalFilesProcessed: 1 });
+
+it('offers the copy a restore saved first as a restore point, and restores exactly that copy', async () => {
+  const { installationId } = readOrCreateInstallationIdentitySync();
+  const target = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,
+    targetLinkId: 'runtime', deploymentId: 'deployment', expectedRevision: 1 };
+  const configuration = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'folder' }, occurrenceId: 'storage',
+    config: {}, credentialBindings: [], sources: [{ kind: 'volume', sourceId: 'db-data', service: 'db', volume: 'data', consistency: 'stopDuringCopy' }],
+    ownership: { environmentId: 'environment', prefix: 'environment' }, retention: { kind: 'keepEverything' } };
+  const scheduled = manifest('b', '2026-12-24T03:12:00Z');
+  const safety = manifest('c', '2026-12-24T03:36:00Z');
+  const store = createActionOperationStore();
+  const prepare = { ...target, mode: 'prepare' as const, source: { kind: 'repository' as const, snapshotId: scheduled.snapshot.snapshotId } };
+  store.create({ operationId: 'first-restore', scope: { accountId: 'account', machineId: 'machine' },
+    actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, title: 'Restore', cancellation: 'unsupported', inputIdentity: JSON.stringify(prepare) });
+  store.succeed('first-restore', { kind: 'prepared', operationId: 'first-restore', evidence: { input: prepare, native: { configuration, prepared: {
+    kind: 'prepared', operationId: 'first-restore', source: scheduled, sourceFormat: 'volume', repository: { repository: '/repository' },
+    destination: { adapter: 'volume-v1', service: 'db', volume: 'data', environmentId: 'environment', revision: 1,
+      currentVolume: 'current', stagingVolume: 'staging', hasMeaningfulData: true, writerServices: [], runningServices: ['db'] },
+    safetyBackup: { kind: 'verified', manifests: [safety] },
+  } } } });
+  const host = { serverId: 'home', machineId: 'machine', assertCurrent: async () => {},
+    readBackupOperations: async () => store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target) };
+  const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' };
+
+  // The native backup and restore calls are the operating-system boundary; they receive what the owner selected.
+  let offered: readonly { backupOperationId: string; manifest: unknown }[] = [];
+  const backups = createDeploymentBackupActionForHost({ ...host, backup: async request => {
+    if (request.actionId === 'deployments.backups.inventory') offered = request.verificationEvidence ?? [];
+    return { kind: 'inventory', environmentId: 'environment', configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [] };
+  } });
+  await backups('deployments.backups.inventory', { ...target, configRevision: 1 }, context);
+  expect(offered).toMatchObject([{ backupOperationId: 'first-restore', manifest: safety }]);
+
+  let restored: unknown;
+  const restore = createDeploymentRestoreActionForHost({ ...host, restore: async request => {
+    restored = request.backup?.manifest;
+    throw new Error('native boundary');
+  } });
+  await restore({ ...prepare, source: { kind: 'repository', snapshotId: safety.snapshot.snapshotId, backupOperationId: 'first-restore' } },
+    { ...context, operationAcceptance: { actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, operationId: 'way-back', accept() {} } });
+  expect(restored).toEqual(safety);
+
+  // The copy is a way back, not a backup someone made: health and "last good backup" stay as they were.
+  const history = await backups('deployments.backups.history', { ...target, configRevision: 1 }, context);
+  expect(history).toMatchObject({ kind: 'history', history: { entries: [] } });
+  expect(history).not.toHaveProperty('lastSuccessfulBackup');
+});

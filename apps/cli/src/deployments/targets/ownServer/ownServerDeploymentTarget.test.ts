@@ -3782,8 +3782,7 @@ describe('own-server target at the Action host boundary', () => {
                         const destinationWrites = events.filter(event => event.kind === 'restic'
                             && event.argv?.includes(destinationRepository) && event.argv.includes('backup'));
                         expect(destinationWrites).toHaveLength(1);
-                        expect(events.filter(event => event.kind === 'postgres' && event.argv?.[0] === 'pg_restore'
-                            && !event.argv.includes('--version'))).toHaveLength(1);
+                        expect(events.filter(event => event.kind === 'imported')).toHaveLength(1);
                         expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names).toContain(destinationDatabase);
                         expect(environment.targetLinks[0].targetLink.activeDeploymentId).toBe(pointer);
                         expect(promotionSource.targetLinks[0].targetLink.activeDeploymentId).toBe('source-current-release');
@@ -4249,13 +4248,13 @@ describe('own-server target at the Action host boundary', () => {
                                 // Clear only the Docker boundary's injected activation failure.
                                 const failedState = JSON.parse(await readFile(statePath, 'utf8'));
                                 await writeFile(statePath, JSON.stringify({ ...failedState, activationCommandFailure: undefined }));
-                                await docker.changeNativeHealth('app', 'not_reported');
-                                const unverifiedRecovery = await completedNativeAction(operations, await executor.execute('deployments.backups.restore', recoveryInput,
-                                    { ...context, actionRequestId: 'recover-binding-published-health-unknown' }), accountId, caller.signal);
-                                expect(unverifiedRecovery).toMatchObject({ ok: true, result: { kind: 'recoveryRequired',
+                                await docker.changeNativeHealth('app', 'unhealthy');
+                                const unhealthyRecovery = await completedNativeAction(operations, await executor.execute('deployments.backups.restore', recoveryInput,
+                                    { ...context, actionRequestId: 'recover-binding-published-unhealthy' }), accountId, caller.signal);
+                                expect(unhealthyRecovery).toMatchObject({ ok: true, result: { kind: 'recoveryRequired',
                                     evidence: { failureCause: isRecord(failed.evidence) ? failed.evidence.failureCause : undefined } } });
-                                if (!unverifiedRecovery.ok) throw new Error('Expected retained recovery result');
-                                const retry = DeploymentBackupRestoreResultV1Schema.parse(unverifiedRecovery.result);
+                                if (!unhealthyRecovery.ok) throw new Error('Expected retained recovery result');
+                                const retry = DeploymentBackupRestoreResultV1Schema.parse(unhealthyRecovery.result);
                                 if (retry.kind !== 'recoveryRequired' || !retry.recovery) throw new Error('Expected executable recovery retry');
                                 await docker.changeNativeHealth('app', 'healthy');
                                 // Recovery must not need the source upload again.
@@ -4489,7 +4488,9 @@ describe('own-server target at the Action host boundary', () => {
                 expect(preparedResult.steps).toEqual([{ id: 'safety', status: 'completed' }]);
                 expect(preparedResult.evidence).toMatchObject({ native: { prepared: { source: capture.source,
                     repository: capture.repository, destination: { databaseExists: true, hasMeaningfulData: true, writerServices: [] },
-                    safetyBackup: { kind: 'verified', manifests: [expect.any(Object)] } }, configuration: capture.configuration } });
+                    // The way back names its database itself, so a later settings change can't redirect it.
+                    safetyBackup: { kind: 'verified', manifests: [expect.any(Object)],
+                        restoreCaptures: [{ target: { service: 'app', adapter: 'postgres-v1', database } }] } }, configuration: capture.configuration } });
                 expect(preparedResult.evidence).toMatchObject({ snapshot: nativeSnapshotOffer });
                 const preparedEvents = await readFile(boundary.eventsFile, 'utf8');
                 const safetyEvents = preparedEvents.slice(beforeApprovedPrepare.length).trim().split('\n')
@@ -4577,8 +4578,7 @@ describe('own-server target at the Action host boundary', () => {
                 phase('standalone-confirmed');
                 const completedEvents = await readFile(boundary.eventsFile, 'utf8');
                 const nativeEvents = completedEvents.trim().split('\n').map(line => JSON.parse(line) as { kind: string; argv?: string[] });
-                expect(nativeEvents.filter(event => event.kind === 'postgres' && event.argv?.[0] === 'pg_restore'
-                    && !event.argv.includes('--version'))).toHaveLength(1);
+                expect(nativeEvents.filter(event => event.kind === 'imported')).toHaveLength(1);
                 const confirmationEvents = completedEvents.slice(beforeConfirmation.length).trim().split('\n')
                     .map(line => JSON.parse(line) as { kind: string; argv?: string[] });
                 expect(confirmationEvents.filter(event => event.kind === 'safetyBytes')).toHaveLength(0);

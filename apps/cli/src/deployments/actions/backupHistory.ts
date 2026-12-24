@@ -1,11 +1,14 @@
 import {
     DeploymentBackupRunReceiptSchema, DeploymentBackupVerifyReceiptSchema, DeploymentBackupPruneResultV1Schema,
     DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DeploymentBackupRestoreResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupHistoryV2 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { DeploymentBackupOperation } from '@/daemon/actionOperations/actionOperationStore';
+import { OwnServerRestorePreparationForHostSchema } from '../targets/ownServer/restorePreparation';
 
 const readStep = (result: unknown): string | undefined => result && typeof result === 'object' && !Array.isArray(result)
     && 'step' in result && typeof result.step === 'string' ? result.step : undefined;
@@ -21,6 +24,14 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         return result.success && result.data.operationId === snapshot.operationId
             ? [{ snapshot, manifests: result.data.manifests, restoreCaptures: result.data.restoreCaptures }] : [];
     });
+    // Every backup this history can restore: a restore's own safety copy is the way back, never a backup someone made.
+    const restorable = [...captures, ...completed.flatMap(({ snapshot }) => {
+        if (snapshot.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
+        const result = DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result);
+        if (!result.success || result.data.kind !== 'prepared' || !isRecord(result.data.evidence)) return [];
+        const safety = OwnServerRestorePreparationForHostSchema.safeParse(result.data.evidence.native).data?.prepared.safetyBackup;
+        return safety ? [{ snapshot, manifests: safety.manifests, restoreCaptures: safety.restoreCaptures }] : [];
+    })];
     const verifications = completed.flatMap(({ snapshot, input: authoredInput }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 || !('backupOperationId' in authoredInput)
             || !('level' in authoredInput)) return [];
@@ -104,6 +115,6 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
             snapshotIds: latestBackup.manifests.map(manifest => manifest.snapshot.snapshotId) } } : {}),
         ...(verifications[0] ? { lastVerification: verifications[0].evidence } : {}),
     };
-    return { backups, captures, verifications,
+    return { backups, captures, restorable, verifications,
         ...(scoped ? { scopedHistory: { schemaVersion: 2 as const, history: { entries } } } : {}) };
 }
