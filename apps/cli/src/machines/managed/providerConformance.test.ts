@@ -92,7 +92,8 @@ for (const leaf of leaves) {
     const parsed = parsePluginManifest(definition?.manifest ?? source.manifest ?? source.PLUGIN_MANIFEST);
     if (!parsed.ok) throw new Error(`${leaf}: ${JSON.stringify(parsed.diagnostics)}`);
     const manifest = parsed.manifest;
-    const packageName = String(JSON.parse(readFileSync(new URL(`${leaf}/package.json`, pluginRoot), 'utf8')).name);
+    const packageJson = JSON.parse(readFileSync(new URL(`${leaf}/package.json`, pluginRoot), 'utf8'));
+    const packageName = String(packageJson.name);
     // Account placement is the canonical discovery projection of the declared acquire Action target;
     // a plugin without Account execution cannot be Account-placed.
     const accountExecution = resolvePluginAccountExecutionSelectionV1({ pluginId: manifest.id, intentRead: null,
@@ -217,7 +218,6 @@ for (const leaf of leaves) {
                         readCredential: async () => ({ publicKey: PUBLIC_KEY, guestHostPublicKey: PUBLIC_KEY, revision: 1 }),
                         enroll: async enrollment => {
                             expect(enrollment.carrier.kind).toBe(provisioner.bootstrapTransport?.kind ?? 'ssh');
-                            if (enrollment.carrier.kind === 'ssh') expect(provisioner.browserReachable).not.toBe(true);
                             outputs.push(enrollment.carrier); return row = { ...enrollment.machine, enrolledMachineId: 'ordinary-machine' }; } },
                     waitForObservation: async () => { throw new Error('Fixture did not settle native readiness'); },
                 };
@@ -304,7 +304,9 @@ for (const leaf of leaves) {
             });
 
             it('validates discovery results against declared schemas with absent optional metadata', async () => {
-                if (provisioner.bootstrapTransport?.kind !== 'native') expect(provisioner.browserReachable).not.toBe(true);
+                // A browser cannot open SSH itself: only a provider whose SSH the Home runs may offer it there.
+                if (provisioner.bootstrapTransport?.kind !== 'native') expect(provisioner.browserReachable ?? false)
+                    .toBe(packageJson.happier?.hostedMachineProvisioners?.[provisioner.id]?.transport === 'ssh');
                 const h = await host();
                 try {
                     for (const role of ['check', 'options'] as const) {

@@ -15,6 +15,7 @@ import { normalizePluginActionInputHintsV2, PluginActionInputHintsV2Schema } fro
 import { MachineProvisionerAcquireResultV1Schema, MachineProvisionerCheckResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerDestroyResultV1Schema,
   projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as exports from './index.js';
+import { activateAccount } from './manifest.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { deliverManagedNativeFile } from '../../../../apps/cli/src/machines/managed/nativeFileDelivery';
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -35,11 +36,8 @@ function projectOptions(raw: unknown) {
 // Host registration, seeded credential storage and HTTP are boundaries;
 // account materialization, public authoring and native decoding remain real.
 async function activated(response: unknown | ((request: { url: string; body?: Uint8Array; method?: string }) => unknown), status: number | ((request: { url: string; method?: string }) => number) = 200) {
-  const publicExports = exports as unknown as Record<string, unknown>;
-  expect(typeof publicExports.activateAccount).toBe('function');
   const handlers = new Map<string, PluginAccountActionHandler>();
-  const activate = publicExports.activateAccount as (api: PluginAccountApi) => Promise<unknown>;
-  await activate({ actions: { register(id: string, handler: PluginAccountActionHandler) {
+  await activateAccount({ actions: { register(id: string, handler: PluginAccountActionHandler) {
     handlers.set(id, handler); return { dispose() {} };
   } } } as unknown as PluginAccountApi);
   const requests: HttpRequest[] = [];
