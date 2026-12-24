@@ -251,12 +251,13 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         // One packed index frame and one agent-body frame serve every reader.
         expect(reads.filter(read => read.digest !== undefined)).toHaveLength(2);
         expect(new Set(reads.map(read => read.machineId))).toEqual(new Set([machines[0]!.id]));
-        expect(parse).toHaveBeenCalledTimes(1);
+        // Two distinct demands hydrate beside each other; their ten readers each share one.
+        expect(parse).toHaveBeenCalledTimes(2);
         expect(results[0]).toMatchObject({ inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex 1' } } } } });
         const settled = reads.length;
         await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById'], reuseFreshReady: true });
         expect(reads).toHaveLength(settled);
-        expect(parse).toHaveBeenCalledTimes(1);
+        expect(parse).toHaveBeenCalledTimes(2);
         current = snapshot(2);
         // Fixture creation uses the schema too; only subsequent ingress counts.
         parse.mockClear();
@@ -1907,10 +1908,11 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             // One manifest admits this Machine; body/page reads share its
             // existing frame transport rather than re-admitting each section.
             expect(replies.filter(reply => !(reply.payload && typeof reply.payload === 'object' && 'sectionRead' in reply.payload))).toHaveLength(1);
-            // The real bundled census has hundreds of Resource rows across
-            // fewer packages. Packed reads must not fan out per Resource row.
-            // This is a fixture cost contract, not a product request limit.
-            expect(replies.length - 1).toBeLessThan(Object.keys(firstPaint.inputs.pluginProjectionV2?.installedPackagesById ?? {}).length);
+            // The real bundled census has hundreds of Resource rows. Packed
+            // reads must not fan out per row: frames stay mostly full, however
+            // many plugins are bundled. A fixture cost contract, not a product limit.
+            const paintBytes = replies.reduce((total, reply) => total + reply.bytes, 0);
+            expect(paintBytes / replies.length).toBeGreaterThan(0.75 * 48 * 1024);
         } else {
             expect(Object.keys(firstPaint.inputs.pluginProjectionV2?.actionsById ?? {})).toHaveLength(0);
             expect(Object.keys(firstPaint.inputs.pluginProjectionV2?.agentsById ?? {}).length).toBeGreaterThan(0);
@@ -1976,6 +1978,9 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const { registerDaemonContributionRegistryProjectionHandler } = await import(new URL('../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection.ts', import.meta.url).href);
         const { createResolvedContributionRegistry } = await import(new URL('../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry.ts', import.meta.url).href);
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        // In-memory custody only: a browser's device store answers any locale by digest.
+        vi.stubGlobal('indexedDB', undefined);
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         let account = createAccountLifetime('account-a');
         const daemons = new Map(['one', 'two', 'different'].map(machineId => {
             const settings = ['acme.one', 'acme.two'].map(pluginId => ({
@@ -2656,15 +2661,6 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             accountLifetime: reader.lifetime,
         }));
         await vi.waitFor(() => expect(pending).toHaveLength(1));
-        await network.setAccount('https://server-1', 'account-b');
-        const successorRead = loadDaemonMergedProjectionCacheEntry({ sections: 'complete',
-            machineId: 'machine-1',
-            serverId: 'server-1',
-            accountLifetime: successor.lifetime,
-        });
-        await vi.waitFor(() => expect(pending).toHaveLength(2));
-        expect(projectionDescribeMock).toHaveBeenCalledTimes(2);
-
         // The reader that issued the shared describe leaves before it answers:
         // the others still get the answer, published under a current lifetime.
         shell.retire();
@@ -2675,8 +2671,30 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         // The published answer outlives the departed reader's lifetime.
         expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId: 'server-1' }))
             .toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 7 } } });
-        pending[1]!({ supported: true, projection: daemonProjection(8) });
+
+        // The Home changes Account while a read of the former one is open: the
+        // successor asks for itself instead of joining it.
+        const former = loadDaemonMergedProjectionCacheEntry({ sections: 'complete', reuseFreshReady: false,
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            accountLifetime: palette.lifetime,
+        });
+        await vi.waitFor(() => expect(pending).toHaveLength(2));
+        await network.setAccount('https://server-1', 'account-b');
+        palette.retire();
+        surface.retire();
+        const successorRead = loadDaemonMergedProjectionCacheEntry({ sections: 'complete',
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            accountLifetime: successor.lifetime,
+        });
+        await vi.waitFor(() => expect(pending).toHaveLength(3));
+        pending[2]!({ supported: true, projection: daemonProjection(8) });
         await expect(successorRead).resolves.toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 8 } } });
+        pending[1]!({ supported: true, projection: daemonProjection(7) });
+        await expect(former).resolves.toBeNull();
+        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId: 'server-1' }))
+            .toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 8 } } });
     });
 
     it('keeps one target request in flight while newer revisions coalesce behind it', async () => {

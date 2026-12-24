@@ -100,6 +100,8 @@ type ProjectionRequest = Readonly<{
     wait(reader: ActiveServerAccountScopeLifetime | null, signal?: AbortSignal): Promise<ProjectionCacheEntry | null>;
     /** The sections this request hydrates; undefined is the complete set. */
     sections: readonly string[] | undefined;
+    /** The requests hydrating from this same manifest, by section demand. */
+    beside: Map<string, ProjectionRequest>;
     /**
      * Its admitted deferred manifest, as soon as the describe answers and
      * before its sections hydrate; null when it settles without one. A reader
@@ -362,6 +364,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         selected ? questionKey : null, isRoutedToLifetime ? null : issuedDepartures]);
     const matchesRequest = (entry: ProjectionCacheEntry) => entry.questionKey === questionKey
         && matchesProjectionCurrentness(entry, { projectionRevision: requestRevision, locale, accountScope });
+    const sectionsKey = JSON.stringify(sections ?? null);
     const incumbentRequest = LATEST_PROJECTION_REQUEST.get(requestKey);
     // Distinct section demands hydrate beside each other from one manifest.
     // Even a covered narrow reader can finish before unrelated sections.
@@ -375,13 +378,16 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     ) {
         const manifest = full ? await incumbentRequest.manifest(accountLifetime, params.signal) : null;
         if (params.signal?.aborted || (accountLifetime && !accountLifetime.isCurrent())) return null;
-        if (manifest && (
+        const distinct = manifest !== null && (
             !daemonProjectionSectionsCover(manifest, demandedDaemonProjectionSections(manifest, incumbentRequest.sections), sections)
             || !daemonProjectionSectionsCover(manifest, demandedDaemonProjectionSections(manifest, sections), incumbentRequest.sections)
-        )) {
+        );
+        // Readers of one demand mount together: the first hydrates, the others join it.
+        const joined = distinct ? incumbentRequest.beside.get(sectionsKey) : incumbentRequest;
+        if (!joined) {
             inFlightManifest = manifest;
         } else {
-            const answer = await incumbentRequest.wait(accountLifetime, params.signal);
+            const answer = await joined.wait(accountLifetime, params.signal);
             if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
             return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
         }
@@ -771,7 +777,9 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     void request.then(() => { settled = true; }, () => { settled = true; });
     const forget = () => {
         if (LATEST_PROJECTION_REQUEST.get(requestKey) === requestOwner) LATEST_PROJECTION_REQUEST.delete(requestKey);
+        if (beside.get(sectionsKey) === requestOwner) beside.delete(sectionsKey);
     };
+    const beside = inFlightManifest && incumbentRequest ? incumbentRequest.beside : new Map<string, ProjectionRequest>();
     const hold = async <T>(reader: ActiveServerAccountScopeLifetime | null, signal: AbortSignal | undefined,
         answer: Promise<T | null>): Promise<T | null> => {
         if (reader) retainReader(reader);
@@ -807,10 +815,12 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         questionKey,
         accountScope,
         sections,
+        beside,
         wait: (reader: ActiveServerAccountScopeLifetime | null, signal?: AbortSignal) => hold(reader, signal, request),
         manifest: (reader: ActiveServerAccountScopeLifetime | null, signal?: AbortSignal) => hold(reader, signal,
             Promise.race([manifestSeen, request.then(() => null, () => null)])),
     });
+    beside.set(sectionsKey, requestOwner);
     const existingOwner = LATEST_PROJECTION_REQUEST.get(requestKey);
     if (!existingOwner || existingOwner.revision !== requestRevision || sections === undefined || existingOwner.sections !== undefined) {
         LATEST_PROJECTION_REQUEST.set(requestKey, requestOwner);
