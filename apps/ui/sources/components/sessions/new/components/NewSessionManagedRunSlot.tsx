@@ -13,14 +13,20 @@ import { useDeviceType } from '@/utils/platform/responsive';
  * transcript draws, so the draft and its progress read as one thing.
  */
 export function NewSessionManagedRunSlot(
-  props: Readonly<{ presentation: ManagedRunPresentation | null | undefined }>,
+  props: Readonly<{
+    presentation: ManagedRunPresentation | null | undefined;
+    /** The composer's Send, for a Retry that sends the draft as it is now. */
+    onSend?: () => void;
+  }>,
 ) {
   const phone = useDeviceType() === 'phone';
   if (!props.presentation) return null;
+  const presentation = props.presentation.kind === 'run' && props.presentation.retrySends
+    ? { ...props.presentation, onRetry: props.onSend } : props.presentation;
   return (
     <View testID="new-session-managed-run">
       <ManagedRunTranscriptSurface
-        presentation={props.presentation}
+        presentation={presentation}
         phone={phone}
       />
     </View>

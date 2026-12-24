@@ -221,6 +221,23 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     ).toBeNull();
   });
 
+  it('says that the computer still exists and may bill when the start failed after it was made', () => {
+    const failedWith = (progress: Extract<NewSessionManagedMachineDraftModel['progress'], { kind: 'failed' }>, machine?: ManagedMachineV1) => {
+      const run = presentNewSessionManagedRun(draft({ progress, ...(machine ? { retainedMachine: { machine } } : {}) }));
+      return run?.kind === 'run' ? run : null;
+    };
+    const progress = { kind: 'failed', code: 'installation_failed', managedId: row.id, retryInstallationAvailable: true } as const;
+    const mayBill = t('managedMachines.creation.interruptedMayBill');
+    expect(failedWith(progress, row)?.failure?.cause).toContain(mayBill);
+    // Nothing was made, or nobody knows of a computer: no such claim.
+    expect(failedWith(progress, { ...row, allocation: 'unsubmitted', resource: undefined })?.failure?.cause).not.toContain(mayBill);
+    expect(failedWith({ kind: 'failed', code: 'home_not_guest_reachable' })?.failure?.cause).not.toContain(mayBill);
+    const unread = failedWith({ kind: 'failed', code: 'machine_access_not_supported', managedId: row.id, stateUnread: true }, row);
+    expect(unread?.title).toBe(t('managedMachines.creation.unreadTitle', { name: 'vercel-1' }));
+    expect(unread?.failure).toEqual({ cause: t('managedMachines.creation.unreadCause'), details: 'machine_access_not_supported' });
+    expect(stepStates(unread)?.some(([, state]) => state === 'failed' || state === 'running')).toBe(false);
+  });
+
   it('offers Continue without setup only when an optional setup stage failed on a usable machine', () => {
     const continueWithoutSetup = vi.fn();
     const retrySetup = vi.fn();

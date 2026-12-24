@@ -25,7 +25,6 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     useOwnAccountForThisStart: UseCreateNewSessionResult['useOwnAccountForThisStart'];
     managedMachineCreationProgress: UseCreateNewSessionResult['managedMachineCreationProgress'];
     retainedManagedMachine: UseCreateNewSessionResult['retainedManagedMachine'];
-    retryManagedMachineInstallation: UseCreateNewSessionResult['retryManagedMachineInstallation'];
     retryManagedMachineCreation: UseCreateNewSessionResult['retryManagedMachineCreation'];
     retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];
     continueWithoutManagedMachineSetup: UseCreateNewSessionResult['continueWithoutManagedMachineSetup'];

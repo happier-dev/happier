@@ -804,7 +804,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 && !props.footer.composerDocument?.composerInputLock ? () => handleSend() : undefined}
                                         /> : null}
                                         <NewSessionWizardComposerInput
-                                        statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} /> : undefined}
+                                        statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} onSend={() => handleSend()} /> : undefined}
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}
                                         onChangeText={setSessionPrompt}

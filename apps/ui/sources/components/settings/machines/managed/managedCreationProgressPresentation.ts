@@ -175,9 +175,11 @@ function draftCreationSteps(
   const current: ManagedCreationProgressStep['id'] = setup ? 'setup'
     : progress.kind === 'enrollment_pending' ? 'install'
       : phaseStage === 'install' || phaseStage === 'setup' || phaseStage === 'ready' ? phaseStage
-        : progress.kind === 'failed' && progress.retryInstallationAvailable ? 'install'
+        // A phase no stage names, on a computer that exists, is its installation.
+        : progress.kind === 'failed' && progress.retryInstallationAvailable
+          || phaseStage === null && operation?.domainRef?.kind === 'managedMachine' && operation.domainRef.resource ? 'install'
           : localStages && localStages.create === 'done' ? 'install' : 'create';
-  const currentState: ManagedCreationProgressStep['state'] = setupState
+  const currentState: ManagedCreationProgressStep['state'] = progress.kind === 'failed' && (progress.stateUnread || progress.stoppedByPerson) ? 'upcoming' : setupState
     ?? (failed ? 'failed' : progress.kind === 'enrollment_pending' ? 'running'
       : localStages ? localStages[current === 'install' ? 'install' : 'create']
         : described.observedStatus && described.observedStatus.tone !== 'active' ? 'upcoming' : 'running');
@@ -221,17 +223,22 @@ export function presentManagedCreationRun(
   const currentIndex = runSteps.findIndex(step => step.state === 'running' || step.state === 'failed');
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
   const setupFailed = described.failed && described.setup !== undefined;
-  const cause = setupFailed ? t('managedMachines.creation.setupFailedCause')
+  // Neither is a failure of the start: its state could not be read, or the person stopped it.
+  const settled = progress.kind !== 'failed' ? null
+    : progress.stateUnread ? { title: t('managedMachines.creation.unreadTitle', { name: machineName }), cause: t('managedMachines.creation.unreadCause') }
+      : progress.stoppedByPerson ? { title: t('managedMachines.creation.stoppedTitle', { name: machineName }), cause: t('managedMachines.creation.stoppedCause') }
+        : null;
+  const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
     : described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);
   return {
-    title: setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
+    title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
       : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
-    failure: described.failed && cause ? { cause, ...(code ? { details: code } : {}) } : null,
-    line: described.failed ? t('managedMachines.creation.startFailedQueued')
+    failure: described.failed && cause ? { cause, ...(code && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: code } : {}) } : null,
+    line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
       : t('managedMachines.creation.starting', { name: machineName }),
   };

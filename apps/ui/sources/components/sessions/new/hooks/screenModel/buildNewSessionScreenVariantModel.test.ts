@@ -17,7 +17,8 @@ installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof 
 afterEach(() => standardCleanup());
 
 import { buildNewSessionScreenVariantModel } from './buildNewSessionScreenVariantModel';
-import { ManagedRunTranscriptSurface, type ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { type ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 
 const selection = createManagedMachineSelectionDraft({
     selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 3 },
@@ -54,9 +55,9 @@ function buildVariant(useEnhancedSessionWizard: boolean, managedMachineDraft: Ne
 }
 
 /** The run as the composer slot draws it: the real surface, no status-row popover. */
-function renderRun(run: ManagedRunPresentation | null | undefined) {
+function renderRun(run: ManagedRunPresentation | null | undefined, onSend?: () => void) {
     if (!run) throw new Error('expected a managed run');
-    return renderScreen(React.createElement(ManagedRunTranscriptSurface, { presentation: run, phone: false }));
+    return renderScreen(React.createElement(NewSessionManagedRunSlot, { presentation: run, ...(onSend ? { onSend } : {}) }));
 }
 
 describe('buildNewSessionScreenVariantModel', () => {
@@ -153,6 +154,18 @@ describe('buildNewSessionScreenVariantModel', () => {
         }).managedRun;
         expect(run?.kind === 'run' && run.steps.map(step => [step.id, step.state])).toEqual([
             ['create', 'succeeded'], ['install', 'succeeded'], ['setup', 'running'], ['ready', 'pending']]);
+    });
+
+    it.each([
+        ['nothing was created', { kind: 'failed', code: 'policy_denied_field' }],
+        ['the install failed on a kept resource', { kind: 'failed', code: 'installation_failed', managedId: 'paid', retryInstallationAvailable: true }],
+    ] as const)('sends the present draft on Retry when %s', async (_case, progress) => {
+        const send = vi.fn();
+        const run = buildVariant(true, { selection, acquisition: null, select: vi.fn(), retryCreation: 'send', progress }).managedRun;
+        const screen = await renderRun(run, send);
+        try { await act(async () => screen.findByTestId('pendingMessages.managedRun.retry')!.props.onPress()); }
+        finally { await screen.unmount(); }
+        expect(send).toHaveBeenCalledOnce();
     });
 
     it.each([

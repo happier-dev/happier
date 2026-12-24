@@ -1095,7 +1095,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           expect(reopened.getCurrent().retryManagedMachineCreation).toBeUndefined();
           await reopened.unmount();
         }
-        act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
+        act(() => { const retry = hook.getCurrent().retryManagedMachineCreation; if (typeof retry === 'function') retry(); else void hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
         // The new try is on screen at once, without the last one's failure.
         expect(describeManagedCreationProgress('Sandbox', hook.getCurrent().managedMachineCreationProgress)).toMatchObject({ failed: false, failureMessage: null });
         expect('keepsEdits' in hook.getCurrent().managedMachineCreationProgress).toBe(edited);
@@ -1331,7 +1331,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         if (left === 'unreachable') throw new TypeError('Network request failed');
         return left === 'none' ? Response.json({ code: 'managed_not_found' }, { status: 404 })
           : Response.json({ id: 'left-behind', homeId: profile.serverIdentityId, custodianAccountId: scope.accountId, launch, controller,
-            allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            allocation: 'bound', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { nativeId: 'left-behind' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
       }
       return boundary.handle(url, init);
@@ -1380,7 +1381,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
       const pressedAt = Date.now();
       await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(pressedAt + 1));
-      act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
+      act(() => { void hook.getCurrent().handleCreateSession(); });
       expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring' });
       await act(async () => { await vi.waitFor(() => expect(acquireRequests).toHaveLength(2)); });
       await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' }));

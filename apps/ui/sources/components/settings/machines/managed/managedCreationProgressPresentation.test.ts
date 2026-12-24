@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { describeMachineAddCommandUnavailable } from '@/components/machines/add/machineAddCommand';
 import { t } from '@/text';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedCreationProgress, presentManagedCreationRun, presentSessionManagedCreation } from './managedCreationProgressPresentation';
@@ -84,9 +83,17 @@ describe('Session sandbox creation progress', () => {
     });
   });
 
-  it('says why a Home without an installable CLI cannot start a computer, as Add machine does', () => {
+  it('says that the person stopped it, not that it could not start', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'creation_canceled', managedId: 'paid', stoppedByPerson: true,
+      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: 'action_failed', error: 'cancelled' } } });
+    expect(run).toMatchObject({ title: t('managedMachines.creation.stoppedTitle', { name: 'Guest' }),
+      failure: { cause: t('managedMachines.creation.stoppedCause') } });
+    expect(run?.steps.some(step => step.state === 'failed')).toBe(false);
+  });
+
+  it('says that Home still prepares its install files', () => {
     const code = 'guest_payload_missing';
-    const words = describeMachineAddCommandUnavailable({ kind: 'unavailable', code, reason: 'payload_not_shared' });
+    const words = t('managedMachines.creation.homePreparesFiles');
     expect(presentManagedCreationRun('Guest', { kind: 'failed', code })?.failure).toEqual({ cause: words, details: code });
     expect(presentManagedCreationRun('Guest', { kind: 'failed', code, operation: { ...operation,
       actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Private installer text' } } })?.failure)
@@ -202,6 +209,15 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
       ['create', 'failed', 4000], ['install', 'pending', undefined], ['setup', 'pending', undefined], ['ready', 'pending', undefined]]);
     expect(run?.failure?.cause).not.toContain('target_unavailable');
     expect(run?.failure?.details).toBe('target_unavailable');
+  });
+
+  it('keeps the failure at Install Happier when it is read from its operation after a reload', () => {
+    const run = presentManagedCreationRun('docker-1', { kind: 'failed', code: 'installation_failed', managedId: 'paid',
+      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', domainRef: { kind: 'managedMachine', id: 'paid',
+        resource: { contributionRef: { pluginId: 'machine.docker', localId: 'container' }, schemaVersion: 1, value: { id: 'c1' } } },
+        error: { errorCode: 'installation_failed', error: 'installation_failed' } } });
+    expect(run?.steps.map(step => [step.id, step.state])).toEqual([
+      ['create', 'succeeded'], ['install', 'failed'], ['setup', 'pending'], ['ready', 'pending']]);
   });
 
   it('marks the last step when the machine joined and only its Session is still starting or was refused', () => {

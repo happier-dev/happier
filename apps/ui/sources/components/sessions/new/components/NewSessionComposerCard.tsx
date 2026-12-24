@@ -346,7 +346,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         statusBadges={props.statusBadges}
                         statusTrailingActions={props.statusTrailingActions}
                         collapseEmptyStatusRow={composerHeader !== null}
-                        statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
+                        statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} onSend={() => handleSend()} /> : undefined}
                         showStatusPermissionMode={false}
                         machineName={selectedMachineJoining ? joiningMachineLabel : props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}

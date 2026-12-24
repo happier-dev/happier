@@ -415,14 +415,16 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         onReadBeforeCommit: () => void;
     }; cancelRace?: 'revise' | 'enroll' | 'conflict';
     /** The controller works until the test finishes it or its operation is cancelled; finishing starts the Session it was given. */
-    worksUntilFinished?: boolean }> = {}) {
+    worksUntilFinished?: boolean;
+    /** How the controller records work its person stopped. */
+    stopRecordedAs?: 'cancelled' | 'failed' }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
         // These tests exercise installer-secret custody, not child-policy review.
         // The composed CLI owner tests retain explicit Require on both effects.
         'machines.setup.adminAccess.set': ['ui'], 'machines.agentIsolation.set': ['ui'],
-        'machines.managed.acquire': ['ui', 'agent'], 'machines.managed.bootstrap.retry': ['ui'],
+        'machines.managed.acquire': ['ui', 'agent'],
         'machines.managed.bootstrap.respond': ['ui'], 'machines.managed.cancel': ['ui'],
         'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.cancel': ['ui'],
         // The Agent-policy case permits the compute recipe's ordinary role seed.
@@ -444,7 +446,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     let acquireCommitted = false;
     let actionFailure = input.actionFailure;
     // The controller's side of one creation, as its operation runtime settles it.
-    const work: { state: 'running' | 'cancelled' | 'succeeded'; startsSession: boolean; sessions: string[]; changed: () => void } = {
+    const work: { state: 'running' | 'cancelled' | 'failed' | 'succeeded'; startsSession: boolean; sessions: string[]; changed: () => void } = {
         state: 'running', startsSession: false, sessions: [], changed: () => {} };
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
@@ -595,7 +597,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 if (request.actionId === 'action.operations.cancel') {
                     if (work.state !== 'running') return { kind: 'already_settled' };
                     if (work.startsSession) return { kind: 'unsupported' };
-                    work.state = 'cancelled';
+                    work.state = input.stopRecordedAs ?? 'cancelled';
                     work.changed();
                     return { kind: 'requested' };
                 }
@@ -606,6 +608,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                     actionId: 'machines.managed.acquire', state: work.state, scope: { accountId: 'account', machineId: 'controller' },
                     title: 'Install', createdAt: 1, startedAt: 1, ...(work.state === 'running' ? {} : { settledAt: 2 }),
                     cancellation: work.startsSession ? 'unsupported' : 'supported',
+                    ...(work.state === 'failed' ? { error: { errorCode: 'action_failed', error: 'Action operation cancellation requested' } } : {}),
                     domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,
                         ...(work.sessions[0] ? { childSessionId: work.sessions[0] } : {}) } } };
             }
@@ -1471,17 +1474,18 @@ describe('ordinary managed creation continuation', () => {
             expect(boundary.actions.filter(action => action.actionId === 'action.operations.cancel').map(action => action.input))
                 .toEqual([{ serverId: 'server', machineId: 'controller', operationId: 'install' }]);
         });
-        it('keeps the computer when the person says so, and the next try goes on with it', async () => {
-            const boundary = transport({ worksUntilFinished: true });
+        it.each(['cancelled', 'failed'] as const)('keeps the computer when the person says so, and the next try goes on with it (recorded as %s)', async stopRecordedAs => {
+            const boundary = transport({ worksUntilFinished: true, stopRecordedAs });
             const cancel = new AbortController();
             const running = boundary.run({ agentStart, cancelRequested: cancel.signal, reviewDelete: async () => false });
             await waitsFor(boundary, 'action.operations.get');
             boundary.controllerWork.join();
             cancel.abort();
             expect(await running).toEqual({ kind: 'failed', code: 'creation_canceled' });
+            expect(boundary.progress.at(-1)).toMatchObject({ kind: 'failed', managedId: 'paid', stoppedByPerson: true });
             expect(boundary.actions.some(action => action.actionId === 'machines.managed.delete')).toBe(false);
             expect(boundary.controllerWork.sessions).toEqual([]);
-            expect(await boundary.run()).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
+            if (stopRecordedAs === 'cancelled') expect(await boundary.run()).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
         });
         it('returns the Session that was already started instead of asking to delete its computer', async () => {
             const boundary = transport({ worksUntilFinished: true });
@@ -1541,6 +1545,16 @@ describe('ordinary managed creation continuation', () => {
         expect(await retry.run({ acquisition: failed.getAcquisition(), retryInstallation: true })).toMatchObject({ kind: 'enrolled', machine: { id: 'paid' } });
         expect(retry.actions.filter(value => value.actionId === 'machines.managed.acquire')).toEqual([]);
         expect(retry.actions.find(value => value.actionId === 'machines.managed.bootstrap.retry')?.input).toEqual({ homeId: 'home', managedId: 'paid', expectedIntentRevision: 1 });
+    });
+
+    it('says that the state cannot be read, not that the start failed, once the creation was accepted', async () => {
+        const unreadable = transport({ wait: async () => { throw Object.assign(new Error('refused'), { code: 'machine_access_not_supported' }); } });
+        expect(await unreadable.run()).toMatchObject({ kind: 'failed' });
+        expect(unreadable.getAcquisition()).toMatchObject({ managedId: 'paid', operation: { operationId: 'install' } });
+        expect(unreadable.progress.at(-1)).toMatchObject({ kind: 'failed', managedId: 'paid', stateUnread: true });
+        const refused = transport({ actionFailure: { actionId: 'machines.managed.acquire', error: Object.assign(new Error('refused'), { code: 'machine_access_not_supported' }) } });
+        expect(await refused.run()).toMatchObject({ kind: 'failed' });
+        expect(refused.progress.at(-1)).not.toHaveProperty('stateUnread');
     });
 
     it('reports the controller installation Retry failure even after the guest has enrolled', async () => {

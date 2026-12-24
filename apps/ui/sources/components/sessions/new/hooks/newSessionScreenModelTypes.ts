@@ -58,9 +58,10 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     progress: ManagedMachineCreationProgress;
     /** The retained resource row while no operation reports for it (its stages, or Setup interrupted). */
     retainedMachine?: Readonly<{ machine: ManagedMachineV1 }>;
-    retryInstallation: () => void;
-    /** Sends the draft again after a failure no same-resource retry covers (nothing was created, or it was refused). */
-    retryCreation?: () => void;
+    /** Installs the kept computer again, where sending again does not find that out itself. */
+    retryInstallation?: () => void;
+    /** Retry of any other failure: the composer's own Send, or the same request again. */
+    retryCreation?: 'send' | (() => void);
     retrySetup?: () => void;
     continueWithoutSetup?: () => void;
     /** Stops the work and asks whether the computer it made stays (reviewed Delete); the draft keeps its text. */

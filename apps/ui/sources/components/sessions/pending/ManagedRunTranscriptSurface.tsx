@@ -49,6 +49,8 @@ export type ManagedRunPresentation =
       /** Running: stop the work. Failed: leave it (a draft keeps its text and drops the machine). */
       onCancel?: () => void;
       onRetry?: () => void;
+      /** Retry is the composer's own Send, so it carries the draft as it is now; the composer binds it. */
+      retrySends?: true;
       /** Opens the machine picker. */
       onChooseAnother?: () => void;
       /** Reopens the machine's settings with its values kept (a one-off's step two). */

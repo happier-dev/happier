@@ -51,6 +51,23 @@ function rowStages(machine: ManagedMachineV1 | undefined, running: boolean) {
   };
 }
 
+function retryOf(retry: NewSessionManagedMachineDraftModel['retryCreation']) {
+  return retry === 'send' ? { retrySends: true as const } : { onRetry: retry };
+}
+
+/** Whether the made computer costs money while it runs. */
+function mayBill(
+  machine: ManagedMachineV1,
+  receipt: ReturnType<typeof readManagedMachineSelectionReceipt>,
+): boolean {
+  return (
+    resolveManagedConfigurationCost({
+      ...(receipt ?? machine.reviewedFacts),
+      provider: null,
+    }).kind !== 'local'
+  );
+}
+
 /**
  * The one-off creation a New Session draft holds, as the run surface directly above its composer (owner ruling
  * 2026-12-05, machine-pick-1204 G visuals). No Session exists until the machine is ready, so the draft keeps its text;
@@ -91,11 +108,6 @@ export function presentNewSessionManagedRun(
       { localStages: rowStages(retained.machine, false) },
     );
     if (!run) return null;
-    const mayBill =
-      resolveManagedConfigurationCost({
-        ...(receipt ?? retained.machine.reviewedFacts),
-        provider: null,
-      }).kind !== 'local';
     return {
       kind: 'run',
       title: t('managedMachines.creation.interruptedTitle'),
@@ -109,12 +121,12 @@ export function presentNewSessionManagedRun(
             name: machineName,
             home: managedCreationHomeName(selection.selection.homeId),
           }),
-          mayBill
+          mayBill(retained.machine, receipt)
             ? t('managedMachines.creation.interruptedMayBill')
             : t('managedMachines.creation.interruptedWaiting'),
         ].join(' '),
       },
-      onRetry: draft.retryInstallation,
+      ...retryOf(draft.retryInstallation ?? draft.retryCreation),
       ...forward,
     };
   }
@@ -137,11 +149,11 @@ export function presentNewSessionManagedRun(
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
     const retryAction = selectManagedMachineCreationRetryAction(progress);
-    const onRetry =
+    const retry =
       retryAction === 'setup'
         ? draft.retrySetup
         : retryAction === 'installation'
-          ? draft.retryInstallation
+          ? draft.retryInstallation ?? draft.retryCreation
           : draft.retryCreation;
     // Only the producer's mark that an optional setup stage failed on a joined machine offers going on without it;
     // a bootstrap or reachability failure leaves nothing usable.
@@ -151,16 +163,23 @@ export function presentNewSessionManagedRun(
         : undefined;
     // The owner's diagnostic, or the code alone: said once, under Technical details.
     const details = (progress.kind === 'failed' ? progress.diagnosticDetail : undefined) ?? run.failure.details;
+    const made = draft.retainedMachine?.machine;
+    const stillBills =
+      progress.kind === 'failed' && !progress.stateUnread && made?.allocation === 'bound' &&
+      made.resource && mayBill(made, receipt);
+    const cause = stillBills
+      ? [...(progress.stoppedByPerson ? [] : [run.failure.cause]), t('managedMachines.creation.interruptedMayBill')].join(' ')
+      : run.failure.cause;
     return {
       kind: 'run',
       title: run.title,
       mark,
       steps: run.steps,
       activeStepStartedAtMs: null,
-      failure: { cause: run.failure.cause, ...(details ? { details } : {}) },
+      failure: { cause, ...(details ? { details } : {}) },
       ...editsNote,
       busy: false,
-      onRetry,
+      ...retryOf(retry),
       ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
       ...forward,
     };

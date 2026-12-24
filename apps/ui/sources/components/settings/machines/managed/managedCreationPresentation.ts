@@ -1,7 +1,6 @@
 import { classifyManagedMachineAllocationV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { describeMachineAddCommandUnavailable } from '@/components/machines/add/machineAddCommand';
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -32,9 +31,9 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'ssh_host_key_changed') return t('settings.accessEndpoints.limitation.host-key-mismatch');
     if (error.code === 'native_ssh_host_key_unavailable') return t('pluginSurfaces.state.unreachable.title');
     if (error.code === 'dedicated_identity_unsupported') return t('managedMachines.creation.serverImageUnsupported');
-    return error.code === 'guest_payload_missing'
-        ? describeMachineAddCommandUnavailable({ kind: 'unavailable', code: error.code, reason: 'payload_not_shared' })
-        : resolveSystemTaskFailureMessage(error);
+    if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homePreparesFiles');
+    if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
+    return resolveSystemTaskFailureMessage(error);
 }
 
 /**
