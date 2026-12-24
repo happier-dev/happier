@@ -1,3 +1,4 @@
+import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
@@ -137,6 +138,8 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
     serverUrl: string;
     sessionId: string;
     localId: string;
+    /** Only for the check before provider dispatch: the answer can have no transcript position. */
+    includeClaimedInput?: true;
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolveTranscriptLookupAuthorizationHeaders;
@@ -145,7 +148,7 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
         const path = `/v2/sessions/${params.sessionId}/messages/by-local-id/${encodeURIComponent(params.localId)}`;
         const response = await axios.get(
             `${params.serverUrl}${path}`,
-            createAxiosGetConfig({
+            { ...createAxiosGetConfig({
                 token: params.token,
                 path,
                 timeoutMs: params.timeoutMs,
@@ -153,7 +156,7 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
                 ...(params.resolveAuthorizationHeaders
                     ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
                     : {}),
-            })
+            }), ...(params.includeClaimedInput ? { params: { include: SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } } : {}) }
         );
         const status = typeof response?.status === 'number' ? response.status : null;
         if (typeof status === 'number' && status >= 500) {

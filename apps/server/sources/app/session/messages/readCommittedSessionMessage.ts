@@ -3,6 +3,7 @@ import type { Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { buildSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { isSessionTranscriptKeptOutsideHome } from '@/app/session/sessionTranscriptMessageInsert';
 import { parseStoredSessionTurn } from '@/app/session/turns/parseSessionTurnState';
 import { projectSessionMessageAccountActors } from './projectSessionMessageAccountActors';
 import { isUnclaimedUnavailableExecutionRunInput } from '@/app/session/pending/selectPendingProviderInvocation';
@@ -18,6 +19,8 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     authentication: SessionAccessAuthentication;
     /** Current publisher locality from the existing server owner, never client input. */
     targetMachineId?: string | null;
+    /** Also find an input a runner has claimed where the Home keeps no message row. It has no transcript position. */
+    includeClaimedInput?: boolean;
 }> & (Readonly<{ messageId: string }> | Readonly<{ localId: string }>)) {
     // Load the canonical access + publication projection row once so admission
     // and message-publication clamping never read the Session row twice.
@@ -56,9 +59,22 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
       ? await tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { localId: true, targetExecutionRunId: true, requestedAction: true, status: true,
-            deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true, replyProgress: true },
+            deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true, replyProgress: true,
+            id: true, content: true, messageRole: true,
+            inputAdmissionReceipt: true, authorAccountId: true, turnStartWitnessId: true, createdAt: true },
     }) : null;
-    const inputDisposition = !row && pending?.status === 'queued'
+    const claimedEntry = input.includeClaimedInput && !row && pending && accessDecision.access.level === 'owner'
+        && isSessionTranscriptKeptOutsideHome(sessionRow.currentStorageState)
+        && pending.status === 'queued' && pending.providerAction !== null ? {
+            id: pending.id, seq: 0, localId: pending.localId, sidechainId: null, messageRole: pending.messageRole,
+            content: pending.content, deliveryResolution: null, acceptedTurnKind: null, acceptedTurnId: null,
+            turnStartWitnessId: pending.turnStartWitnessId, targetExecutionRunId: pending.targetExecutionRunId,
+            createdAt: pending.createdAt, updatedAt: pending.updatedAt, sourceCreatedAt: null, sourceUpdatedAt: null,
+            transcriptObservationProvenance: null, inputAdmissionReceipt: pending.inputAdmissionReceipt,
+            authorAccountId: pending.authorAccountId,
+        } : null;
+    const message = row ?? claimedEntry;
+    const inputDisposition = !message && pending?.status === 'queued'
         && normalizePendingRequestedActionV1(pending.requestedAction, 'stored').kind === 'recover_execution_run'
         && isUnclaimedUnavailableExecutionRunInput(pending.targetExecutionRunId, pending)
         ? { localId: pending.localId, result: { status: 'rejected' as const, code: 'session_input_target_unavailable' as const } }
@@ -67,15 +83,16 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     const progress = SessionMessageReplyProgressV1Schema.safeParse(pending?.replyProgress);
     const outcome = progress.success ? progress.data.outcome : undefined;
     const retainedIssue = outcome?.kind === 'failed' ? outcome.runtimeIssueV1 : undefined;
-    const inputDeliveryIssue: SessionRuntimeIssueV1 | null = row && pending?.targetExecutionRunId === null && delivery?.status === 'blocked'
+    const inputDeliveryIssue: SessionRuntimeIssueV1 | null = message && pending?.targetExecutionRunId === null && delivery?.status === 'blocked'
         ? retainedIssue ?? (delivery.reason === 'team_access_removed'
             ? { v: 1, scope: 'primary_session', status: 'failed', code: delivery.reason,
                 source: 'team_credential', occurredAt: pending.updatedAt.getTime(),
                 failureCause: { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: delivery.reason } }
             : null)
         : null;
-    const turnRow = 'localId' in input && witnessedTurnId ? await tx.sessionTurn.findUnique({
-        where: { sessionId_turnId: { sessionId: input.sessionId, turnId: witnessedTurnId } },
+    const turnId = witnessedTurnId ?? claimedEntry?.turnStartWitnessId;
+    const turnRow = 'localId' in input && turnId ? await tx.sessionTurn.findUnique({
+        where: { sessionId_turnId: { sessionId: input.sessionId, turnId } },
         select: {
             turnId: true,
             agentId: true,
@@ -100,10 +117,10 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
         ? parseStoredSessionTurn(turnRow) : null;
     return {
-        row: row ? { ...row, turn } : null,
+        row: message ? { ...message, turn } : null,
         accessDecision,
         inputDisposition,
         inputDeliveryIssue,
-        accountActor: row ? (await projectSessionMessageAccountActors(tx, [row]))[0] ?? null : null,
+        accountActor: message ? (await projectSessionMessageAccountActors(tx, [message]))[0] ?? null : null,
     };
 }

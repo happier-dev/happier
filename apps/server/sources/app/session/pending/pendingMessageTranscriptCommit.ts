@@ -6,7 +6,6 @@ import {
     compareSessionMessageContentAndRole,
     resolveSurvivingSessionMessageAuthorAccountIdInTx,
     validateSessionTranscriptStoredContent,
-    validateSessionTranscriptWriteAuthorityInTx,
     writeSessionTranscriptMessageInTx,
     type SessionTranscriptStoragePolicy,
     type SessionTranscriptWriteRejectionCode,
@@ -19,11 +18,13 @@ import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, type S
 import { type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
+import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed, TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH } from '../sessionTranscriptMessageInsert';
 import { isDeepStrictEqual } from "node:util";
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { UsageTimingBoundsV1Schema, mergeUsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { getActivePrismaRuntime } from '@/storage/db';
 import {
+    deriveAccountEncryptedRequestDigest,
     derivePlainRequestEqualityEvidence,
     StoredPendingRequestEqualityEvidenceV1Schema,
     type StoredPendingRequestEqualityEvidenceV1,
@@ -96,6 +97,13 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     didUpdate: boolean;
     message: PendingTranscriptMessage;
 } | {
+    /** The Home keeps no message row for this Session: the queue entry stays its only record. */
+    ok: true;
+    didWrite: false;
+    didUpdate: false;
+    message?: undefined;
+    requestEqualityEvidenceV1?: StoredPendingRequestEqualityEvidenceV1;
+} | {
     ok: false;
     error: "transcript-conflict";
     conflict: "content" | "message-role" | "delivery-resolution" | "input-admission" | "sidechain" | "execution-run-target";
@@ -165,11 +173,16 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     }
     const effectiveRequestEqualityEvidenceV1 = derivedPlainRequestEqualityEvidence
         ?? (requestEqualityEvidenceV1 === undefined ? undefined : requestEqualityEvidenceV1.data);
-    const authority = await validateSessionTranscriptWriteAuthorityInTx(tx, {
-        sessionId,
-        writeAuthority: "hosted",
-    });
-    if (!authority.ok) return authority;
+    const storage = await tx.session.findUnique({ where: { id: sessionId }, select: { currentStorageState: true } });
+    if (storage && isSessionTranscriptKeptOutsideHome(storage.currentStorageState)) {
+        const evidence = effectiveRequestEqualityEvidenceV1
+            ?? (pendingRequestedAction === undefined ? undefined
+                : deriveAccountEncryptedRequestDigest({ content, requestedAction: pendingRequestedAction.data }));
+        return { ok: true, didWrite: false, didUpdate: false, ...(evidence ? { requestEqualityEvidenceV1: evidence } : {}) };
+    }
+    if (!storage || !isSessionTranscriptWriteAuthorityAllowed(storage.currentStorageState, "hosted")) {
+        return TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH;
+    }
 
     const existing = await tx.sessionMessage.findFirst({
         where: { sessionId, localId },

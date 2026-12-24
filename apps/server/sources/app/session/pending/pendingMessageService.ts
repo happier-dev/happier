@@ -59,7 +59,7 @@ import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryRetainedResolutionV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isConditionalPendingSteerClaim, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -122,6 +122,7 @@ import {
     StoredPendingRequestEqualityEvidenceV1Schema,
     type StoredPendingRequestEqualityEvidenceV1,
 } from "./pendingRequestEqualityEvidence";
+import { isSessionTranscriptKeptOutsideHome } from '@/app/session/sessionTranscriptMessageInsert';
 import { compareSessionMessageContentAndRole } from "@/app/session/sessionTranscriptWrite";
 import {
     resolveReadyProjectionEventType,
@@ -1206,6 +1207,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             const retainedPending = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: {
+                    id: true,
                     localId: true,
                     targetExecutionRunId: true,
                     messageRole: true,
@@ -1652,6 +1654,20 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         || suppressedDiscussionReplay)) {
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
                 }
+                // Delivered, with no message row on this Home: answer as for a committed message.
+                const alreadyDelivered = isPendingDeliveryRetainedResolutionV1(existing) ? {
+                    ok: true, terminal: true, didWrite: false,
+                    message: {
+                        id: existing.id, seq: 0, localId, sidechainId: null, requestedAction,
+                        inputAdmissionReceipt: existingReceipt?.success ? existingReceipt.data : null,
+                        authorAccountId: existing.authorAccountId ?? null,
+                        messageRole: parseSessionMessageRole(existing.messageRole),
+                        content: existing.content as PrismaJson.SessionMessageContent, deliveryResolution: null,
+                        createdAt: existing.createdAt, updatedAt: existing.updatedAt,
+                    },
+                    pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
+                    pendingVersion: session.pendingVersion ?? 0, badgeAttentionChanged: false, recipientCursors: [],
+                } as const : null;
                 const retainedFollow = existingReceipt?.success && existingReceipt.data.issuer === 'authenticatedAccount'
                     ? existingReceipt.data.followDeliveryV1 : undefined;
                 const currentFollow = inputAdmissionReceipt.issuer === 'authenticatedAccount'
@@ -1665,6 +1681,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         : 'requestEvents' in retainedFollow && 'requestEvents' in currentFollow
                             && isDeepStrictEqual(retainedFollow.requestEvents, currentFollow.requestEvents);
                     if (!retainedKey || retainedKey !== currentKey || !sameEvent) return identityConflict;
+                    if (alreadyDelivered) return alreadyDelivered;
                     frozenAccountFollowReplay = existing.status === 'queued'
                         && (existing.messageRole === null || existing.messageRole === messageRole)
                         && existing.content.t === content.t
@@ -1752,6 +1769,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ) {
                     return identityConflict;
                 }
+                if (alreadyDelivered) return alreadyDelivered;
                 if (existing.status === "discarded") {
                     const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(existing.discardedReason);
                     if (!rejection.success) return { ok: false, error: "invalid-params" } as const;
@@ -2721,6 +2739,9 @@ async function bindAutonomousExchangeInputRootInTx(tx: Tx, input: Readonly<{
     const materialized = await tx.sessionMessage.findUnique({
         where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true, turnStartWitnessId: true },
+    }) ?? await tx.sessionPendingMessage.findUnique({
+        where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
+        select: { autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true, turnStartWitnessId: true },
     });
     const canReanchor = input.receipt.followDeliveryV1?.delivery === 'wake'
         && isRunFollowOriginalV1(input.receipt.followDeliveryV1.original) && materialized?.turnStartWitnessId === null;
@@ -2730,7 +2751,7 @@ async function bindAutonomousExchangeInputRootInTx(tx: Tx, input: Readonly<{
     const data = { autonomousExchangeRootSessionId: input.root.sessionId, autonomousExchangeRootLocalId: input.root.localId,
         ...(input.state ? { autonomousExchangeState: input.state } : {}),
         ...(input.cause ? { autonomousExchangeCause: input.cause } : {}) };
-    await tx.sessionMessage.update({ where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } }, data });
+    await tx.sessionMessage.updateMany({ where: { sessionId: input.sessionId, localId: input.localId }, data });
     await tx.sessionPendingMessage.updateMany({ where: { sessionId: input.sessionId, localId: input.localId }, data });
     return true;
 }
@@ -3056,8 +3077,11 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             if (existing.status === "discarded") {
                 const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(existing.discardedReason);
-                if (!rejection.success) return { ok: false, error: "conflict" } as const;
+                const delivered = isPendingDeliveryRetainedResolutionV1(existing);
+                if (!rejection.success && !delivered) return { ok: false, error: "conflict" } as const;
                 const state = await readCurrentPendingMutationState(tx, sessionId);
+                if (!rejection.success) return { ok: true, result: { status: "alreadyAccepted", localId }, ...state,
+                    recipientCursorsPending: [], recipientCursorsMessage: [] } as const;
                 return {
                     ok: true,
                     result: { status: "rejected", code: rejection.data },
@@ -3079,8 +3103,10 @@ export async function settlePendingInputAdmission(params: Readonly<{
             if (!await isSessionInputTargetCurrentForPublisherInTx(tx, admissionReceipt, params.publisherAuthority)) {
                 return { ok: false, error: "forbidden" } as const;
             }
-            const committedAdmission = existing.targetExecutionRunId === null && params.decision.kind === 'admit'
-                && isDeepStrictEqual(existing.content, params.decision.finalContent)
+            const repeatsStoredContent = existing.targetExecutionRunId === null && params.decision.kind === 'admit'
+                && isDeepStrictEqual(existing.content, params.decision.finalContent);
+            const keptOutsideHome = isSessionTranscriptKeptOutsideHome(publisher.session.currentStorageState);
+            const committedAdmission = repeatsStoredContent && !keptOutsideHome
                 ? await tx.sessionMessage.findUnique({
                     where: { sessionId_localId: { sessionId, localId } },
                     select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
@@ -3090,7 +3116,13 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const settledOriginal = committedAdmission !== null
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
                 && isDeepStrictEqual(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
-                    .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt);
+                    .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt)
+                // Without a message row, what settlement wrote on this entry is that proof.
+                || repeatsStoredContent && keptOutsideHome && (existing.content.t === "encrypted"
+                    // A tag can arrive with the message; only settlement writes the digest of the replaced envelope.
+                    ? StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1).data?.kind === "accountEncryptedRequestDigest"
+                    : existing.requestEqualityEvidenceV1 != null
+                        && readSessionInputAuthority(readPlainMessageMeta(existing.content), 'stored') !== null);
             const followOriginal = admissionReceipt?.followDeliveryV1?.original;
             const withdrawUnstartedInput = params.decision.kind === 'reject' && params.decision.code === 'session_input_cancelled'
                 && existing.targetExecutionRunId === null && existing.turnStartWitnessId === null;
@@ -3270,7 +3302,11 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     where: { sessionId_localId: { sessionId, localId: predecessorLocalId },
                         targetExecutionRunId: existing.targetExecutionRunId },
                     select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
-                }).then(row => decodeStoredSessionMessage(row))
+                }).then(row => decodeStoredSessionMessage(row)) ?? (keptOutsideHome ? await tx.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: predecessorLocalId },
+                        targetExecutionRunId: existing.targetExecutionRunId },
+                    select: { content: true, inputAdmissionReceipt: true },
+                }) : null)
                 : null;
             const unchangedResendAuthority = admissionReceipt !== null && settledPredecessor !== null
                 && isDeepStrictEqual(settledPredecessor.content, requestContent)
@@ -3329,7 +3365,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             });
             if (!committed.ok) return { ok: false, error: "conflict" } as const;
             if (domainValidation.ok && domainValidation.exchangeCause && !domainValidation.exchangeRoot) {
-                await tx.sessionMessage.update({
+                if (committed.message) await tx.sessionMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
                     data: { autonomousExchangeCause: domainValidation.exchangeCause },
                 });
@@ -3345,7 +3381,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && admissionReceipt.actorAccountId === actorUserId) {
                 const state = createAutonomousExchangeStateV1(
                     params.decision.validation.autonomousCheckIn.afterTurns);
-                await tx.sessionMessage.update({ where: { sessionId_localId: { sessionId, localId } },
+                if (committed.message) await tx.sessionMessage.update({ where: { sessionId_localId: { sessionId, localId } },
                     data: { autonomousExchangeState: state } });
                 await tx.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId } },
                     data: { autonomousExchangeState: state } });
@@ -3380,6 +3416,11 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     } : accountEncryptedRequestDigest ? { requestEqualityEvidenceV1: accountEncryptedRequestDigest } : {}),
                 },
             });
+            if (!committed.message) {
+                const state = await applyPendingSessionStateChange({ tx, sessionId, meaningfulActivityAt: new Date() });
+                return { ok: true, result: { status: "accepted", localId }, ...state,
+                    recipientCursorsPending: state.recipientCursors, recipientCursorsMessage: [] } as const;
+            }
             const state = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
@@ -3488,6 +3529,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 status: true,
                 deliveryState: true,
                 deliveryBlockedReason: true,
+                discardedReason: true,
                 providerAction: true,
                 requestedAction: true,
                 inputAdmissionReceipt: true,
@@ -3511,6 +3553,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
             return { ok: false, error: readStoredSessionMessageDeliveryResolutionV1(committed?.deliveryResolution)?.kind === "provider_accepted"
                 ? "already-sent" : "not-found" } as const;
         }
+        if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false,
+            error: existing.discardedReason === "provider_accepted" ? "already-sent" : "not-found" } as const;
         const currentActionResult = PendingRequestedActionV1StoredSchema.safeParse(
             existing.requestedAction ?? { v: 1, kind: "enqueue" },
         );
@@ -3832,11 +3876,12 @@ export async function updatePendingMessage(params: {
                     deliveryState: true,
                     deliveryBlockedReason: true,
                     providerAction: true,
+                    discardedReason: true,
                     inputAdmissionReceipt: true,
                     replyProgress: true,
                 },
             });
-            if (!existing) {
+            if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) {
                 if (!replacementLocalId || replacementMutationFingerprintValue === null) {
                     return { ok: false, error: "not-found" } as const;
                 }
@@ -4074,6 +4119,8 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
         where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
         select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true },
     });
+    if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
+        ...(withdraw ? { outcome: 'already_delivered' as const } : {}) } as const;
     // Host admission writes the user transcript before provider acceptance.
     // Pending custody, or its terminal delivery resolution, decides withdrawal.
     if (alreadyDelivered && (!existing || existing.status !== 'queued'
@@ -4451,7 +4498,7 @@ async function commitResolvedPendingDelivery(
         badgeAttentionChanged: boolean;
         didWrite: boolean;
         didUpdate: boolean;
-        message: PendingTranscriptMessage;
+        message?: PendingTranscriptMessage;
         readyProjection?: SessionReadyProjectionUpdate;
       }
     | { ok: false; error: "session-not-found" | "invalid-params" | "turn-publication-pending" }
@@ -4595,10 +4642,10 @@ async function commitResolvedPendingDelivery(
         const originalKey = receipt?.followDeliveryV1
             ? deriveSessionFollowOriginalOccurrenceKeyV1(receipt.followDeliveryV1.original) : null;
         if (originalKey && receipt && (params.acceptedDelivery || params.acceptedTurn)) {
-            await tx.sessionMessage.update({ where: { id: committed.message.id }, data: { acceptedFollowOriginalKey: originalKey } });
+            if (committed.message) await tx.sessionMessage.update({ where: { id: committed.message.id }, data: { acceptedFollowOriginalKey: originalKey } });
             await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: params.sessionId, receipt });
         }
-        if (acceptedTurn) {
+        if (acceptedTurn && committed.message) {
             const stamped = await tx.sessionMessage.updateMany({
                 where: { sessionId: params.sessionId, localId: params.localId, acceptedTurnId: null },
                 data: { acceptedTurnKind: acceptedTurn.kind, acceptedTurnId: acceptedTurn.turnId },
@@ -4633,9 +4680,24 @@ async function commitResolvedPendingDelivery(
         })
         : undefined;
 
-    await tx.sessionPendingMessage.delete({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
-    });
+    if (committed.message) {
+        await tx.sessionPendingMessage.delete({
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
+        });
+    } else {
+        // No message row proves this delivery, so its own entry does: the text goes, the identity stays.
+        await tx.sessionPendingMessage.update({
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
+            data: {
+                ...pendingDeliveryStatusToPersistence({ status: "discarded", reason: params.target.reason }),
+                discardedAt: new Date(),
+                content: content.t === "plain" ? { t: "plain", v: null } : { t: "encrypted", c: "" },
+                usageTimingV1: getActivePrismaRuntime().DbNull,
+                deliveryFailure: getActivePrismaRuntime().DbNull,
+                ...(committed.requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1: committed.requestEqualityEvidenceV1 } : {}),
+            },
+        });
+    }
     await reconcilePendingActivationAuthorizationForRemovedRequestInTx({
         tx,
         sessionId: params.sessionId,
@@ -4650,7 +4712,7 @@ async function commitResolvedPendingDelivery(
         pendingBlockedCountDelta: params.existing.targetExecutionRunId == null && previousDeliveryStatus.status === "blocked" ? -1 : 0,
         meaningfulActivityAt: committed.didWrite ? committed.message.createdAt : undefined,
     });
-    const recipientCursorsMessage = committed.didWrite || committed.didUpdate
+    const recipientCursorsMessage = committed.message && (committed.didWrite || committed.didUpdate)
         ? await markSessionProjectionRecipientsChanged({
             tx,
             sessionId: params.sessionId,
@@ -4670,7 +4732,7 @@ async function commitResolvedPendingDelivery(
         badgeAttentionChanged,
         didWrite: committed.didWrite,
         didUpdate: committed.didUpdate,
-        message: committed.message,
+        ...(committed.message ? { message: committed.message } : {}),
         ...(readyProjection ? { readyProjection } : {}),
     };
 }
@@ -4791,6 +4853,9 @@ export async function resolveAcceptedPendingDelivery(params: {
                     } as const;
                 }
 
+                if (isPendingDeliveryRetainedResolutionV1(existing)) {
+                    return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didResolve: true } as const;
+                }
                 if (!await isSessionInputTargetCurrentForPublisherInTx(tx, existing.inputAdmissionReceipt, params.publisherAuthority)) {
                     return { ok: false, error: "forbidden" } as const;
                 }
@@ -5480,7 +5545,7 @@ export async function restorePendingMessage(params: {
                 where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true },
             });
-            if (!existing) return { ok: false, error: "not-found" } as const;
+            if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
             if (existing.replyProgress !== null && existing.status === 'discarded') return { ok: false, error: 'delivery-settlement-conflict' } as const;
             if (existing.status === "discarded" && isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason)) {
                 return { ok: false, error: "delivery-settlement-conflict" } as const;

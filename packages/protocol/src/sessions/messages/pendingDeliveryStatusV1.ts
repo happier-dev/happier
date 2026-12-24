@@ -122,10 +122,12 @@ export type PendingDeliveryStatusV1 =
   | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'discarded'; reason: string | null }>;
 
-export type PendingDeliveryResolvedReasonV1 = 'provider_accepted' | 'materialized' | 'manual_handled';
+const PENDING_DELIVERY_RESOLVED_REASONS_V1 = ['provider_accepted', 'materialized', 'manual_handled'] as const;
+export type PendingDeliveryResolvedReasonV1 = (typeof PENDING_DELIVERY_RESOLVED_REASONS_V1)[number];
 export type PendingDeliveryArchivedUncertaintyReasonV1 = 'dismissed_uncertain' | 'resent_as_new';
 
-export const PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 = ['resent_as_new', 'session_input_muted'] as const;
+export const PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 = ['resent_as_new', 'session_input_muted',
+  ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
 const pendingDeliveryHiddenDiscardedReasonsV1 = new Set<string>(PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1);
 
 export type PendingDeliveryStatusTransitionTargetV1 =
@@ -256,6 +258,14 @@ export function isPendingDeliveryArchivedUncertaintyReasonV1(
   return value === 'dismissed_uncertain' || value === 'resent_as_new';
 }
 
+/** A handled entry that stays, without its text, where the Home keeps no message row to prove the delivery. */
+export function isPendingDeliveryRetainedResolutionV1(
+  fields: PendingDeliveryStatusPersistedFieldsV1 | null | undefined,
+): boolean {
+  return fields?.status === 'discarded'
+    && (PENDING_DELIVERY_RESOLVED_REASONS_V1 as readonly unknown[]).includes(fields.discardedReason);
+}
+
 export function shouldExposePendingDeliveryInDiscardedHistoryV1(status: PendingDeliveryStatusV1): boolean {
   return status.status === 'discarded'
     && !pendingDeliveryHiddenDiscardedReasonsV1.has(status.reason ?? '');
@@ -297,7 +307,8 @@ export function isPendingDeliveryStatusTransitionAllowedV1(
     return to.status === 'queued' || to.status === 'discarded';
   }
 
-  if (from.status === 'discarded' && isPendingDeliveryArchivedUncertaintyReasonV1(from.reason)) {
+  if (from.status === 'discarded' && (isPendingDeliveryArchivedUncertaintyReasonV1(from.reason)
+    || isPendingDeliveryRetainedResolutionV1(pendingDeliveryStatusV1ToPersistedFields(from)))) {
     return false;
   }
   return to.status === 'queued';

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
 import { db, getActivePrismaRuntime } from '@/storage/db';
@@ -9,7 +9,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
-import { eventRouter } from '@/app/events/eventRouter';
+import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
+import { inTx } from '@/storage/inTx';
 import { publishSessionTurnMutationUpdate } from '@/app/session/turns/publishSessionTurnMutationUpdate';
 import { readSessionDetail } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
@@ -17,7 +18,7 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { discardPendingMessage, enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
+import { deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -146,6 +147,109 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(4);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
+    });
+
+    describe('a Session whose conversation is kept outside the Home', () => {
+        const text = 'words the Home must not keep';
+        const cases = {
+            plain: { sent: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+                settled: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } },
+            e2ee: { sent: { t: 'encrypted', c: 'sealed-by-the-sender' }, settled: { t: 'encrypted', c: 'sealed-by-the-runner' } },
+        } as const;
+
+        async function claimedInput(encryptionMode: keyof typeof cases) {
+            const { owner, machine, session } = await placedSession();
+            await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'machine_only', encryptionMode } });
+            const { sent, settled } = cases[encryptionMode];
+            const localId = randomUUID();
+            const context = { actorUserId: owner.id, sessionId: session.id, localId };
+            const enqueue = () => enqueuePendingMessage({ ...context, authentication, content: sent, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'send_now' } });
+            expect(await enqueue()).toMatchObject({ ok: true, didWrite: true });
+            const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+            const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+                binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+            expect(await materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority })).toMatchObject({ ok: true, didMaterialize: true });
+            return { context, session, enqueue,
+                settle: () => settlePendingInputAdmission({ ...context, publisherAuthority, decision: { kind: 'admit', finalContent: settled } }),
+                accept: (acceptedTurn?: Parameters<typeof resolveAcceptedPendingDelivery>[0]['acceptedTurn']) => resolveAcceptedPendingDelivery({ ...context, publisherAuthority,
+                    ...(acceptedTurn ? { acceptedTurn } : {}) }),
+                storedRows: () => db.sessionMessage.count({ where: { sessionId: session.id } }) };
+        }
+
+        it.each(['plain', 'e2ee'] as const)('delivers a %s message once and then forgets its text', async (encryptionMode) => {
+            const f = await claimedInput(encryptionMode);
+            // What an earlier refused start and a requester's first message leave on the entry.
+            await db.sessionPendingMessage.updateMany({ where: { sessionId: f.session.id }, data: {
+                deliveryFailure: { code: 'resume_failed', errorDetail: text }, requesterBootstrap: { sealed: 'requester-custody' } } });
+            expect(await f.settle()).toMatchObject({ ok: true, result: { status: 'accepted', localId: f.context.localId } });
+            expect(await f.storedRows()).toBe(0);
+            // The runner repeats a settlement and an acceptance whose answers were lost.
+            expect(await f.settle()).toMatchObject({ ok: true });
+            expect(await f.accept()).toMatchObject({ ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0 });
+            expect(await f.accept()).toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
+            expect(await f.settle()).toMatchObject({ ok: true, result: { status: 'alreadyAccepted' } });
+
+            expect(await f.storedRows()).toBe(0);
+            const kept = await db.sessionPendingMessage.findMany({ where: { sessionId: f.session.id } });
+            expect(kept).toHaveLength(1);
+            for (const words of [text, 'sealed-by-the-sender', 'sealed-by-the-runner', 'requester-custody']) expect(JSON.stringify(kept)).not.toContain(words);
+        });
+
+        it.each(['plain', 'e2ee'] as const)('counts the turn a %s message started, without a message row', async (encryptionMode) => {
+            const f = await claimedInput(encryptionMode);
+            await f.settle();
+            const turnId = `turn-${randomUUID()}`;
+            const turn = (action: 'begin' | 'complete') => applySessionTurnMutation({ actorUserId: f.context.actorUserId, authentication, mutation: {
+                v: 1, sessionId: f.session.id, mutationId: randomUUID(), action, turnId, observedAt: Date.now() } });
+            const accept = () => f.accept({ kind: 'newTurn', turnId });
+            expect(await accept()).toMatchObject({ ok: false, error: 'turn-publication-pending' });
+            expect(await turn('begin')).toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'in_progress' });
+            expect(await accept()).toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
+            expect(await turn('complete')).toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'completed' });
+            expect(await f.storedRows()).toBe(0);
+            expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id }, select: { seq: true, latestTurnId: true, latestTurnStatus: true } }))
+                .toEqual({ seq: 0, latestTurnId: turnId, latestTurnStatus: 'completed' });
+        });
+
+        it.each(['plain', 'e2ee'] as const)('gives the %s message a runner claimed back to its own check only', async (encryptionMode) => {
+            const f = await claimedInput(encryptionMode);
+            const read = async (accountId = f.context.actorUserId, localId: string = f.context.localId, includeClaimedInput = true) => (await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId,
+                sessionId: f.session.id, localId, authentication, includeClaimedInput }))).row;
+            const friend = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id,
+                createdByAccountId: f.context.actorUserId, accountId: friend.id, accessLevel: 'view' } });
+            const waiting = randomUUID();
+            await enqueuePendingMessage({ ...f.context, localId: waiting, authentication, content: cases[encryptionMode].sent,
+                messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' } });
+            expect(await read(undefined, waiting)).toBeNull();
+            await f.settle();
+            expect(await read()).toMatchObject({ localId: f.context.localId, content: cases[encryptionMode].settled,
+                inputAdmissionReceipt: { issuer: 'authenticatedAccount' } });
+            expect(await read(friend.id)).toBeNull();
+            // Every other reader takes a found message's seq for its place in the conversation.
+            expect(await read(undefined, undefined, false)).toBeNull();
+            await f.accept();
+            expect(await read()).toBeNull();
+        });
+
+        it.each(['plain', 'e2ee'] as const)('answers a repeated %s send without delivering it again', async (encryptionMode) => {
+            const f = await claimedInput(encryptionMode);
+            await f.settle();
+            await f.accept();
+            expect(await f.enqueue()).toMatchObject({ ok: true, terminal: true, didWrite: false, pendingCount: 0,
+                message: { localId: f.context.localId } });
+            // Nothing a person can do with a waiting message brings a delivered one back.
+            expect(await restorePendingMessage({ ...f.context, authentication })).toMatchObject({ ok: false, error: 'not-found' });
+            expect(await updatePendingMessage({ ...f.context, authentication, content: cases[encryptionMode].sent, messageRole: 'user' }))
+                .toMatchObject({ ok: false });
+            expect(await deletePendingMessage({ ...f.context, authentication })).toMatchObject({ ok: true });
+            expect(await listPendingMessages({ ...f.context, authentication, includeDiscarded: true })).toMatchObject({ ok: true, pending: [] });
+            expect(await f.enqueue()).toMatchObject({ ok: true, terminal: true, didWrite: false });
+        });
     });
 
     describe('a message still queued by 0.2, which has no admission receipt', () => {

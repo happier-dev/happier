@@ -25,6 +25,14 @@ export function isSessionTranscriptWriteAuthorityAllowed(
     return ALLOWED_TRANSCRIPT_STORAGE_STATES[writeAuthority].some(state => state === currentStorageState);
 }
 
+/**
+ * The conversation is kept only outside the Home, and the Session can still run: its messages and turns are
+ * delivered and counted without message rows. A finished copy of an outside conversation takes neither.
+ */
+export function isSessionTranscriptKeptOutsideHome(currentStorageState: string): boolean {
+    return currentStorageState === "machine_only";
+}
+
 /** Reserve one contiguous range under the transcript storage authority in the same transaction as the insert. */
 export async function allocateSessionTranscriptSequenceInTx<TSelect extends Prisma.SessionSelect>(
     tx: Tx,

@@ -58,13 +58,13 @@ export async function readExactCurrentPublisherSessionInTx(
     sessionId: string,
     expectedRuntimeActivityRevision?: number,
     options?: PublisherAuthorityReadOptions,
-): Promise<Readonly<{ session: Readonly<{ accountId: string; encryptionMode: string; lastActiveAt: Date }> }> | null> {
+): Promise<Readonly<{ session: Readonly<{ accountId: string; encryptionMode: string; currentStorageState: string; lastActiveAt: Date }> }> | null> {
     if (authority.accountId !== actorUserId || authority.sessionId !== sessionId) return null;
     if (!options?.admittedWork && ('kind' in authority
         || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority, lockAuthority: options?.lockMachineAuthority }))) return null;
     const session = await tx.session.findUnique({
         where: { id: sessionId },
-        select: { accountId: true, encryptionMode: true, active: true, archivedAt: true, lastActiveAt: true, runtimeActivityRevision: true,
+        select: { accountId: true, encryptionMode: true, currentStorageState: true, active: true, archivedAt: true, lastActiveAt: true, runtimeActivityRevision: true,
             runtimeMachineTarget: true, publisherGeneration: true, publisherGenerationLastActiveAt: true },
     });
     if (

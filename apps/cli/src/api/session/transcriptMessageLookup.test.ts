@@ -62,7 +62,8 @@ describe('waitForTranscriptEncryptedMessageByLocalId', () => {
     let returnedLocalId = 'another-input';
     const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'sharedEditor' } as const;
     app = fastify({ logger: false });
-    app.get('/v2/sessions/:sid/messages/by-local-id/:localId', async () => ({ message: {
+    const queries: unknown[] = [];
+    app.get('/v2/sessions/:sid/messages/by-local-id/:localId', async request => (queries.push(request.query), { message: {
       id: 'committed-answer', seq: 7, localId: returnedLocalId, createdAt: 1, updatedAt: 1,
       messageRole: 'user', inputAdmissionReceipt: receipt,
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Exact request' } } },
@@ -75,6 +76,8 @@ describe('waitForTranscriptEncryptedMessageByLocalId', () => {
     returnedLocalId = 'accepted-input';
     expect(await read()).toMatchObject({ type: 'found', message: { id: 'committed-answer', localId: 'accepted-input',
       messageRole: 'user', inputAdmissionReceipt: receipt } });
+    // An ordinary read never asks for an answer without a place in the conversation.
+    expect(queries).toEqual([{}, {}]);
   });
 
   it('parks after request errors until an event or reconnect rather than rereading on a cadence', async () => {

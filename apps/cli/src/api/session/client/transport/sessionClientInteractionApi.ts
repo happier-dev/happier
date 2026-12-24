@@ -1472,7 +1472,7 @@ export function createSessionClientInteractionApi(
                 || deps.getSessionConnectionEpoch() !== epoch;
             if (!socket.connected) throw SessionInputDispatchAdmissionError.homeUnreachable();
             const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
-                serverUrl, sessionId: deps.sessionId, localId: input.localId, signal: input.signal });
+                serverUrl, sessionId: deps.sessionId, localId: input.localId, includeClaimedInput: true, signal: input.signal });
             if (original.type !== 'found') {
                 input.signal.throwIfAborted();
                 // A Home that can't be reached refused nothing: the input waits for it.

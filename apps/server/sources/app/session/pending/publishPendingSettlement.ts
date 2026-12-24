@@ -68,15 +68,16 @@ export async function publishAcceptedPendingSettlement(params: Readonly<{
         });
         return;
     }
-    if (result.didResolve !== true || !result.message) return;
+    if (result.didResolve !== true) return;
 
     const recipientCursorsMessage = result.recipientCursorsMessage ?? [];
     const recipientCursorsPending = result.recipientCursorsPending ?? result.recipientCursors;
-    const resolvedMessage = {
+    const resolvedMessage = result.message ? {
         ...result.message,
         accountActor: await resolveSessionMessageAccountActor(result.message),
-    };
+    } : null;
     await Promise.all(recipientCursorsMessage.map(async ({ accountId, cursor }) => {
+        if (!resolvedMessage) return;
         await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingResolvedMessageUpdate(

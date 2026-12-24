@@ -111,6 +111,7 @@ import {
     type SessionTranscriptStoragePolicy,
     type SessionTranscriptWriteRejectionCode,
 } from "./sessionTranscriptWrite";
+import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed } from "./sessionTranscriptMessageInsert";
 import { parseStoredSessionTurnFacts, parseStoredSessionTurnTranscriptAnchors } from "./turns/parseSessionTurnState";
 import { deriveSessionTurnTranscriptAnchorProjection } from "./turns/sessionTurnTranscriptAnchorProjection";
 import { decideSessionTurnMutation, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
@@ -4103,7 +4104,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
 
         // The context's one locked Session read carries the storage authority and turn facts.
         const session = access.sessionState;
-        const writeAuthority = session.currentStorageState === "hosted" ? { accountId: session.accountId } : null;
+        const writeAuthority = isSessionTranscriptWriteAuthorityAllowed(session.currentStorageState, "hosted")
+            || isSessionTranscriptKeptOutsideHome(session.currentStorageState) ? { accountId: session.accountId } : null;
         if (!writeAuthority) {
             return {
                 ok: false,

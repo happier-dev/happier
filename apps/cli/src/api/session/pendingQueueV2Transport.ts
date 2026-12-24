@@ -1442,7 +1442,7 @@ function readAcceptedPendingSettlementResult(result: AcceptedPendingSettlementRe
     }
     const pendingQueueState = readKnownPendingQueueState(result);
     const message = 'message' in result ? readMaterializedMessageFromAck(result) : null;
-    if ((result.didResolve || 'message' in result) && message?.localId !== localId) {
+    if ('message' in result && message?.localId !== localId) {
         throw new Error('Invalid pending delivery accepted settlement acknowledgement');
     }
     return {

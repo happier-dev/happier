@@ -1449,6 +1449,10 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     try {
       await expect(api.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal }))
         .resolves.toBe('admitted');
+      // A Home that keeps no message row answers only this explicit question with the claimed input.
+      expect(axiosGetMock).toHaveBeenCalledWith(
+        expect.stringMatching(/\/messages\/by-local-id\/owned-action-input$/),
+        expect.objectContaining({ params: { include: 'claimedInput' } }));
       expect(open).toHaveBeenCalledTimes(1);
       expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.objectContaining({
         localId, decision: expect.objectContaining({ kind: 'admit', finalContent: content }),

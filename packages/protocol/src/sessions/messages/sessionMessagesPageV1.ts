@@ -15,6 +15,12 @@ import {
   ExternalShareableTranscriptSnapshotV1Schema,
 } from './sessionExternalShareableTranscriptV1.js';
 
+/**
+ * The runner's check before it hands an input to the Agent: `?include=claimedInput` also finds an input it has
+ * claimed where the Home keeps no message row. That answer has no place in the conversation; its `seq` is 0.
+ */
+export const SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 = 'claimedInput' as const;
+
 /** Additive reader projection; unknown presentation fields are dropped, never trusted. */
 export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   id: z.string().check(z.minLength(1)), seq: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)), localId: z.nullish(z.string()),

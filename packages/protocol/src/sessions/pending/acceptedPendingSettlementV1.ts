@@ -62,7 +62,8 @@ const AcceptedPendingSettlementSuccessV1Schema = lazyZodSchema(() => z.discrimin
     ok: z.literal(true),
     didResolve: z.literal(true),
     ...SettlementStateV1Schema,
-    message: AcceptedPendingSettlementMessageV1Schema,
+    /** Absent where the Home keeps no message row for the Session. */
+    message: z.optional(AcceptedPendingSettlementMessageV1Schema),
   }),
 ]));
 

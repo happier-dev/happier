@@ -37,6 +37,7 @@ import { mergeSessionFollowSelectedDeliveriesV1, resolveSessionFollowSelectedDel
     type SessionFollowSelectedDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
+import { isPendingDeliveryRetainedResolutionV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isExternalShareableSessionTurnVisible, resolveSessionTranscriptPublicationCeiling,
     type SessionTranscriptPublicationFields } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -437,7 +438,7 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     if ('sourceTurn' in delivery.original && (!('event' in delivery)
         || !isDeepStrictEqual(delivery.event, resolveSessionFollowTurnEventV1(delivery.original.sourceTurn)))) return null;
-    const nativeAccepted = materialized?.acceptedFollowOriginalKey != null
+    const nativeAccepted = isPendingDeliveryRetainedResolutionV1(pending) || materialized?.acceptedFollowOriginalKey != null
         && materialized.acceptedFollowOriginalKey === deriveSessionFollowOriginalOccurrenceKeyV1(delivery.original)
         && await hasCanonicalFollowProviderInputAcceptanceInTx(tx, { destinationSessionId: input.destinationSessionId,
             localInputId: input.localInputId, userMessageSeq: materialized.seq, requireProviderAccepted: true });

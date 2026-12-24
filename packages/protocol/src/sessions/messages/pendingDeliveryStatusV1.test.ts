@@ -116,8 +116,8 @@ describe('PendingDeliveryStatusV1', () => {
     )).toBe(false);
   });
 
-  it('keeps archived uncertainty non-restorable', () => {
-    for (const reason of ['dismissed_uncertain', 'resent_as_new'] as const) {
+  it('restores neither archived uncertainty nor a delivered entry', () => {
+    for (const reason of ['dismissed_uncertain', 'resent_as_new', 'provider_accepted', 'manual_handled'] as const) {
       expect(isPendingDeliveryStatusTransitionAllowedV1(
         { status: 'discarded', reason },
         { status: 'queued' },
@@ -128,6 +128,8 @@ describe('PendingDeliveryStatusV1', () => {
   it.each([
     [{ status: 'discarded', reason: 'resent_as_new' }, false],
     [{ status: 'discarded', reason: 'session_input_muted' }, false],
+    [{ status: 'discarded', reason: 'provider_accepted' }, false],
+    [{ status: 'discarded', reason: 'manual_handled' }, false],
     [{ status: 'discarded', reason: 'dismissed_uncertain' }, true],
     [{ status: 'discarded', reason: 'manual' }, true],
     [{ status: 'discarded', reason: null }, true],

@@ -6,7 +6,6 @@ import { serializeSessionInputRequestEqualityIntentV1 } from "@happier-dev/proto
 
 const transcriptWriter = vi.hoisted(() => ({
     validateSessionTranscriptStoredContent: vi.fn(),
-    validateSessionTranscriptWriteAuthorityInTx: vi.fn(),
     writeSessionTranscriptMessageInTx: vi.fn(),
 }));
 
@@ -22,7 +21,6 @@ vi.mock("@/app/session/sessionTranscriptWrite", async (importOriginal) => {
     return {
         ...actual,
         validateSessionTranscriptStoredContent: transcriptWriter.validateSessionTranscriptStoredContent,
-        validateSessionTranscriptWriteAuthorityInTx: transcriptWriter.validateSessionTranscriptWriteAuthorityInTx,
         writeSessionTranscriptMessageInTx: transcriptWriter.writeSessionTranscriptMessageInTx,
     };
 });
@@ -32,6 +30,9 @@ import { createSessionMessageFromPending } from "./pendingMessageTranscriptCommi
 const createdAt = new Date("2026-08-09T00:00:00.000Z");
 const tx = {
     account: {
+        findUnique: vi.fn(),
+    },
+    session: {
         findUnique: vi.fn(),
     },
     sessionMessage: {
@@ -47,7 +48,7 @@ describe("Pending transcript commit", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         transcriptWriter.validateSessionTranscriptStoredContent.mockReturnValue({ ok: true });
-        transcriptWriter.validateSessionTranscriptWriteAuthorityInTx.mockResolvedValue({ ok: true });
+        (tx.session.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({ currentStorageState: "hosted" });
         (tx.sessionMessage.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
         (tx.sessionPendingMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue(null);
         (tx.account.findUnique as ReturnType<typeof vi.fn>).mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id }));

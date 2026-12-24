@@ -362,6 +362,10 @@ describe('pendingQueueV2Transport', () => {
         });
         ack.result.message.localId = 'other-input';
         await expect(resolveAcceptedPendingExecutionRunDelivery(request)).rejects.toThrow();
+        // A Home that keeps no message row for the Session settles without one.
+        const { message: _message, ...withoutMessage } = ack.result;
+        socket.emitWithAck.mockResolvedValueOnce({ ...ack, result: withoutMessage } as never);
+        await expect(resolveAcceptedPendingExecutionRunDelivery(request)).resolves.toMatchObject({ didResolve: true, message: null });
         expect(mockPost).not.toHaveBeenCalled();
     });
 

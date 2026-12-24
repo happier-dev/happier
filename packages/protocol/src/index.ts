@@ -3050,6 +3050,7 @@ export {
 export {
   PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1,
   isPendingDeliveryArchivedUncertaintyReasonV1,
+  isPendingDeliveryRetainedResolutionV1,
   isPendingDeliveryProviderEffectPossibleV1,
   isPendingDeliveryStatusTransitionAllowedV1,
   normalizePendingDeliveryStatusV1,

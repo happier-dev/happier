@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { deriveSessionFollowInputLocalIdV1, deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1, type RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { isPendingDeliveryRetainedResolutionV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { Fastify } from '@/app/api/types';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
@@ -39,7 +40,8 @@ export async function hasPendingRunFollowOccurrenceInTx(tx: Tx, edge: Pick<Sessi
             sessionId: edge.destinationSessionId,
             localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId: edge.destinationSessionId, original }),
         } }, select: { status: true, discardedReason: true } });
-        if (pending?.status === 'discarded' && pending.discardedReason === 'session_input_muted') return false;
+        if (pending?.status === 'discarded' && pending.discardedReason === 'session_input_muted'
+            || isPendingDeliveryRetainedResolutionV1(pending)) return false;
         const acceptedFollowOriginalKey = deriveSessionFollowOriginalOccurrenceKeyV1(original);
         const accepted = await tx.sessionMessage.findFirst({ where: { sessionId: edge.destinationSessionId,
             acceptedFollowOriginalKey }, select: { localId: true, seq: true } });
