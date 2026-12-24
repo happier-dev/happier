@@ -3,7 +3,7 @@
  * DESIGN.md into a previewed system (`import`), and a Project's system flows (`project/<flow>`). Each composes for
  * the host's current appearance and unmounts when the page's signal aborts or the page leaves the view.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import {
@@ -12,7 +12,8 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import type { HostedWebArtifactBinaryClient, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImportedWork } from '../../artifacts/designWorkCreation.js';
@@ -88,6 +89,8 @@ type SavedSystemActions = Readonly<{
   onShare?(): Promise<unknown>;
   onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
   serverId: string;
+  /** Where the page says which system it shows; its tab takes that name. */
+  currentUiContextHost?: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
   onStoreReplace(): void;
   onStoreCopy(artifactId: string): void;
 }>;
@@ -106,6 +109,7 @@ function SavedSystem({
   signedInLink,
   onDuplicate,
   serverId,
+  currentUiContextHost,
   onStoreReplace,
   onStoreCopy,
 }: StudioViewBase &
@@ -142,6 +146,9 @@ function SavedSystem({
         if (!signal.aborted) setError(text);
       });
   }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
+  const title = opened?.title.trim();
+  usePublishCurrentUiContext(currentUiContextHost, useMemo(() => title
+    ? { entity: { kind: 'design-system', label: title, reference: { serverId, artifactId } } } : null, [artifactId, serverId, title]));
   if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (

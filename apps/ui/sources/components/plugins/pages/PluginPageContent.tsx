@@ -398,10 +398,13 @@ export function PluginPageContent(props: Readonly<{
         back();
         return {};
     }, [returnToOpener]);
+    // What the page says it shows (a design, a post) names its tab; the page's own name stands in until it says so.
+    const [entityLabel, setEntityLabel] = React.useState<string | null>(null);
     const binding = React.useMemo<BoundPluginSurfaceBinding>(() => ({
         ...(openSurface ? { openSurface } : {}),
         scopeActionOwner,
         isCurrentUiContextLocationOwned: locationOwner.ownsCurrentLocation,
+        onCurrentEntityLabel: setEntityLabel,
         // Only a live page has a location to replace. Elsewhere the method is
         // not installed, so the mount truthfully does not advertise it.
         ...(pageIsLive
@@ -535,12 +538,12 @@ export function PluginPageContent(props: Readonly<{
     // The page's controls (a Machine picker, its actions) carry their own chrome: no iOS shared item glass under them.
     const headerOptions = React.useMemo<DestinationScreenOptions>(() => ({
         // The tab's name until the page states its own (`useHappierPageName`), and again once it withdraws it.
-        title: chromeTitle ?? '',
+        title: entityLabel?.trim() || (chromeTitle ?? ''),
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
         ...(phoneEntry ? hosted ? { headerFallbackLeft } : ownChromeHeaderLeft(headerFallbackLeft) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [chromeTitle, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
+    }), [chromeTitle, entityLabel, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.

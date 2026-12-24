@@ -3891,6 +3891,57 @@ describe('PluginSurfacePlacementHost', () => {
             expect((reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext.hostApi).toBe(mounted.hostApi);
         } finally { await screen.unmount(); }
     });
+    it('names the tab of a plugin page after what the page says it shows, through a rename and back', async () => {
+        const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('./pluginSurfaceDestinationNavigation');
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'naming-plugin-page' }, 'Notes')) };
+        const fixture = surfacePlacementFixture({
+            binding: { pluginId: 'acme.browser', destinationId: 'notes', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel' }, display: { label: 'Notes' },
+        });
+        const methods = ['context', 'executeAction', 'publishCurrentUiContext'];
+        const placement = { ...fixture, renderer: { ...fixture.renderer, requiredHostMethods: methods } } as typeof fixture;
+        const page = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] })[0];
+        if (!page) throw new Error('Expected admitted plugin page');
+        const target = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: placement.occurrenceId! });
+        const bundleId = 'reactNativeBundle:acme.browser:native-panel';
+        const model = withMountedTargetPackage({ ...generatedReactNativeProjection, reactNativeBundlesById: {
+            ...generatedReactNativeProjection.reactNativeBundlesById,
+            [bundleId]: { ...generatedReactNativeProjection.reactNativeBundlesById[bundleId]!, hostApi: { minVersion: '1.0.0', methods } },
+        } } as PluginUiProjectionModel, target, { displayName: 'Notes', version: '3.2.1' });
+        const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app', projection: model,
+            accountLifetime: pluginSurfaceAccountLifetime.value });
+        const mount = { publish: () => true, activateCurrent: () => { throw new Error("No activation expected."); }, clear: () => {}, dispose: () => {} };
+        const publisher = { createMount: () => mount } as unknown as CurrentUiContextMountPublisher;
+        const reload = () => {};
+        const screen = await renderScreen(<CurrentUiContextBridge publisher={publisher} reader={null}>
+            <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+                <PluginPageContent appChrome pluginId="acme.browser" localId="notes" page={page} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first"
+                    projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                        machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
+                        reloadConnectedAccountProjection: reload, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
+            </PluginSurfaceDestinationNavigationBindingProvider>
+        </CurrentUiContextBridge>);
+        const tabTitle = () => screen.root.findAll(node => typeof node.props.options?.title === 'string').at(-1)?.props.options.title;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('naming-plugin-page'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            await flushHookEffects({ cycles: 2 });
+            expect(tabTitle()).toBe('Notes');
+            const { hostApi } = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
+            const show = (label: string | null) => act(async () => {
+                hostApi.publishCurrentUiContext(label === null ? null : { entity: { kind: 'note', label, reference: { id: 'n1' } } });
+                await Promise.resolve();
+            });
+            await show('Launch plan');
+            expect(tabTitle()).toBe('Launch plan');
+            await show('Launch plan, May');
+            expect(tabTitle()).toBe('Launch plan, May');
+            await show(null);
+            expect(tabTitle()).toBe('Notes');
+        } finally { await screen.unmount(); }
+    });
     it('protects a real plugin page on Back, close and target-location replacement with the host dirty decision', async () => {
         const { PluginPageContent } = await import('../pages/PluginPageContent');
         const { resolvePluginPages } = await import('../pages/pluginPages');

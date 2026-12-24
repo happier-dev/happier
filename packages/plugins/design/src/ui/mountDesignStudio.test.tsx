@@ -262,6 +262,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
   }));
   const openSurface = vi.fn<PluginUiHostApi['openSurface']>(async () => undefined);
   const openResource = vi.fn(async () => undefined);
+  const publishCurrentUiContext = vi.fn<PluginUiHostApi['publishCurrentUiContext']>();
   let pushContext:
     | ((surface: { colorScheme: 'light' | 'dark'; postedGifRevision?: number }) => void)
     | undefined;
@@ -295,6 +296,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         replacePageLocation,
         openSurface,
         openResource,
+        publishCurrentUiContext,
         ...(scenario.selectActionInput ? { selectActionInput: scenario.selectActionInput } : {}),
         ...(scenario.chooseArtifactFolder ? {
           selectActionInput: scenario.chooseArtifactFolder,
@@ -347,6 +349,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     replacePageLocation,
     openSurface,
     openResource,
+    publishCurrentUiContext,
     binaryRequest,
     setColorScheme,
     setPostedGifRevision: (revision: number) => act(async () => pushContext?.({ colorScheme: 'light', postedGifRevision: revision })),
@@ -1852,15 +1855,17 @@ it('sends the empty Studio root back to the native Design Home', async () => {
 });
 
 it('keeps the Social post text when the Studio goes back to Design Home', async () => {
-  const draft = { socialDraft: { text: 'Lumen 1.43 ships today.' } };
+  const draft = { socialDraft: { text: 'Lumen 1.43 ships today.', draftId: 'draft-1' } };
   const { openSurface } = await mountStudio({ launchInput: draft });
   expect(openSurface).toHaveBeenCalledWith(DESIGN_HOME_ID, draft, expect.anything());
 });
 
 it('opens a saved Design System on system/<id> in its Soul preview, and its Back returns to Design Home', async () => {
-  const { root, openSurface, openResource } = await mountStudio({
+  const { root, openSurface, openResource, publishCurrentUiContext } = await mountStudio({
     subPath: 'system/northstar',
   });
+  // The page says which system it shows, so its tab carries that name.
+  expect(publishCurrentUiContext).toHaveBeenLastCalledWith({ entity: { kind: 'design-system', label: 'Northstar', reference: { serverId: 'home', artifactId: 'northstar' } } });
   expect(root.textContent).toContain('Tokens');
   expect(root.textContent).toContain('Soul');
   await act(async () => button(root, 'Share').click());

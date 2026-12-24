@@ -3263,6 +3263,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             : needsMachineExecution ? { isExecutionOriginCurrent: pluginExecution.isExecutionOriginCurrent } : {}),
     }), [controllerBinding, needsMachineExecution, openConnectedAccounts, readActionInputAnchor, pluginExecution.isExecutionOriginCurrent, targetedMount?.isExecutionOriginCurrent]);
     const baseCreateMountedHostApiHandlers = controllerBindingWithConnectedAccounts.createMountedHostApiHandlers;
+    const onCurrentEntityLabel = controllerBindingWithConnectedAccounts.onCurrentEntityLabel;
     const unsavedChanges = usePluginSurfaceUnsavedChanges({
         scopeKey: JSON.stringify([mountedSurfaceId, surfaceTargetAuthorityKey, props.mountInstanceKey ?? null]),
         accountLifetime,
@@ -3359,6 +3360,8 @@ function PluginSurfaceHostMount(props: Readonly<(
                         : enrichment;
                     retainedEnrichment = scopedEnrichment;
                     hasRetainedEnrichment = scopedEnrichment !== null;
+                    // The page's name for what it shows does not wait for focus: a background tab keeps its own.
+                    onCurrentEntityLabel?.(scopedEnrichment?.entity?.label ?? null);
                     // A child may publish from its own committed layout effect
                     // before this host's layout effect has delivered focus.
                     // Retain only the exact mount's latest bounded data and
@@ -3368,6 +3371,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 clear: (): void => {
                     hasRetainedEnrichment = false;
                     retainedEnrichment = null;
+                    onCurrentEntityLabel?.(null);
                     suspendCurrentUiContext();
                 },
                 restore: (): boolean => {
@@ -3420,7 +3424,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 if (entityDragBindingRef.current === entityBinding) entityDragBindingRef.current = null;
             },
         });
-    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mountedPluginId,
+    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mountedPluginId, onCurrentEntityLabel,
         configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, serverId, unsavedChanges]);
     const { approval: pluginActionApproval, pendingApproval, execute: defaultPluginActionExecute } = usePluginSurfaceActionApproval({
         accountLifetime,

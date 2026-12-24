@@ -428,6 +428,8 @@ export type BoundPluginSurfaceCurrentUiContextPublication = Readonly<{
 export type BoundPluginSurfaceBinding = Readonly<{
     /** The page-location owner's classification of its rendered route echo. */
     isCurrentUiContextLocationOwned?: () => boolean;
+    /** Names the one thing the surface says it shows (its published entity), or `null` when it names none. */
+    onCurrentEntityLabel?: (label: string | null) => void;
     /** Read synchronously at invocation, before asynchronous form admission. */
     readActionInputAnchor?: () => PopoverAnchor | undefined;
     /** Revalidation is read-only unless an actual operation records the existing last-use hint. */
