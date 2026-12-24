@@ -264,8 +264,8 @@ it.each(['available', 'retry'] as const)('settles the unbound Checks widget acro
   await account.restore({ serverIdentityId: 'srv_check_widget_all', machines: [], httpAnswers: {
     'POST /v3/automations/query': {
       select: input => {
-        const query = input as { cursor?: string; details?: boolean; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
-        if (query.details !== true || query.managedTargetUnindexed || query.legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
+        const query = input as { cursor?: string; details?: boolean; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; retainedPreviewEnrollments?: boolean };
+        if (query.details !== true || query.retainedPreviewEnrollments || query.managedTargetUnindexed || query.legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
         cursors.push(query.cursor);
         if (query.cursor === 'second-page' && !finalPageAvailable) return { status: 503, body: { error: 'database_connection_unavailable' } };
         return { body: { automations: [], nextCursor: query.cursor ? null : 'second-page' } };

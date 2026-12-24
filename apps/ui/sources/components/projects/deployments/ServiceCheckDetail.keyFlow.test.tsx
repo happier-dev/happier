@@ -145,7 +145,7 @@ it('reads the newest Key flow window only when the retained check is presented',
 
 it.each([true, false])('reads the Environment only when the Check inventory lacks its name (known: %s)', async (known) => {
   const { reader } = recordingReader();
-  const path = '/v1/deployments/environments/env-prod?serverId=srv_check_inventory';
+  const path = '/v1/deployments/environments/env-prod?serverId=srv_check_inventory&includeArtifacts=true';
   const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_check_inventory', features: FeaturesResponseSchema.parse({
     features: { deployments: { enabled: true } }, capabilities: {},
   }), httpAnswers: { [path]: { status: 404 },
