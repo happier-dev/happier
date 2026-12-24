@@ -264,7 +264,10 @@ serve() { # checkout-id folder wait places command...
   trap 'exit 143' TERM
   run_scoped 16G "$run
 $temporary" "$@" </dev/null
-  exit
+  status=$?
+  # 255 is how ssh reports a lost connection.
+  [ "$status" != 255 ] || status=1
+  exit "$status"
 }
 
 run_there() {
@@ -303,10 +306,10 @@ prelude() {
   printf 'export PATH="$HOME/.local/bin:$PATH"\n%s\n' "$functions"
 }
 
-# One session with a worker. Fails when its places were taken meanwhile.
+# One session with a worker; it bears five minutes of silence from a busy host. Fails when its places were taken meanwhile.
 connect() {
   rm -f "$own/in" "$own/out"; mkfifo "$own/in" "$own/out"
-  ssh -F "$ssh_config" -o BatchMode=yes -o ServerAliveInterval=15 "$host" bash <"$own/in" >"$own/out" & session=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
@@ -327,6 +330,10 @@ connect() {
   exec 4<&-
   wait "$session"; status=$?
   wait "$output"
+  if [ "$status" = 255 ]; then
+    say "lost the connection to $name; this is not the result of the command. The run there is stopped, start it again"
+    status=75
+  fi
   return 0
 }
 
