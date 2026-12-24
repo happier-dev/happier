@@ -142,7 +142,7 @@ async function retainSessionMachineFixture() {
         session: { accountId: target.accountId }, machine: { revokedAt: null, replacedByMachineId: null } });
 }
 
-const machineFindFirstMock = vi.hoisted(() => vi.fn(async (_args?: unknown): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null; installationId?: string; installationPublicKey?: Uint8Array; kind?: string; accountId?: string; grants?: MachineAdmissionFacts['grants'] } | null> => ({
+const machineFindFirstMock = vi.hoisted(() => vi.fn(async (_args?: unknown): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null; installationId?: string; installationPublicKey?: Uint8Array; kind?: string; accountId?: string; account?: Readonly<{ machineDriveReach: unknown }>; grants?: MachineAdmissionFacts['grants'] } | null> => ({
     revokedAt: null,
     replacedByMachineId: null,
 })));
@@ -190,6 +190,7 @@ vi.mock("@/app/monitoring/metrics/index", () => rpcMetricsMocks);
 vi.mock("@/storage/db", async () => {
     const { inTxPostgresControlStatementMock } = await import('../../testkit/dbMocks');
     const { getDbProviderFromEnv } = await import('@/config/databaseProvider');
+    const { prismaRuntime } = await import('@/storage/prisma');
     const readMachine = async (args: Readonly<{ where: { id: string } }>) => {
         const observed = await machineFindFirstMock(args);
         if (!observed) return null;
@@ -199,9 +200,9 @@ vi.mock("@/storage/db", async () => {
                 homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }), metadataVersion: 1,
             daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: null,
+            grants: [], ...observed,
             account: { id: 'user-1', status: 'active', encryptionMode: 'plain', firstName: null,
-                lastName: null, username: null, avatar: null }, grants: [],
-            ...observed };
+                lastName: null, username: null, avatar: null, ...observed.account } };
     };
     const databaseBoundary = {
         // Prisma executes the real inTx owner's transaction-mode declaration at this database boundary.
@@ -238,7 +239,7 @@ vi.mock("@/storage/db", async () => {
         simpleCache: { findUnique: vi.fn(async () => ({ value: `srv_${'a'.repeat(32)}` })) },
         get $queryRawUnsafe() { return rawQueryMock.current; },
     };
-    return { getDbProviderFromEnv, db: { ...databaseBoundary,
+    return { getDbProviderFromEnv, getActivePrismaRuntime: () => prismaRuntime, db: { ...databaseBoundary,
         // Retained routing reads through both the root client and the transaction boundary.
         get $queryRawUnsafe() { return databaseBoundary.$queryRawUnsafe; },
         $transaction: async (operation: (tx: typeof databaseBoundary) => Promise<unknown>) => operation(databaseBoundary),
@@ -854,6 +855,9 @@ describe("registerSocketRpcHandlers", () => {
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
     };
     async function createSessionActionFixture(tokenKind: 'account' | 'terminal' = 'account') {
+        // The Prisma fixture above models PostgreSQL read snapshots.
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+        onTestFinished(() => vi.unstubAllEnvs());
         sessionFindUniqueMock.mockImplementation(async (args?: { where?: { id?: string } }) => createOwnedSessionAccessRow(args?.where?.id));
         accessKeyFindUniqueMock.mockImplementation(async (args) => {
             const tuple = args?.where?.accountId_machineId_sessionId;
@@ -895,6 +899,37 @@ describe("registerSocketRpcHandlers", () => {
             authorization: { kind: 'session.write', sessionId: 'report' },
         }));
     });
+    it.each(['guest-account', undefined])('binds a Goal set by an Agent to its turn requester %s', async accountId => {
+        const { source, effect, rooms, io, target, publisher } = await createSessionActionFixture();
+        publisher.data.sessionPublisherAuthority.sessionId = 'lead';
+        target.data.sessionPublisherAuthority = { ...publisher.data.sessionPublisherAuthority };
+        sessionFindUniqueMock.mockResolvedValue({ ...createOwnedSessionAccessRow('lead'), runtimeMachineTarget: {
+            accountId: 'user-1', sessionId: 'lead', machineId: 'machine-source',
+            homeId: `srv_${'a'.repeat(32)}`, installationId: 'installation-source',
+        } });
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installation-source',
+            kind: 'persistent', account: { machineDriveReach: null } });
+        const method = `lead:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`;
+        rooms[`rpc:user-1:${method}`] = [target];
+        const origin = { ...sessionActionOrigin, ...(accountId ? { actionRequestAttributionV1: {
+            requestRef: 'agent-turn', requester: { serverId: 'srv_test', accountId },
+            persona: { serverId: 'srv_test', sessionId: 'lead' }, origin: null,
+        } } : {}) };
+        const sessionPublisherPresence = createSessionPublisherPresence();
+        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io, sessionPublisherPresence });
+        const ack = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-goal',
+            authorization: { kind: 'session.action', sessionId: 'lead', origin }, actingAccountId: 'user-1',
+        }, ack);
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { updated: true } });
+        const delivered = effect.mock.calls[0]?.[1];
+        expect(delivered).toMatchObject({ method, params: 'sealed-goal',
+            authorization: { kind: 'session.write', sessionId: 'lead' },
+        });
+        expect(delivered).not.toHaveProperty('sessionActionOrigin');
+        if (accountId) expect(delivered).toHaveProperty('actingAccountId', accountId);
+        else expect(delivered).not.toHaveProperty('actingAccountId');
+    });
     it.each(['account', 'terminal'] as const)('forwards an installed %s daemon skill read with its original Session authority', async (tokenKind) => {
         const { source, effect, rooms, io, target } = await createSessionActionFixture(tokenKind);
         target.data.sessionPublisherAuthority.sessionId = 'lead';
@@ -924,7 +959,7 @@ describe("registerSocketRpcHandlers", () => {
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io, sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
         const method = scenario.startsWith('roles.') ? `report:${scenario}`
-            : scenario === 'unrelated-method' ? 'report:session.goal.set' : 'report:session.notes.set';
+            : scenario === 'unrelated-method' ? `report:${SESSION_RPC_METHODS.SESSION_GOAL_GET}` : 'report:session.notes.set';
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-role-input',
             authorization: { kind: 'session.action', sessionId: scenario === 'wrong-target' ? 'other' : 'report',
                 origin: scenario === 'unknown-origin-field' ? { ...sessionActionOrigin, authority: 'present_user' } : sessionActionOrigin },
@@ -1533,7 +1568,11 @@ describe("registerSocketRpcHandlers", () => {
             method, params: opaqueParams, requestId: issued.binding.requestId, target: { kind: 'session', sessionId: 'sess_1' },
         }));
         const denied = vi.fn();
-        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`, params: {} }, denied);
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method: `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`,
+            params: {},
+            actingAccountId: 'user-1',
+        }, denied);
         expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).toHaveBeenCalledOnce();
     });
@@ -4435,6 +4474,40 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: true,
             result: { type: "accepted", localId: "local-1" },
         });
+    });
+
+    it.each([
+        { name: 'the person in the App', authTokenKind: 'account', authAuthority: 'present_user', clientPurpose: 'sync' },
+        { name: 'a shared editor in the App', authTokenKind: 'account', authAuthority: 'present_user', clientPurpose: 'sync', accountId: 'goal-editor' },
+        { name: 'the owner’s CLI in automation mode', authTokenKind: 'terminal', authAuthority: 'account_automation', clientPurpose: 'sync' },
+        { name: 'the command line', authTokenKind: 'account', authAuthority: 'present_user', clientPurpose: 'scoped-rpc' },
+    ])('forwards a live goal from $name with the admitted Account', async ({ name: _name, accountId = 'session-owner', ...identity }) => {
+        if (identity.authTokenKind === 'terminal') {
+            accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3, machineDriveReach: null, Machine: [] });
+        }
+        if (accountId !== 'session-owner') {
+            sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
+                id: 'editor-grant', accountId, accessLevel: 'edit',
+            }));
+        }
+        await retainSessionMachineFixture();
+        const method = `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`;
+        const emitWithAck = vi.fn(async (_event: string, _request: Record<string, unknown>) => ({ applied: true }));
+        const target = { id: 'target-socket', timeout: () => ({ emitWithAck }) };
+        const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
+        const socket = createFakeSocket({ data: { clientType: 'user-scoped', userId: accountId,
+            authTokenLegacy: false, ...identity } });
+        registerSocketRpcHandlers({ userId: accountId, socket: socket as unknown as Socket, io });
+        const callback = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method, params: 'sealed-goal', actingAccountId: 'caller-forged',
+        }, callback);
+        expect(callback).toHaveBeenCalledWith({ ok: true, result: { applied: true } });
+        const delivered = emitWithAck.mock.calls[0]?.[1];
+        // The 0.2 handler reads this same authorization object and opaque params.
+        expect(delivered).toMatchObject({ method, params: 'sealed-goal' });
+        expect(delivered?.authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1' });
+        expect(delivered).toHaveProperty('actingAccountId', accountId);
     });
 
     it("uses a dedicated cluster fetch timeout for session-scoped rpc discovery", async () => {

@@ -41,6 +41,24 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     } };
 }
 
+it('uses the owner’s terminal input, then the other person whose Agent sent the next Session input', () => {
+  const session = openSession();
+  session.typedInTerminal('typed-turn');
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+  session.send('relayed', { actionRequestAttributionV1: askedBy('guest', 'relayed'),
+    meta: { happierProvenanceV1: fromHost } as never });
+  expect(session.goesOnFor(undefined, 'owner')).toBeNull();
+  expect(session.goesOnFor(undefined, 'guest')).toMatchObject({ person: { requester: { accountId: 'guest' } } });
+});
+
+it('does not use stored history as the admitted input for a goal after reopening', async () => {
+  const session = openSession(async () => ({ person: askedBy('guest', 'before-restart') }));
+  await session.turnOf({ text: '', localId: 'wake', hostContextOnly: {} as never });
+  expect(session.goesOnFor(undefined, 'guest')).toBeNull();
+  session.typed('guest', 'after-restart');
+  expect(session.goesOnFor(undefined, 'guest')).toMatchObject({ person: { requester: { accountId: 'guest' } } });
+});
+
 const fromHost = { v: 1, kind: 'host', producer: 'sessionAction' };
 const follow = () => {
   const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',

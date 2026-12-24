@@ -237,6 +237,7 @@ async function executeRpcForwardCall(params: Readonly<{
     observationReconnectGraceMs?: number | null;
     retainedObservation: boolean;
     authorization?: SocketRpcAuthorizationContext;
+    actingAccountId?: SocketRpcRequestPayload['actingAccountId'];
     /** Home-owned current Machine routing facts; never copied from inbound fields. */
     machineAdmission?: SocketRpcMachineAdmissionContextV1;
     receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
@@ -558,6 +559,7 @@ async function executeRpcForwardCall(params: Readonly<{
             ...(params.cancellation?.ackSignal ? { waitForResultOnCancel: true } : {}),
             ...(params.traceId ? { traceId: params.traceId } : {}),
             ...(params.authorization ? { authorization: params.authorization } : {}),
+            ...(params.actingAccountId ? { actingAccountId: params.actingAccountId } : {}),
             ...(params.machineAdmission ? { machineAdmission: projectSocketRpcMachineAdmissionContext(params.machineAdmission) } : {}),
             ...(params.receivingMachineAdmission ? { receivingMachineAdmission: projectSocketRpcMachineAdmissionContext(params.receivingMachineAdmission) } : {}),
             ...(params.responseContentVersion === 1 ? { responseContentVersion: 1 as const } : {}),

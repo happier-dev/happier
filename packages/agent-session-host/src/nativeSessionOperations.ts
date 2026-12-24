@@ -56,7 +56,7 @@ import {
 } from './nativeSessionInput.js';
 import { projectNativeSkillCatalog } from './nativeSkillCatalog.js';
 import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js';
-import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
+import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
@@ -101,6 +101,10 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     projectModelId?: (modelId: AgentSessionModelsSnapshot['currentModelId']) => AgentSessionModelsSnapshot['currentModelId'];
     getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
     goals?: AgentSessionGoalControl;
+    goalTurnAuthority?: Readonly<{
+        readSetter: () => string | undefined;
+        beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
+    }>;
     prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
     catalog?: AgentSessionCatalogControl;
     usageLimitRecovery?: AgentSessionUsageLimitRecoveryControl;
@@ -156,7 +160,7 @@ type NativeAgentSessionDirectHostControls = Readonly<{
     refreshGoal?: () => Promise<unknown>;
     setGoal?: (
         objective: string | undefined,
-        options?: Readonly<{ status?: string; tokenBudget?: number | null }>,
+        options?: NativeSessionGoalOptions,
     ) => Promise<unknown>;
     clearGoal?: () => Promise<unknown>;
     listVendorPlugins?: () => Promise<unknown>;
@@ -919,11 +923,20 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     }));
                 }
             }
-            if (observation.providerContinuationContext) {
-                const { witness, authorityInputId } = observation.providerContinuationContext;
+            const continuation = observation.providerContinuationContext;
+            const goalSetter = !continuation && event.startedBy === 'provider' && isUnclaimedTurn(event.turnId)
+                ? directFacets?.goalTurnAuthority?.readSetter() : undefined;
+            const goalLimit = goalSetter ? limitSelfStartedTurn?.(undefined, goalSetter) : null;
+            if (continuation || goalLimit) {
+                const witness: NativeAgentNewTurnAdmissionWitness = continuation?.witness ?? {
+                    inputId: `goal:${event.turnId}`,
+                    turnId: event.turnId,
+                    userMessageSeq: null,
+                    userMessageSeqs: Object.freeze([]),
+                };
                 const { actionRequestAttributionV1: startedBy, sealedGitIdentityV1: _nameOfTypedMessage, ...started } = witness;
                 // Nobody typed this turn. Without an answer to whose limits apply it gets nobody's rights.
-                const limit = limitSelfStartedTurn?.(startedBy) ?? null;
+                const limit = continuation ? limitSelfStartedTurn?.(startedBy) ?? null : goalLimit;
                 selfStartedTurn = { turnId: event.turnId, limit };
                 interactionLifecycle?.onSelfStartedTurn?.(event.turnId, limit);
                 continuationTurnAuthority = limit && { admitted: Object.freeze({
@@ -932,7 +945,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     // An addressed Discussion question keeps its input: the limits on what the Agent may read there hang on it.
                     ...(started.discussionAddressing ? {} : { sourceInputId: null }),
                     ...(limit.person ? { actionRequestAttributionV1: limit.person } : {}),
-                }), admittedAuthorityInputId: authorityInputId };
+                }), ...(continuation ? { admittedAuthorityInputId: continuation.authorityInputId } : {}) };
                 admitLater(continuationTurnAuthority?.admitted);
             } else if (turnWithoutCause && isUnclaimedTurn(event.turnId)) {
                 void turnWithoutCause(event.turnId).then(own => {
@@ -1475,7 +1488,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     },
                     async setGoal(
                         objective: string | undefined,
-                        options?: Readonly<{ status?: string; tokenBudget?: number | null }>,
+                        options?: NativeSessionGoalOptions,
                     ) {
                         if (activeControlUnavailable()) {
                             return directControlFailureResult({
@@ -1513,7 +1526,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 diagnostic: { code: 'native_goal_mutation_required' },
                             });
                         }
-                        const result = await runGoalMutation(async context => liveGoals.set(mutation, context, { signal: context.signal }));
+                        const result = await runGoalMutation(async context => {
+                            const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(options?.setter);
+                            const result = await liveGoals.set(mutation, context, { signal: context.signal });
+                            if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
+                            return result;
+                        });
                         return result.status === 'applied'
                             || result.status === 'unchanged'
                             || result.status === 'pending'
@@ -1529,7 +1547,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 goalControlFailure: { phase: 'native_effect' },
                             });
                         }
-                        const result = await runGoalMutation(async context => liveGoals.clear(context, { signal: context.signal }));
+                        const result = await runGoalMutation(async context => {
+                            directFacets.goalTurnAuthority?.beginWrite();
+                            return liveGoals.clear(context, { signal: context.signal });
+                        });
                         return result.status === 'applied'
                             || result.status === 'unchanged'
                             || result.status === 'pending'

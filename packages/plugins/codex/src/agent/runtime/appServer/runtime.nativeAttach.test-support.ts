@@ -99,6 +99,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadResumeModel?: string;
   turnStartModel?: string;
   clientStartFailure?: Error;
+  initiallyMaterialized?: boolean;
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
@@ -160,7 +161,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const nativeLaunches: (readonly string[])[] = [];
   const nativeProcessExits: string[] = [];
   let named = false;
-  let materialized = false;
+  let materialized = options.initiallyMaterialized ?? false;
   let goal: Record<string, unknown> | null = null;
   let rejectRead = false;
   let resumeFailure: { code: number; message: string } | null = null;

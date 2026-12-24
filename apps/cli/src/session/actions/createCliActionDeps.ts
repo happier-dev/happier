@@ -880,7 +880,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       ? { ok: true }
       : { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
   };
-  const goalActionDeps = createCliGoalActionDeps(params, { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession });
+  const goalActionDeps = createCliGoalActionDeps(params, { callMachineAction, callSessionRpcForTransport, callSessionActionRpc, readSessionActionRpcOrigin, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession });
 
   const executeSessionBoundScmAction = createSessionBoundScmAction(params, {
     callMachineAction, isMachineActionServerScopeCurrent, invokeSessionPullRequestBinding,

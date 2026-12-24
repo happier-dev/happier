@@ -1510,7 +1510,15 @@ export class RpcHandlerManager {
                     || callerInputAuthorization?.binding.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1)) {
                 this.machineAdmissionSignals.set(verifyMachineAdmissionCurrent, controller.signal);
             }
+            const actingAccountId = source === 'authenticated_home_socket'
+                && this.scopeKind === 'session'
+                && request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`
+                && request.authorization?.kind === 'session.write'
+                && request.authorization.sessionId === this.scopePrefix
+                && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0
+                ? request.actingAccountId : undefined;
             const handlerContext: RpcHandlerContext = Object.freeze({
+                ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)
                     ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),

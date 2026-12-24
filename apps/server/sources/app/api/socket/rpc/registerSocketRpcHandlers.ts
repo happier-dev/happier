@@ -1450,6 +1450,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 if (installationResponse) { callback?.(installationResponse); return; }
             }
             let authorization: SocketRpcAuthorizationContext | undefined;
+            let actingAccountId: string | undefined;
             let sessionWriteTargetUserId: string | null = null;
             let requesterApprovalMachine: Readonly<{
                 machineId: string;
@@ -2213,6 +2214,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                                 && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
                     };
+                if (sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET
+                    && authorization.kind === 'session.write' && !viewer
+                    && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
+                    && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal
+                    && !archiveSigner && !(verifiedExternalAction && 'grant' in verifiedExternalAction.binding)) {
+                    // The running Agent serves its turn requester. The socket can belong to a different Account.
+                    actingAccountId = sessionActionOrigin
+                        ? sessionActionOrigin.actionRequestAttributionV1?.requester?.accountId
+                        : actorAccountId;
+                }
             }
             const ephemeralRunnerMachineRequest = transferRouting ? null : readEphemeralRunnerMachineRpcRequest(method);
             if (ephemeralRunnerMachineRequest && sessionWriteTargetUserId === null) {
@@ -2796,6 +2807,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(finiteWake?.kind === 'ready' && cancellation
                     ? { callerLifetime: { signal: cancellation.controller.signal, isCurrent: finiteWake.isCurrent } } : {}),
                 authorization,
+                ...(actingAccountId ? { actingAccountId } : {}),
                 ...(machineAdmission ? { machineAdmission } : {}),
                 ...(disconnectedMachineDiagnostic ? { disconnectedMachineDiagnostic } : {}),
                 ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
@@ -2833,7 +2845,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 // Home has verified the controller's signed guest probe. The guest
                 // consumes its own Machine admission and needs no requester custody.
                 // The native abort and control switch consume the standard Session write context. Home spent its signed proof at admission.
-                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
+                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity
+                    && methodSessionAuthorization?.method !== SESSION_RPC_METHODS.SESSION_GOAL_SET ? { sessionActionOrigin } : {}),
                 ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedControl
                     && !verifiedExternalAction.managedGuestActivity && !deploymentReferenceServices
                     ? { createCallerInputAuthorization: async () => externalActionExecution.data.authorization }

@@ -47,7 +47,7 @@ export type PluginRuntimeApplyConfigDeltaInFlight = (
  * Whose limits apply to a turn the Agent starts by itself, given the person who started the work behind it.
  * Without a `person` it is the Session's own Account. `null` can't be told, and such a turn gets nobody's rights.
  */
-export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | undefined) =>
+export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | undefined, goalSetterAccountId?: string) =>
     Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
 
 /** Whose a turn is that no message started, and what it may start. Without a `person` it is the Session's own Account. */
@@ -60,6 +60,12 @@ type TurnWithoutMessage = Readonly<{
 export type TurnTypedInTerminal = (turnId: string) => TurnWithoutMessage;
 /** The Agent began it without a cause the host knows. `null` can't be told, and such a turn gets nobody's rights. */
 export type TurnWithoutCause = (turnId: string) => Promise<TurnWithoutMessage | null>;
+
+export type NativeSessionGoalOptions = Readonly<{
+    status?: string;
+    tokenBudget?: number | null;
+    setter?: Readonly<{ accountId: string; objective?: string }>;
+}>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     runtimeAuth?: AgentSessionRuntimeAuthControl;
@@ -103,7 +109,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     takeUpCloudTurn?: AgentSessionRuntime['takeUpCloudTurn'];
     refreshGoal?: () => unknown;
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
-    setGoal?: (objective: string | undefined, options?: Readonly<{ status?: string; tokenBudget?: number | null }>) => unknown;
+    setGoal?: (objective: string | undefined, options?: NativeSessionGoalOptions) => unknown;
     clearGoal?: () => unknown;
     listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;

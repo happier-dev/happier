@@ -9,6 +9,8 @@ import type {
     WorkStateTruncation,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
+import type { NativeSessionGoalOptions } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
+
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
@@ -193,14 +195,36 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
     /** Optional retained-Run scope; keeps source truncation/replacement isolated across Runs. */
     executionRunId?: string;
     declarations: readonly WorkStateSourceDeclaration[];
+    nativeGoalSourceId?: string;
     isCurrent: () => boolean;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
-}>): WorkStateService {
+}>): WorkStateService & Readonly<{
+    goalTurnAuthority: Readonly<{
+        readSetter: () => string | undefined;
+        beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
+    }>;
+}> {
     const declarations = new Map(params.declarations.map((declaration) => [declaration.id, declaration]));
     const publishers = new Map<string, WorkStatePublisher>();
     let revisionOrdinal = 0;
+    let nativeGoal: Readonly<{ objective: string; active: boolean }> | null = null;
+    let goalSetter: string | undefined;
 
     return Object.freeze({
+        goalTurnAuthority: {
+            readSetter: () => nativeGoal?.active && params.isCurrent() ? goalSetter : undefined,
+            beginWrite(setter?: NativeSessionGoalOptions['setter']) {
+                // A missing actor or an attempted replacement immediately withdraws the old proof.
+                const objective = setter?.objective
+                    ?? (setter?.accountId === goalSetter ? nativeGoal?.objective : undefined);
+                goalSetter = undefined;
+                return () => {
+                    if (setter && objective !== undefined && nativeGoal?.objective === objective) {
+                        goalSetter = setter.accountId;
+                    }
+                };
+            },
+        },
         publisher(declaredSourceId: string) {
             const declaration = declarations.get(declaredSourceId);
             if (!declaration) return unavailablePublisher('agent_work_state_source_unavailable');
@@ -285,6 +309,13 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                             decodedBytes: Buffer.byteLength(normalized.fingerprint, 'utf8'),
                             itemCount: normalized.items.length,
                         });
+
+                        if (declaredSourceId === params.nativeGoalSourceId) {
+                            const goal = normalized.items.find(item => item.kind === 'goal'
+                                && item.id === normalized.primaryItemId);
+                            if (goal?.title !== nativeGoal?.objective) goalSetter = undefined;
+                            nativeGoal = goal ? { objective: goal.title, active: goal.status === 'active' } : null;
+                        }
 
                         if (declaration.itemKinds.includes('goal')) {
                             logger.debug('[NativeAgentSession] Goal source projection', {

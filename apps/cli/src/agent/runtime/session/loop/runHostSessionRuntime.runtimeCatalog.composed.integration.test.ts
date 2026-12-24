@@ -5848,6 +5848,244 @@ describe('runHostSessionRuntime', () => {
     await expect(prepareNativeGoal(new AbortController().signal)).resolves.toBeUndefined();
   });
 
+  it.each([
+    { name: 'the same person sets the goal and types', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: true },
+    { name: 'a collaborator sets the goal before the owner types', setter: 'collaborator', sender: 'owner', setAfterInput: false, allowed: false },
+    { name: 'a collaborator sets the goal after the owner types', setter: 'collaborator', sender: 'owner', setAfterInput: true, allowed: false },
+    { name: 'the owner sets the goal after a collaborator types', setter: 'owner', sender: 'collaborator', setAfterInput: true, allowed: false },
+    { name: 'a CLI sets its own goal', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: true, source: 'cli' },
+    { name: 'a guest sets and types for their own goal', setter: 'collaborator', sender: 'collaborator', setAfterInput: true, allowed: true },
+    { name: 'the guest’s Agent sets the goal with the computer owner’s connection', setter: 'collaborator', sender: 'collaborator', setAfterInput: true, allowed: true, source: 'agent' },
+    { name: 'an Agent whose requester is absent sets a goal', setter: 'owner', sender: 'owner', setAfterInput: true, allowed: false, source: 'unknown-agent' },
+    { name: 'Codex takes on a goal itself after an owner’s input', setter: null, sender: 'owner', setAfterInput: false, allowed: false, native: 'create' },
+    { name: 'Codex reports a different objective', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: false, native: 'replace' },
+    { name: 'another person pauses and resumes the owner’s goal', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: false, native: 'pause-resume' },
+    { name: 'a guest types with no goal', setter: null, sender: 'collaborator', setAfterInput: false, allowed: false },
+  ] as const)('checks Happier Actions on a self-started Codex turn when $name', async row => {
+    const { setter, sender, setAfterInput, allowed } = row;
+    const source = 'source' in row ? row.source : undefined;
+    const native = 'native' in row ? row.native : undefined;
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { deriveSessionInputActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
+    const { SESSION_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
+    const { createSessionDaemonAuthorityFixture } = await import('@/mcp/runtime/sessionDaemonAuthority.testkit');
+    const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('../process/agentRuntimeDaemonServiceAuthorityClient');
+    const { projectAgentRuntimeDaemonServiceTurnWitnessV1 } = await import('../process/agentRuntimeDaemonServiceTurnWitness');
+    const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+    const { registerSessionControlHandlers } = await import('@/rpc/handlers/sessionControls');
+    const { createNativeAgentRuntimeSessionPlan } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
+    const fixtures = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit');
+    const { buildPluginSessionBindingInput } = await import('@/plugins/runtime/runtimeCore/plugin/sessionLaunch');
+    const { createUnavailablePluginServices } = await import('@/plugins/runtime/invocation/services/unavailable');
+    const { createCodexAgentRuntime } = await import('../../../../../../../packages/plugins/codex/src/agent/runtime/engine');
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/codex/src/manifest');
+    const { ingestPluginManifestV2 } = await import('@happier-dev/protocol');
+
+    const accountId = (person: 'owner' | 'collaborator') => `codex-goal-${person}`;
+    const sessionId = 'c666666666666666666666675';
+    const harness = createHarness(sessionId, { accountId: accountId('owner') });
+    const agentId = 'acme-codex-goal';
+    const target = { kind: 'backend', backendId: agentId } as const;
+    delete harness.deps.createPermissionModeQueueStateFn;
+    delete harness.deps.createProviderEnforcedPermissionHandlerFn;
+    harness.session.createdHere = true;
+    harness.session.ownAccountId = accountId('owner');
+    harness.session.getWorkDepth = () => 0;
+    harness.session.getStoredContentEncryptionContext = () => ({ mode: 'plain', ctx: null });
+    harness.session.getServerFeaturesSnapshot = () => ({ ...harnessHomeFeatures,
+      features: FeaturesResponseSchema.parse({ features: {
+        automations: { enabled: true }, workflows: { enabled: false },
+      }, capabilities: harnessHomeFeatures.features.capabilities }),
+    });
+    harness.opts.backendTarget = target;
+    harness.config.flavor = 'codex';
+    harness.config.policyAgentId = agentId;
+    harness.config.startRuntimeBeforeFirstPrompt = true;
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    let actionAccountId: string | null | undefined;
+    const daemon = await createSessionDaemonAuthorityFixture({
+      sessionId,
+      controlRoute: { ownAccountId: accountId('owner') },
+      async execute(operation) {
+        expect(operation.actionId).toBe(SESSION_LIST_ACTION_ID_V1);
+        actionAccountId = operation.witness.actionRequestAttributionV1?.requester?.accountId;
+        return { ok: true, result: { sessions: [] } };
+      },
+    });
+    onTestFinished(() => daemon.close());
+
+    await withCodexNativeAttachFixture(async fixture => {
+      const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+      if (!manifest.ok) throw new Error('Invalid Codex manifest');
+      const declaration = manifest.manifest.contributes.agents[0];
+      if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions') throw new Error('Missing Codex Session Agent');
+      const contributions = fixtures.createExternalContributionFixtures(agentId);
+      const plan = await createNativeAgentRuntimeSessionPlan({
+        ...contributions, lease: fixtures.createLease(agentId), generationSignal: lifetime.signal,
+        runtime: await createCodexAgentRuntime({
+          plugin: { id: 'happier.agent.codex', version: '0.0.0' }, agent: { id: 'codex' }, signal: lifetime.signal,
+        }),
+        agent: { ...contributions.agent, richDefinition: { ...contributions.agent.richDefinition,
+          definition: { ...contributions.agent.richDefinition.definition, capabilities: declaration.capabilities } } },
+        sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: fixture.directory,
+          backendTarget: target, resolveLateEnvironment: async () => ({ environmentVariables: fixture.launchEnvironment.values,
+            unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [] }) }),
+        createSessionHostServiceOwners: fixtures.createSessionHostServiceOwners,
+        async authorizeNewTurn(witness, options) {
+          const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+            authority: daemon.authority,
+            signal: options.signal,
+            admitsTurn: true,
+            createRequest: token => ({
+              v: 1,
+              context: { token, sessionId },
+              operation: {
+                kind: 'turn.admission.authorize',
+                requestId: witness.inputId,
+                witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness),
+                ...(options.keepsGitName ? { keepsGitName: true } : {}),
+              },
+            }),
+          });
+          expect(response).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+          return { status: 'admitted' };
+        },
+        createInvocationServices: async () => ({
+          ...createUnavailablePluginServices(),
+          exec: fixture.exec,
+          logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        }),
+      });
+      if (!plan.config.createSessionRuntime) throw new Error('Native Session factory missing');
+      setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
+      let controls: SessionRuntimeControls | null = null;
+      harness.session.setSessionRuntimeControls = (next: SessionRuntimeControls | null) => { controls = next; };
+      let observedAutonomousTurn = false;
+      const autonomousTurnId = 'codex-goal-autonomous-turn';
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', encryptionMode: 'plain', logger: () => {} });
+        registerSessionControlHandlers(rpc, {
+          sessionId, sessionRuntimeControls: controls, getSessionMetadata: () => harness.session.getMetadataSnapshot(),
+        });
+        const setGoal = async (person: 'owner' | 'collaborator', mutation: { objective?: string; status?: 'paused' | 'active' } = {
+          objective: 'Finish the pending review',
+        }) => {
+          // Simulate the authenticated Home delivery, including the writer Home admitted.
+          const request = {
+            method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`,
+            params: mutation,
+            authorization: { kind: 'session.write' as const, sessionId },
+            callerAuthority: source === 'cli' ? 'account_automation' as const : 'present_user' as const,
+            actingAccountId: accountId(person),
+          };
+          const agent = source === 'agent' || source === 'unknown-agent';
+          const result = agent ? await rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET, request.params, {
+            rpcContext: { sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId, workDepth: 0 },
+              requestId: 'goal-action', sourceTurnId: 'codex-goal-typed-turn', callerPermissionMode: null,
+              ...(source === 'agent' ? { actionRequestAttributionV1: {
+                requestRef: 'goal-typed-input', requester: { serverId: 'srv_runtime_catalog_fixture', accountId: accountId(person) },
+                persona: { serverId: 'srv_runtime_catalog_fixture', sessionId }, origin: null,
+              } } : {}) } },
+          }) : await rpc.handleRequest(request, undefined, 'authenticated_home_socket');
+          expect(result, `Goal set by ${person}: ${JSON.stringify(result)}`).not.toMatchObject({ ok: false });
+          expect(fixture.requests).toContainEqual(expect.objectContaining({
+            method: 'thread/goal/set', params: expect.objectContaining(mutation),
+          }));
+        };
+        const unsubscribe = params.runtime.subscribeRuntimeEvents(event => {
+          if (event.kind === 'turn-start' && event.startedBy === 'provider' && event.agentTurnId === autonomousTurnId) observedAutonomousTurn = true;
+        });
+        onTestFinished(unsubscribe);
+        if (setter && !setAfterInput) await setGoal(setter);
+
+        // At the Home boundary the admitted message carries its authenticated sender.
+        const localId = 'goal-typed-input';
+        const persona = { serverId: 'srv_runtime_catalog_fixture', sessionId };
+        const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedAccount' as const,
+          actorAccountId: accountId(sender), verifiedPresentUser: true as const, sessionRelationship: sender === 'owner' ? 'owner' as const : 'sharedEditor' as const };
+        const receiveInput = harness.session.onUserMessage.mock.calls.at(-1)?.[0];
+        if (!receiveInput) throw new Error('Missing Session input handler');
+        receiveInput({ role: 'user', localId, seq: 1, content: { type: 'text', text: 'Start the review.' },
+          meta: {}, inputAdmissionReceipt, actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+            requestRef: localId, persona, messageRole: 'user', inputAdmissionReceipt,
+            origin: { kind: 'session', session: persona, messageId: localId },
+          }),
+        });
+        expect(params.messageQueue.size()).toBe(1);
+        if (setter && setAfterInput) await setGoal(setter);
+        const tryAutonomousAction = async () => {
+          const typedTurns = fixture.requests.filter(({ method }) => method === 'turn/start');
+          expect(typedTurns).toHaveLength(1);
+          const threadId = typedTurns[0]?.params.threadId;
+          if (typeof threadId !== 'string') throw new Error('The typed turn has no Codex thread');
+          if (native === 'create' || native === 'replace') {
+            const objective = 'Codex chose a new objective';
+            fixture.emitNotification('thread/goal/updated', { threadId,
+              goal: { threadId, objective, status: 'active', updatedAt: 1776272520 } });
+            await vi.waitFor(() => expect(JSON.stringify(harness.session.getMetadataSnapshot())).toContain(objective));
+          }
+          if (native === 'pause-resume') {
+            await setGoal('collaborator', { status: 'paused' });
+            await setGoal('collaborator', { status: 'active' });
+          }
+          const host = applyRunnerMcpSessionContext(harness.session as ApiSessionClient, {});
+          const mcp = createHappierMcpServer(host);
+          const client = new Client({ name: 'codex-goal-actions', version: '1' });
+          const [transport, endpoint] = InMemoryTransport.createLinkedPair();
+          try {
+            await mcp.mcp.connect(endpoint);
+            await client.connect(transport);
+            fixture.emitNotification('turn/started', { threadId, turn: { id: autonomousTurnId, status: 'inProgress' } });
+            await vi.waitFor(() => expect(observedAutonomousTurn).toBe(true));
+            const response = await client.callTool({ name: 'action_execute', arguments: { actionId: SESSION_LIST_ACTION_ID_V1, input: {} } });
+            const block = Array.isArray(response.content) ? response.content.find(value => value.type === 'text') : undefined;
+            if (block?.type !== 'text') throw new Error('MCP Action returned no text result');
+            const parsed = JSON.parse(block.text);
+            if (allowed) {
+              expect(parsed).toMatchObject({ sessions: [] });
+              expect(daemon.actionRequestCount).toBe(1);
+              if (sender === 'collaborator') expect(actionAccountId).toBe(accountId('collaborator'));
+            } else {
+              expect(parsed).toMatchObject({ errorCode: 'target_unavailable',
+                details: { diagnostic: { reason: 'turn_witness_absent' } } });
+              expect(daemon.actionRequestCount).toBe(0);
+            }
+          } finally {
+            fixture.emitNotification('turn/completed', { threadId, turn: { id: autonomousTurnId, status: 'completed' } });
+            await client.close();
+            await mcp.mcp.close();
+          }
+        };
+        await params.onAfterStart?.();
+        const batch = await params.messageQueue.waitForMessagesAndGetAsString(lifetime.signal);
+        if (!batch) throw new Error('The admitted input did not reach the queue');
+        const prompt = batch.message;
+        const turnId = 'codex-goal-typed-turn';
+        params.onBeforeTurnBegin?.(prompt, null);
+        await params.runtime.sendTurnPrompt(prompt.text, {
+          localId, turnId, userMessageSeq: 1,
+          actionRequestAttributionV1: prompt.actionRequestAttributionV1,
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        });
+        await params.runtime.waitForTurnCompletion();
+        await tryAutonomousAction();
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    }, {
+      initiallyMaterialized: true,
+      onTurnStart({ socket, params, turnId }) {
+        for (const [phase, status] of [['started', 'inProgress'], ['completed', 'completed']]) {
+          socket.send(JSON.stringify({ method: `turn/${phase}`,
+            params: { threadId: params.threadId, turn: { id: turnId, status } } }));
+        }
+      },
+    });
+  });
+
   it('gives the Session\u2019s own Account a turn without a known cause until a goal is active or was set here', async () => {
     const harness = createHarness();
     delete harness.deps.createPermissionModeQueueStateFn;

@@ -23,7 +23,7 @@ export type TurnRequester = Readonly<{
    * For work nobody typed. Work that names nobody goes to whoever typed last, where an undefined person is the Session's
    * own Account. Null while that isn't known, which `resolve` finds out.
    */
-  limit: (startedBy: ActionRequestAttributionV1 | undefined) => Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
+  limit: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').SelfStartedTurnLimit;
   /** Undefined is the Session's own Account. Asks the Session's stored messages once if nobody typed in this process yet. */
   resolve: (prompt: PermissionModeQueuedPrompt, signal?: AbortSignal) => Promise<ActionRequestAttributionV1 | undefined>;
   /**
@@ -61,7 +61,15 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     return serverId && accountId
       ? { person: { requestRef: turnId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } } : {};
   };
-  const limit: TurnRequester['limit'] = (startedBy) => {
+  // Stored history still serves ordinary continuations. Only input admitted here can authorize a Goal turn.
+  let hasLocallyAdmittedInput = false;
+  const limit: TurnRequester['limit'] = (startedBy, goalSetterAccountId) => {
+    if (goalSetterAccountId !== undefined) {
+      if (!hasLocallyAdmittedInput) return null;
+      const person = relayed ?? lastTyped?.person ?? undefined;
+      const accountId = person ? person.requester?.accountId : session.ownAccountId;
+      return accountId === goalSetterAccountId ? { person } : null;
+    }
     if (namesPerson(startedBy)) return { person: startedBy };
     return lastTyped === undefined ? null : { person: lastTyped?.person ?? startedBy };
   };
@@ -70,23 +78,28 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     bindSession: (next) => {
       const same = next.sessionId === session.sessionId;
       session = next;
-      if (!same) [lastTyped, relayed, othersWrote] = [whenOpened(), whenOpened(), session.createdHere ? false : undefined];
+      if (!same) {
+        [lastTyped, relayed, othersWrote] = [whenOpened(), whenOpened(), session.createdHere ? false : undefined];
+        hasLocallyAdmittedInput = false;
+      }
     },
     observe: (message) => {
+      const sentFor = readRelayedSender(message, session.ownAccountId);
       if (isWrittenByAnother(message, session.ownAccountId)) othersWrote = true;
       const sender = readTypedSender(message, session.ownAccountId);
+      hasLocallyAdmittedInput = (sender !== null || sentFor !== undefined) && !isContinuationLocalId(message.localId);
       if (sender) [lastTyped, relayed] = [sender, null];
       else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
         // The person a stopped turn goes on for already had these limits applied.
         const goesOnFor = message.actionRequestAttributionV1;
         lastTyped = { person: goesOnFor && isFromAnotherPersonV1(goesOnFor, session.ownAccountId) ? goesOnFor : null };
       } else {
-        const sentFor = readRelayedSender(message, session.ownAccountId);
         if (sentFor) relayed = sentFor;
       }
       return keepsItsSender(message, session.ownAccountId);
     },
     resolve: async (prompt, signal) => {
+      if (prompt.hostContextOnly) hasLocallyAdmittedInput = false;
       const startedBy = prompt.actionRequestAttributionV1;
       if (!prompt.hostContextOnly && !prompt.nobodyTyped || namesPerson(startedBy)) return startedBy;
       const limited = () => limit(relayed ?? startedBy);
@@ -110,6 +123,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     },
     typedInTerminal: (turnId) => {
       [lastTyped, relayed] = [{ person: null }, null];
+      hasLocallyAdmittedInput = true;
       return ownAccount(turnId);
     },
     withoutCause: async (turnId) => {

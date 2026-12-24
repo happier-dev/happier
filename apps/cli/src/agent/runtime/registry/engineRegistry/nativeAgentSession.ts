@@ -3272,6 +3272,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 session: hostRuntimeParams.session,
                 source: acpToolNormalizationSource,
             });
+            const nativeWorkState = readAgentSessionCapabilities(params.agent.richDefinition?.definition);
             const workState = createNativeAgentSessionWorkStateService({
                 session: hostRuntimeParams.session,
                 pluginId: identity.pluginId,
@@ -3279,9 +3280,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 agentId: params.agent.id,
                 occurrenceId: identity.occurrenceId,
                 declarations: [
-                    ...(readAgentSessionCapabilities(params.agent.richDefinition?.definition)?.workStateSources ?? []),
+                    ...(nativeWorkState?.workStateSources ?? []),
                     { id: 'acp-plan', itemKinds: ['todo'] },
                 ],
+                nativeGoalSourceId: nativeWorkState?.goals?.source,
                 isCurrent: identity.isCurrent,
                 readOwnerRuntimeFactsPublisher: () => publishOwnerRuntimeFactsAfterOpen,
                 ...(hostRuntimeParams.recordRuntimeLimitMeasurement
@@ -3948,7 +3950,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionCapabilities: sessionCapabilities ?? null,
                         executionRunCapabilities: readAgentExecutionRunCapabilities(params.agent.richDefinition?.definition),
                     }),
-                    ...(nativeGoals ? { goals: nativeGoals } : {}),
+                    ...(nativeGoals ? { goals: nativeGoals, goalTurnAuthority: workState.goalTurnAuthority } : {}),
                     prepareNativeGoalOwner: hostRuntimeParams.prepareNativeGoalOwner,
                     ...(sessions.catalog ? { catalog: sessions.catalog } : {}),
                     ...(sessions.usageLimitRecovery

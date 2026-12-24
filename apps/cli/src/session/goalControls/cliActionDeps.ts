@@ -9,6 +9,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
+import type { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
@@ -16,7 +17,7 @@ type GoalActionDeps = Pick<ActionExecutorDeps, 'sessionGoalGet' | 'sessionGoalSe
 
 export function createCliGoalActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
+  { callMachineAction, callSessionRpcForTransport, callSessionActionRpc, readSessionActionRpcOrigin, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
     callMachineAction: CliMachineActionCall;
     callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
     normalizeStringValue: (value: unknown) => string | null;
@@ -27,7 +28,7 @@ export function createCliGoalActionDeps(
     code: string;
     candidates?: string[];
   }>>;
-  }>,
+  }> & Pick<ReturnType<typeof createCliSessionActionTransport>, 'callSessionActionRpc' | 'readSessionActionRpcOrigin'>,
 ): GoalActionDeps {
 
   let initialSessionGoalTransport = params.initialSessionGoalTransport;
@@ -68,6 +69,10 @@ export function createCliGoalActionDeps(
         ...(options?.context ? { context: options.context, authority, authorization: options.context.rpcSessionAuthorization } : {}),
         ...(signal ? { signal } : {}), effectActionId: `session.goal.${machineOperation}`,
       });
+    const agentGoalContext = operation === 'set' && options?.context?.actionCaller?.kind === 'session'
+      ? options.context : undefined;
+    const method = operation === 'get' ? SESSION_RPC_METHODS.SESSION_GOAL_GET
+      : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR : SESSION_RPC_METHODS.SESSION_GOAL_SET;
     const invokeBoundSessionRpc = params.invokeBoundSessionRpc;
     if (sessionId === params.sessionId && invokeBoundSessionRpc) {
       const metadata = params.getCurrentSessionMetadata?.() ?? null;
@@ -85,15 +90,9 @@ export function createCliGoalActionDeps(
         signal,
         stageWorkStateMutation: params.stageWorkStateMutation,
         callMachineGoalRpc: relayGoal,
-        callLiveSessionRpc: async () => await invokeBoundSessionRpc(
-          operation === 'get'
-            ? SESSION_RPC_METHODS.SESSION_GOAL_GET
-            : operation === 'clear'
-              ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR
-              : SESSION_RPC_METHODS.SESSION_GOAL_SET,
-          request,
-          signal,
-        ),
+        callLiveSessionRpc: async () => agentGoalContext
+          ? await invokeBoundSessionRpc(method, request, signal, readSessionActionRpcOrigin(method, agentGoalContext))
+          : await invokeBoundSessionRpc(method, request, signal),
       });
     }
 
@@ -143,17 +142,9 @@ export function createCliGoalActionDeps(
       ...(operation === 'set' ? { request } : {}),
       // Goal preparation, native confirmation and inactive resume share the
       // admitted caller's lifetime; transport setup keeps its own existing bound.
-      callLiveSessionRpc: async () => await callSessionRpcForTransport(
-        transport,
-        operation === 'get'
-          ? SESSION_RPC_METHODS.SESSION_GOAL_GET
-          : operation === 'clear'
-            ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR
-            : SESSION_RPC_METHODS.SESSION_GOAL_SET,
-        request,
-        signal,
-        null,
-      ),
+      callLiveSessionRpc: async () => agentGoalContext
+        ? await callSessionActionRpc(transport, method, request, agentGoalContext)
+        : await callSessionRpcForTransport(transport, method, request, signal, null),
       // The registered daemon Goal handler already admitted this transport.
       // Missing custody there is a wiring failure, never a relay back to itself.
       ...(admittedTransport ? {} : { callMachineGoalRpc: relayGoal }),

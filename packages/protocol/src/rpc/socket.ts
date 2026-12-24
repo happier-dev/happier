@@ -218,6 +218,7 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
     || unscoped === CREW_UPDATE_ACTION_ID_V1
     || unscoped === 'skills.read'
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
     || unscoped === RPC_METHODS.SESSION_USER_ACTION_ANSWER
     || unscoped === SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY
     || unscoped === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET
@@ -447,6 +448,8 @@ export type SocketRpcRequestPayload = Readonly<{
   answeringClient?: SocketRpcAnsweringClientV1;
   /** Verified relay stamps only; receiver defaults missing authority to automation. */
   callerAuthority?: ActionRequiredAuthority;
+  /** Home-admitted Goal writer. Outside the Session write envelope for older hosts. */
+  actingAccountId?: string;
   /** Home-validated source Machine stamp; never accepted from an inbound header. */
   sessionActionOrigin?: SessionActionRpcOriginV1;
   callerInputConstraints?: CallerInputConstraintsV1;

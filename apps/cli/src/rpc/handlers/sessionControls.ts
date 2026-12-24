@@ -97,10 +97,7 @@ export type SessionRuntimeControls = {
   observeCloudTranscript?: (signal?: AbortSignal) => Promise<SessionCloudTranscriptObservationResultV1>;
   setGoal?: (
     objective: string | undefined,
-    options?: Readonly<{
-      status?: string;
-      tokenBudget?: number | null;
-    }>,
+    options?: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions,
   ) => unknown;
   clearGoal?: () => unknown;
   listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
@@ -488,9 +485,15 @@ export function registerSessionControlHandlers(
     if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
       return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET);
     }
+    const origin = context?.sessionActionOrigin;
+    const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
     const objective = parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined;
     const result = readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
       ...(parsed.data.status ? { status: parsed.data.status } : {}),
+      ...(setterAccountId ? { setter: {
+        accountId: setterAccountId,
+        ...(parsed.data.objective === undefined ? {} : { objective: parsed.data.objective }),
+      } } : {}),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
         ? { tokenBudget: parsed.data.tokenBudget ?? null }
         : {}),

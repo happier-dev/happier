@@ -4643,6 +4643,20 @@ the same SDK work-state publisher. Missing or malformed Goal payloads leave the
 retained projection intact. This is development-source behavior; the composed
 Stop/Resume replay remains required on the loaded runner.
 
+A live Codex Goal can give self-started turns the usual Agent Action rights
+of the Account that set it. Home forwards the admitted Account for App and
+CLI writes. An Agent write uses its current turn's requester. The Session
+host uses the setter only while its latest locally admitted input is also
+from that Account. A Goal Codex creates or replaces itself has no setter.
+A clear or edit by a different Account withdraws the previous setter.
+The host keeps these facts in memory. After a restart a fresh Happier Goal
+write and input establish them again.
+
+Codex does not tag the turns it starts for a Goal. Any self-started primary
+turn while the Goal and input match uses those same Agent rights, until the
+next input changes the attribution. Person-only Actions and approval
+requirements still apply.
+
 In 0.3 development source, the Session metadata publication owner and the
 inactive daemon's work-state delivery compare the effective Goal before and after
 the successful work-state commit, including a clear. Both use the same effective-Goal
