@@ -36,7 +36,6 @@ import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentio
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { eraseMachineMaintenancePoliciesForAccountInTx } from '@/app/machines/machineMaintenancePolicy';
-import { eraseManagedServerRepairCredentialsInTx } from '@/app/machines/repairCredential';
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
 import { readMachineAccessGrantsForAccountErasureInTx } from "@/app/machines/machineAccessEffects";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -1194,7 +1193,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const outside = makeInitialOutsideAccountErasure(await readAccountErasureBrokerOperationsInTx(tx, input.accountId), process.env);
         const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await tx.managedMachine.deleteMany({ where: managedMachineWhere });
-        await eraseManagedServerRepairCredentialsInTx(tx, input.accountId);
         await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
         await deleteErasedAccountMachinesInTx(tx, { accountId: input.accountId,
             machineIds: machines.map(machine => machine.id), machineAccountIds: erasureScope.machineAccountIds });
