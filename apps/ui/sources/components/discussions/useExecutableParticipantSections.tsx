@@ -41,6 +41,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { participantStartAsKey } from '@/components/sessions/authoring/useParticipantStartAs';
+import type { WhoChoiceFacts } from '@/components/sessions/authoring/ContextualStartComposer';
 import { SessionServerStartDraftRecipeEditor } from '@/components/sessions/new/SessionServerStartDraftRecipeEditor';
 import type { SessionServerStartDraftSeed, SessionServerStartDraftTarget } from '@/components/sessions/new/serverStartDraftComposer';
 
@@ -61,7 +62,7 @@ function readinessSubtitle(readiness: ExecutableParticipantSectionOption['readin
   return readinessCause(readiness) ?? fallback;
 }
 
-export type ExecutableParticipantSectionOption = SelectionListOption & Readonly<{
+export type ExecutableParticipantSectionOption = SelectionListOption & WhoChoiceFacts & Readonly<{
   /** A selected launch/Session has full facts; a not-yet-configured model target has Machine facts only. */
   readiness?: SessionReadinessV1 | MachineSpawnReadiness | null;
   repair?: SessionReadinessRepairV1 | null;
@@ -259,6 +260,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         ) } : {}),
         disabled: busy,
         readiness: candidate.readiness,
+        pick: readinessCause(candidate.readiness) === null,
         repair: candidate.repair,
         onHighlight: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
         onPressIn: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
@@ -314,8 +316,8 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       resolveMachineSpawnReadiness({ machine, selectedMachineId: machine.id, scope: input.accountLifetime.scope })]));
     const models: ExecutableParticipantSectionOption[] = candidates.candidates.flatMap(candidate => candidate.kind === 'model' && matches(candidate.label)
       ? [{ id: candidate.key, label: candidate.label, subtitle: readinessSubtitle(candidate.readiness, ''), icon: modelMark, disabled: busy,
-          readiness: candidate.readiness, repair: candidate.repair, onHighlight: () => onReadinessSessionChange?.(null),
-          onPressIn: () => onReadinessSessionChange?.(null), onSelect: () => onChoose(candidate.selection) }] : []);
+          readiness: candidate.readiness, pick: readinessCause(candidate.readiness) === null, repair: candidate.repair,
+          onHighlight: () => onReadinessSessionChange?.(null), onPressIn: () => onReadinessSessionChange?.(null), onSelect: () => onChoose(candidate.selection) }] : []);
     // Nothing of the viewer's can answer (lab flOpinion:emptyP): every Machine of theirs is not ready and every
     // listed Session of theirs runs on one of them. Said once, leading the list, from the facts the rows already
     // carry; Bots run with their Team's setup and stay choosable. Unknown readiness never counts as not ready.

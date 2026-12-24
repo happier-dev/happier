@@ -81,7 +81,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             }));
             const options = [...gone, ...rows].filter(matches).map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));
-                return { ...present(row), disabled: row.unavailable !== undefined && !saved,
+                return { ...present(row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined,
                     detailContent: () => <StartAsDetailsBody row={row} composerFacts={[]} />,
                     onSelect: () => {
                         const place = typeof placement === 'function' ? placement() : placement;

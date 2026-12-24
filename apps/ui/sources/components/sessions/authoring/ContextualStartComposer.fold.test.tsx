@@ -232,32 +232,49 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
         })}
       />,
     );
-    // Whoever is chosen stands first, then the mixed picks in their kinds' sections; Show all stays a row under them.
+    // Whoever is chosen stands first, then one of each other kind; Show all stays a row under them.
     expect(shownIds(screen)).toEqual([
       'session:4',
       'model:0',
       'model:1',
-      'model:2',
-      'session:0',
       'bot:0',
       'who:show-all',
     ]);
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
-    // The open list keeps it first, and a tile ticked there stays where it is.
-    const opened = [
-      'session:4',
-      'model:0',
-      'model:1',
-      'model:2',
-      ...options('session', 6).map((option) => option.id).filter((id) => id !== 'session:4'),
-      'bot:0',
-      'bot:1',
+    // The open list keeps whoever is chosen first too, so a choice made far down it stays in sight at the top.
+    const opened = (chosen: readonly string[]) => [
+      ...chosen,
+      ...[...options('model', 3), ...options('session', 6), ...options('bot', 2)]
+        .map((option) => option.id).filter((id) => !chosen.includes(id)),
       'people',
     ];
-    expect(shownIds(screen)).toEqual(opened);
+    expect(shownIds(screen)).toEqual(opened(['session:4']));
     await screen.update(<Composer source={source({ models: 3, sessions: 6, bots: 2, selected: ['session:4', 'bot:1'] })} />);
-    expect(shownIds(screen)).toEqual(opened);
+    expect(shownIds(screen)).toEqual(opened(['session:4', 'bot:1']));
     await screen.unmount();
+  });
+
+  it('folds to one ready choice of each kind and keeps the others, not ready or not for this start, in Show all', async () => {
+    const later = (section: string, ...ids: readonly string[]): ContextualStartSource['sections'][number] => {
+      const base = source({ models: 4, sessions: 4, bots: 1 }).sections.find((entry) => entry.section.id === section)!;
+      if (base.section.kind !== 'static') throw new Error('Expected a listed kind');
+      return { ...base, section: { ...base.section, options: base.section.options.map((option) =>
+        ids.includes(option.id) ? { ...option, pick: false } : option) } };
+    };
+    const mixed: ContextualStartSource = { enabled: true, where: null, selectedIds: new Set(), sections: [
+      later('agents-models', 'model:0', 'model:1'), later('agents-sessions', 'session:0'), later('agents-bots', 'bot:0')] };
+    const screen = await renderScreen(<Composer source={mixed} />);
+    // Two more ready ones fill the short list; nothing unready comes before a ready choice.
+    expect(shownIds(screen)).toEqual(['model:2', 'model:3', 'session:1', 'session:2', 'who:show-all']);
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    expect(shownIds(screen)).toEqual([...options('model', 4), ...options('session', 4), ...options('bot', 1)].map((option) => option.id));
+    await screen.unmount();
+    // Nothing ready at all: the first ones still lead to their fix.
+    const none = await renderScreen(<Composer source={{ ...mixed, sections: [
+      later('agents-models', ...options('model', 4).map((option) => option.id)),
+      later('agents-sessions', ...options('session', 4).map((option) => option.id))] }} />);
+    expect(shownIds(none)).toEqual(['model:0', 'model:1', 'session:0', 'session:1', 'who:show-all']);
+    await none.unmount();
   });
 
   it('fills an absent kind from the next candidates and shows a short list whole with people after it', async () => {
@@ -269,8 +286,6 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       'session:0',
       'session:1',
       'session:2',
-      'session:3',
-      'session:4',
       'who:show-all',
     ]);
     await long.unmount();

@@ -199,10 +199,17 @@ export function ContextualStartWhere({ model, presentation = 'inline', part }: R
 }
 
 /**
- * The folded Who list (lab flows `ask`): about four mixed top picks, so the question and what they can
- * read stay in reach without scrolling. Presentation only; the owner's ranking decides which ones.
+ * The folded Who list (lab flows `ask`): one ready pick of each kind, about four in all, so the question and what they
+ * can read stay in reach without scrolling. Presentation only; the owner's ranking decides which ones.
  */
-const WHO_PREVIEW = { total: 6, role: 1, preset: 1, newAgent: 2, session: 1, bot: 1, engine: 1 } as const;
+const WHO_PREVIEW = { picks: 4, whole: 6 } as const;
+
+/**
+ * What a kind's owner already knows about its choice: `pick: false` says it isn't ready, or that this start can't tell
+ * it is one for the job. It then waits in Show all instead of standing among the folded picks.
+ */
+export type WhoChoiceFacts = Readonly<{ pick?: boolean }>;
+const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pick !== false;
 
 /**
  * Under All the list is sectioned by kind, each under its owner's heading, in this order and only when it has choices
@@ -316,8 +323,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
     const single = choice === 'single';
-    // Null while folded. Show all keeps what was chosen then in front, so a tile ticked in the open list stays put.
-    const [expandedLead, setExpandedLead] = React.useState<ReadonlySet<string> | null>(null);
+    const [showingAll, setShowingAll] = React.useState(false);
     const [localWhoFilter, setLocalWhoFilter] = React.useState<WhoFilter>('all');
     const tabFilter = useDetailsTabPresentationField(presentationKey ? `contextual-start:${presentationKey}:who-filter` : null);
     const whoFilter = tabFilter ? WHO_FILTER_KINDS.find(kind => kind === tabFilter.value) ?? 'all' : localWhoFilter;
@@ -428,9 +434,10 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
-        const foldable = candidates.length > WHO_PREVIEW.total && whoQuery.trim() === '';
-        if (expandedLead || !foldable) {
-            const leads = (option: SelectionListOption) => whoQuery.trim() === '' && expandedLead?.has(option.id) === true;
+        const foldable = candidates.length > WHO_PREVIEW.whole && whoQuery.trim() === '';
+        if (showingAll || !foldable) {
+            // A long open list keeps whoever is chosen at its top too, in sight wherever the choice was made.
+            const leads = (option: SelectionListOption) => foldable && !single && selectedIds.has(option.id);
             const kinds = byKind([...agentSections, ...peopleSections]).flatMap(section => {
                 const rest = section.kind === 'static' && section.options.some(leads)
                     ? { ...section, options: section.options.filter(option => !leads(option)) } : section;
@@ -440,8 +447,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 ...chosenFirst(candidates.map(candidate => candidate.option).filter(leads)),
                 ...splitWhoCommands([...kinds, ...addSection])] }, selectedIds };
         }
-        // Lab flows `ask`: a short mixed list of top picks. Whatever is chosen (or open) leads, then the
-        // owner's first new agents, Session and Bot, in the order the owner already ranks them.
+        // Lab flows `ask`: a short mixed list of top picks. Whatever is chosen leads, then one ready choice of each
+        // kind, in the order the owner already ranks them.
         const shown = new Set<string>();
         const top: Array<Readonly<{ option: SelectionListOption; sectionId: string }>> = [];
         const pinnedOf = new Map<string, number>();
@@ -453,24 +460,17 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             pinnedOf.set(category, (pinnedOf.get(category) ?? 0) + 1);
         }
         // A chosen row counts toward its kind, so the picks stay mixed (lab: chosen model, model, Session, Bot).
-        const take = (category: string, quota: number) => {
-            let count = quota - (pinnedOf.get(category) ?? 0);
-            for (const { option, category: kind, sectionId } of candidates) {
-                if (count <= 0 || shown.size >= WHO_PREVIEW.total) return;
-                if (kind !== category || shown.has(option.id)) continue;
-                shown.add(option.id); top.push({ option, sectionId }); count -= 1;
+        const offers = candidates.filter(({ option }) => !shown.has(option.id));
+        const ready = offers.filter(({ option }) => isReadyPick(option));
+        // Nothing ready: the first ones still lead to what they need. A short list fills up with each kind's next choice.
+        const queues = WHO_SECTION_ORDER.map(kind => ({ kind,
+            waiting: (ready.length > 0 || shown.size > 0 ? ready : offers).filter(entry => entry.category === kind) }));
+        for (let round = 1; queues.some(queue => queue.waiting.length > 0) && (round === 1 || shown.size < WHO_PREVIEW.picks); round += 1) {
+            for (const { kind, waiting } of queues) {
+                if ((pinnedOf.get(kind) ?? 0) >= round || (round > 1 && shown.size >= WHO_PREVIEW.picks)) continue;
+                const next = waiting.shift();
+                if (next) { shown.add(next.option.id); top.push(next); }
             }
-        };
-        take('role', WHO_PREVIEW.role);
-        take('preset', WHO_PREVIEW.preset);
-        take('newAgent', WHO_PREVIEW.newAgent);
-        take('session', WHO_PREVIEW.session);
-        take('bot', WHO_PREVIEW.bot);
-        take('engine', WHO_PREVIEW.engine);
-        // A kind with nothing to offer leaves its place to the next candidates in the owner's order.
-        for (const { option, sectionId } of candidates) {
-            if (shown.size >= WHO_PREVIEW.total) break;
-            if (!shown.has(option.id)) { shown.add(option.id); top.push({ option, sectionId }); }
         }
         const stateRows = agentSections.flatMap(section => section.kind === 'static'
             ? section.options.filter(option => isState(option) && option.id !== 'sessions:more') : []);
@@ -478,7 +478,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             id: 'who:show-all', testID: 'second-opinion.reviewers-more', command: true,
             icon: <Icon name="caret-down" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.showAllReviewers', { count: candidates.length }),
-            disabled: busy, onSelect: () => setExpandedLead(new Set(lead.map(option => option.id))),
+            disabled: busy, onSelect: () => setShowingAll(true),
         };
         // The picks keep their kinds' sections and headings, in the owner's order within each.
         const topSections = byKind(agentSections).flatMap((section): SelectionListSectionDescriptor[] => {
@@ -494,7 +494,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expandedLead, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
