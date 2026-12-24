@@ -1407,7 +1407,7 @@ export const de: TranslationStructure = {
             apply: "Code anwenden",
             redeemReward: "Apple-Empfehlungsprämie einlösen",
             rewardUnavailable: "Für diesen Tarif ist keine Apple-Empfehlungsprämie verfügbar.",
-            shareDescription: "Verdiene bis zu einen Monat deines Tarifs, sobald dein Freund den zweiten Monat bezahlt hat.",
+            shareDescription: "Verdiene bis zu einen Monat deines Tarifs, sobald dein Freund den zweiten Monat bezahlt hat. Das zählt bis zu 12-mal im Jahr.",
             applied: "Code angewendet.",
             claimed: "Dieses Konto hat bereits eine Empfehlung oder Partnerzuordnung.",
             unavailable: "Dieser Empfehlungslink ist nicht verfügbar.",

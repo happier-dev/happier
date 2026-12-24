@@ -1597,7 +1597,7 @@ export const ca: TranslationStructure = {
             apply: "Aplica el codi",
             redeemReward: "Bescanvia una recompensa de referència a Apple",
             rewardUnavailable: "No hi ha cap recompensa de referència a Apple disponible per a aquest pla.",
-            shareDescription: "Guanya fins a un mes del teu pla quan el teu amic pagui el segon mes.",
+            shareDescription: "Guanya fins a un mes del teu pla quan el teu amic pagui el segon mes. Compta fins a 12 vegades l’any.",
             applied: "Codi aplicat.",
             claimed: "Aquest compte ja està vinculat a una invitació o afiliació.",
             unavailable: "Aquest enllaç d’invitació no està disponible.",

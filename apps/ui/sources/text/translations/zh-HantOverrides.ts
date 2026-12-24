@@ -1626,7 +1626,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             apply: "套用代碼",
             redeemReward: "兌換 Apple 推薦獎勵",
             rewardUnavailable: "此方案沒有可用的 Apple 推薦獎勵。",
-            shareDescription: "好友支付第二個月的費用後，你可獲得最多一個月的目前方案。",
+            shareDescription: "好友支付第二個月的費用後，你可獲得最多一個月的目前方案。每年最多計 12 次。",
             applied: "代碼已套用。",
             claimed: "此帳戶已有推薦或推廣歸屬。",
             unavailable: "此推薦連結無法使用。",

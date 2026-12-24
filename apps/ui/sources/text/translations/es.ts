@@ -1630,7 +1630,7 @@ export const es: TranslationStructure = {
             apply: "Aplicar código",
             redeemReward: "Canjear una recompensa de Apple por recomendación",
             rewardUnavailable: "No hay recompensas de Apple por recomendación disponibles para este plan.",
-            shareDescription: "Gana hasta un mes de tu plan cuando tu amigo pague su segundo mes.",
+            shareDescription: "Gana hasta un mes de tu plan cuando tu amigo pague su segundo mes. Cuenta hasta 12 veces al año.",
             applied: "Código aplicado.",
             claimed: "Esta cuenta ya tiene una invitación o afiliación.",
             unavailable: "Este enlace de invitación no está disponible.",

@@ -26624,7 +26624,7 @@ const enPlanSurface = {
             apply: "Apply code",
             redeemReward: "Redeem an Apple referral reward",
             rewardUnavailable: "No Apple referral reward is available for this plan.",
-            shareDescription: "Earn up to one month of your plan after a friend pays for their second month.",
+            shareDescription: "Earn up to one month of your plan after a friend pays for their second month. This counts up to 12 times a year.",
             applied: "Code applied.",
             claimed: "This account already has an attribution.",
             unavailable: "This referral link is unavailable.",

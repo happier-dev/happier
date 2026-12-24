@@ -1579,7 +1579,7 @@ export const fr: TranslationStructure = {
             apply: "Appliquer le code",
             redeemReward: "Utiliser une récompense de parrainage Apple",
             rewardUnavailable: "Aucune récompense de parrainage Apple n’est disponible pour cette offre.",
-            shareDescription: "Gagnez jusqu’à un mois de votre forfait après le deuxième mois payé par votre filleul.",
+            shareDescription: "Gagnez jusqu’à un mois de votre forfait après le deuxième mois payé par votre filleul. Cela compte jusqu’à 12 fois par an.",
             applied: "Code appliqué.",
             claimed: "Cette personne est déjà associée à un parrainage ou à une affiliation.",
             unavailable: "Ce lien de parrainage est indisponible.",

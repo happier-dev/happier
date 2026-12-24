@@ -1614,7 +1614,7 @@ export const ja: TranslationStructure = {
             apply: "コードを適用",
             redeemReward: "Apple の紹介特典を引き換える",
             rewardUnavailable: "このプランで利用できる Apple の紹介特典はありません。",
-            shareDescription: "友達が2か月目の料金を支払うと、現在のプランが最大1か月無料になります。",
+            shareDescription: "友達が2か月目の料金を支払うと、現在のプランが最大1か月無料になります。対象は年に12回までです。",
             applied: "コードを適用しました。",
             claimed: "このアカウントにはすでに紹介または提携先が登録されています。",
             unavailable: "この紹介リンクは利用できません。",
