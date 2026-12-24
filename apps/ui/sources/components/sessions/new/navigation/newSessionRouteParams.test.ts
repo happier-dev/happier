@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    buildNewSessionInFolderRouteParams,
     buildNewSessionLaunchRouteParams,
     buildMachinePickerRouteParams,
     buildProfilePickerRouteParams,
@@ -39,6 +40,22 @@ describe('buildNewSessionLaunchRouteParams', () => {
             directory: '/repo',
             draftId: 'draft-id',
         });
+    });
+});
+
+describe('buildNewSessionInFolderRouteParams', () => {
+    it('starts without a folder in a folder of a machine’s Chats, whatever folder was used last', () => {
+        expect(buildNewSessionInFolderRouteParams({ draftId: 'draft-id', folder: {
+            folderId: 'ideas', serverId: 'server-2', workspaceScopeHint: { serverId: 'server-2', machineId: 'machine-1', rootPath: '/repo' },
+            workspace: { t: 'managedSessions', serverId: 'server-2', machineId: 'machine-1' },
+        } })).toEqual({ draftId: 'draft-id', spawnServerId: 'server-2', machineId: 'machine-1', directoryKind: 'managed', sectionId: 'ideas' });
+    });
+
+    it('starts in the checkout of a Project’s folder', () => {
+        expect(buildNewSessionInFolderRouteParams({ draftId: 'draft-id', folder: {
+            folderId: 'hotfixes', serverId: 'server-2', workspaceScopeHint: { serverId: 'server-2', machineId: 'machine-1', rootPath: '/repo' },
+            workspace: { t: 'workspaceRef', serverId: 'server-2', workspaceRefId: 'shop' },
+        } })).toEqual({ draftId: 'draft-id', spawnServerId: 'server-2', machineId: 'machine-1', directory: '/repo', sectionId: 'hotfixes' });
     });
 });
 

@@ -1,4 +1,5 @@
 export { readNewSessionRouteParams, type NewSessionRouteDto } from '@/components/appShell/workspace/promptLinkParams';
+import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
 function buildNewSessionContextRouteParams(params: Readonly<{
     dataId?: string | null;
@@ -19,6 +20,8 @@ function buildNewSessionContextRouteParams(params: Readonly<{
 export function buildNewSessionLaunchRouteParams(params: Readonly<{
     draftId: string;
     directory?: string | null;
+    /** `managed`: the Session starts without a folder, also when another one was used last. */
+    directoryKind?: 'managed' | null;
     machineId?: string | null;
     targetServerId?: string | null;
     worktree?: string | null;
@@ -27,6 +30,7 @@ export function buildNewSessionLaunchRouteParams(params: Readonly<{
 }>): Readonly<{
     draftId: string;
     directory?: string;
+    directoryKind?: 'managed';
     machineId?: string;
     spawnServerId?: string;
     worktree?: string;
@@ -36,10 +40,28 @@ export function buildNewSessionLaunchRouteParams(params: Readonly<{
         draftId: params.draftId,
         ...(params.machineId ? { machineId: params.machineId } : {}),
         ...(params.directory ? { directory: params.directory } : {}),
+        ...(params.directoryKind ? { directoryKind: params.directoryKind } : {}),
         ...(params.worktree ? { worktree: params.worktree } : {}),
         ...(params.targetServerId ? { spawnServerId: params.targetServerId } : {}),
         ...(params.sectionId ? { sectionId: params.sectionId } : {}),
     };
+}
+
+/** "New session here" in a folder starts where that folder's Sessions work: its checkout, or no folder in a machine's Chats. */
+export function buildNewSessionInFolderRouteParams(params: Readonly<{
+    draftId: string;
+    folder: Pick<Extract<SessionListIndexItem, { type: 'header' }>,
+        'folderId' | 'folderWorkspace' | 'serverId' | 'workspace' | 'workspaceScopeHint'>;
+}>): ReturnType<typeof buildNewSessionLaunchRouteParams> {
+    const { draftId, folder } = params;
+    const workspace = folder.folderWorkspace ?? folder.workspace;
+    const managed = workspace?.t === 'managedSessions' ? workspace : null;
+    const checkout = workspace?.t === 'workspaceScope' ? workspace : managed ? null : folder.workspaceScopeHint;
+    return buildNewSessionLaunchRouteParams({
+        draftId, targetServerId: folder.serverId, sectionId: folder.folderId,
+        machineId: checkout?.machineId ?? managed?.machineId, directory: checkout?.rootPath,
+        directoryKind: managed ? 'managed' : null,
+    });
 }
 
 export function buildSecretRequirementRouteParams(params: Readonly<{

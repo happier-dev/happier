@@ -171,7 +171,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
 import { useSessionListBranches } from './useSessionListBranches';
-import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
+import { buildNewSessionInFolderRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -2038,14 +2038,7 @@ export function useSessionListViewStateFromPaneState(
     const router = useRouter();
     const handleCreateSessionInSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         if (!captureActiveServerAccountScopeLifetime() || !item.folderId) return;
-        const workspace = item.folderWorkspace ?? item.workspace;
-        const projectScope = workspace?.t === 'workspaceScope' ? workspace
-            : workspace?.t === 'managedSessions' ? null : item.workspaceScopeHint;
-        router.push({ pathname: '/new', params: buildNewSessionLaunchRouteParams({
-            draftId: randomUUID(), targetServerId: item.serverId, sectionId: item.folderId,
-            machineId: projectScope?.machineId ?? (workspace?.t === 'managedSessions' ? workspace.machineId : null),
-            directory: projectScope?.rootPath,
-        }) } as never);
+        router.push({ pathname: '/new', params: buildNewSessionInFolderRouteParams({ draftId: randomUUID(), folder: item }) } as never);
     }, [router]);
 
     const handleRenameSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
