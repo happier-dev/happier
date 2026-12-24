@@ -1391,6 +1391,8 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             acceptedTailCursor: string | null;
             resource: ExternalSessionFollowResource;
             acquireFollowLease: FollowLeaseAcquirer;
+            /** The Session read that admitted this link. */
+            admittedSession?: FollowStatusAdmission;
             requestTranscriptRefresh: CursorRefreshRequester;
             onSourceReplaced?: () => Promise<void>;
         }>) {
@@ -1423,6 +1425,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     reconciliation = await reconcile(input.sessionId, {
                         activeReason: 'viewer_attached',
                         propagateAcquisitionError: true,
+                        ...(input.admittedSession ? { admittedAcquirer: input.acquireFollowLease, admittedSession: input.admittedSession } : {}),
                     });
                 } catch (error) {
                     forgetViewerLease(recordKey);

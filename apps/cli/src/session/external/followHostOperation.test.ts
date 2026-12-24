@@ -69,7 +69,7 @@ const linkedSession = Object.freeze({
     metadata: Object.freeze({}),
     remoteSessionId: ref.remoteSessionId,
     source,
-    rawSession: null,
+    rawSession: Object.freeze({ id: 'linked-session-1' }),
 });
 const observation = Object.freeze({
     resource: Object.freeze({
@@ -1238,7 +1238,8 @@ describe('createExternalSessionFollowHostOperation', () => {
         ) => ({
             state: demanded ? 'observing' : 'idle',
         }));
-        const followLeaseManager = createExternalSessionFollowLeaseManager();
+        const writeFollowStatus = vi.fn(async () => undefined);
+        const followLeaseManager = createExternalSessionFollowLeaseManager({ writeFollowStatus });
         const operation = createExternalSessionFollowHostOperation({
             machineId: 'machine-1',
             followLeaseManager,
@@ -1265,6 +1266,11 @@ describe('createExternalSessionFollowHostOperation', () => {
             status: 'following',
             startingCursor: 'cursor-1',
         });
+        // One read admits the link; the lease and its first status write use what it returned.
+        expect(mocks.loadLinkedExternalSession).toHaveBeenCalledTimes(1);
+        expect(writeFollowStatus).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            admittedSession: { credentials: { token: 'token', encryption: null }, rawSession: linkedSession.rawSession },
+        }));
         expect(transcriptDemand).toHaveBeenCalledTimes(1);
         expect(transcriptDemand).toHaveBeenLastCalledWith({
             resolved: observation,
@@ -1878,6 +1884,8 @@ describe('createExternalSessionFollowHostOperation', () => {
             reason: 'takeover',
         });
 
+        // A later acquisition reads the current link again.
+        expect(mocks.loadLinkedExternalSession).toHaveBeenCalledTimes(2);
         expect(readAfterTranscript.mock.calls.map(([input]) => input.cursor)).toEqual([
             'cursor-accepted',
             'cursor-accepted',

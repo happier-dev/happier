@@ -475,11 +475,13 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                         sessionId: request.sessionId,
                         acceptedTailCursor: cursor,
                         resource,
-                        acquireFollowLease: async (reacquisitionCursor) =>
+                        ...(loaded.session.rawSession ? { admittedSession: { credentials, rawSession: loaded.session.rawSession } } : {}),
+                        acquireFollowLease: async (reacquisitionCursor, admittedForAttach) =>
                             await acquireCanonicalExternalSessionFollowLease({
                                 sessionId: request.sessionId,
                                 machineId: params.machineId,
                                 linked: loaded.session,
+                                ...(admittedForAttach ? { admittedForAttach } : {}),
                                 ...(request.providerSessionTarget ? { providerSessionTarget: true } : {}),
                                 resource,
                                 observation,
