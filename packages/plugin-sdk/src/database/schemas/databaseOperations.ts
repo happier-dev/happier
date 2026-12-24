@@ -161,6 +161,8 @@ export const DatabaseTargetsListInputV1Schema = z.strictObject({
             ])),
         }),
         z.strictObject({ kind: z.literal('project'), accountId: name, installationId: name, projectKey: name }),
+        // The calling Session's own checkout. An Agent has no other way to name its Project.
+        z.strictObject({ kind: z.literal('session') }),
         z.strictObject({ kind: z.literal('catalog'), content: z.optional(z.literal('savedQueries')), teamId: z.optional(name), projectKey: z.optional(name), cursor: z.optional(name) }),
     ]),
     /**

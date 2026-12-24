@@ -24,7 +24,7 @@ import {
     createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage, readSavedDatabaseQueryAction,
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction,
 } from './savedQueries.js';
-import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
+import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseWorktreeAccessChange } from './resources.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from './runtime.js';
 import { createDatabaseInsightProducers } from './insights/findings.js';
@@ -118,7 +118,8 @@ const runtime = createDatabaseRuntime({
             return { ...connections, targets: [...connections.targets, ...linked.targets],
                 completeness: linked.completeness.complete ? connections.completeness : linked.completeness };
         }
-        return worktreeTargets.list({ input: { ...input, scope: input.scope }, ...worktreeRequest(context) });
+        const scope = input.scope.kind === 'session' ? await readSessionWorktreeScope(context) : input.scope;
+        return worktreeTargets.list({ input: { ...input, scope }, ...worktreeRequest(context) });
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);

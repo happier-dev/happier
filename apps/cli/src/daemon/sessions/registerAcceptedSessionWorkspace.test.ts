@@ -340,10 +340,14 @@ describe('accepted Session workspace registration', () => {
         pending.settleWrite('conflict');
         await pending.registration;
         expect(cancelled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        // The Project the checkout belongs to comes with it, so a reader never derives that itself.
+        const statusRow = rows.flatMap(row => row.content?.t === 'plain' && row.content.v.key.kind === 'workspace-ref'
+          && 'rootPath' in row.content.v.value && row.content.v.value.rootPath === root
+          && row.content.v.value.serverId === 'srv_rf10_home' ? [row.content.v.value] : [])[0]!;
         expect(await checkoutRead).toMatchObject({ ok: true, result: { acceptedWorkspace: {
           checkout: { rootPath: root, serverId: 'srv_rf10_home', machineId: 'machine-a' },
           repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repository' },
-        } } });
+        }, acceptedProject: { serverId: 'srv_rf10_home', projectKey: statusRow.projectKey ?? statusRow.id } } });
         return;
       }
       ownerProjection = 'recipient';

@@ -52,6 +52,39 @@ it('carries the existing dotenv scan evidence across the empty target-list Actio
     } finally { await kit.dispose(); }
 });
 
+it('lists the databases of the calling Session’s own Project from its Session alone', async () => {
+    // The host's Session status owner is the boundary; it names the checkout and the Project that checkout belongs to.
+    const session = { id: 'agent-session', createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null };
+    let status: JsonValue = { session, acceptedWorkspace: { checkout: workspace },
+        acceptedProject: { serverId: workspace.serverId, projectKey: scope.projectKey } };
+    const asked: unknown[] = [];
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage,
+        actions: { async execute(actionId: string, input: unknown) { asked.push([actionId, input]); return status; } } as never,
+        worktreeEnvironment: {
+            async listDotenv(selected) {
+                return selected.workspace.workspaceId === workspace.workspaceId && selected.projectKey === scope.projectKey
+                    ? { filesRead: ['.env'], candidates: [
+                        { path: '.env', variable: 'DATABASE_URL', value: 'postgresql://app@localhost/shop' }] }
+                    : undefined;
+            },
+            async readDotenv() { return undefined; },
+        },
+    } });
+    const agent = { ...identity, agentCaller: true, sessionId: 'agent-session' };
+    try {
+        const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        expect(await kit.invokeAction(list, { scope: { kind: 'session' } }, agent)).toMatchObject({ targets: [{
+            label: 'shop', target: { ...scope, source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' } },
+        }] });
+        expect(asked).toEqual([['session.status.get', { sessionId: 'agent-session', includeAcceptedWorkspace: true }]]);
+        await expect(kit.invokeAction(list, { scope: { kind: 'session' } }, identity))
+            .rejects.toMatchObject({ code: 'database_target_unavailable' });
+        status = { session };
+        await expect(kit.invokeAction(list, { scope: { kind: 'session' } }, agent))
+            .rejects.toMatchObject({ code: 'database_target_unavailable' });
+    } finally { await kit.dispose(); }
+});
+
 it('starts the dotenv scan while the launched service projection is pending and preserves service precedence', async () => {
     const targets = createWorktreeDatabaseTargets();
     let unrelatedReads = 0;

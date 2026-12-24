@@ -57,7 +57,7 @@ const selectedExport = { ...read, returnsContent: 'download', approvalInputCusto
 /** C6's one presentation/classification owner. Missing producers contribute no callable Action. */
 const databaseActionDeclarations = {
     [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...read, title: 'List databases',
-        description: 'List the database destinations visible from the selected worktree or Deployment Environment.' },
+        description: 'List the databases you can reach, each with its access level. In a Session, use scope {"kind":"session"} for the databases of this Session\'s Project and {"kind":"catalog"} for saved connections and linked Environments. Pass a result\'s target unchanged to the other database Actions.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
         ...write, dangerLevel: 'writesLocal', changesAccount: true, databaseAccess: 'read', title: 'Connect database', placementBindings: ['primary'],
         confirmationWhen: { presentUserUi: false },

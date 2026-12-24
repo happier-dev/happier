@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createCanonicalJsonSigningInput, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginInvocationContext, type PluginServices,
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { SessionStatusActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
@@ -56,6 +57,20 @@ function admittedScope(scope: WorktreeListScope, identity: Request['identity']) 
         if (machine.machineId !== identity.chosenMachine.machineId) return unavailable();
     }
     return scope;
+}
+/** The calling Session's checkout and Project, as the Session status owner admitted them for this requester. */
+export async function readSessionWorktreeScope(context: PluginInvocationContext): Promise<WorktreeScope> {
+    const { session, requesterAccount, chosenMachine } = context;
+    if (!session) throw new PluginError({ code: 'database_target_unavailable',
+        message: 'This lists the databases of a Session’s Project, so it works only inside a Session. Choose another scope.' });
+    const status = SessionStatusActionResultV1Schema.safeParse(await context.services.actions.execute('session.status.get',
+        { sessionId: session.id, includeAcceptedWorkspace: true }, { signal: context.signal }));
+    const accepted = status.success && 'session' in status.data ? status.data : undefined;
+    if (!accepted?.acceptedWorkspace || !accepted.acceptedProject) throw new PluginError({ code: 'database_target_unavailable',
+        message: 'This Session’s folder isn’t in a Project that Happier knows, so its databases can’t be listed. Saved connections are still available.' });
+    if (!requesterAccount || !chosenMachine) return unavailable();
+    return { kind: 'worktree', accountId: requesterAccount.accountId, installationId: chosenMachine.installationId,
+        projectKey: accepted.acceptedProject.projectKey, workspace: accepted.acceptedWorkspace.checkout };
 }
 function scopeKey(scope: WorktreeScope): string { return createCanonicalJsonSigningInput(scope); }
 function accessFacts(target: DatabaseWorktreeTargetV1, requester: Request['requester'], agentAccess: DatabaseAgentAccessV1) {

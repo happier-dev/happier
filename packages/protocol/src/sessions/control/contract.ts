@@ -23,7 +23,7 @@ import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
 import { SessionReadinessV1Schema } from './sessionReadinessV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
-import { SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { QualifiedProjectKeyV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectContextSourceResolutionV1Schema } from '../../projects/projectListProjectionV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessV1.js';
@@ -702,6 +702,8 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   // What session.rollback can take back, as the opened Agent published it; omitted until it has.
   rollbackModes: z.optional(SessionRollbackModesSchema),
   acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV2Schema),
+  // The Project that checkout belongs to; omitted by older readers and whenever the checkout is.
+  acceptedProject: z.optional(QualifiedProjectKeyV1Schema),
   projectContextSource: z.optional(ProjectContextSourceResolutionV1Schema),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   // Content-free Session selection; omitted when its owner metadata cannot be opened.

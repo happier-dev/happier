@@ -103,7 +103,8 @@ export function createCliSessionStatusActionDeps(
             operationSignal?.throwIfAborted();
             const resolved = resolveSessionProjectKeyV1(metadata, homeId, rows.workspaceRefs);
             return { projectContextSource: resolveSessionProjectContextSourceV1({ resolution: resolved, workspaceRefs: rows.workspaceRefs }),
-              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(resolved.ref) } : {}) };
+              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(resolved.ref),
+                acceptedProject: resolved.projectKey } : {}) };
           } catch (error) {
             operationSignal?.throwIfAborted();
             // Unavailable or inadmissible private rows do not turn into a guessed checkout.

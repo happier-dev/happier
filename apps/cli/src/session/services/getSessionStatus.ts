@@ -36,6 +36,7 @@ export type GetSessionStatusResult =
       observedControls?: SessionStatusResult['observedControls'];
       connectedServices?: SessionStatusResult['connectedServices'];
       acceptedWorkspace?: SessionAcceptedWorkspaceV2;
+      acceptedProject?: SessionStatusResult['acceptedProject'];
       projectContextSource?: SessionStatusResult['projectContextSource'];
       agentTarget?: SessionStatusResult['agentTarget'];
       compaction: NonNullable<SessionStatusResult['compaction']>;
@@ -85,7 +86,7 @@ export async function getSessionStatus(params: Readonly<{
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
   readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
-    acceptedWorkspace?: SessionAcceptedWorkspaceV2; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
+    acceptedWorkspace?: SessionAcceptedWorkspaceV2; acceptedProject?: SessionStatusResult['acceptedProject']; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
   }>>;
   operation?: 'conversation' | 'credential';
   credentialPurpose?: QualifiedConnectedAccountPurposeV1;
