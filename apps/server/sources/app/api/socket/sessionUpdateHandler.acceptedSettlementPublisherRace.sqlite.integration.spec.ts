@@ -80,20 +80,29 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             });
             const localId = `output-${randomUUID()}`;
             const acknowledge = vi.fn();
-            await getSocketHandler(socket, "transcript-observation-v1")({
+            const observe = getSocketHandler(socket, "transcript-observation-v1");
+            const observation = {
                 v: 1,
                 sessionId: session.id,
                 localId,
                 messageRole: "agent",
                 content: "ciphertext",
                 createdAt: 1234,
-                updatedAt: 1234,
+                updatedAt: 1567,
                 provenance: { kind: "non_dependent", source: "history" },
-            }, acknowledge);
+            };
+            await observe(observation, acknowledge);
 
             if (interleaving === "heartbeat") {
                 expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({ ok: true, localId }));
-                await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+                const where = { sessionId_localId: { sessionId: session.id, localId } };
+                const stored = await db.sessionMessage.findUniqueOrThrow({ where });
+                acknowledge.mockClear();
+                await observe({ ...observation, content: "older-ciphertext", updatedAt: 1234 }, acknowledge);
+                expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({
+                    ok: true, id: stored.id, seq: stored.seq, localId, didWrite: false,
+                }));
+                await expect(db.sessionMessage.findUnique({ where })).resolves.toEqual(stored);
             } else {
                 expect(acknowledge).toHaveBeenCalledWith({ ok: false, error: "forbidden" });
                 await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);

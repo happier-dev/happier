@@ -5264,23 +5264,29 @@ export class ApiSessionClient extends EventEmitter {
 
     /** Durable-journal failures surface in the session; the outbox owns when they are reported. */
     private reportDurableMutationDeliveryIssue(issue: SessionMutationDeliveryIssue): void {
-        const subject = issue.mutationKind === 'agent_state_request_settlement'
-            ? 'A permission decision'
-            : 'A session update';
-        const cause = issue.reason === 'agent_state_too_large'
+        const [first] = issue.mutations;
+        const single = issue.mutations.length === 1;
+        const permissionOnly = issue.mutations.every((mutation) => mutation.mutationKind === 'agent_state_request_settlement');
+        const transcriptOnly = issue.mutations.every((mutation) => mutation.mutationKind === 'transcript_message_append');
+        const subject = permissionOnly
+            ? (single ? 'A permission decision' : 'Some permission decisions')
+            : transcriptOnly
+                ? (single ? 'A transcript entry' : 'Some transcript entries')
+                : (single ? 'A session update' : 'Some session updates');
+        const cause = issue.mutations.every((mutation) => mutation.reason === 'agent_state_too_large')
             ? ' because this session\'s agent state exceeds the relay size limit'
             : '';
         const message = issue.disposition === 'dropped'
-            ? `${subject} could not be saved${cause} and was skipped; later messages keep syncing.`
-            : `${subject} keeps failing to save${cause}; new messages from this session may not appear until it clears.`;
-        logger.infoFile('[API] session_mutation_delivery_issue_reported', {
-            sessionId: this.sessionId,
-            mutationId: issue.mutationId,
-            mutationKind: issue.mutationKind,
-            disposition: issue.disposition,
-            reason: issue.reason,
-        });
-        this.sendSessionEvent({ type: 'message', message }, `session-mutation-issue:${issue.disposition}:${issue.mutationId}`);
+            ? `${subject} could not be saved${cause}.${permissionOnly ? '' : ' Parts of this session may be missing.'}`
+            : `${subject} keeps failing to save${cause}. New messages from this session may be delayed.`;
+        for (const mutation of issue.mutations) {
+            logger.infoFile('[API] session_mutation_delivery_issue_reported', {
+                sessionId: this.sessionId,
+                disposition: issue.disposition,
+                ...mutation,
+            });
+        }
+        this.sendSessionEvent({ type: 'message', message }, `session-mutation-issue:${issue.disposition}:${first.mutationId}`);
     }
 
     async sendSessionEventCommitted(

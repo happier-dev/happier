@@ -765,6 +765,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       let state = serverState;
       let version = 7;
       const actions: string[] = [];
+      const noticeLocalIds: string[] = [];
       sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
         if (event === 'update-state') {
           const request = payload as { agentState: string; expectedVersion: number };
@@ -773,27 +774,30 @@ describe('ApiSessionClient durable mutation outbox', () => {
           return { result: 'success', version, agentState: request.agentState };
         }
         if (event === 'session-turn-mutation') actions.push(event);
+        if (event === 'message') {
+          const { localId } = payload as { localId: string };
+          if (localId.startsWith('session-mutation-issue:')) noticeLocalIds.push(localId);
+          return { ok: true, id: localId, localId, seq: 1 };
+        }
         return { ok: true };
       } });
       userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
       const { ApiSessionClient } = await import('./sessionClient');
-      const sendSessionEvent = vi.spyOn(ApiSessionClient.prototype, 'sendSessionEvent');
       const client = new ApiSessionClient('tok', createPlainSessionFixture({
         id: sessionId, agentState: serverState, agentStateVersion: version,
       }));
-      return { client, mutation, settled, actions, sendSessionEvent, readState: () => state };
+      return { client, mutation, settled, actions, noticeLocalIds, readState: () => state };
     }
 
     it('re-derives the settlement after restart so it and the turn behind it deliver', async () => {
       const sessionId = 's-stuck-settlement-recovers';
-      const { client, settled, actions, sendSessionEvent, readState } = await replayAfterRestart(sessionId, 'ls');
+      const { client, settled, actions, noticeLocalIds, readState } = await replayAfterRestart(sessionId, 'ls');
       try {
         await expect.poll(() => readPersistedOutboxMutations(sessionId)).toEqual([]);
         expect(actions).toEqual(['session-turn-mutation']);
         expect(readState().completedRequests).toEqual({ 'next-call': settled });
-        expect(sendSessionEvent).not.toHaveBeenCalled();
+        expect(noticeLocalIds).toEqual([]);
       } finally {
-        sendSessionEvent.mockRestore();
         await client.close();
       }
     });
@@ -801,7 +805,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     it('drops a settlement that cannot fit even alone, delivers the turn behind it and tells the session', async () => {
       const sessionId = 's-stuck-settlement-dropped';
       const { configuration } = await import('@/configuration');
-      const { client, mutation, actions, sendSessionEvent } = await replayAfterRestart(
+      const { client, mutation, actions, noticeLocalIds } = await replayAfterRestart(
         sessionId, 'y'.repeat(configuration.rpcResponseMaxBytes),
       );
       try {
@@ -813,12 +817,8 @@ describe('ApiSessionClient durable mutation outbox', () => {
           mutationId: mutation.mutationId,
           reason: 'permanent_invalid_payload',
         })]);
-        expect(sendSessionEvent).toHaveBeenCalledWith(
-          { type: 'message', message: expect.any(String) },
-          expect.stringContaining(mutation.mutationId),
-        );
+        await expect.poll(() => noticeLocalIds).toEqual([`session-mutation-issue:dropped:${mutation.mutationId}`]);
       } finally {
-        sendSessionEvent.mockRestore();
         await client.close();
       }
     });

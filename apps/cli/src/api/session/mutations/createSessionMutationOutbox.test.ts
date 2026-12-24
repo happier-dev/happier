@@ -1567,10 +1567,12 @@ describe('createSessionMutationOutbox', () => {
                     reason: 'permanent_invalid_payload',
                 })]);
                 expect(issues).toEqual([{
-                    mutationId: settlement.mutationId,
-                    mutationKind: 'agent_state_request_settlement',
                     disposition: 'dropped',
-                    reason: 'agent_state_too_large',
+                    mutations: [{
+                        mutationId: settlement.mutationId,
+                        mutationKind: 'agent_state_request_settlement',
+                        reason: 'agent_state_too_large',
+                    }],
                 }]);
             } finally {
                 await outbox.close();
@@ -1612,10 +1614,12 @@ describe('createSessionMutationOutbox', () => {
                     }),
                 );
                 expect(issues).toEqual([{
-                    mutationId: settlement.mutationId,
-                    mutationKind: 'agent_state_request_settlement',
                     disposition: 'blocking',
-                    reason: 'agent_state_too_large',
+                    mutations: [{
+                        mutationId: settlement.mutationId,
+                        mutationKind: 'agent_state_request_settlement',
+                        reason: 'agent_state_too_large',
+                    }],
                 }]);
             } finally {
                 infoFileSpy.mockRestore();
@@ -1700,8 +1704,10 @@ describe('createSessionMutationOutbox', () => {
     });
 
     it('delivers a runtime-activity terminal snapshot even when an earlier session turn is retryably blocked', async () => {
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_ATTEMPTS = '1';
         const sessionId = 's-runtime-activity-not-blocked-by-turn';
         const deliveredSnapshots: unknown[] = [];
+        const issues: unknown[] = [];
         vi.mocked(axios.post).mockRejectedValue({ response: { status: 503 } });
         const socket = createApiSessionSocketStub({ connected: false });
         const { createSessionMutationJournal } = await import('./createSessionMutationOutbox');
@@ -1747,6 +1753,7 @@ describe('createSessionMutationOutbox', () => {
             admission: parseQueuedSessionMutation,
             getSocket: () => socket,
             requestReconnect: () => {},
+            onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
             deliverRuntimeActivitySnapshot: async (mutation) => {
                 deliveredSnapshots.push(mutation.snapshot);
                 return {
@@ -1784,6 +1791,7 @@ describe('createSessionMutationOutbox', () => {
                 mutationId: blockedTurn.mutationId,
             }),
         ]);
+        expect(issues).toEqual([]);
         await outbox.close();
     });
 
@@ -2267,13 +2275,15 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
-    it('quarantines a permanently invalid transcript row without blocking the following row', async () => {
+    it('reports permanently rejected transcript rows together and delivers the following row', async () => {
         const observedLocalIds: string[] = [];
+        const issues: unknown[] = [];
+        const invalidLocalIds = ['invalid-history-1', 'invalid-history-2'];
         const socket = createObservationSocket({
             observe: (payload) => {
                 const localId = String((payload as { localId?: unknown }).localId ?? '');
                 observedLocalIds.push(localId);
-                return localId === 'invalid-history-row'
+                return invalidLocalIds.includes(localId)
                     ? { ok: false, error: 'invalid_observation' }
                     : {
                         ok: true,
@@ -2293,6 +2303,7 @@ describe('createSessionMutationOutbox', () => {
             sessionId: 's-invalid-history',
             getSocket: () => socket,
             requestReconnect: () => {},
+            onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
         });
         const transcriptMutation = (localId: string) => createTranscriptMessageAppendMutation({
             sessionId: 's-invalid-history',
@@ -2304,23 +2315,33 @@ describe('createSessionMutationOutbox', () => {
             updatedAt: 1_000,
         });
 
-        await outbox.enqueueTranscriptMessage(transcriptMutation('invalid-history-row'));
-        await outbox.enqueueTranscriptMessage(transcriptMutation('following-history-row'));
-        await outbox.flush('flush');
+        try {
+            const localIds = [...invalidLocalIds, 'following-history-row'];
+            await outbox.enqueueRecoveredTranscriptMessages(localIds.map(transcriptMutation));
+            await outbox.flush('flush');
+            await outbox.flush('connect');
 
-        await expect(readPersistedOutboxMutations('s-invalid-history')).resolves.toEqual([]);
-        await expect(readDeadLetterEntries('s-invalid-history')).resolves.toEqual([
-            expect.objectContaining({
-                mutationId: 'transcript:s-invalid-history:invalid-history-row',
+            await expect(readPersistedOutboxMutations('s-invalid-history')).resolves.toEqual([]);
+            await expect(readDeadLetterEntries('s-invalid-history')).resolves.toEqual(invalidLocalIds.map((localId) => expect.objectContaining({
+                mutationId: `transcript:s-invalid-history:${localId}`,
                 reason: 'permanent_invalid_payload',
                 diagnostic: expect.objectContaining({
                     deliveryStatus: 'permanent_invalid_payload',
                     reason: 'transcript_observation_invalid',
                 }),
-            }),
-        ]);
-        expect(observedLocalIds.filter((localId) => localId === 'following-history-row')).toHaveLength(1);
-        await outbox.close();
+            })));
+            expect(observedLocalIds).toEqual(localIds);
+            expect(issues).toEqual([{
+                disposition: 'dropped',
+                mutations: invalidLocalIds.map((localId) => ({
+                    mutationId: `transcript:s-invalid-history:${localId}`,
+                    mutationKind: 'transcript_message_append',
+                    reason: 'transcript_observation_invalid',
+                })),
+            }]);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('reports transcript snapshots as not persisted when enqueued after outbox close', async () => {

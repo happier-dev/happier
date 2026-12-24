@@ -1045,6 +1045,14 @@ export async function createSessionMessage(
         attentionImpact: SessionMessageAttentionImpact;
     }>): Promise<CreateSessionMessageResult> => {
         const { tx, existing, resolvedRole, attentionImpact } = args;
+        const acknowledgeStoredMessage = (row: typeof existing = existing): CreateSessionMessageResult => ({
+            ok: true,
+            didWrite: false,
+            didUpdate: false,
+            badgeAttentionChanged: false,
+            message: toSessionMessageWriteRow(row),
+            participantCursors: [],
+        });
         const requiresIdenticalLocalId = params.localIdConflictPolicy === "identical-or-conflict";
         const existingHasObservationProvenance = existing.transcriptObservationProvenance != null;
         const incomingHasObservationProvenance = params.trustedTranscriptObservationProvenance !== undefined;
@@ -1056,14 +1064,7 @@ export async function createSessionMessage(
                 && (existing.sourceCreatedAt?.getTime() ?? null) === (sourceCreatedAt?.getTime() ?? null)
                 && (existing.sourceUpdatedAt?.getTime() ?? null) === (sourceUpdatedAt?.getTime() ?? null);
             return isExactStoredMessage
-                ? {
-                    ok: true,
-                    didWrite: false,
-                    didUpdate: false,
-                    badgeAttentionChanged: false,
-                    message: toSessionMessageWriteRow(existing),
-                    participantCursors: [],
-                }
+                ? acknowledgeStoredMessage()
                 : { ok: false, error: "local-id-conflict" };
         }
         if ((existing.sidechainId ?? null) !== sidechainId) {
@@ -1081,28 +1082,23 @@ export async function createSessionMessage(
                     params.trustedTranscriptObservationProvenance,
                 )
             ) {
-                return {
-                    ok: true,
-                    didWrite: false,
-                    didUpdate: false,
-                    badgeAttentionChanged: false,
-                    message: toSessionMessageWriteRow(existing),
-                    participantCursors: [],
-                };
+                return acknowledgeStoredMessage();
             }
             return { ok: false, error: "invalid-params" };
         }
-        if (
-            incomingHasObservationProvenance
-            && (
+        if (incomingHasObservationProvenance) {
+            if (
                 !isDeepStrictEqual(existing.transcriptObservationProvenance, params.trustedTranscriptObservationProvenance)
                 || existing.sourceCreatedAt?.getTime() !== sourceCreatedAt?.getTime()
                 || existing.sourceUpdatedAt == null
                 || sourceUpdatedAt === null
-                || sourceUpdatedAt.getTime() < existing.sourceUpdatedAt.getTime()
-            )
-        ) {
-            return { ok: false, error: "invalid-params" };
+            ) {
+                return { ok: false, error: "invalid-params" };
+            }
+            // The same source row is already committed at a newer revision.
+            if (sourceUpdatedAt.getTime() < existing.sourceUpdatedAt.getTime()) {
+                return acknowledgeStoredMessage();
+            }
         }
 
         if (isDeepStrictEqual(existing.content, content)) {
@@ -1123,9 +1119,9 @@ export async function createSessionMessage(
                     },
                     select: SESSION_MESSAGE_WRITE_SELECT,
                 });
-                return { ok: true, didWrite: false, didUpdate: false, badgeAttentionChanged: false, message: toSessionMessageWriteRow(updatedMetadata), participantCursors: [] };
+                return acknowledgeStoredMessage(updatedMetadata);
             }
-            return { ok: true, didWrite: false, didUpdate: false, badgeAttentionChanged: false, message: toSessionMessageWriteRow(existing), participantCursors: [] };
+            return acknowledgeStoredMessage();
         }
 
         const updated = await tx.sessionMessage.update({
