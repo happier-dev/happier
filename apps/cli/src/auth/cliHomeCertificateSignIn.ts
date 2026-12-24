@@ -57,7 +57,12 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
   return { methods: Array.from(methods), automatic };
 }
 
-type CertificateResponse = Readonly<{ token: string; opened: OpenTerminalProvisioningResponseResult }>;
+type CertificateResponse = Readonly<{
+  token: string;
+  opened: OpenTerminalProvisioningResponseResult;
+  /** Only for an Account created here. The caller finishes its setup with this key, then wipes it. */
+  createdWith?: Uint8Array;
+}>;
 type CertificateOutcome =
   | Readonly<{ kind: 'authenticated'; response: CertificateResponse }>
   | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'refused' }>;
@@ -83,32 +88,55 @@ function printRecoveryKey(secret: Uint8Array): void {
 
 /**
  * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
- * with it; this never creates an Account. `null` means the Home has none for this key. While the Home cannot be
- * reached the key stays here, and it is shown before the person gives up on it.
+ * with it; this never creates an Account. Without a `token` the Home has none for this key, or the person gave up. While the
+ * Home cannot be reached the key is shown before the first question, because the person may close the terminal instead of answering.
  */
 async function signInWithUnansweredKey(secret: Uint8Array, home: Readonly<{
   runtimeOrigin: string;
   canonicalServerUrl: string;
   serverIdentityId: string;
   signal?: AbortSignal;
-}>): Promise<string | null> {
+}>): Promise<Readonly<{ token: string | null; keyShown: boolean }>> {
   const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
+  let keyShown = false;
   for (;;) {
     try {
-      return await runWithServerHttpBaseUrl(home.runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
+      const token = await runWithServerHttpBaseUrl(home.runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
         secret, serverApiUrl: home.runtimeOrigin, serverIdentityId: home.serverIdentityId, canonicalServerUrl: home.canonicalServerUrl,
+        signal: home.signal,
       }));
+      return { token, keyShown };
     } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return null;
+      if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return { token: null, keyShown };
+      if (!keyShown) {
+        console.log('The Home did not answer, so your Account may already exist. If it does, this key opens it:');
+        printRecoveryKey(secret);
+        keyShown = true;
+      }
       // A cancelled question is the same answer as no.
-      const again = await promptInput('The Home did not answer, so your Account may already exist. Check again [Y/n]? ', { signal: home.signal })
+      const again = await promptInput('Check again [Y/n]? ', { signal: home.signal })
         .catch(() => 'n');
-      if (!/^n(?:o)?$/iu.test(again.trim())) continue;
-      console.log('If the Account was created, this key opens it:');
-      printRecoveryKey(secret);
-      return null;
+      if (/^n(?:o)?$/iu.test(again.trim())) return { token: null, keyShown };
     }
   }
+}
+
+/** Runs once this computer is registered. The Account exists and its key was shown, so a failure never undoes the sign-in. */
+export async function finishCertificateAccountSetup(input: Readonly<{
+  token: string;
+  secret: Uint8Array;
+  runtimeOrigin: string;
+  canonicalServerUrl: string;
+  serverIdentityId: string;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { runtimeOrigin, ...account } = input;
+  const { finishCreatedAccountWithRecoverySecret } = await import('@/cli/commands/auth/nativeEmail');
+  await runWithServerHttpBaseUrl(runtimeOrigin, () =>
+    finishCreatedAccountWithRecoverySecret({ ...account, serverApiUrl: runtimeOrigin })).catch(() => {
+    console.log('The encryption setup of this Account did not finish, so Sessions cannot start on this computer yet. '
+      + 'To finish it, run happier auth recovery-key login --force --keep-machine-id with the recovery key above.');
+  });
 }
 
 export async function signInWithCliHomeCertificate(input: Readonly<{
@@ -196,22 +224,25 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
       (failure: unknown) => ({ failure }),
     );
     let token = 'response' in answer && answer.response.ok ? readToken(answer.payload) : null;
+    let keyShown = false;
     if (!token) {
-      if ('response' in answer && !answer.response.ok && answer.response.status < 500) return readRefusal(answer.response, answer.payload);
-      token = await signInWithUnansweredKey(secret, {
+      // A claim works once. A used code can mean this same request arrived twice and the first one created the Account.
+      const spent = 'response' in answer && answer.response.status === 401 && answer.payload.error === 'invalid-code';
+      if ('response' in answer && !answer.response.ok && answer.response.status < 500 && !spent) return readRefusal(answer.response, answer.payload);
+      ({ token, keyShown } = await signInWithUnansweredKey(secret, {
         runtimeOrigin: input.runtime.runtimeOrigin, canonicalServerUrl: input.canonicalServerUrl,
         serverIdentityId: input.serverIdentityId, signal: input.signal,
-      });
+      }));
       if (!token) {
         if ('failure' in answer) throw answer.failure;
         return { kind: 'refused' };
       }
     }
-    printRecoveryKey(secret);
+    if (!keyShown) printRecoveryKey(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     keepMachineKey = true;
     return { kind: 'authenticated', response: { token,
-      opened: { type: 'dataKey', key: machineKey, contentRoot, authenticated: true },
+      opened: { type: 'dataKey', key: machineKey, contentRoot, authenticated: true }, createdWith: new Uint8Array(secret),
     } };
   } finally {
     secret.fill(0);

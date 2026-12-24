@@ -686,9 +686,15 @@ became inactive.
 A claim that creates an encrypted Account can commit without its answer
 arriving. The App and the CLI then sign in once with the key they sent, through
 the ordinary key challenge with `requireExistingAccount`, which never creates an
-Account. `account-not-found` means the claim did not commit. While the Home
-stays unreachable they keep the key, offer to check again, and show the
-recovery key before the person gives up.
+Account. `account-not-found` means the claim did not commit. A `401
+invalid-code` on this claim counts as no answer, because the same request can
+arrive twice. While the Home stays unreachable they offer to check again. The
+CLI shows the recovery key before it asks, the App before the person gives up.
+
+The CLI keeps that key in memory until this computer is registered. With it, it
+enrolls the Account's post-quantum keys and acknowledges them for this computer,
+as `happier auth recovery-key login` does. Both need the recovery key, and
+Sessions cannot start on this computer without them.
 
 In 0.3 development, signed-in certificate Connect and Replace also use this
 handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link

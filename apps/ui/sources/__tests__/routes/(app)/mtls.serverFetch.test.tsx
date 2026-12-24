@@ -341,6 +341,39 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
 
+    it('checks a lost enrollment answer at the address the person kept without asking about the Home’s own address', async () => {
+        const kept = 'https://kept.example.test';
+        await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
+            source: 'manual', addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false } });
+        expect(await TokenStorage.setPendingExternalAuth({ ...await seedPending(), intent: 'signup' },
+            { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        const answer = request.getMockImplementation()!;
+        const keySignIns: string[] = [];
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            if (url.pathname === '/v1/auth/challenge') return json({
+                challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: 'srv_home_a' },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (url.pathname === '/v1/auth/mtls/claim') {
+                if (!body.challengeId) return json({ success: true, pending: body.code });
+                throw new TypeError('Network request failed');
+            }
+            if (url.pathname === '/v1/auth') {
+                keySignIns.push(url.origin);
+                return json({ error: 'account-not-found' }, 401);
+            }
+            return await answer(url.origin === kept ? home.serverUrl + url.pathname + url.search : input, init);
+        });
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        await mountRoute();
+        await vi.waitFor(() => expect(confirm.mock.calls.length + keySignIns.length).toBeGreaterThan(0));
+        expect(confirm).not.toHaveBeenCalled();
+        expect(keySignIns).toEqual([kept]);
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+    });
+
     it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
         const fixture = createDirectoryHttpFixture();
         const homeIdentity = 'srv_home_a';

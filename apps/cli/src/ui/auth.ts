@@ -367,11 +367,11 @@ export async function doAuth(options: Readonly<{
         if (!authMethod) return cancelAuthentication();
         if (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
+            const canonicalServerUrl = featuresSnapshot.status === 'ready'
+                ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
+                : target.canonicalAuthUrl;
             const result = await certificate.signInWithCliHomeCertificate({
-                method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId,
-                canonicalServerUrl: featuresSnapshot.status === 'ready'
-                    ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
-                    : target.canonicalAuthUrl,
+                method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
             }).catch(error => {
                 if (options.signal?.aborted) return cancelAuthentication();
@@ -383,16 +383,25 @@ export async function doAuth(options: Readonly<{
                 throw error;
             });
             if (result.kind === 'authenticated') {
-                options.signal?.throwIfAborted();
-                if (!current()) return null;
-                const { token, opened } = result.response;
-                await verifyClaimDestination(token);
-                if (!current()) return null;
-                const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
-                const prepared = await prepareTerminalEnrollmentCredential({
-                    token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
-                });
-                return await finishAuthentication(prepared, automatic === null);
+                const { token, opened, createdWith } = result.response;
+                try {
+                    options.signal?.throwIfAborted();
+                    if (!current()) return null;
+                    await verifyClaimDestination(token);
+                    if (!current()) return null;
+                    const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                    const prepared = await prepareTerminalEnrollmentCredential({
+                        token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
+                    });
+                    const credentials = await finishAuthentication(prepared, automatic === null);
+                    if (createdWith) await certificate.finishCertificateAccountSetup({
+                        token: credentials.token, secret: createdWith, runtimeOrigin: authRuntimeOrigin,
+                        canonicalServerUrl, serverIdentityId, signal: options.signal,
+                    });
+                    return credentials;
+                } finally {
+                    createdWith?.fill(0);
+                }
             }
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind !== 'declined') {

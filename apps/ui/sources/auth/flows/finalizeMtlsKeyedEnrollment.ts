@@ -106,8 +106,9 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
             async (response): Promise<ClaimAnswer> => ({ response, json: await response.json().catch(() => null) }),
             (failure: unknown) => ({ failure }),
         );
-        const answered = 'response' in answer
-            && (answer.response.ok ? typeof answer.json?.token === 'string' : answer.response.status < 500);
+        // A claim works once. A used code can mean this same request arrived twice and the first one created the Account.
+        const answered = 'response' in answer && (answer.response.ok ? typeof answer.json?.token === 'string'
+            : answer.response.status < 500 && !(answer.response.status === 401 && answer.json?.error === 'invalid-code'));
         if (!answered) {
             const token = await signInWithUnansweredKey(input, secret);
             if (token !== null) return { answer: { token }, recoverySecret: secret };

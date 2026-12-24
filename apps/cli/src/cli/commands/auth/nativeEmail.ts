@@ -396,13 +396,15 @@ type ExistingAccountRecoverySignIn = Readonly<{
   signal?: AbortSignal;
 }>;
 
-export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn & Readonly<{
+type SelectedRecoveryHome = Readonly<{
   serverApiUrl: string;
   serverIdentityId: string;
   /** The Home's own address, when this computer selected it by another one. */
   canonicalServerUrl?: string;
-}>): Promise<string> {
-  const captured: CapturedNativeAttempt = {
+}>;
+
+function captureSelectedRecoveryHome(input: SelectedRecoveryHome): CapturedNativeAttempt {
+  return {
     serverId: configuration.activeServerId,
     serverUrl: input.canonicalServerUrl ?? configuration.serverUrl,
     startingAddress: { serverUrl: configuration.serverUrl, apiServerUrl: input.serverApiUrl },
@@ -411,7 +413,85 @@ export async function authenticateExistingAccountWithLegacySecret(input: Existin
     normalizedEmail: '',
     invitationToken: null,
   };
-  return (await authenticateExistingAccountRecoveryProof(input, captured)).token;
+}
+
+export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn & SelectedRecoveryHome): Promise<string> {
+  return (await authenticateExistingAccountRecoveryProof(input, captureSelectedRecoveryHome(input))).token;
+}
+
+/**
+ * An Account this command just created needs two things only its recovery key can sign: the Account's recipient keys
+ * and this registered computer's acknowledgement of them. Call it before that key is dropped.
+ */
+export async function finishCreatedAccountWithRecoverySecret(input: SelectedRecoveryHome & Readonly<{
+  token: string;
+  secret: Uint8Array;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { token, secret, signal } = input;
+  const captured = captureSelectedRecoveryHome(input);
+  const accountId = readAccountIdFromToken(token);
+  if (!accountId) throw new NativeEmailCommandError('authentication_failed');
+  await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret, signal });
+  await acknowledgeMachineWhileRecoverySecretHeld({ captured, token, recovery: { secret }, signal });
+}
+
+/** The registered Machine confirms the Account's keys while this process still holds the Account proof. */
+async function acknowledgeMachineWhileRecoverySecretHeld(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  token: string;
+  recovery: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
+  expected?: Readonly<{ machineId: string; installationId?: string }>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { captured, token, recovery, expected, signal } = input;
+  const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
+    import('@/daemon/identity/currentMachineInstallation'),
+    import('@/daemon/identity/upgradeMachineContentRoot'),
+  ]);
+  const installation = await readCurrentMachineInstallation();
+  const persisted = await readStoredCredentialCustodyForServerId(captured.serverId);
+  signal?.throwIfAborted();
+  assertStillCaptured(captured);
+  if (!installation || persisted?.token !== token
+    || (expected && installation.machineId !== expected.machineId)
+    || (expected?.installationId && installation.identity.installationId !== expected.installationId)) return;
+  await upgradeOwnMachineContentRoot({
+    installation, credentials: persisted, homeId: captured.serverIdentityId, serverId: captured.serverId,
+    serverHttpBaseUrl: captured.serverApiUrl, signal: signal ?? new AbortController().signal, recovery,
+  });
+}
+
+/** Enroll while the incumbent secret is still available. */
+async function enrollWhileRecoverySecretHeld(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  accountId: string;
+  token: string;
+  secret: Uint8Array;
+  proofSuite?: 'ml-dsa-65';
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { captured, accountId, token, secret, proofSuite, signal } = input;
+  const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
+  await enrollAccountPqWithRecoverySecret({
+    accountId,
+    homeId: captured.serverIdentityId,
+    serverBaseUrl: captured.serverApiUrl,
+    token,
+    recoverySecret: secret,
+    ...(signal ? { signal } : {}),
+    credentialIsCurrent: async () => {
+      if (signal?.aborted) return false;
+      assertStillCaptured(captured);
+      return true;
+    },
+    acquirePresentUserToken: async () => {
+      const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
+      return Buffer.from(await redeemNativePasswordChallenge({
+        captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret, proofSuite, signal,
+      }), 'utf8');
+    },
+  });
 }
 
 async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRecoverySignIn, captured: CapturedNativeAttempt) {
@@ -1193,27 +1273,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
               own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
             });
           } else if (currentness?.mode === 'e2ee') {
-            // Enroll while the incumbent secret is still available.
-            const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
-            await enrollAccountPqWithRecoverySecret({
-              accountId,
-              homeId: serverIdentityId,
-              serverBaseUrl: serverApiUrl,
-              token,
-              recoverySecret: parsed.bytes,
-              ...(signal ? { signal } : {}),
-              credentialIsCurrent: async () => {
-                if (signal?.aborted) return false;
-                assertStillCaptured(captured);
-                return true;
-              },
-              acquirePresentUserToken: async () => {
-                const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
-                return Buffer.from(await redeemNativePasswordChallenge({
-                  captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, proofSuite, signal,
-                }), 'utf8');
-              },
-            });
+            await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret: parsed.bytes, proofSuite, signal });
           }
         }
         assertStillCaptured(captured);
@@ -1273,29 +1333,19 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
         if (!plain) {
           phase = 'machine_content_root_acknowledgment';
-          const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
-            import('@/daemon/identity/currentMachineInstallation'),
-            import('@/daemon/identity/upgradeMachineContentRoot'),
-          ]);
-          const installation = await readCurrentMachineInstallation();
-          const persisted = await readStoredCredentialCustodyForServerId(serverId);
-          signal?.throwIfAborted();
-          assertStillCaptured(captured);
-          if (installation?.machineId === registration.machineId
-            && (!rePair || installation.identity.installationId === rePair.installation.installationId)
-            && persisted?.token === token) {
-            await upgradeOwnMachineContentRoot({
-              installation, credentials: persisted, homeId: serverIdentityId, serverId, serverHttpBaseUrl: serverApiUrl,
-              signal: signal ?? new AbortController().signal,
-              recovery: { secret: parsed.bytes, ...(parsed.locator ? { locator: parsed.locator } : {}) },
-            }).catch(error => {
-              signal?.throwIfAborted();
-              const diagnostic = projectSafeAuthError(error);
-              logger.warnLocalFile('[AUTH] Machine content-root acknowledgment unavailable', {
-                ...(diagnostic.status ? { status: diagnostic.status } : {}),
-              });
+          await acknowledgeMachineWhileRecoverySecretHeld({
+            captured, token, signal,
+            recovery: { secret: parsed.bytes, ...(parsed.locator ? { locator: parsed.locator } : {}) },
+            expected: { machineId: registration.machineId, ...(rePair ? { installationId: rePair.installation.installationId } : {}) },
+          }).catch(error => {
+            signal?.throwIfAborted();
+            // Another Home was selected meanwhile; that ends this sign-in instead of only its last step.
+            assertStillCaptured(captured);
+            const diagnostic = projectSafeAuthError(error);
+            logger.warnLocalFile('[AUTH] Machine content-root acknowledgment unavailable', {
+              ...(diagnostic.status ? { status: diagnostic.status } : {}),
             });
-          }
+          });
         }
         const data = { accountId, serverId, machineId: registration.machineId };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });

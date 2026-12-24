@@ -48,7 +48,7 @@ it.each([
 });
 
 /** A Home that keeps the Accounts it created, and whose answer to the claim or to a later sign-in may never arrive. */
-function createForgetfulHome(input: Readonly<{ commits: boolean; answer: 'dropped' | 'gateway' | 'unreadable'; unreachableSignIns?: number }>) {
+function createForgetfulHome(input: Readonly<{ commits: boolean; answer: 'dropped' | 'gateway' | 'unreadable' | 'spent' | 'refused'; unreachableSignIns?: number }>) {
     const accounts = new Set<string>();
     let unreachable = input.unreachableSignIns ?? 0;
     let challenges = 0;
@@ -63,6 +63,9 @@ function createForgetfulHome(input: Readonly<{ commits: boolean; answer: 'droppe
         if (path === '/v1/auth/mtls/claim') {
             if (input.commits) accounts.add(String(body.publicKey));
             if (input.answer === 'dropped') throw new TypeError('Network request failed');
+            // A claim that arrives a second time finds its code already used.
+            if (input.answer === 'spent') return Response.json({ error: 'invalid-code' }, { status: 401 });
+            if (input.answer === 'refused') return Response.json({ error: 'not-eligible' }, { status: 403 });
             return input.answer === 'gateway' ? new Response('<html>', { status: 502 }) : new Response('{"succ', { status: 200 });
         }
         if (path === '/v1/auth') {
@@ -87,7 +90,7 @@ function createForgetfulHome(input: Readonly<{ commits: boolean; answer: 'droppe
     };
 }
 
-it.each(['dropped', 'gateway', 'unreadable'] as const)('signs in to the Account it created when the answer was %s', async (answer) => {
+it.each(['dropped', 'gateway', 'unreadable', 'spent'] as const)('signs in to the Account it created when the answer was %s', async (answer) => {
     const home = createForgetfulHome({ commits: true, answer });
     const completion = await home.enroll();
     expect(completion?.answer).toEqual({ token: 'signed-in' });
@@ -101,6 +104,11 @@ it('fails as before, and creates nothing, when the Home has no Account for the n
     expect(dropped.accounts.size).toBe(0);
     const refused = await createForgetfulHome({ commits: false, answer: 'gateway' }).enroll();
     expect(refused?.answer).toMatchObject({ response: { status: 502 } });
+    const spent = await createForgetfulHome({ commits: false, answer: 'spent' }).enroll();
+    expect(spent?.answer).toMatchObject({ response: { status: 401 }, json: { error: 'invalid-code' } });
+    // Any other refusal is the Home's decision, made before it created anything.
+    const decided = createForgetfulHome({ commits: true, answer: 'refused' });
+    expect((await decided.enroll())?.answer).toMatchObject({ response: { status: 403 } });
 });
 
 it('keeps the key while the Home cannot be reached and tries again when asked', async () => {

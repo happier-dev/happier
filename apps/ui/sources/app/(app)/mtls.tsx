@@ -279,9 +279,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         home: { canonicalServerUrl: enrollmentHome.canonicalServerUrl, audience },
                         target,
                         endpoint: {
-                            endpointUrl: address,
-                            serverId,
-                            ...readCarrierTarget(),
+                            ...enrollmentHome,
                             ...acquired.transport,
                             runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                         },

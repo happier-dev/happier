@@ -8,6 +8,8 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { AccountPqEnrollmentV1Schema, verifyAccountPqEnrollmentV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { MachineContentRootUpgradeOperationV1Schema, type MachineContentRootUpgradeOperationV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -24,6 +26,7 @@ const terminal = vi.hoisted(() => ({
   choice: 'certificate-enroll',
   offered: undefined as ReadonlyArray<string> | undefined,
   answers: [] as string[],
+  beforeAnswer: undefined as (() => void) | undefined,
 }));
 const platform = vi.hoisted(() => ({ prepareManagedHomeHttps: vi.fn(), stopManagedHomeHttps: vi.fn() }));
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
@@ -34,6 +37,7 @@ vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
   // The terminal is the boundary: each question takes the person's next answer.
   promptInput: async () => {
+    terminal.beforeAnswer?.();
     const answer = terminal.answers.shift();
     if (answer === undefined) throw new Error('Unexpected terminal question');
     return answer;
@@ -60,6 +64,7 @@ afterEach(() => {
   terminal.choice = 'certificate-enroll';
   terminal.offered = undefined;
   terminal.answers = [];
+  terminal.beforeAnswer = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -201,9 +206,9 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 });
 
 it.each([
-  'keyed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
+  'keyed', 'keyed, key setup refused', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
-  'keyed, answer lost', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
+  'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
   'uses the exact offered certificate action for %s',
   async scenario => {
@@ -220,35 +225,70 @@ it.each([
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const lost = scenario.includes('lost');
+    const creates = scenario === 'keyed' || scenario === 'keyed, key setup refused' || lost;
     // Outage of the Home after the claim: how many further requests it leaves unanswered.
     let unanswered = scenario === 'keyed, answer lost and Home away once' ? 1
       : scenario === 'keyed, answer lost and given up' ? Infinity : 0;
     if (scenario === 'keyed, answer lost and Home away once') terminal.answers = ['y'];
     if (scenario === 'keyed, answer lost and given up') terminal.answers = ['n'];
+    const keysShown = () => log.mock.calls.filter(([line]) => /Account recovery key:/u.test(String(line)));
+    // The terminal can be closed at a question, so the only key is already on screen.
+    if (lost) terminal.beforeAnswer = () => expect(keysShown()).toHaveLength(1);
     const keySignIns: Array<Record<string, unknown>> = [];
     let createdLocator: string | null = null;
     vi.spyOn(axios, 'post').mockImplementation(async (url: string, body?: unknown): Promise<unknown> => {
       const answer = (status: number, data: unknown) => ({ status, data, headers: {}, config: {}, statusText: '' });
       const { pathname } = new URL(url);
-      if (!lost || !pathname.startsWith('/v1/auth') || pathname === '/v1/auth/request') throw new Error('Unexpected pairing request');
+      if (pathname === machinePath) {
+        confirmations.push(MachineContentRootUpgradeOperationV1Schema.parse(body));
+        return answer(200, { phase: 'ready' });
+      }
+      if (!creates || !pathname.startsWith('/v1/auth') || pathname === '/v1/auth/request') throw new Error('Unexpected pairing request');
       if (unanswered > 0) {
         unanswered -= 1;
         throw new Error('socket hang up');
       }
       if (pathname === '/v1/auth/challenge') return answer(200, { ...challenge, challengeId: 'key_sign_in_challenge' });
-      expect(pathname).toBe('/v1/auth');
+      if (pathname !== '/v1/auth') return answer(200, { status: 'signed_out' });
       const request = body as Record<string, unknown>;
       keySignIns.push(request);
+      if (request.expectedAccountId) return answer(200, { success: true, token: certificateToken('account') });
       if (request.proofSuite !== 'ed25519') return answer(401, { error: 'Invalid signature' });
       return request.publicKey === createdLocator
         ? answer(200, { success: true, token })
         : answer(401, { error: 'account-not-found' });
+    });
+    // The Home accepts the new Account's recipient keys only with both signatures of the key that made it, and lets this
+    // computer start Sessions only after it confirmed those keys with that key as well.
+    let enrolled: AccountPqEnrollmentV1 | null = null;
+    const confirmations: MachineContentRootUpgradeOperationV1[] = [];
+    const machinePath = '/v1/machines/certificate-machine/content-root-upgrade';
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string): Promise<unknown> => {
+      expect(new URL(url).pathname).toBe(machinePath);
+      return { status: enrolled ? 200 : 409, data: { enrollment: enrolled, slot: null }, headers: {}, config: {}, statusText: '' };
+    });
+    vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body?: unknown): Promise<unknown> => {
+      const answer = (status: number, data: unknown) => ({ status, data, headers: {}, config: {}, statusText: '' });
+      expect(new URL(url).pathname).toBe('/v1/account/encryption');
+      if (scenario === 'keyed, key setup refused') return answer(503, { error: 'unavailable' });
+      const request = body as Record<string, string>;
+      const facts = { homeId: identity, accountId: 'certificate-account', predecessorInstallations: [],
+        ed25519Pk: Buffer.from(createdLocator ?? '', 'base64').toString('base64url') };
+      if (request.operation === 'prepare_pq_enrollment') return answer(200, { status: 'ready', ...facts });
+      const enrollment = {
+        binding: { v: 1, ...facts, mlDsa65Pk: request.mlDsa65Pk, xWingDraft11Pk: request.xWingDraft11Pk },
+        incumbentSignature: request.incumbentSignature, possessionSignature: request.possessionSignature,
+      };
+      expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
+      enrolled = AccountPqEnrollmentV1Schema.parse(enrollment);
+      return answer(200, { status: 'enrolled', enrollment });
     });
     const fakeOrigin = 'https://certificate-entry.example.test';
     const identity = 'srv_certificate_entry';
     const certificateToken = (credentialKind: 'account' | 'terminal') => `e30.${Buffer.from(JSON.stringify({
       sub: 'certificate-account',
       provenance: { v: 1, kind: credentialKind, authority: credentialKind === 'terminal' ? 'account_automation' : 'present_user' },
+      extras: { sid: `certificate-${credentialKind}-sign-in` },
     })).toString('base64url')}.fixture`;
     const token = certificateToken('terminal');
     const code = 'pending-certificate-enrollment-code';
@@ -316,8 +356,9 @@ it.each([
           signature: decodeBase64(body.contentPublicKeySig, 'base64'),
         })).not.toBeNull();
         claimed = true;
+        if (scenario !== 'keyed, request lost') createdLocator = body.publicKey;
+        if (scenario === 'keyed, answer lost and claim sent twice') return Response.json({ error: 'invalid-code' }, { status: 401 });
         if (lost) {
-          if (scenario !== 'keyed, request lost') createdLocator = body.publicKey;
           throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
         }
         return Response.json({ success: true, token: certificateToken(credentialKind) });
@@ -335,22 +376,32 @@ it.each([
         await expect(doAuth({ callerIntent: 'setup-managed' })).rejects.toThrow('fetch failed');
         await expect(readStoredCredentials()).resolves.toBeNull();
         // The only key of an Account that may exist is never dropped; one that was not created has none to keep.
-        const shown = log.mock.calls.filter(([line]) => /Account recovery key:/u.test(String(line)));
-        expect(shown).toHaveLength(scenario === 'keyed, request lost' ? 0 : 1);
+        expect(keysShown()).toHaveLength(scenario === 'keyed, request lost' ? 0 : 1);
         expect(requests.filter(path => path === '/v1/auth/mtls/claim')).toHaveLength(1);
         expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
         return;
       }
-      const outcome = await doAuth({ callerIntent: 'setup-managed' });
-      if (scenario === 'keyed' || lost) {
+      const outcome = await doAuth({
+        callerIntent: 'setup-managed',
+        ...(creates ? { onAuthenticated: async () => {
+          const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+          await updateMachineRegistration(() => ({ accountId: 'certificate-account', machineId: 'certificate-machine', confirmedByServer: true }));
+        } } : {}),
+      });
+      if (creates) {
         // A lost answer is settled by signing in with the key already sent, never by claiming again.
         expect(requests.filter(path => path === '/v1/auth/mtls/claim')).toHaveLength(1);
-        expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
+        expect(keySignIns.every(request => request.requireExistingAccount === true || request.expectedAccountId === 'certificate-account')).toBe(true);
+        // Only this command ever holds the recovery key, and Sessions of the Account need the keys made from it.
+        const setupRefused = scenario === 'keyed, key setup refused';
+        expect(enrolled === null).toBe(setupRefused);
+        expect(confirmations).toMatchObject(setupRefused ? [] : [{ op: 'acknowledge', ack: { source: 'local-recovery' }, accountSignature: expect.any(String) }]);
+        expect(log.mock.calls.some(([line]) => String(line).includes('happier auth recovery-key login'))).toBe(setupRefused);
         expect(terminal.answers).toEqual([]);
         expect(claimed, `Reached Home paths: ${requests.join(', ')}`).toBe(true);
         expect(outcome).toMatchObject({ token, encryption: { type: 'dataKey' } });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });
-        expect(log).toHaveBeenCalledWith(expect.stringMatching(/Account recovery key:/u));
+        expect(keysShown()).toHaveLength(1);
       } else if (scenario === 'keyless') {
         expect(outcome).toMatchObject({ token, encryption: null });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: null });
