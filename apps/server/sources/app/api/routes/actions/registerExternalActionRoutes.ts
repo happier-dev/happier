@@ -16,7 +16,7 @@ import { isHeadlessSessionOpenResumeInputV1 } from '@happier-dev/protocol/action
 import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
-import { reopenAdmittedHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
+import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -1789,9 +1789,19 @@ export function registerExternalActionRoutes(
                     try {
                         if (retained.kind === 'queue' && send?.success) {
                             dispatchedRequests.add(request);
-                            return sendHomeRead(await executeAdmittedHomeCloudSend({
+                            const sent = await executeAdmittedHomeCloudSend({
                                 ...retained, input: send.data, context, reportPublicationFailure: reportHomeCloudCleanupFailure,
-                            }), envelope.requestId);
+                            });
+                            if (sent.ok) {
+                                // The message is saved, so the answer doesn't wait for the vendor; the start outlives this request.
+                                const { signal } = new AbortController();
+                                void wakeIdleHomeCloudSession({
+                                    placement: retained.placement, requester: retained.requester, signal,
+                                    context: { ...context, signal }, openPublisher: app.openHomeCloudPublisher,
+                                    reportCleanupFailure: reportHomeCloudCleanupFailure,
+                                }).catch(reportHomeCloudCleanupFailure);
+                            }
+                            return sendHomeRead(sent, envelope.requestId);
                         }
                         if (retained.kind === 'execute' && stop?.success) {
                             const hold = buildSessionStopHoldV1({

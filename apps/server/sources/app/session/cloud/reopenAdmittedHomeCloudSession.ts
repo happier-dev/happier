@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readSessionExplicitStopV1FromMetadata, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 
@@ -52,4 +52,19 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     });
     return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
         address: { sessionId, serverId: homeId } } } as const;
+}
+
+/**
+ * A waiting message starts a cloud Session whose runtime ended without anybody stopping it, as when Home restarted.
+ * Opening drains the waiting message. A Session somebody stopped keeps it until they resume.
+ */
+export async function wakeIdleHomeCloudSession(
+    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'>,
+): Promise<void> {
+    const { sessionId, accountId: ownerAccountId } = params.placement;
+    const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
+    if (metadata.active || resolveSessionAutoResumeAdmissionV1({
+        metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
+    }) !== 'eligible') return;
+    await reopenAdmittedHomeCloudSession({ ...params, manager: null });
 }

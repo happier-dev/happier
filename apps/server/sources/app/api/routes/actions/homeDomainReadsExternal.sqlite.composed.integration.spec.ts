@@ -501,13 +501,29 @@ describe('External Home-domain reads on an encrypted Account', () => {
             expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different on reopen' }, headers)).json())
                 .toMatchObject({ execution: { ok: true } });
             await observe(2);
+            // A Home restart ends the runtime without anybody stopping the Session. The next message starts it again.
+            const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, headers);
+            expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+            expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different on reopen' }, headers)).json())
+                .toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+            await vi.waitFor(() => expect(submissions, JSON.stringify({ requests, hostFailures, diagnosticCodes })).toHaveLength(3), { timeout: 30_000 });
+            await observe(3);
             expect(usesExpectedCredential).toBe(true);
             expect(submissions).toEqual(agent === 'devin' ? [
-                expect.objectContaining({ prompt: 'first prompt' }), { message: 'different on reopen' },
+                expect.objectContaining({ prompt: 'first prompt' }), { message: 'different on reopen' }, { message: 'different on reopen' },
             ] : [
                 { target: { kind: 'environment', environmentId: 'env-one' }, prompt: 'first prompt' },
                 { target: { kind: 'session', sessionId: vendorId }, prompt: 'different on reopen' },
+                { target: { kind: 'session', sessionId: vendorId }, prompt: 'different on reopen' },
             ]);
+            // A person's Stop still holds: their next message waits until somebody resumes the Session.
+            expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+            expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'waits for Resume' }, headers)).json())
+                .toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+            // Longer than the wake above takes to reach the fixture vendor.
+            await new Promise(resolve => setTimeout(resolve, 2_000));
+            expect(submissions).toHaveLength(3);
+            await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
         } finally {
             devinCredentialBoundary.refusal = undefined;
             try { await stop?.(); } finally {
