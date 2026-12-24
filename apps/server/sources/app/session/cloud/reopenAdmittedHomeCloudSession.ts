@@ -30,7 +30,8 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
     const runtimeMetadata = metadata.ownerEnvelope.v.runtime ?? {};
     const control = resolveSessionResumeControlIntent({
-        rawSession: { id: sessionId, manager: params.manager },
+        rawSession: { id: sessionId, manager: params.manager,
+            share: requester.accountId === ownerAccountId ? null : 'another person' },
         metadata: runtimeMetadata,
         actionContext: projectHomeCloudActionContext(requester, params.context),
         admittedSessionCaller: requester.sessionActionOrigin?.caller,
@@ -79,7 +80,7 @@ export async function wakeIdleHomeCloudSession(
         if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
         return;
     }
-    // Another Session's Agent starts it only when that Session leads this one.
+    // Another person's Agent starts it only when its Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
     await reopenAdmittedHomeCloudSession({ ...params,
         manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null });

@@ -181,14 +181,16 @@ describe('requestInactiveSessionResume', () => {
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
-  it.each(['success', 'refused', 'automatic', 'manager_child', 'foreign_manager', 'unbound_manager', 'person_hold'] as const)('does not spend native Stop clear authority after transport acceptance (%s)', async outcome => {
+  it.each(['success', 'refused', 'automatic', 'manager_child', 'unrelated_agent', 'unrelated_agent_shared', 'unbound_manager', 'person_hold'] as const)('does not spend native Stop clear authority after transport acceptance (%s)', async outcome => {
     const stop = { v: 1, cause: 'explicit_stop', requestId: 'stop-request', requestedAtMs: 100,
       ...(outcome !== 'person_hold' ? { managerSessionId: 'direct-manager' } : {}),
     } as const;
     const heldMetadata = { ...metadata, sessionExplicitStopV1: stop };
     const saved = rawSession({ encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 0,
       metadataVersion: 1, agentStateVersion: 0, agentState: null, ownerMetadata: null,
-      metadata: JSON.stringify(heldMetadata), manager: { sessionId: 'direct-manager' } });
+      metadata: JSON.stringify(heldMetadata), manager: { sessionId: 'direct-manager' },
+      share: outcome === 'unrelated_agent_shared' ? { accessLevel: 'admin', canApprovePermissions: true } : null });
+    const unrelated = outcome === 'unrelated_agent' || outcome === 'unrelated_agent_shared';
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } });
@@ -197,7 +199,7 @@ describe('requestInactiveSessionResume', () => {
     callMachineRpc.mockResolvedValue(outcome === 'refused'
       ? { type: 'error', errorMessage: 'rejected' } : { type: 'success', sessionId: 'session-1' });
     const agentStartContext = resolveCliAgentStartContextV1({
-      sessionId: outcome === 'foreign_manager' ? 'unrelated-session' : 'direct-manager', machineId: 'machine-1',
+      sessionId: unrelated ? 'unrelated-session' : 'direct-manager', machineId: 'machine-1',
       directory: '/repo', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
       metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default',
       settings: accountSettingsParse({}), roles: {},
@@ -206,23 +208,23 @@ describe('requestInactiveSessionResume', () => {
     try {
       const result = await requestInactiveSessionResume({ credentials: { token: 'plain-owner', encryption: null },
         sessionId: 'session-1', requestId: 'resume-held', rawSession: saved, metadata: heldMetadata,
-        ...(outcome === 'automatic' || outcome === 'manager_child' || outcome === 'foreign_manager' || outcome === 'unbound_manager' || outcome === 'person_hold'
+        ...(outcome === 'automatic' || outcome === 'manager_child' || unrelated || outcome === 'unbound_manager' || outcome === 'person_hold'
           ? { executionAuthority: 'account_automation' as const } : { executionAuthority: 'present_user' as const }),
-        ...(outcome === 'manager_child' || outcome === 'foreign_manager' || outcome === 'unbound_manager' || outcome === 'person_hold' ? { actionContext: {
+        ...(outcome === 'manager_child' || unrelated || outcome === 'unbound_manager' || outcome === 'person_hold' ? { actionContext: {
           surface: 'agent' as const, authority: 'account_automation' as const,
-          actionCaller: { kind: 'session' as const, sessionId: outcome === 'foreign_manager' ? 'unrelated-session' : 'direct-manager',
+          actionCaller: { kind: 'session' as const, sessionId: unrelated ? 'unrelated-session' : 'direct-manager',
             starterDepth: 0, turnDepth: 1 }, actionRequestId: 'resume-held',
           ...(outcome !== 'unbound_manager' ? { agentStartContext } : {}),
         } } : {}),
       });
-      if (outcome === 'success' || outcome === 'manager_child') {
+      if (outcome === 'success' || outcome === 'manager_child' || outcome === 'unrelated_agent') {
         expect(result).toEqual({ ok: true });
-        if (outcome === 'manager_child') expect(callMachineRpc.mock.calls[0]?.[0]?.request).not.toHaveProperty('executionAuthorization');
+        if (outcome !== 'success') expect(callMachineRpc.mock.calls[0]?.[0]?.request).not.toHaveProperty('executionAuthorization');
       } else {
         expect(result).toMatchObject({ ok: false });
       }
       expect(patch, 'Only the admitted native launch may consume its observed hold').not.toHaveBeenCalled();
-      if (outcome === 'automatic' || outcome === 'foreign_manager' || outcome === 'unbound_manager' || outcome === 'person_hold') expect(callMachineRpc).not.toHaveBeenCalled();
+      if (outcome === 'automatic' || outcome === 'unrelated_agent_shared' || outcome === 'unbound_manager' || outcome === 'person_hold') expect(callMachineRpc).not.toHaveBeenCalled();
     } finally { get.mockRestore(); patch.mockRestore(); }
   });
 

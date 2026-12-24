@@ -2618,7 +2618,8 @@ A send from an agent or manager Session, an Action, automation or a workflow sta
 held. Its result is `held` with the cause `held_by_person`, or `held_by_manager`
 when a managing Session authored the Stop. When the sender is that manager, the
 result also names its recovery: a headless `session.open` with `intent: 'resume'`,
-which `resolveSessionResumeControlIntent` admits for the current direct manager.
+which `resolveSessionResumeControlIntent` admits for any Agent of the Session's owner,
+and for another person's Agent only as the current direct manager.
 The one hold writer, `recordSessionStopIntent`, never lets a manager's Stop replace a
 person's hold; a person's Stop still replaces a manager's. Readers present the held
 cause through `readSessionInputHeldCauseV1` (`SESSION_INPUT_HELD_CAUSES_V1`).

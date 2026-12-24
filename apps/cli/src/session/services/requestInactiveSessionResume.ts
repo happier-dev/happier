@@ -263,7 +263,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
     };
   }
   if (resumeIntent === 'authority_unavailable') {
-    return { ok: false, code: 'authority_unavailable', message: 'Session Stop authority is unreadable' };
+    return { ok: false, code: 'authority_unavailable', message: 'Could not check who may resume this Session' };
   }
   if (resumeIntent === 'held_by_person' && params.crossesStopHold !== true) {
     return { ok: false, code: 'held_by_person', message: 'Session is held after explicit Stop' };

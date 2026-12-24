@@ -1488,17 +1488,26 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 actorAccountId: installed.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view',
             }))).toMatchObject({ kind: 'saved' });
-            const sourceSession = await db.session.create({ data: {
-                accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
-            } });
-            await db.accessKey.create({ data: {
-                accountId: requester.id, machineId: machine.id, sessionId: sourceSession.id, data: 'test-source-binding',
-            } });
-            sourceMachineBySession.set(sourceSession.id, machine.id);
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: installed.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: owner.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            const createAgent = async (accountId: string, headers: typeof startHeaders) => {
+                const session = await db.session.create({ data: {
+                    accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+                } });
+                await db.accessKey.create({ data: {
+                    accountId, machineId: machine.id, sessionId: session.id, data: 'test-source-binding',
+                } });
+                sourceMachineBySession.set(session.id, machine.id);
+                return { accountId, headers, sessionId: session.id };
+            };
+            const requesterAgent = await createAgent(requester.id, reopenHeaders);
+            const ownerAgent = await createAgent(owner.id, startHeaders);
             expect(await db.machine.count({ where: { accountId: { in: [owner.id, requester.id] } } })).toBe(0);
-            const invokeFromAgent = async (actionId: ActionId, input: object) => {
+            const invokeFromAgent = async (actionId: ActionId, input: object, agent = requesterAgent) => {
                 const origin = SessionActionRpcOriginV1Schema.parse({
-                    v: 1, caller: { kind: 'session', sessionId: sourceSession.id, starterDepth: 0, turnDepth: 0 },
+                    v: 1, caller: { kind: 'session', sessionId: agent.sessionId, starterDepth: 0, turnDepth: 0 },
                     callerPermissionMode: 'yolo',
                     causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
                     sourceTurnId: 'independent-agent-turn',
@@ -1510,13 +1519,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 };
                 const installationProof = signMachineInstallationProof({
                     privateKey: keyPair.secretKey,
-                    payload: { version: 1, accountId: requester.id, ...source, externalActionOrigin: {
+                    payload: { version: 1, accountId: agent.accountId, ...source, externalActionOrigin: {
                         homeId: await getOrCreateServerIdentityId(), actionId, requestId: origin.requestId, origin,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     } },
                 });
                 return app.inject({
-                    method: 'POST', url: `/v1/actions/${actionId}`, headers: reopenHeaders,
+                    method: 'POST', url: `/v1/actions/${actionId}`, headers: agent.headers,
                     payload: { v: 1, machineId: machine.id, envelope, installationProof,
                         sessionActionOrigin: origin, sessionActionSource: source },
                 });
@@ -1528,10 +1537,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(notManaged.json()).toMatchObject({ execution: {
                     ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' },
                 } });
+                // The owner's own Agent needs no lead; only the person's Stop holds it.
+                const ownHeld = await invokeFromAgent(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, ownerAgent);
+                expect(ownHeld.json()).toMatchObject({ execution: { ok: false, errorCode: 'held_by_person' } });
                 expect(vendorRequests).toEqual(beforeManager);
                 await expect(readSession()).resolves.toEqual(retired);
                 await expect(setSessionManager({
-                    accountId: requester.id, sessionId, managerSessionId: sourceSession.id,
+                    accountId: requester.id, sessionId, managerSessionId: requesterAgent.sessionId,
                     expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
                 })).resolves.toMatchObject({ ok: true });
 
@@ -1650,7 +1662,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(vendorRequests).toEqual(beforeWithdrawalSend);
                 await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
             } finally {
-                sourceMachineBySession.delete(sourceSession.id);
+                for (const agent of [requesterAgent, ownerAgent]) sourceMachineBySession.delete(agent.sessionId);
             }
         } finally {
             vi.unstubAllGlobals();

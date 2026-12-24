@@ -436,6 +436,7 @@ describe('Actions that change what belongs to the executing Account', () => {
       ['session.board.item.upsert', sessionId => ({ sessionId: 'session', copySource: { sessionId, itemId: 'item' } })],
       ['session.continue_with_replay', sessionId => ({ directory: '/work', replay: { previousSessionId: sessionId } })],
       ['session.open', sessionId => ({ sessionId })],
+      ['session.open', sessionId => ({ sessionId, intent: 'resume' })],
     ];
 
     it.each(addressed)('%s: this Session and the ones it started, never another one', async (actionId, input) => {

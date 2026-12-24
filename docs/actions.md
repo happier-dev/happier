@@ -6771,7 +6771,8 @@ Private Follow-rule facts remain unavailable, so
 their absence cannot produce a complete Followers selection. An `unavailable`
 corpus cannot authorize a subtree read. Settings → Actions Agent-disabled
 defaults and approval requirements still apply to lifecycle Actions.
-Headless Resume requires the target Session's direct manager. A host-declared
+An Agent may resume any Session of its own person; another person's only when it
+is that Session's direct manager. A person's Stop holds in both cases. A host-declared
 subtree observation that cannot reach a complete Home result reports the cause
 `subtree_observation_unavailable`. A completed observation excluding the target
 reports `target_outside_led_subtree`.

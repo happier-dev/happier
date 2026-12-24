@@ -10,11 +10,29 @@ import {
   readSessionStopHoldCauseV1,
   recordSessionStopHoldV1,
   resolveSessionExplicitControlIntent,
+  resolveSessionResumeControlIntent,
   writeSessionExplicitStopV1ToMetadata,
 } from './sessionExplicitStopV1.js';
 
 describe('explicit Session Stop intent', () => {
   const stop = { v: 1, cause: 'explicit_stop', requestId: 'stop-request-1', requestedAtMs: 123 } as const;
+
+  it("lets an Agent resume its person's Sessions, and another person's only when it leads that Session", () => {
+    const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 1 } as const;
+    const actionContext = { surface: 'agent', actionCaller: caller, agentStartContext: { caller,
+      baseline: { machineId: 'machine', directory: '/repo' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+      callerPermissionCeiling: 'default' } } as const;
+    const resume = (rawSession: Omit<Parameters<typeof resolveSessionResumeControlIntent>[0]['rawSession'], 'id'>, metadata: object = {}) =>
+      resolveSessionResumeControlIntent({ rawSession: { id: 'other', ...rawSession }, metadata, actionContext });
+    const shared = { accessLevel: 'admin', canApprovePermissions: true };
+    expect(resume({ share: null })).toBe('manager');
+    expect(resume({ share: null, manager: { sessionId: 'somebody-else' } })).toBe('manager');
+    expect(resume({ share: null }, { sessionExplicitStopV1: stop })).toBe('held_by_person');
+    expect(resume({ share: null }, { sessionExplicitStopV1: { ...stop, managerSessionId: 'somebody-else' } })).toBe('manager');
+    expect(resume({ share: shared })).toBe('authority_unavailable');
+    expect(resume({ share: shared, manager: { sessionId: 'somebody-else' } })).toBe('authority_unavailable');
+    expect(resume({ share: shared, manager: { sessionId: 'lead' } })).toBe('manager');
+  });
 
   it('distinguishes admitted self Stop from unavailable author evidence and admitted descendant Stop', () => {
     const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 1 } as const;

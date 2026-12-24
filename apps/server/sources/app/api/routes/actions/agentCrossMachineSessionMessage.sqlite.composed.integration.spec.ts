@@ -898,9 +898,11 @@ describe('Agent Session message to a Session on another Machine', () => {
         // launch admission, which the live replay covers.
         await db.machine.update({ where: { id: f.m1.id }, data: { driveReach: null as never } });
         await f.call('session.open', { sessionId: f.s2.id, intent: 'resume' });
-        expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id, f.m2.id]);
+        // The same for a Session of this person that S1 doesn't lead.
+        await f.call('session.open', { sessionId: unled.id, intent: 'resume' });
+        expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id, f.m2.id, f.m2.id]);
         expect(f.requests.filter((request) => request.path === '/v1/actions/session.open/execution-authorization')
-          .map((request) => request.status)).toEqual([403, 200]);
+          .map((request) => request.status)).toEqual([403, 200, 200]);
       } finally {
         await rpc.close();
         await f.close();

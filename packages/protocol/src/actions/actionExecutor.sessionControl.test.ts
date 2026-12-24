@@ -2015,34 +2015,34 @@ describe('createActionExecutor (session control)', () => {
     expect(isHeadlessSessionResumeInputV1('session.open', input)).toBe(headless);
   });
 
-  it('gives a headless Resume the admitted caller facts of its direct manager, and resumes no other Session', async () => {
+  it('gives a headless Resume of any own Session the admitted caller facts', async () => {
     const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
     const context: ActionExecutorContext = {
       surface: 'agent', defaultSessionId: 'parent', serverId: 'home-a',
-      authority: 'account_automation', actionCaller: caller, sessionListAccess: 'led_subtree',
+      authority: 'account_automation', actionCaller: caller,
     };
     const sessionOpen = vi.fn(async () => ({ ok: true, status: 'opened' }));
     const executor = createExecutor({
       sessionOpen,
       resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
         ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' }),
-      // Home's relation read: 'child' is managed by 'parent'; 'peer' has no manager.
-      sessionRead: async ({ sessionIds }) => {
-        const read = createSessionMembershipReadFixture(sessionIds, ['child', 'peer']);
-        return { results: read.results.map(part => part.sessionId === 'child' && part.detail?.status === 200
-          ? { ...part, detail: { ...part.detail, body: { session: { ...part.detail.body.session, manager: { sessionId: 'parent' } } } } }
-          : part) };
-      },
+      // 'child' is managed by 'parent'; nobody manages 'peer'.
+      sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds,
+        underSessionId === undefined ? ['child', 'peer'] : ['child']),
     });
 
-    await expect(executor.execute('session.open', { sessionId: 'child', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: true });
-    // The native Resume owner recognises the manager from these admitted facts, never from input.
-    expect(sessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'child', intent: 'resume' }),
-      expect.objectContaining({ agentStartContext: expect.objectContaining({ caller: expect.objectContaining({ sessionId: 'parent' }) }) }));
-    await expect(executor.execute('session.open', { sessionId: 'peer', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: false, details: { cause: 'action_scope_restricted' } });
-    expect(sessionOpen).toHaveBeenCalledTimes(1);
+    for (const sessionId of ['child', 'peer']) {
+      await expect(executor.execute('session.open', { sessionId, intent: 'resume' }, context)).resolves.toMatchObject({ ok: true });
+      // The native Resume owner recognises the calling Agent from these admitted facts, never from input.
+      expect(sessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId, intent: 'resume' }),
+        expect.objectContaining({ agentStartContext: expect.objectContaining({ caller: expect.objectContaining({ sessionId: 'parent' }) }) }));
+    }
+    // A host that declares only its led Sessions keeps that limit.
+    const restricted = { ...context, sessionListAccess: 'led_subtree' as const };
+    await expect(executor.execute('session.open', { sessionId: 'child', intent: 'resume' }, restricted)).resolves.toMatchObject({ ok: true });
+    await expect(executor.execute('session.open', { sessionId: 'peer', intent: 'resume' }, restricted))
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
+    expect(sessionOpen).toHaveBeenCalledTimes(3);
   });
 
   it.each([undefined, 'explicit_stop', 'lifecycle_control'] as const)('classifies session.stop intent at its public front door (%s)', async stopIntent => {

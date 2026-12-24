@@ -209,21 +209,6 @@ describe('canonical Action agent-start adapter', () => {
     })).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_start_context_unavailable' } });
     expect(births).toBe(0);
   });
-  it.each(['lead', 'another-manager'])('retains the direct-manager Resume boundary for %s', async managerSessionId => {
-    const response = createSessionMembershipReadFixture(['child']);
-    const detail = response.results[0]?.detail;
-    if (!detail || detail.status !== 200) throw new Error('Expected the owned Session fixture');
-    const session = V2SessionRecordSchema.parse({ ...detail.body.session, manager: { sessionId: managerSessionId } });
-    const failure = await resolveActionCurrentSessionScopeFailure('session.open', { sessionId: 'child', intent: 'resume' },
-      { surface: 'agent', defaultSessionId: 'lead', sessionListAccess: 'led_subtree', agentStartContext: {
-        caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
-        baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
-        ledSubtreeSessionIds: [], workDepthLimit: 4,
-      } }, { sessionId: 'current_session' }, { sessionList: async () => { throw new Error('Unexpected inventory read'); },
-        sessionRead: async () => ({ results: [{ sessionId: 'child', detail: { status: 200, body: { session } } }] }) });
-    expect(failure).toEqual(managerSessionId === 'lead' ? null : expect.objectContaining({ ok: false,
-      details: { cause: 'action_scope_restricted' } }));
-  });
   it.each(['missing', 'duplicate', 'mismatched', 'cancelled'] as const)('fails exact membership closed for %s evidence', async scenario => {
     const controller = new AbortController();
     const response = createSessionMembershipReadFixture(['child']);

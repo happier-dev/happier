@@ -246,8 +246,8 @@ it.each([
       for (const child of children) expect(httpReads).toContain(`/v1/sessions/${child}/messages`);
     }
     if (!exactSource) {
-      // Account-backed Actions use the requester's Home access. Headless Resume
-      // still requires its direct manager. A missing target must stay hidden.
+      // Account-backed Actions use the requester's Home access, also for a Session
+      // that another Session leads. A missing target must stay hidden.
       members.delete(children[0]!);
       managerOf.set(children[0]!, children[1]!);
       const callChild = async () => CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
@@ -256,13 +256,8 @@ it.each([
       const result = await callChild();
       const content = result.content.find(block => block.type === 'text');
       if (content?.type !== 'text') throw new Error('Missing MCP Action result');
-      if (actionId === 'session.open') {
-        expect(result.isError).toBe(true);
-        expect(JSON.parse(content.text)).toMatchObject({ errorCode: 'unsupported_action' });
-      } else {
-        expect(result.isError).not.toBe(true);
-        expect(JSON.parse(content.text)).toMatchObject(actionId === 'session.archive' ? { success: true } : { ok: true });
-      }
+      expect(result.isError, content.text).not.toBe(true);
+      expect(JSON.parse(content.text)).toMatchObject(actionId === 'session.archive' ? { success: true } : { ok: true });
       if (actionId === 'session.status.get') {
         hiddenSessionId = children[0];
         const denied = await callChild();

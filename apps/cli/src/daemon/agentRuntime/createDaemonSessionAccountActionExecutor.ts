@@ -552,7 +552,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // source. This host's Stop owner records the hold and sends that Machine its
       // native Stop, and decides no Machine reach. A Resume is a Machine drive: the
       // reach decision below sees the routed Machine, and that Machine's launch
-      // admission rechecks the direct manager.
+      // admission rechecks the person's hold and access.
       const ownedSessionId = readRecord(operation.input).sessionId;
       if (credentials && targetMachineId === undefined
         && (operation.actionId === 'session.stop' || isHeadlessSessionResumeInputV1(operation.actionId, operation.input))

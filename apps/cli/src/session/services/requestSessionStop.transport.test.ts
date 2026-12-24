@@ -1142,11 +1142,11 @@ describe('requestSessionStop machine transport', () => {
         if (!rawSession) throw new Error('Expected the exact stopped Session');
         const stop = readPersistedStop();
         expect(resolveSessionResumeControlIntent({ rawSession, actionContext, metadata: { sessionExplicitStopV1: stop } }))
-          .toBe(caller === 'grandchild' ? 'authority_unavailable' : 'manager');
+          .toBe('manager');
         if (stop && !('status' in stop)) {
           const { managerSessionId: _manager, ...personStop } = stop;
           expect(resolveSessionResumeControlIntent({ rawSession, actionContext, metadata: { sessionExplicitStopV1: personStop } }))
-            .toBe(caller === 'grandchild' ? 'authority_unavailable' : 'held_by_person');
+            .toBe('held_by_person');
         }
       }
     });

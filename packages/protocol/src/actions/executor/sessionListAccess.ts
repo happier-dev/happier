@@ -6,8 +6,7 @@ import { normalizeSessionTargetV1, type SessionTargetV1 } from '../sessionTarget
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
 import { resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
-import { readActionCallerLedSubtreeSessionIds, readActionCallerLedSubtreeSessions } from './sessionLedSubtree.js';
-import { readSessionManagerSessionIdV1 } from '../../sessions/follow/sessionManagerV1.js';
+import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -158,10 +157,7 @@ export function isLedSubtreeSessionLifecycleActionId(actionId: string): actionId
   return actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive';
 }
 
-/**
- * A headless `session.open` Resume (the spec's one definition). It drives the Session's own
- * Machine and follows the direct-manager policy, not the led subtree.
- */
+/** A headless `session.open` Resume (the spec's one definition). It drives the Session's own Machine. */
 export function isHeadlessSessionResumeInputV1(actionId: string, input: unknown): boolean {
   return actionId === SESSION_OPEN_ACTION_ID_V1 && isHeadlessSessionOpenResumeInputV1(input);
 }
@@ -208,8 +204,7 @@ export function resolveActionSessionListAccessFailure(
  * also select a target for Account-backed Agent Actions. The requester’s existing
  * Session access governs reads and mutations. An Agent can answer permissions and
  * change permission mode or approval reviewer only in its current Session.
- * Lifecycle Actions retain the verified caller for Stop policy. Headless Resume
- * requires the target's direct manager.
+ * Lifecycle Actions and headless Resume retain the verified caller for Stop policy.
  * Restricted runtimes and autonomous MCP/plugin surfaces use the host's declared
  * corpus. Workflow Review uses its admitted Review corpus, and other Workflow
  * Actions use the starter's scope.
@@ -247,8 +242,6 @@ export async function resolveActionCurrentSessionScopeFailure(
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const inputRecord = input as Readonly<Record<string, unknown>>;
   const ledLifecycleAction = isLedSubtreeSessionLifecycleActionId(actionId);
-  // Headless Resume follows the direct-manager policy, not the led-subtree lifecycle scope:
-  // only the Session's own manager may reach the native launch, which rechecks that relation.
   const headlessResume = isHeadlessSessionResumeInputV1(actionId, inputRecord);
   if (!Object.prototype.hasOwnProperty.call(inputRecord, 'sessionId')) return null;
   if (typeof inputRecord.sessionId !== 'string') return null;
@@ -323,16 +316,8 @@ export async function resolveActionCurrentSessionScopeFailure(
   }
   if (!requesterCorpus && await admitsAddressedDiscussionSourceRead(actionId, inputRecord, context, deps.discussionAction)) return null;
   if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-  if (requesterCorpus && !headlessResume) return null;
+  if (requesterCorpus) return null;
   const scopeContext = starterSessionId ? { ...context, defaultSessionId } : context;
-  if (headlessResume) {
-    const rows = await readActionCallerLedSubtreeSessions(deps, scopeContext, undefined, [targetSessionId]);
-    if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    const row = rows?.get(targetSessionId);
-    if (!rows) return refuse('subtree_observation_unavailable');
-    return row && 'manager' in row && readSessionManagerSessionIdV1(row) === defaultSessionId
-      ? null : refuse('action_scope_restricted');
-  }
   // Observe membership through the same canonical reader used by start
   // admission, retaining failure separately from a successful empty subtree.
   const ids = await readActionCallerLedSubtreeSessionIds(deps, scopeContext, undefined, [targetSessionId]);

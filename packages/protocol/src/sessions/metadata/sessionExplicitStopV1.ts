@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import { readSessionAccessProjectionRoleV1 } from '../access/sessionEffectiveAccessV1.js';
 import { readSessionManagerSessionIdV1 } from '../follow/sessionManagerV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { sessionUsesCloudRuntime } from './compat/runtimeDescriptorMetadata.js';
@@ -53,16 +54,16 @@ export function resolveSessionResumeControlIntent(input: Parameters<typeof resol
     id: string;
     archivedAt?: unknown;
     manager?: Readonly<{ sessionId: string }> | null;
-  }>;
+  }> & Parameters<typeof readSessionAccessProjectionRoleV1>[0];
   metadata: unknown;
 }>): 'person' | 'manager' | 'automatic' | 'session_archived' | 'held_by_person' | 'authority_unavailable' {
   if (input.rawSession.archivedAt !== null && input.rawSession.archivedAt !== undefined) return 'session_archived';
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
   if (stop && 'status' in stop) return 'authority_unavailable';
-  // Resume retains its direct-manager/person-hold policy; this is not the
-  // three-Action led-subtree lifecycle scope owned by dispatch and Home.
+  // An Agent resumes any Session of its own person. It starts another person's only when it leads that Session.
   const caller = input.actionContext?.actionCaller;
-  if (caller?.kind === 'session' && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'authority_unavailable';
+  if (caller?.kind === 'session' && readSessionAccessProjectionRoleV1(input.rawSession) !== 'owner'
+    && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'authority_unavailable';
   const intent = resolveSessionExplicitControlIntent(input);
   if (intent === 'unauthorized' || intent === 'self_stop_forbidden') return 'authority_unavailable';
   // Only a named present user authors a Resume. Stop keeps its own default,

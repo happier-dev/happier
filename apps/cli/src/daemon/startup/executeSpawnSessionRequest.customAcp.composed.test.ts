@@ -2286,7 +2286,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'retained-requester-withdrawn-resume', 'retained-requester-foreign-home-resume', 'retained-requester-incomplete-resume',
     'retained-requester-same-bearer-unavailable-resume',
     'delayed-local-stop-resume', 'stopped-before-restart', 'archive-during-explicit-resume',
-    'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'manager-reassigned-resume', 'archived-before-launch',
+    'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'archived-before-launch',
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
     'manager-stopped-at-launch-resume', 'manager-home-unavailable-resume',
@@ -2306,7 +2306,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume'
       || outcome === 'manager-forwarded-resume' || outcome === 'manager-member-resume'
       || outcome === 'manager-issued-resume' || outcome === 'manager-issued-member-resume'
-      // Reassigned after admission: the admitted Resume finishes, the next one is refused.
+      // An Agent may resume any of its person's Sessions, also one another Session leads.
+      || outcome === 'manager-not-parent-resume'
       || outcome === 'manager-replaced-at-launch-resume';
     // The manager's own Machine issues the root from the manager Session's custody, so the Resume
     // crosses the installed Machine RPC admission instead of calling the lifecycle owner directly.
@@ -3118,7 +3119,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
             actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(storage.credentials),
               getAccountSettings: () => readRequesterAccountActionContext(admitted.authorization)?.accountSettingsContext?.settings ?? null }),
             machineActionDirectTargetTransport: { machineId: 'df38-machine', invoke: async (method, request, options) => {
-              if (outcome === 'manager-reassigned-resume') row = { ...row, manager: { sessionId: 'cfixlive22othermanager00001' } };
               if (outcome === 'manager-shared-child-resume' || unownedChild) row = { ...row,
                 effectiveAccess: { ...row.effectiveAccess, level: 'edit' } };
               managerHomeChanged = outcome === 'manager-home-replaced-resume';
@@ -3218,16 +3218,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
           // The real approval owner also requires an accepted original for a durable proposal.
           : outcome === 'manager-approval-required-resume' ? 'approval_origin_unavailable'
           : outcome === 'manager-person-hold-resume' ? 'held_by_person'
-          // Dispatch admits headless Resume only for the caller's direct managed child.
-          : outcome === 'manager-not-parent-resume' ? 'unsupported_action'
           // The launch owner's typed refusal reaches the manager unchanged.
           : outcome === 'manager-launch-failed-resume' ? 'CHILD_EXITED_BEFORE_WEBHOOK'
           : outcome === 'manager-stopped-at-launch-resume' ? 'intent_changed'
           : outcome === 'manager-home-unavailable-resume' ? 'project_requester_home_unavailable' : 'manager_resume_authority_unavailable';
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode });
-        if (outcome === 'manager-not-parent-resume') {
-          expect(result).toMatchObject({ details: { cause: 'action_scope_restricted' } });
-        }
         expect(physicalLaunches).toBe(outcome === 'manager-launch-failed-resume' ? 1 : 0);
         // Refused before any clear: Home accepted no owner-metadata write from the daemon, except the person's own new Stop.
         const stoppedAtLaunch = outcome === 'manager-stopped-at-launch-resume';
