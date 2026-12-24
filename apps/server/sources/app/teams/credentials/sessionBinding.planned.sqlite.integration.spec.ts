@@ -482,7 +482,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
             .toEqual({ ok: false, code: 'resource_unavailable' });
     });
 
-    it('preserves Team credential refusals on managed control and intent routes until exact release', async () => {
+    it('lets the owner delete a computer while a Team key is still installed on it', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         await db.managedMachine.update({ where: { id: f.row.id }, data: {
             creationState: 'active', desired: 'start', desiredWhen: 'now',
@@ -520,15 +520,6 @@ describe("planned Session Team credential selection (SQLite)", () => {
         const post = (path: string, payload: unknown) => injectJson(app, { method: 'POST',
             url: `/v1/machines/managed/controller/${path}`, headers: { 'x-test-user-id': f.custodian.id }, payload });
         try {
-            for (const [path, payload] of [['admit-control', admission], ['submit-intent', currentness]] as const) {
-                const refusal = await post(path, payload);
-                expect.soft(refusal.statusCode, path).toBe(409);
-                expect.soft(refusal.json(), path).toEqual({ code: 'credential_unavailable' });
-            }
-            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.row.id } }))
-                .toMatchObject({ intentRevision: 0, admittedActionRequestId: f.row.admittedActionRequestId });
-            await expect(submitAndCompleteNativeDelivery({ ...binding, requestId: crypto.randomUUID(),
-                operation: 'release', outcome: 'confirmed' })).resolves.toEqual({ ok: true });
             const accepted = await post('admit-control', admission);
             expect(accepted.statusCode, accepted.body).toBe(200);
             const submitted = await post('submit-intent', { ...currentness, requestId, expectedIntentRevision: 1 });

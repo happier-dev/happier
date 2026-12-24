@@ -86,6 +86,7 @@ export async function createNativeSessionTeamCredentialFixture() {
         { id: 'acquire', inputSchema: roles.acquireInput.jsonSchema, resultSchema: roles.acquireResult.jsonSchema },
         { id: 'bootstrap', inputSchema: roles.bootstrapInput.jsonSchema, resultSchema: MachineProvisionerBootstrapCarrierV1Schema.jsonSchema },
         { id: 'inspect', inputSchema: roles.resourceInput.jsonSchema, resultSchema: MachineProvisionerObservationV1Schema.jsonSchema },
+        { id: 'power', inputSchema: roles.powerInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
         { id: 'destroy', inputSchema: roles.resourceInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
         { id: 'native-apply', inputSchema: roles.nativeCredentialApplyInput.jsonSchema,
             resultSchema: MachineProvisionerNativeCredentialApplyResultV1Schema.jsonSchema },
@@ -95,9 +96,9 @@ export async function createNativeSessionTeamCredentialFixture() {
         runtime: { apiVersion: 1 }, contributes: {
             machineProvisioners: [{ id: fixture.launch.provider.localId, title: 'Compute', icon: 'machine', resourceKind: 'VM', schemaVersion: 1,
                 launchSchema: launch.jsonSchema, resourceSchema: resource.jsonSchema, platforms: ['linux'], prerequisites: [],
-                billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['delete'] },
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
                 nativeCredentialDelivery: { apply: 'native-apply', transports: ['https_headers'], preservesEndpoint: true, perBindingMatching: true },
-                actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' } }],
+                actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } }],
             actions: actions.map(action => ({ ...action, title: action.id, execution: { target: 'daemon' },
                 surfaces: ['plugin'], scopes: ['global'], dangerLevel: 'safe' })),
         } });

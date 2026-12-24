@@ -374,6 +374,65 @@ describe('Vercel native credential replacement', () => {
     expect(opened).toBe(differing === 'neither' ? 0 : 1);
   });
 });
+describe('Vercel power and the key rules it leaves behind', () => {
+  const rule = { mode: 'custom', allowedDomains: ['*', 'ai-gateway.vercel.sh'], injectionRules: [{
+    domain: 'ai-gateway.vercel.sh', headerNames: ['authorization', 'host', 'x-happier-attribution'],
+    match: { path: { exact: '/claude-code/v1/messages' }, method: ['POST'],
+      headers: [{ key: { exact: 'authorization' }, value: { exact: 'Bearer placeholder-binding-a' } }] },
+  }] };
+  const computer = (start: 'running' | 'stopped', refuse?: 'rules', policy: unknown = rule) => {
+    const state = { status: start as string, live: start === 'running' ? policy : undefined, saved: policy };
+    const { client, calls } = fixture((url, init) => {
+      if (url.pathname.includes('/snapshots/')) return json({ snapshot });
+      if (refuse && (url.pathname.endsWith('/network-policy') || init?.method === 'PATCH')) return json({}, 503);
+      if (url.pathname.endsWith('/network-policy')) state.live = JSON.parse(String(init?.body));
+      else if (init?.method === 'PATCH') state.saved = JSON.parse(String(init.body)).networkPolicy;
+      else if (url.pathname.endsWith('/stop')) state.status = 'stopped';
+      // A new native session starts with the policy the sandbox keeps.
+      else if (url.searchParams.get('resume') === 'true') { state.status = 'running'; state.live = state.saved; }
+      const current = { ...session, networkPolicy: state.live };
+      return json(url.pathname.endsWith('/network-policy') ? { session: current }
+        : { sandbox: { ...named(state.status), networkPolicy: state.saved }, session: current });
+    });
+    return { client, state, effects: () => calls.filter(call => call.init?.method !== 'GET' || call.url.searchParams.get('resume') === 'true')
+      .map(call => call.url.pathname.endsWith('/stop') ? 'stop' : call.url.searchParams.get('resume') === 'true' ? 'resume' : 'rules') };
+  };
+
+  it('takes the rules out before it stops, and stops anyway when that fails', async () => {
+    const clean = computer('running');
+    expect(await clean.client.power(resource, 'stop')).toEqual({ kind: 'confirmed' });
+    expect(clean.effects()).toEqual(['rules', 'rules', 'stop']);
+    expect(clean.state).toMatchObject({ status: 'stopped', saved: { mode: 'allow-all' } });
+    const failing = computer('running', 'rules');
+    expect(await failing.client.power(resource, 'stop')).toEqual({ kind: 'confirmed' });
+    expect(failing.state).toMatchObject({ status: 'stopped', saved: rule });
+  });
+
+  it.each(['start', 'resume'])('never %ss with a rule from before, such as the one of a Team key withdrawn meanwhile', async intent => {
+    const old = computer('stopped');
+    expect(await old.client.power(resource, intent)).toEqual({ kind: 'confirmed' });
+    expect(old.effects()).toEqual(['rules', 'resume']);
+    expect(old.state).toMatchObject({ status: 'running', live: { mode: 'allow-all' }, saved: { mode: 'allow-all' } });
+    const failing = computer('stopped', 'rules');
+    expect(await failing.client.power(resource, intent)).toMatchObject({ kind: 'unknown', code: 'vercel_http_503' });
+    expect(failing.state.status).toBe('stopped');
+  });
+
+  it.each(['stopping', 'failed', 'aborted', 'snapshotting', 'pending'])('starts nothing while Vercel reports %s', async status => {
+    const other = computer('stopped');
+    other.state.status = status;
+    expect((await other.client.power(resource, 'start')).kind).not.toBe('confirmed');
+    expect(other.effects()).toEqual([]);
+  });
+
+  it("leaves somebody's own network rules alone and starts", async () => {
+    const own = { mode: 'custom', allowedDomains: ['example.test'] };
+    const theirs = computer('stopped', undefined, own);
+    expect(await theirs.client.power(resource, 'start')).toEqual({ kind: 'confirmed' });
+    expect(theirs.effects()).toEqual(['resume']);
+    expect(theirs.state.saved).toEqual(own);
+  });
+});
 describe('Vercel retained REST resource', () => {
   it.each(['stop', 'delete'] as const)('preserves definite %s refusals through the strict destroy result', async phase => {
     for (const status of [400, 403]) {

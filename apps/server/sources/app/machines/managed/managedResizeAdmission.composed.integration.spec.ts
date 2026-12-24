@@ -23,10 +23,12 @@ import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecuti
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { admitManagedControl } from './managedMutations';
+import { admitManagedControl, submitManagedIntent } from './managedMutations';
+import { readManagedCurrentRequestId } from './managedRows';
 import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from '@/app/teams/credentials/sessionBinding.testkit';
 import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx,
-    submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx } from '@/app/teams/credentials/sessionBinding';
+    submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
+    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 
 async function publishFixtureManifest(accountId: string, homeId: string, machineId: string, input: unknown) {
     const manifest = PluginManifestV2Schema.parse(input);
@@ -130,7 +132,7 @@ describe('managed resize admission and observed settlement', () => {
         } finally { await app.close(); }
     });
 
-    it('admits resize with an installed native credential while preserving its guest and resource identities', async () => {
+    async function installedNativeCredential() {
         const f = await createNativeSessionTeamCredentialFixture();
         await db.machine.update({ where: { id: f.controller.id }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'credential-controller', platform: 'linux', happyCliVersion: 'test',
@@ -152,6 +154,43 @@ describe('managed resize admission and observed settlement', () => {
         expect(await inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, binding))).toEqual({ ok: true, submitted: true });
         expect(await inTx(tx => completeSessionTeamCredentialNativeDeliveryInTx(tx, { ...binding, outcome: 'confirmed',
             appliedPolicy: { ownedBindingKeys: [binding.bindingKey], desiredBindingKeys: [binding.bindingKey] } }))).toEqual({ ok: true });
+        return { f, before, bindingKey: binding.bindingKey };
+    }
+
+    it.each([
+        ['Stop', 'machines.managed.power.set', { when: 'now', intent: 'stop', expectedRevision: 0 }, 'stop'],
+        ['Delete', 'machines.managed.delete', { when: 'now', intent: 'delete', expectedRevision: 0, reviewedDependencies: true }, 'delete'],
+        ['the rule that stops it by itself', 'machines.managed.retention.update', { expectedIntentRevision: 0,
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false }, 'start'],
+    ] as const)('admits %s while a Team key is installed on the computer', async (_name, action, input, desired) => {
+        const { f } = await installedNativeCredential();
+        await admitManagedControl({ actorAccountId: f.custodian.id, custodianAccountId: f.custodian.id, input: { requestId: randomUUID(), action,
+            input: { homeId: f.homeId, managedId: f.row.id, ...input } } as Parameters<typeof admitManagedControl>[0]['input'] });
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: f.row.id } });
+        expect(row).toMatchObject({ desired, ...(desired === 'start' ? { retention: { kind: 'unused' } } : {}) });
+        if (desired === 'start') return;
+        expect(await submitManagedIntent({ homeId: f.homeId, managedId: f.row.id, expectedIntentRevision: row.intentRevision,
+            requestId: readManagedCurrentRequestId(row), controller: { machineId: f.controller.id, installationId: f.controller.installationId! } }))
+            .toMatchObject({ submitted: true });
+    });
+
+    it('asks for no Team key on a computer that is off, and for it again once it runs', async () => {
+        const { f, bindingKey } = await installedNativeCredential();
+        const desiredKeys = async (power: 'running' | 'stopped') => {
+            await db.managedMachine.update({ where: { id: f.row.id }, data: { observation: { observedAt: Date.now(),
+                availability: 'present', power, storage: 'retained', billing: { location: 'local', stoppedBilling: 'not-billed' } } } });
+            const read = await inTx(tx => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
+                accountId: f.custodian.id, request: { managedId: f.row.id }, authentication: TEST_AUTHENTICATION }));
+            if (!read.ok) throw new Error(read.code);
+            return [read.ownedBindings.length, read.desiredBindings.map(binding => binding.safeFacet.bindingKey)];
+        };
+        expect(await desiredKeys('running')).toEqual([1, [bindingKey]]);
+        expect(await desiredKeys('stopped')).toEqual([1, []]);
+        expect(await desiredKeys('running')).toEqual([1, [bindingKey]]);
+    });
+
+    it('admits resize with an installed native credential while preserving its guest and resource identities', async () => {
+        const { f, before } = await installedNativeCredential();
         const installed = await db.sessionTeamCredentialBinding.findMany({ where: { nativeManagedId: f.row.id } });
         const admitted = await admitManagedControl({ actorAccountId: f.custodian.id, custodianAccountId: f.custodian.id,
             input: { requestId: randomUUID(), action: 'machines.managed.resize', input: {

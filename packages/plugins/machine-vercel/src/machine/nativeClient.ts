@@ -364,26 +364,31 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     if (native.kind !== 'present') return { kind: native.kind === 'refused' || native.kind === 'absent' ? 'refused' : 'unknown',
       code: native.kind === 'absent' ? 'vercel_resource_absent' : native.code,
       ...(native.nativeCause ? { nativeCause: native.nativeCause } : {}) };
-    if (native.value.sandbox.status === 'stopping') return { kind: 'unknown', code: 'vercel_stopping' };
-    const policies = [native.value.sandbox.networkPolicy,
-      ...(native.value.sandbox.status === 'running' ? [native.value.session.networkPolicy] : [])];
+    return await writeCredentialPolicy(native.value, resource, input, materializeHeaders);
+  }
+  async function writeCredentialPolicy(native: Native, resource: VercelResource,
+    input: MachineProvisionerNativeCredentialApplyInputV1,
+    materializeHeaders: PluginInvocationContext['services']['machineProvisioners']['materializeNativeCredentialHeaders']): Promise<MachineProvisionerNativeCredentialApplyResultV1> {
+    if (native.sandbox.status === 'stopping') return { kind: 'unknown', code: 'vercel_stopping' };
+    const policies = [native.sandbox.networkPolicy,
+      ...(native.sandbox.status === 'running' ? [native.session.networkPolicy] : [])];
     for (const policy of policies) {
       const ownership = credentialPolicyOwnership(policy);
       if (ownership !== 'owned') return ownership === 'conflict'
         ? { kind: 'refused', code: 'vercel_policy_ownership_conflict' } : { kind: 'unknown', code: 'vercel_policy_unavailable' };
     }
-    const updateLive = native.value.sandbox.status === 'running'
-      && !credentialPolicyMatches(native.value.session.networkPolicy, input.bindings);
-    const updateSaved = !credentialPolicyMatches(native.value.sandbox.networkPolicy, input.bindings);
+    const updateLive = native.sandbox.status === 'running'
+      && !credentialPolicyMatches(native.session.networkPolicy, input.bindings);
+    const updateSaved = !credentialPolicyMatches(native.sandbox.networkPolicy, input.bindings);
     if (!updateLive && !updateSaved) return { kind: 'confirmed' };
     const encoded = await encodeCredentialPolicy(input, materializeHeaders);
     if (encoded.kind !== 'ready') return encoded;
     if (updateLive) {
-      const live = await http(sessionPath(native.value.session.id) + '/network-policy', 'POST', encoded.policy);
+      const live = await http(sessionPath(native.session.id) + '/network-policy', 'POST', encoded.policy);
       if (live.kind !== 'ok') return { kind: 'unknown', code: live.kind === 'absent' ? 'vercel_policy_unconfirmed' : live.code,
         ...(live.nativeCause ? { nativeCause: live.nativeCause } : {}) };
       const acknowledged = sessionResponse.safeParse(live.value);
-      if (!acknowledged.success || acknowledged.data.session.id !== native.value.session.id
+      if (!acknowledged.success || acknowledged.data.session.id !== native.session.id
         || acknowledged.data.session.sourceSandboxName !== resource.name || acknowledged.data.session.projectId !== scope.projectId) {
         return { kind: 'unknown', code: 'vercel_policy_unconfirmed' };
       }
@@ -396,6 +401,12 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       : { kind: 'unknown', code: saved.kind === 'ok' || saved.kind === 'absent' ? 'vercel_policy_unconfirmed' : saved.code,
         ...(saved.kind !== 'ok' && saved.nativeCause ? { nativeCause: saved.nativeCause } : {}) };
   }
+  /** Takes Happier's key rules out of the policy Vercel keeps; somebody's own network rules stay. */
+  async function withdrawCredentialRules(native: Native, resource: VercelResource) {
+    return credentialPolicyOwnership(native.sandbox.networkPolicy) === 'owned'
+      ? await writeCredentialPolicy(native, resource, { resource: reference(resource), baseline: { kind: 'allow-all' }, bindings: [] },
+        async () => ({ ok: false, code: 'credential_unavailable' })) : { kind: 'confirmed' as const };
+  }
   async function power(resource: VercelResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     if (!['start', 'stop', 'resume'].includes(intent)) return { kind: 'refused', code: 'vercel_intent_unsupported' };
     const native = await read(VercelResourceSchema.parse(resource));
@@ -404,6 +415,8 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ...(native.nativeCause ? { nativeCause: native.nativeCause } : {}) };
     if (intent === 'stop') {
       if (native.value.sandbox.status === 'running') {
+        // A stopped computer uses no key, so a rule left behind doesn't hold the Stop up: the next start takes it out.
+        await withdrawCredentialRules(native.value, resource).catch(() => undefined);
         const stopped = await http(sessionPath(native.value.session.id) + '/stop', 'POST');
         if (stopped.kind !== 'ok') return stopped.kind === 'absent'
           ? { kind: 'unknown', code: 'vercel_stop_unconfirmed', ...(stopped.nativeCause ? { nativeCause: stopped.nativeCause } : {}) }
@@ -418,6 +431,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     if (native.value.sandbox.status === 'stopped') {
       const stored = await storage(native.value);
       if (stored.kind !== 'retained') return stored.kind === 'lost' ? { kind: 'refused', code: 'vercel_snapshot_unavailable' } : nativeFailureResult(stored);
+      // The new session would start with the rules from before, also that of a key withdrawn since. What still runs
+      // here gets its current ones afterwards.
+      const withdrawn = await withdrawCredentialRules(native.value, resource);
+      if (withdrawn.kind !== 'confirmed') return withdrawn;
     }
     const resumed = native.value.sandbox.status === 'running' ? native : decodeNative(
       await http(namedPath(resource.name), 'GET', undefined, { projectId: scope.projectId, resume: 'true' }, true), resource);

@@ -1613,8 +1613,9 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it.each(['retire', 'submit'] as const)('refuses unimplemented native binding power and transition effects before %s', async phase => {
+    it.each(['retire', 'submit'] as const)('refuses to retire or rebuild a computer whose key rules nothing would take along (%s)', async phase => {
         const f = await createNativeSessionTeamCredentialFixture();
+        if (phase === 'submit') await db.managedMachine.update({ where: { id: f.row.id }, data: { desired: 'rebuild' } });
         await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
             accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION }))).resolves.toEqual({ ok: true });
         const effect = phase === 'retire' ? admitManagedControl({ actorAccountId: f.custodian.id,

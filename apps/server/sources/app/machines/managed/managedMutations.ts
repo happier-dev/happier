@@ -310,9 +310,10 @@ export async function admitManagedControl(params: Readonly<{
         // not re-admit the controller's current availability; fresh control
         // admission below still does.
         await requireManagedHomeInTx(tx, row.homeId);
-        // U1 has no saved-policy power/Move/retirement reconciliation. Retain
-        // the sole installed/uncertain binding proof until exact release.
-        if (request.action !== MANAGED_RESIZE_ACTION_ID_V1
+        // Nothing takes an installed key rule along when another computer takes over, the native resource is replaced or
+        // Happier stops looking after it. Stop, Start and Delete need no such proof: the provider's own power takes it out.
+        if ((request.action === 'machines.managed.controller.update' || request.action === 'machines.managed.rebuild'
+            || request.action === 'machines.managed.retire')
             && await tx.sessionTeamCredentialBinding.findFirst({ where: { nativeManagedId: row.id }, select: { sessionId: true } })) {
             throw new ManagedMachineError('credential_unavailable');
         }
@@ -695,9 +696,8 @@ export async function reportManagedResize(canonical: ManagedControllerResizeRepo
 export async function submitManagedIntent(canonical: ManagedControllerCurrentnessV1) {
     return await inManagedMachinePublicationTx(canonical, async tx => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { allowInactiveCurrentIntent: true });
-        // Covers automatic policy and already-admitted operations too: none
-        // may resume or replace a resource with unprepared retained rules.
-        if (await tx.sessionTeamCredentialBinding.findFirst({ where: { nativeManagedId: row.id }, select: { sessionId: true } })) {
+        // Also for an already-admitted one: a rebuild replaces the resource its key rules are on.
+        if (row.desired === 'rebuild' && await tx.sessionTeamCredentialBinding.findFirst({ where: { nativeManagedId: row.id }, select: { sessionId: true } })) {
             throw new ManagedMachineError('credential_unavailable');
         }
         const pendingCleanup = row.archivedAt === null && row.desired === 'delete' && row.desiredWhen === 'now'

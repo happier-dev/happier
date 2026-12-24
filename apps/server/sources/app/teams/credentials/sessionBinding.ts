@@ -1070,7 +1070,9 @@ async function validateSessionTeamCredentialNativeCensusesInTx(
             && row.safeFacet.guestInstallationId === currentTarget.guest.installationId
             && row.custodianAccountId === currentTarget.machine.custodianAccountId
             && !(item.entry.request.operation === 'release' && row === item.target));
-        if (candidates.length === 0) {
+        // A computer that is off uses no key, so none is kept at its provider; its next start is a change that reads this again.
+        const power = item.rowFree ? currentTarget.machine.observation?.power : undefined;
+        if (candidates.length === 0 || power === 'stopped' || power === 'suspended') {
             results[item.index] = { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings };
             continue;
         }

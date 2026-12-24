@@ -185,7 +185,9 @@ revocation. The desired policy of a machine that is off is empty. If the provide
 keeps the policy while the machine is off, your power Action has to remove your own
 rules before Start and refuse the Start when it can't confirm that; otherwise a key
 withdrawn meanwhile would work again. Before Stop, try to remove them, but stop
-either way. Vercel does both.
+either way. Vercel does both. If somebody added their own rules beside Happier's,
+Happier leaves the policy alone, and a withdrawn key ends there only when the key
+itself is changed.
 
 ## Account usage and reported request cost
 
