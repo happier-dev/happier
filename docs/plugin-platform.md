@@ -3942,6 +3942,8 @@ effect is `writesLocal`, and for its own `personOnly` read; an outward or
 destructive one still asks there. Neither
 applies to a page from a computer that another person holds: there a press is
 never the yes, wherever the call goes (see [Actions](actions.md)).
+A page in front that belongs to another plugin gives the same press; only a
+`personOnly` Action needs its own plugin's page.
 The hosted plugin retains its usual execution authority, including when a
 Machine runs the Action through the Account relay. That path uses matching
 0.3 development clients and daemons to carry the scope in the private

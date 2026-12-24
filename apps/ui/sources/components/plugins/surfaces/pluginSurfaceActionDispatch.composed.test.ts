@@ -1176,7 +1176,7 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
 });
 
 it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
-    'carries the mounted Machine Action effect only from its own active UI (%s)', async mount => {
+    'carries the mounted Machine Action effect from a plugin page in front (%s)', async mount => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1232,7 +1232,7 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
             resolveContributedAction: () => declaration,
             requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
         });
-        expect(outcome).toEqual({ ok: true, result: { saved: mount === 'own active mount' } });
+        expect(outcome).toEqual({ ok: true, result: { saved: mount !== 'inactive mount' } });
     });
 
 it('presents the checkout Ask from a confirmed mounted Start while its signed reply waits for the linked Session', async () => {
@@ -13790,8 +13790,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         if (asks) expect((await admit('own active mount', 'rejected')).outcome).toMatchObject({
             ok: false, code: 'denied', reason: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, effectAttempted: false,
         });
-        // Only the owning plugin's own active UI is exempt; the declared default applies to every other caller.
-        expect((await admit('foreign mount', 'approved')).asked).toBe(1);
+        // A press in any plugin's page in front counts; the declared default applies to every other caller.
+        expect((await admit('foreign mount', 'approved')).asked).toBe(asks ? 1 : 0);
         expect((await admit('inactive mount', 'approved')).asked).toBe(1);
         expect((await admit('another person\'s computer', 'approved')).asked).toBe(1);
     });
@@ -15704,7 +15704,8 @@ describe('mounted Design hosted-web confirmation', () => {
                     } finally { await carrier.dispose(); host.dispose?.(); }
                 }
                 expect(effects).toHaveBeenCalledOnce();
-                expect(prompts).toHaveBeenCalledTimes(mode === 'person' ? 0 : 1);
+                // The declaration takes the person's press, whichever plugin's page they pressed it in.
+                expect(prompts).toHaveBeenCalledTimes(mode === 'person' || mode === 'cross-plugin' ? 0 : 1);
             } finally {
                 nestedActionConfirmation.onShow = null;
                 getStorage().setState(previous);

@@ -1275,18 +1275,30 @@ function isOwnActivePage(
     return isPluginsActivePage(input, identity, context) && isPressOnOwnComputersPage(input, context);
 }
 
-/** The declaration lets a person's own press stand for the decision. */
-function acceptsPersonPress(action: PluginUiActionProjection): boolean {
-    return action.personOnly === true || (action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen);
-}
-
-function isActiveOwnMountedAction(
+/**
+ * The person's press in this page stands for the decision this declaration asks for. An Action that
+ * takes the present person's press takes it from any plugin's page in front (a source's settings page
+ * adds itself to PRs & Issues); one that only a person may run takes it from its own plugin's page.
+ */
+function isPressedForAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
     context: ActionExecutorContext | undefined,
     action: PluginUiActionProjection,
 ): boolean {
-    return acceptsPersonPress(action) && isOwnActivePage(input, identity, context);
+    if (action.personOnly === true) return isPluginsActivePage(input, identity, context);
+    return action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
+        && isDirectActiveMountedUi(input, context) && resolveMountedPluginActionCaller(input) !== null;
+}
+
+/** The same press, in a page from the person's own computer. */
+function isActivePressedAction(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+    context: ActionExecutorContext | undefined,
+    action: PluginUiActionProjection,
+): boolean {
+    return isPressedForAction(input, identity, context, action) && isPressOnOwnComputersPage(input, context);
 }
 
 /**
@@ -1427,7 +1439,7 @@ async function settleDaemonActionPresentUserIntent(
         account.dispose();
         // A token session cannot mint present-user confirmation.
         if (authority !== 'present_user') return { ok: true };
-        if (isActiveOwnMountedAction(input, identity, hostContext, projectedAction)) declarationAuthority = authority;
+        if (isActivePressedAction(input, identity, hostContext, projectedAction)) declarationAuthority = authority;
     }
     // Source dispatch admits the schema here. Addressed execution validates at the receiver.
     const readsInput = (selectedAccountScope
@@ -1488,13 +1500,13 @@ async function settleDaemonActionPresentUserIntent(
     // The receiving daemon owns Environment admission. Its typed no-handler
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
-    // The own-page policy is available to the person whose Account owns the mount: for the page's
+    // The page-press policy is available to the person whose Account owns the mount: for the page's
     // admission, and for its direct call when the effect stays local or it is a read that only
     // a person may make. As on the CLI, an outward or destructive call still asks. Saved Ask still uses the invoking authority.
     const mountScope = input.actionAccountLifetime?.scope;
     const pressedOnPage = mountScope !== undefined && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal'
         || projectedAction.dangerLevel === 'safe' && projectedAction.personOnly === true)
-        && acceptsPersonPress(projectedAction) && isPluginsActivePage(input, identity, hostContext);
+        && isPressedForAction(input, identity, hostContext, projectedAction);
     const pressedOnOwnPage = pressedOnPage && isPressOnOwnComputersPage(input, hostContext);
     if (pressedOnPage) {
         try {
@@ -1884,7 +1896,7 @@ async function executeClientContributedAction(
     // otherwise execution stays local, including native HTTP hosts.
     const hostContext = input.hostAction?.context;
     const activeOwnMountedUi = (projectedAction.execution.target === 'account' || projectedAction.personOnly === true)
-        && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
+        && isActivePressedAction(input, identity, hostContext, projectedAction);
     // Read before this call takes the plugin's own authority below.
     const pressedOnOwnPage = isOwnActivePage(input, identity, hostContext);
     // Only a person may run this one, and one is here, but on another person's page: their answer decides, not their press.
@@ -3148,7 +3160,7 @@ async function executeContributedAction(
                 action: identity, execution: declaredAction.execution, useSelectedHost: true,
                 input: confirmedInvocation ? confirmedInvocation.input.input : selected.input,
                 ...(confirmedInvocation ? { confirmedInvocation } : {}),
-                activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, declaredAction),
+                activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, declaredAction),
                 signal: input.signal ?? new AbortController().signal,
                 context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
                 executeLocal: () => { throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' }); } });
@@ -3246,7 +3258,7 @@ async function executeContributedAction(
                 input.onInvocationAdmitted?.();
                 const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
                     input: value, sourceMachineId, readOnly, preferredMachineId: input.contributedAction?.machineId,
-                    activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, action),
+                    activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
                     ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
@@ -3419,7 +3431,7 @@ async function executeContributedAction(
     // The private host control preserves the Person who pressed it through Home admission.
     const presentedByPerson = isPresentedPluginSurfaceActionControl(input);
     const mountedHostedUiAction = !input.requiredReadOnly && !input.readObservation && !settlement.relay
-        && !binding.messageActionReference && isActiveOwnMountedAction(input, identity, input.hostAction?.context, projectedAction);
+        && !binding.messageActionReference && isActivePressedAction(input, identity, input.hostAction?.context, projectedAction);
     const projectionScope = {
         machineId: binding.machineId,
         serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null,

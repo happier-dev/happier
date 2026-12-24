@@ -1616,6 +1616,9 @@ Machine Actions with a local effect (`writesLocal`), or a read declared
 also after a setup window the page opened: the App asks only when the declaration
 or a saved Ask does, and tells the Machine that the person decided. An outward or
 destructive Machine Action, such as closing a pull request, still asks there.
+A press in another plugin's page counts the same way for an Action that declares
+`presentUserUi`: a source's settings page adds itself to PRs & Issues without a
+second question. One declared `personOnly` takes the press only in its own plugin's page.
 All of this holds only for a page that comes from the person's own computer or
 from their Account's own plugin. Whoever holds a computer decides what its pages'
 buttons do, so a press in a page from another person's computer is never the yes:
