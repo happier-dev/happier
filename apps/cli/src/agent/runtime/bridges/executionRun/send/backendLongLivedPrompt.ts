@@ -21,7 +21,7 @@ import {
   throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
-import { takeExecutionRunInput } from '../takeExecutionRunInput';
+import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import type { ExecutionRunEnsureFailureDetails } from '../ensureExecutionRun';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
 import { createRunSteerUnavailable, isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
@@ -245,6 +245,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   };
 
+  const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = args.params;
+  const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
+    ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
+    : undefined;
+  const dispatchTarget = { runs: args.runs, runId: args.runId, backend: ctrl2.backend };
   const arrivedDuringTurn = ctrl2.turnInFlight;
   while (ctrl2.turnInFlight) {
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
@@ -279,20 +286,16 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     if (action === 'steer') {
       try {
-        const result = await takeExecutionRunInput(args.runs, args.runId, args.params.actionRequestAttributionV1, () => ctrl2.backend.steerInput!(
-          ctrl2.runtimeId!,
-          {
+        const result = await dispatchExecutionRunInput({
+          ...dispatchTarget,
+          operation: 'steerInput',
+          runtimeId: ctrl2.runtimeId!,
+          input: {
             text: args.params.message,
-            ...(args.params.structuredInput
-              ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) }
-              : {}),
+            ...(args.params.structuredInput ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) } : {}),
           },
-          args.params.causalPermissionAuthority || args.params.actionRequestAttributionV1 || args.params.effectiveCallerPermissionMode !== undefined
-            ? { ...(args.params.causalPermissionAuthority ? { causalPermissionAuthority: args.params.causalPermissionAuthority } : {}),
-                ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
-                ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}) }
-            : undefined,
-        ));
+          context: inputContext,
+        });
         if (result.status === 'admitted') {
           await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
           return { ok: true };
@@ -472,30 +475,20 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const text = [initialContext, args.params.message, resultPrompt].filter(Boolean).join('\n\n');
     const outputSchema = profile.buildNativeOutputSchema?.(run);
     providerSendInvoked = true;
-    return await takeExecutionRunInput(args.runs, args.runId, args.params.actionRequestAttributionV1, () => ctrl2.backend.deliverInput(
-      ctrl2.runtimeId!,
-      {
+    return await dispatchExecutionRunInput({
+      ...dispatchTarget,
+      operation: 'deliverInput',
+      runtimeId: ctrl2.runtimeId!,
+      input: {
         text,
         ...(outputSchema ? { outputSchema } : {}),
-        ...(args.params.structuredInput
-          ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) }
-          : {}),
+        ...(args.params.structuredInput ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) } : {}),
       },
-      nativeInputId || args.params.resultContract || args.params.causalPermissionAuthority || args.params.actionRequestAttributionV1 || args.params.effectiveCallerPermissionMode !== undefined
-        ? {
-            ...(nativeInputId ? { localId: nativeInputId } : {}),
-            ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}),
-            ...(args.params.causalPermissionAuthority
-              ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
-              : {}),
-            ...(args.params.actionRequestAttributionV1
-              ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 }
-              : {}),
-            ...(args.params.effectiveCallerPermissionMode !== undefined
-              ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}),
-          }
-        : undefined,
-    ));
+      context: nativeInputId || args.params.resultContract
+        ? { ...inputContext, ...(nativeInputId ? { localId: nativeInputId } : {}),
+            ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}) }
+        : inputContext,
+    });
   });
 
   const runCompletionLoop = async (): Promise<void> => {

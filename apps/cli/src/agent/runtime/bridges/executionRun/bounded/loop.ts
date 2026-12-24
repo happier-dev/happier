@@ -35,7 +35,8 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
-import { takeExecutionRunInput } from '../takeExecutionRunInput';
+import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
+import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 
 export async function executeBoundedBackendRun(args: Readonly<{
@@ -139,34 +140,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
       return backendCtrl.admittedLiveInterventionsSignal.promise;
     }
 
-    async function sendTurnPrompt(
-      input: AgentSessionInput,
-      causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1,
-      exactInput?: Readonly<{
-        localInputId: string;
-        turnId?: string;
-        resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
-      }>,
-      effectiveCallerPermissionMode?: string,
-      managedChildJobWake?: true,
-      actionRequestAttributionV1?: ExecutionRunLiveIntervention['actionRequestAttributionV1'],
-    ): Promise<void> {
-      beginExecutionRunTurn(backendCtrl, exactInput?.resultContract ?? params.resultContract);
-      const result = await takeExecutionRunInput(args.runs, runId, actionRequestAttributionV1, () => backendCtrl.backend.deliverInput(
-        backendCtrl.runtimeId!,
-        { ...input, ...(outputSchema ? { outputSchema } : {}) },
-        causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined || managedChildJobWake || actionRequestAttributionV1
-          ? {
-              ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-              ...(exactInput ? { localId: exactInput.localInputId } : {}),
-              ...(exactInput?.turnId ? { turnId: exactInput.turnId } : {}),
-              ...(exactInput?.resultContract ? { resultContract: exactInput.resultContract } : {}),
-              ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}),
-              ...(managedChildJobWake ? { managedChildJobWake } : {}),
-              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
-            }
-          : undefined,
-      ));
+    const dispatchTarget = { runs: args.runs, runId, backend: backendCtrl.backend };
+
+    async function sendTurnPrompt(input: AgentSessionInput, context?: ExecutionRunNativeInputContext): Promise<void> {
+      beginExecutionRunTurn(backendCtrl, context?.resultContract ?? params.resultContract);
+      const result = await dispatchExecutionRunInput({
+        ...dispatchTarget,
+        operation: 'deliverInput',
+        runtimeId: backendCtrl.runtimeId!,
+        input: { ...input, ...(outputSchema ? { outputSchema } : {}) },
+        context,
+      });
       if (result.status !== 'admitted') {
         throw createExecutionRunDiagnosticError(result.diagnostic, args.getNowMs());
       }
@@ -307,21 +291,18 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
       const localInputId = managedChildJobWake ? `managed-job-wake:${randomUUID()}` : params.localInputId;
-      const sendPromptPromise = sendTurnPrompt(
-        input,
-        params.causalPermissionAuthority,
-        localInputId
-          ? {
-              localInputId,
-              ...(!continuing && exactTurnId ? { turnId: exactTurnId } : {}),
-              ...(params.resultContract ? { resultContract: params.resultContract } : {}),
-            }
-          : undefined,
-        undefined,
-        managedChildJobWake,
-        // The host's own later turns go on for the person the Run belongs to by then.
-        (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined) ?? params.actionRequestAttributionV1,
-      );
+      // The host's own later turns go on for the person the Run belongs to by then.
+      const actionRequestAttributionV1 = (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined)
+        ?? params.actionRequestAttributionV1;
+      const sendPromptPromise = sendTurnPrompt(input,
+        params.causalPermissionAuthority || localInputId || managedChildJobWake || actionRequestAttributionV1
+          ? { ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+              ...(localInputId ? { localId: localInputId } : {}),
+              ...(localInputId && !continuing && exactTurnId ? { turnId: exactTurnId } : {}),
+              ...(localInputId && params.resultContract ? { resultContract: params.resultContract } : {}),
+              ...(managedChildJobWake ? { managedChildJobWake } : {}),
+              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }
+          : undefined);
       continuing = true;
       let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);
@@ -362,6 +343,12 @@ export async function executeBoundedBackendRun(args: Readonly<{
         interventions.splice(interventions.indexOf(next), 1);
         if (next === waitingFollowUp) waitingFollowUp = undefined;
         backendCtrl.activeLiveIntervention = next;
+        const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = next;
+        const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
+          ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
+          : undefined;
         const retireLiveIntervention = (): void => {
           if (backendCtrl.activeLiveIntervention === next) {
             backendCtrl.activeLiveIntervention = undefined;
@@ -397,18 +384,16 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (!completed && action === 'steer') {
           try {
-            const result = await takeExecutionRunInput(args.runs, runId, next.actionRequestAttributionV1, () => backendCtrl.backend.steerInput!(
-              backendCtrl.runtimeId!,
-              {
+            const result = await dispatchExecutionRunInput({
+              ...dispatchTarget,
+              operation: 'steerInput',
+              runtimeId: backendCtrl.runtimeId!,
+              input: {
                 text: next.message,
                 ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
               },
-              next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
-                ? { ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
-                    ...(next.actionRequestAttributionV1 ? { actionRequestAttributionV1: next.actionRequestAttributionV1 } : {}),
-                    ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
-                : undefined,
-            ));
+              context: inputContext,
+            });
             if (delivery !== 'steer' && result.status === 'unsupported') {
               waitForNextTurn();
             } else if (result.status !== 'admitted') {
@@ -459,8 +444,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             return;
           }
 
-          const updatedSendPromise = sendTurnPrompt(prepared, next.causalPermissionAuthority, undefined,
-            next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
+          const updatedSendPromise = sendTurnPrompt(prepared, inputContext);
           turnEpoch = backendCtrl.turnEpoch;
           completionPromise = waitForTurnComplete(updatedSendPromise, next);
         } catch (error) {

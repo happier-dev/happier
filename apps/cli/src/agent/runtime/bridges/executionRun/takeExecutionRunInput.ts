@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
+import type { AgentSessionInput, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import type { ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from './executionRunHostRuntime';
 import type { ExecutionRunRequestedBy, ExecutionRunState } from './executionRunTypes';
 
 /**
@@ -18,24 +21,28 @@ export function resolveExecutionRunRequester(
     requester: { serverId: previous.persona.serverId, accountId: ownerAccountId } });
 }
 
-/**
- * A Run belongs to the last person whose input its Agent took. A lost answer counts as taken, and
- * input that names nobody, such as the host's own follow-up, keeps the person before it.
- */
-export async function takeExecutionRunInput<T extends Readonly<{ status: string }>>(
-  runs: Map<string, ExecutionRunState> | undefined,
-  runId: string,
-  actionRequestAttributionV1: ActionRequestAttributionV1 | undefined,
-  deliver: () => Promise<T>,
-): Promise<T> {
+export async function dispatchExecutionRunInput(params: Readonly<{
+  runs?: Map<string, ExecutionRunState>;
+  runId: string;
+  backend: ExecutionRunHostRuntime;
+  runtimeId: string;
+  operation: 'deliverInput' | 'steerInput';
+  input: AgentSessionInput;
+  context?: ExecutionRunNativeInputContext;
+}>): Promise<AgentSessionSendResult> {
+  const { backend, runtimeId, input, context } = params;
+  // A lost acknowledgement may have taken effect. Definite refusals keep the
+  // previous requester, as does an internal follow-up that names nobody.
   let taken = true;
   try {
-    const outcome = await deliver();
+    // The caller has already selected a supported operation.
+    const outcome = await backend[params.operation]!(runtimeId, input, context);
     taken = outcome.status === 'admitted';
     return outcome;
   } finally {
-    const run = taken && actionRequestAttributionV1 ? runs?.get(runId) : undefined;
-    if (run) runs!.set(runId, { ...run,
-      launch: { ...run.launch, actionRequestAttributionV1: materializeActionRequestAttributionV1(actionRequestAttributionV1) } });
+    const attribution = context?.actionRequestAttributionV1;
+    const run = taken && attribution ? params.runs?.get(params.runId) : undefined;
+    if (run) params.runs!.set(params.runId, { ...run,
+      launch: { ...run.launch, actionRequestAttributionV1: materializeActionRequestAttributionV1(attribution) } });
   }
 }

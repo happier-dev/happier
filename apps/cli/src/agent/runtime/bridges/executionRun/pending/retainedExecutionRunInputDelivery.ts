@@ -19,7 +19,7 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
-import { takeExecutionRunInput } from '../takeExecutionRunInput';
+import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import { appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
 
@@ -222,8 +222,7 @@ export function createRetainedExecutionRunInputDelivery(
 
         const providerAction = input.pendingProviderAction;
         const wantsSteer = providerAction === 'steer';
-        const steer = controller.backend.steerInput;
-        if (wantsSteer && typeof steer !== 'function') {
+        if (wantsSteer && typeof controller.backend.steerInput !== 'function') {
             // Declared steer support is the authority; a missing method is never
             // silently downgraded to cancel-and-send.
             return {
@@ -363,14 +362,20 @@ export function createRetainedExecutionRunInputDelivery(
                 contextInitialized = true;
                 contextInputLocalId = localId;
             }
-            const dispatch = (input: AgentSessionInput, send: typeof controller.backend.deliverInput, steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>) => {
+            const dispatch = (
+                runtimeInput: AgentSessionInput,
+                steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>,
+            ) => {
                 options.beforeNativeInputDispatch?.(localId, steer);
-                return takeExecutionRunInput(options.runs, runId, meta.actionRequestAttributionV1, () => send(runtimeId, input, meta));
+                return dispatchExecutionRunInput({
+                    runs: options.runs, runId, backend: controller.backend, runtimeId,
+                    operation: steer ? 'steerInput' : 'deliverInput', input: runtimeInput, context: meta,
+                });
             };
             let outcome: ExecutionRunRuntimeDeliveryOutcome | undefined;
-            if (wantsSteer && steer) {
+            if (wantsSteer) {
                 if (!options.prepareNextBoundedTurn || input.pendingRequestedAction?.kind === 'steer_now') {
-                    outcome = await dispatch(runtimeInput, steer, {});
+                    outcome = await dispatch(runtimeInput, {});
                 } else {
                     // This attempt can end without settling the Pending row. Release the incumbent
                     // turn's transcript fence on definite refusal before waiting for its terminal event.
@@ -378,7 +383,7 @@ export function createRetainedExecutionRunInputDelivery(
                     const attemptRefusal = new Promise<'not_accepted'>((resolve) => { refuseAttempt = resolve; });
                     heldInputIds.add(localId);
                     try {
-                        outcome = await dispatch(runtimeInput, steer, { deferredRefusal: attemptRefusal });
+                        outcome = await dispatch(runtimeInput, { deferredRefusal: attemptRefusal });
                     } finally {
                         heldInputIds.delete(localId);
                     }
@@ -411,7 +416,7 @@ export function createRetainedExecutionRunInputDelivery(
                 const preparedOccurrenceRefusal = readOccurrenceRefusal();
                 if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
                 const turnEpoch = controller.turnEpoch;
-                outcome = await dispatch(prepared, (runtimeId, input, meta) => controller.backend.deliverInput(runtimeId, input, meta));
+                outcome = await dispatch(prepared);
                 if (options.prepareNextBoundedTurn && outcome.status === 'admitted' && controller.turnEpoch === turnEpoch && !readOccurrenceRefusal()) {
                     // This is a working turn, even before the separate durable acceptance event anchors its output.
                     beginExecutionRunTurn(controller);
