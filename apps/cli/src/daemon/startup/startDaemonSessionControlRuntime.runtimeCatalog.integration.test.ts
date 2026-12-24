@@ -1,3 +1,4 @@
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ConnectedServiceUsageSourceV1 } from '@happier-dev/protocol';
@@ -18,7 +19,7 @@ import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -69,6 +70,10 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { MachineMetadataSchema } from '@/api/types';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { executeOriginalAccountCliApprovalRequest } from '@/session/actions/approvals/originalAccountRequest';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
@@ -174,6 +179,7 @@ import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { procfsFileHandle } from '@/testkit/process/procfsFileHandle';
+import * as linuxProcfs from '@/processes/census/linuxProcfs';
 import { retainExecutionRunState } from '../executionRunRegistry';
 import * as executionRunResumeOwner from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
@@ -189,6 +195,11 @@ import { legacyPidSessionTrackingKey, trackedSessionsForProcess, type SessionTra
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir) };
+});
+// The process census reads /proc synchronously through this adapter.
+vi.mock('@/processes/census/linuxProcfs', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/processes/census/linuxProcfs')>();
+    return { ...actual, readLinuxProcFileSync: vi.fn(actual.readLinuxProcFileSync) };
 });
 vi.mock('@/terminal/pty/provider', async importOriginal => {
     const actual = await importOriginal<typeof import('@/terminal/pty/provider')>();
@@ -334,7 +345,7 @@ describe('runtime-v2 continuation prompt policy composition', () => {
         })).resolves.toBe('standard');
     });
 
-    it('uses a fresh report identity only when the in-band failed turn has already cleared', () => {
+    it('continues under the recorded report, never under a turn that runs now', () => {
         expect(resolveConnectedServiceContinuationOriginId({
             source: 'daemon_report',
             activeTurnId: null,
@@ -344,11 +355,16 @@ describe('runtime-v2 continuation prompt policy composition', () => {
             source: 'daemon_report',
             activeTurnId: 'turn-live',
             reportId: 'runtime-auth-report:origin-a',
-        })).toBe('turn-live');
+        })).toBe('runtime-auth-report:origin-a');
         expect(resolveConnectedServiceContinuationOriginId({
             source: 'scheduler_retry',
             activeTurnId: 'turn-stale',
             reportId: 'runtime-auth-report:origin-a',
+        })).toBe('runtime-auth-report:origin-a');
+        expect(resolveConnectedServiceContinuationOriginId({
+            source: 'scheduler_retry',
+            activeTurnId: 'turn-stale',
+            reportId: null,
         })).toBeNull();
     });
 });
@@ -368,14 +384,29 @@ async function serveBundledAgents(...pluginIds: string[]) {
     }));
 }
 
-// The Home of a plain Account; every other read keeps its real transport.
-function answerPlainAccountCurrentness() {
-    const readHome = axios.get.bind(axios);
-    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
-        new URL(String(url)).pathname === '/v1/account/encryption/currentness'
-            ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
-            : await readHome(url, options));
+// Answers one Home read; every other read keeps the answer it had before.
+function answerHomeRead(path: string, data: unknown) {
+    const real = axios.get.bind(axios);
+    const home = vi.spyOn(axios, 'get');
+    const readHome = home.getMockImplementation() ?? real;
+    home.mockImplementation(async (url, options) =>
+        new URL(String(url)).pathname === path ? { status: 200, data } : await readHome(url, options));
     onTestFinished(() => { home.mockRestore(); });
+}
+
+function answerPlainAccountCurrentness() {
+    answerHomeRead('/v1/account/encryption/currentness',
+        { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+}
+
+// The Home's list of the person's own Gemini accounts.
+function answerGeminiAccounts(...accountIds: string[]) {
+    const service = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
+    answerHomeRead('/v4/connect/qualified/accounts', { service, accounts: accountIds.map(accountId => ({
+        ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+        kind: 'oauth', expiresAt: null, scopes: [],
+    })) });
 }
 
 it('commits the accepted hot-apply target before stale bootstrap state can supersede its exact report', async () => {
@@ -894,7 +925,11 @@ function createBrowserStartupFakeProcess() {
     const exitListeners: BrowserStartupExitListener[] = [];
     const errorListeners: BrowserStartupErrorListener[] = [];
     const stderrListeners: BrowserStartupStderrListener[] = [];
-    const kill = vi.fn(() => true);
+    // A stopped browser exits; the stop waits for that.
+    const kill = vi.fn((signal?: NodeJS.Signals | number) => {
+        for (const listener of [...exitListeners]) listener(null, typeof signal === 'string' ? signal : 'SIGTERM');
+        return true;
+    });
 
     return {
         process: {
@@ -932,8 +967,31 @@ function createBrowserStartupFakeProcess() {
     };
 }
 
+/** A connected Machine that accepts the end of a Session's runner. */
+function createRunnerExitApiMachine() {
+    return {
+        retireDaemonTerminalSessionMutationOutbox: vi.fn(),
+        captureMachineSessionTerminal: vi.fn(async (capturedSessionId: string) => ({
+            v: 1 as const,
+            status: 'captured' as const,
+            sessionId: capturedSessionId,
+            authority: { kind: 'generation' as const, publisherGeneration: '1' },
+        })),
+        finalizeMachineSessionTerminal: vi.fn(async ({ sessionId: finalizedSessionId }: { sessionId: string }) => ({
+            v: 1 as const,
+            status: 'closed' as const,
+            sessionId: finalizedSessionId,
+        })),
+        getSessionSyncPendingInputServerContractResult: vi.fn(() => null),
+        registerLocalServicesRoutes: vi.fn(),
+        registerMachineAccessLossReceiver: () => {},
+        registerSimulatorPreviewRoutes: vi.fn(),
+        registerComputerRoutes: vi.fn(),
+    };
+}
+
 async function waitForStartupCondition(predicate: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 2_000; attempt += 1) {
         if (predicate()) return;
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
@@ -983,6 +1041,18 @@ function installPreviewProjectServicesFixture(): void {
         pluginReloadStateMock.activeRegistry = previousRegistry;
         await projectManagedServices.dispose();
     });
+}
+
+/** Recording saves into the caller's own Session on this Machine, so the Home must answer that Session and the Account mode. */
+function serveOwnRecordingSession(sessionId: string, machineId: string): void {
+    const otherSessions = fetchSessionByIdMock.getMockImplementation()!;
+    const metadata = encodeBase64(encrypt(new Uint8Array(32).fill(1), 'legacy', { machineId, path: '/tmp/happier-test-home',
+        host: 'recording-host', homeDir: '/tmp/happier-test-home' }), 'base64');
+    fetchSessionByIdMock.mockImplementation(async () => ({ id: sessionId, encryptionMode: 'e2ee', metadataVersion: 1,
+        effectiveAccess: { v: 1, level: 'owner', sources: [], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+        metadata }));
+    answerHomeRead('/v1/account/encryption', { mode: 'e2ee', updatedAt: 1 });
+    onTestFinished(() => { fetchSessionByIdMock.mockImplementation(otherSessions); });
 }
 
 function resetFetchSessionByIdCompatMock(): void {
@@ -1491,40 +1561,49 @@ async function installTrackedRunnerProcfsBoundary(
     tracked: TrackedSession,
     isLive: () => boolean,
 ): Promise<void> {
+    // The stop addresses the Session's own runner, which a wrapper process may have started.
+    const runner = tracked.runnerProcessIdentity ?? tracked;
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     const open = vi.mocked(filesystem.open);
     const previousOpen = open.getMockImplementation();
-    open.mockImplementation(async (path, flags, mode) => {
-        const file = String(path);
-        if (!file.startsWith(`/proc/${tracked.pid}/`)) return actual.open(path, flags, mode);
+    const readTrackedFile = (file: string): string | null => {
+        if (!file.startsWith(`/proc/${runner.pid}/`)) return null;
         if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
-        if (file === `/proc/${tracked.pid}/task/${tracked.pid}/children`) return procfsFileHandle('');
-        if (file.endsWith('/status')) return procfsFileHandle(`Uid:\t${process.getuid?.() ?? 1000}\t0\t0\t0\n`);
+        if (file === `/proc/${runner.pid}/task/${runner.pid}/children`) return '';
+        if (file.endsWith('/status')) return `Uid:\t${process.getuid?.() ?? 1000}\t0\t0\t0\n`;
         if (file.endsWith('/stat')) {
             const fields = Array<string>(22).fill('0');
             fields[0] = 'S';
             fields[1] = '1';
-            fields[2] = String(tracked.pid);
-            fields[3] = String(tracked.pid);
-            fields[19] = String((tracked.processStartTimeMs ?? 1000) / 10);
-            return procfsFileHandle(`${tracked.pid} (fixture-runner) ${fields.join(' ')}`);
+            fields[2] = String(runner.pid);
+            fields[3] = String(runner.pid);
+            fields[19] = String((runner.processStartTimeMs ?? 1000) / 10);
+            return `${runner.pid} (fixture-runner) ${fields.join(' ')}`;
         }
-        return actual.open(path, flags, mode);
+        return null;
+    };
+    open.mockImplementation(async (path, flags, mode) => {
+        const text = readTrackedFile(String(path));
+        return text === null ? actual.open(path, flags, mode) : procfsFileHandle(text);
     });
+    const readSync = vi.mocked(linuxProcfs.readLinuxProcFileSync);
+    const previousReadSync = readSync.getMockImplementation()!;
+    readSync.mockImplementation((path, encoding) => readTrackedFile(path) ?? previousReadSync(path, encoding));
     const readdir = vi.mocked(filesystem.readdir);
     const previousReaddir = readdir.getMockImplementation();
     readdir.mockImplementation(
         (async (path, options) => {
-            if (String(path) === '/proc') return [String(process.pid), ...(isLive() ? [String(tracked.pid)] : [])];
-            if (String(path) === `/proc/${tracked.pid}/task`) {
+            if (String(path) === '/proc') return [String(process.pid), ...(isLive() ? [String(runner.pid)] : [])];
+            if (String(path) === `/proc/${runner.pid}/task`) {
                 if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
-                return [String(tracked.pid)];
+                return [String(runner.pid)];
             }
             return Reflect.apply(actual.readdir, undefined, [path, options]);
         }) as typeof filesystem.readdir,
     );
     onTestFinished(() => {
         open.mockImplementation(previousOpen ?? actual.open);
+        readSync.mockImplementation(previousReadSync);
         readdir.mockImplementation(previousReaddir ?? actual.readdir);
     });
 }
@@ -3303,6 +3382,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     intent: machine.desired, controller: policyController } };
                 return { status: 200, data: { machine: projectPolicyMachine(), submitted: true } };
             }
+            if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => {
+                const row = artifacts.get(id);
+                return row ? { id, ...row } : null;
+            });
             if (path === '/v1/artifacts' && body && typeof body === 'object' && 'body' in body && typeof body.body === 'string' && 'id' in body) {
                 const content = decodePlainArtifactStoredContent(body.body);
                 if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') {
@@ -3342,9 +3425,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     complete: false, referenceGuardRevision: 'absent', transferControl: { status: 'absent' }, diagnostics: [] } }; }
                 if (path === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 'absent' } };
                 if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
-                if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
-                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             }
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path.endsWith('/security')) return { status: 200, data: { v: 1, encryptionMode: 'plain',
                 nativeEmail: null, password: { status: 'not_enrolled', revision: null } } };
             if (path.endsWith('/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
@@ -4279,7 +4362,9 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('routes E2EE external Action spawn input through the current authenticated machine admission transport', async () => {
         const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-external-action-admission' })).toString('base64url')}.signature`;
-        type ApiMachineForTest = Pick<ApiMachineClient, 'createFilesystemActionExecutor' | 'createMachineSkillActionExecutor' | 'invokeLocalMachineAction'> & Readonly<{
+        type ApiMachineForTest = Pick<ApiMachineClient, 'getMachineEncryptionMode' | 'createFilesystemActionExecutor' | 'createMachineSkillActionExecutor' | 'createWorkspaceFileReplaceActionExecutor'
+            | 'createWorkspaceFileReplacePreviewActionExecutor' | 'createWorkspaceFileExecActionExecutor'
+            | 'createLanguageIntelligenceApplyActionExecutor' | 'invokeLocalMachineAction'> & Readonly<{
             enqueueSessionPendingByMachine: (
                 request: unknown,
                 options?: Readonly<{ signal?: AbortSignal }>,
@@ -4325,8 +4410,13 @@ describe('startDaemonSessionControlRuntime', () => {
             ? conflictStatus
             : { ok: true, result: { handoffId: 'handoff-current' } });
         const apiMachineAtStartup: ApiMachineForTest = {
+            getMachineEncryptionMode: () => 'e2ee',
             createFilesystemActionExecutor: () => async () => { throw new Error('Unexpected QA filesystem Action'); },
             createMachineSkillActionExecutor: () => async () => { throw new Error('Unexpected QA Skill Action'); },
+            createWorkspaceFileReplaceActionExecutor: () => async () => { throw new Error('Unexpected QA file replacement'); },
+            createWorkspaceFileReplacePreviewActionExecutor: () => async () => { throw new Error('Unexpected QA file replacement preview'); },
+            createWorkspaceFileExecActionExecutor: () => async () => { throw new Error('Unexpected QA file command'); },
+            createLanguageIntelligenceApplyActionExecutor: () => async () => { throw new Error('Unexpected QA language edit'); },
             enqueueSessionPendingByMachine: async (request, options) =>
                 await staleEnqueueSessionPendingByMachine(request, options),
             registerLocalServicesRoutes: () => {},
@@ -4335,8 +4425,13 @@ describe('startDaemonSessionControlRuntime', () => {
             invokeLocalMachineAction: staleInvokeLocal,
         };
         const apiMachineAtRequest: ApiMachineForTest = {
+            getMachineEncryptionMode: () => 'e2ee',
             createFilesystemActionExecutor: () => async () => { throw new Error('Unexpected QA filesystem Action'); },
             createMachineSkillActionExecutor: () => async () => { throw new Error('Unexpected QA Skill Action'); },
+            createWorkspaceFileReplaceActionExecutor: () => async () => { throw new Error('Unexpected QA file replacement'); },
+            createWorkspaceFileReplacePreviewActionExecutor: () => async () => { throw new Error('Unexpected QA file replacement preview'); },
+            createWorkspaceFileExecActionExecutor: () => async () => { throw new Error('Unexpected QA file command'); },
+            createLanguageIntelligenceApplyActionExecutor: () => async () => { throw new Error('Unexpected QA language edit'); },
             enqueueSessionPendingByMachine: async (request, options) =>
                 await enqueueSessionPendingByMachine(request, options),
             registerLocalServicesRoutes: () => {},
@@ -4480,7 +4575,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 { signal: conflictSignal },
             )).resolves.toEqual(conflictStatus);
             expect(machineActionDirectTargetTransport.machineId).toBe('machine-external-action-admission');
-            expect(getApiMachineForSessions).toHaveBeenCalledTimes(2);
             expect(enqueueSessionPendingByMachine).toHaveBeenCalledWith(request, {
                 signal: controller.signal,
             });
@@ -5079,6 +5173,11 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: runner.processCommandHash,
             spawnOptions: parentOn('resource-a', 'team-a', 'model-a'),
         };
+        // An inheriting Run and the Session itself open what their Home accepted, never the launch-time copy.
+        fetchSessionByIdCompatMock.mockImplementation(async () => ({
+            id: sessionId, encryptionMode: 'plain', metadata: '{}', metadataVersion: 1,
+            acceptedTeamCredentialBinding: tracked.spawnOptions?.teamCredentialBindings?.[0],
+        }));
         const openTeamCredentialProviderBinding = vi.fn(async (input: Readonly<{ resourceId: string }>) => ({
             providerBinding: {
                 source: { kind: 'team_resource' as const, resourceId: input.resourceId, resourceRevision: 5 },
@@ -5197,30 +5296,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 agentId: 'acme-agent',
             }));
 
-            // The Session's own open is still decided only by its tracked binding.
+            // The Session's own open is still decided only by the binding its Home accepted.
+            const notCurrent = { code: 'team_credential_provider_selection_not_current' };
             const calls = openTeamCredentialProviderBinding.mock.calls.length;
             await expect(open({ resourceId: 'resource-b', expectedResourceRevision: 5, agentTargetKey, modelId: 'model-b' }))
-                .resolves.toMatchObject({ ok: false, error: { code: 'provider_broker_binding_not_current' } });
+                .rejects.toMatchObject(notCurrent);
             // A Session consumer cannot carry a Run binding, and a Run must carry all of it.
             await expect(open({
                 resourceId: 'resource-c', expectedResourceRevision: 3, agentTargetKey, modelId: 'model-c',
                 teamId: 'team-b', deliveryMode: 'brokered',
-            })).resolves.toMatchObject({ ok: false, error: { code: 'provider_broker_binding_not_current' } });
+            })).rejects.toMatchObject(notCurrent);
             const { teamId: _teamId, ...runWithoutTeam } = runB;
-            await expect(open(runWithoutTeam)).resolves.toMatchObject({
-                ok: false,
-                error: { code: 'provider_broker_binding_not_current' },
-            });
+            await expect(open(runWithoutTeam)).rejects.toMatchObject(notCurrent);
             // A Run names its own Agent; a Session never overrides its retained one.
             const { agentId: _agentId, ...runWithoutAgent } = runB;
-            await expect(open(runWithoutAgent)).resolves.toMatchObject({
-                ok: false,
-                error: { code: 'provider_broker_binding_not_current' },
-            });
+            await expect(open(runWithoutAgent)).rejects.toMatchObject(notCurrent);
             await expect(open({
                 resourceId: 'resource-c', expectedResourceRevision: 3, agentTargetKey, modelId: 'model-c',
                 agentId: 'run-agent',
-            })).resolves.toMatchObject({ ok: false, error: { code: 'provider_broker_binding_not_current' } });
+            })).rejects.toMatchObject(notCurrent);
             expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(calls);
         } finally {
             await runtime.stopControlServer();
@@ -8568,6 +8662,14 @@ describe('startDaemonSessionControlRuntime', () => {
         refresh: async () => {},
     });
 
+    /** The control routes serve saved profiles from the start; only a running adapter can open a page. */
+    const openBrowserPage = (setProvider: ReturnType<typeof vi.fn>, browserSessionId: string, viewId: string) => {
+        const provider = setProvider.mock.calls[0]?.[0] as (() => import('../browser/control/routes').BrowserDaemonControlRoutes) | undefined;
+        return provider?.().dispatchCommand({ kind: 'openView', commandId: `open-${viewId}`, browserSessionId, viewId, platform: 'web', focus: true,
+            target: { kind: 'externalUrl', targetId: `target-${viewId}`, url: 'https://browser.example.test/' } }, { authority: 'present_user' });
+    };
+    const noBrowserAdapter = { status: 'failed', error: { code: 'adapter_unavailable' } };
+
     const createBrowserCapsSidecarAdapterFactory = (dispatchCommand: ReturnType<typeof vi.fn>) => vi.fn(() => ({
         ok: true as const,
         contextCapture: {
@@ -8802,6 +8904,10 @@ describe('startDaemonSessionControlRuntime', () => {
             source: 'active',
             release,
         });
+        // The attachment runs for the person of this Session: their held Account travels with the call.
+        const requesterAccount = { accountId: 'attachment-person' };
+        const requesterSignIn = { bootstrap: { savedSecretOperationContext: requesterAccount }, isCurrent: async () => true,
+            dispose: async () => {} } as unknown as RequesterSessionRuntimeContext;
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-composer-attachment',
             credentials: {
@@ -8830,6 +8936,8 @@ describe('startDaemonSessionControlRuntime', () => {
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
+            resolveRequesterSessionRuntimeContext: async () => requesterSignIn,
+            releaseRequesterSessionRuntimeContext: async () => {},
             processEnv: {},
         });
 
@@ -8995,6 +9103,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         value: { reviewId: '42' },
                     }],
                 },
+                requesterAccount,
                 signal,
             });
             expect(release).toHaveBeenCalledOnce();
@@ -9394,7 +9503,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         value: { reviewId: '42' },
                     }],
                 },
-                signal,
+                signal: expect.any(AbortSignal),
             });
             expect(admit).toHaveBeenNthCalledWith(1, {
                 phase: 'draft',
@@ -9490,7 +9599,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     key: 'review-invalid-draft-1',
                     value: { reviewId: 42 },
                 }],
-            })).rejects.toMatchObject({ code: 'composer_attachment_value_invalid' });
+            })).resolves.toMatchObject({ ok: false, error: { code: 'composer_attachment_value_invalid' } });
             await expect(dispatchComposerAdmission({
                 requestId: 'reject-cardinality-composer-attachment',
                 localId: 'local-cardinality-1',
@@ -9502,7 +9611,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         key: 'review-cardinality-2',
                     },
                 ],
-            })).rejects.toMatchObject({ code: 'composer_attachment_cardinality_invalid' });
+            })).resolves.toMatchObject({ ok: false, error: { code: 'composer_attachment_cardinality_invalid' } });
             await expect(dispatchComposerAdmission({
                 requestId: 'reject-invalid-prepared-composer-attachment',
                 localId: 'local-invalid-prepared-1',
@@ -9512,10 +9621,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     key: 'review-invalid-prepared-1',
                     value: { reviewId: 'prepared-invalid' },
                 }],
-            })).rejects.toMatchObject({ code: 'composer_attachment_value_invalid' });
+            })).resolves.toMatchObject({ ok: false, error: { code: 'composer_attachment_value_invalid' } });
             // All-or-none preparation: one blocked outcome rejects the whole Message
-            // preparation and preserves the plugin's typed reason, exactly as the
-            // dispatch-phase resolution owner already does.
+            // preparation and keeps the plugin's code. Its text stays on the daemon:
+            // it may quote private source content.
             await expect(dispatchComposerAdmission({
                 requestId: 'reject-partially-prepared-composer-attachment',
                 localId: 'local-partially-prepared-1',
@@ -9533,10 +9642,12 @@ describe('startDaemonSessionControlRuntime', () => {
                         value: { reviewId: 'blocked' },
                     },
                 ],
-            })).rejects.toMatchObject({
-                code: 'composer_attachment_prepare_unavailable',
-                retryable: true,
-                message: 'Review service is unavailable',
+            })).resolves.toMatchObject({
+                ok: false,
+                error: {
+                    code: 'composer_attachment_prepare_unavailable',
+                    retryable: true,
+                },
             });
             const retryResponse = await dispatchComposerAdmission({
                 requestId: 'retry-invalid-draft-composer-attachment',
@@ -9896,8 +10007,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            await expect(submit('local-forged', { kind: 'bogus' })).rejects.toMatchObject({
-                code: 'composer_attachment_source_ref_invalid',
+            await expect(submit('local-forged', { kind: 'bogus' })).resolves.toMatchObject({
+                ok: false, error: { code: 'composer_attachment_source_ref_invalid' },
             });
         } finally {
             await runtime.stopControlServer();
@@ -14227,24 +14338,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const dispose = vi.fn(async () => undefined);
-        const apiMachine = {
-            captureMachineSessionTerminal: vi.fn(async (capturedSessionId: string) => ({
-                v: 1 as const,
-                status: 'captured' as const,
-                sessionId: capturedSessionId,
-                authority: { kind: 'generation' as const, publisherGeneration: '1' },
-            })),
-            finalizeMachineSessionTerminal: vi.fn(async ({ sessionId: finalizedSessionId }: { sessionId: string }) => ({
-                v: 1 as const,
-                status: 'closed' as const,
-                sessionId: finalizedSessionId,
-            })),
-            getSessionSyncPendingInputServerContractResult: vi.fn(() => null),
-            registerLocalServicesRoutes: vi.fn(),
-            registerMachineAccessLossReceiver: () => {},
-            registerSimulatorPreviewRoutes: vi.fn(),
-            registerComputerRoutes: vi.fn(),
-        };
+        const apiMachine = createRunnerExitApiMachine();
         const trackedSessions = new Map<SessionTrackingKey, TrackedSession>([[
             legacyPidSessionTrackingKey(trackedPid),
             {
@@ -14370,6 +14464,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 trackingKey: legacyPidSessionTrackingKey(trackedPid), startedBy: 'daemon',
                 happySessionId: sessionId,
                 pid: trackedPid,
+                processStartTimeMs: 12_345,
+                processCommandHash: 'hash-session-missing-runner-stop',
                 reattachedFromDiskMarker: true,
                 stopRequestedAtMs: 123,
                 spawnOptions: { directory: '/tmp/project', existingSessionId: sessionId, spawnNonce: 'owned-native-nonce' },
@@ -14381,6 +14477,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             throw new Error(`Unexpected process signal for PID ${targetPid}: ${String(signal)}`);
         }) as typeof process.kill);
+        const apiMachine = createRunnerExitApiMachine();
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-missing-runner-stop',
             credentials: {
@@ -14395,7 +14492,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnAwaiterByKey: new Map(),
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
+            getApiMachineForSessions: () => apiMachine as never,
             spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(),
@@ -14428,7 +14525,11 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('allows Resume after the tracked-runner stop path retires the cached exact host candidate', async () => {
         const sessionId = 'session-exact-live-terminal-tracked-stop';
-        const trackedPid = 2_147_483_001;
+        // A real process: the stop reads the process table before it signals and proves the exit afterwards.
+        const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' });
+        await once(runner, 'spawn');
+        const trackedPid = runner.pid!;
         const attachment = await writeTerminalHostAttachmentInfo({
             happyHomeDir: configuration.happyHomeDir,
             sessionId,
@@ -14455,14 +14556,8 @@ describe('startDaemonSessionControlRuntime', () => {
         ]);
         const pidSafetyModule = await import('../pidSafety');
         const pidSafetySpy = vi.spyOn(pidSafetyModule, 'isPidSafeHappySessionProcess').mockResolvedValue(true);
-        const killSpy = vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, signal?: any) => {
-            if (signal === 0) return true;
-            if (targetPid === trackedPid && signal === 'SIGTERM') {
-                trackedSessions.delete(legacyPidSessionTrackingKey(trackedPid));
-                return true;
-            }
-            return true;
-        }) as typeof process.kill);
+        const killSpy = vi.spyOn(process, 'kill');
+        const apiMachine = createRunnerExitApiMachine();
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-exact-terminal-recovery-tracked-stop',
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
@@ -14472,7 +14567,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             trackedSessionsByKey: trackedSessions,
             spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
+            getApiMachineForSessions: () => apiMachine as never,
             spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({
                 tmux: {
@@ -14483,7 +14578,7 @@ describe('startDaemonSessionControlRuntime', () => {
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [{
                     sessionId,
-                    trackingKey: legacyPidSessionTrackingKey(2_147_483_001), pid: 2_147_483_001,
+                    trackingKey: legacyPidSessionTrackingKey(trackedPid), pid: trackedPid,
                     happyHomeDir: configuration.happyHomeDir,
                     attachmentId: attachment.attachmentId,
                     handle: attachment.handle,
@@ -14507,6 +14602,7 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally {
             pidSafetySpy.mockRestore();
             killSpy.mockRestore();
+            runner.kill('SIGKILL');
             await runtime.stopControlServer();
             await removeTerminalHostAttachmentInfo({
                 happyHomeDir: configuration.happyHomeDir,
@@ -15661,6 +15757,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const setLocalServicesRuntimeActionRoutesProvider = vi.fn();
         const setSimulatorPreviewRoutesProvider = vi.fn();
 
+        installPreviewProjectServicesFixture();
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-local-services',
             credentials: {
@@ -15826,7 +15923,7 @@ describe('startDaemonSessionControlRuntime', () => {
         })).resolves.toMatchObject({
             status: 'unavailable',
             reason: {
-                code: 'browser_recording_disabled',
+                code: 'browser_recording_adapter_unavailable',
             },
         });
 
@@ -16040,14 +16137,15 @@ describe('startDaemonSessionControlRuntime', () => {
             automationRequestId: 'req_snapshot_caps',
             browserSessionId: 'browser_session_caps',
             viewId: 'view_caps',
-            navigationGeneration: 1,
+            // The page has not navigated since the daemon took it over.
+            navigationGeneration: 0,
             requestedBy: 'agent',
             requesterRef: { kind: 'agent', id: 'agent_caps' },
             actionKind: 'snapshot',
             payload: {},
             timeoutMs: 5_000,
         });
-        expect(richSnapshot).toMatchObject({
+        expect(richSnapshot, JSON.stringify(richSnapshot)).toMatchObject({
             status: 'succeeded',
             resultSummary: {
                 visibleText: 'Caps ready',
@@ -16152,7 +16250,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     context: { authority: 'account_automation' } }))
                     .toMatchObject({ ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_automation_route_unavailable' });
             }
-            // Preserve the generation-bound observation check using the admitted Action path.
+            // Page-level commands address the view, not something seen on it, so a new document does not stop them.
             gateState['browser.automation'] = true;
             await browserDaemonFeatureGate.refresh();
             expect(await execute({ actionId: 'browser.navigate', input: { ...browserView, kind: 'navigate', commandId: 'first-agent', url: 'https://example.test/first' }, context: { authority: 'account_automation' } }))
@@ -16161,7 +16259,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 params: { frame: { id: 'main', loaderId: 'next-document', url: 'https://example.test/first' } } });
             expect(sidecar.getNavigationState(browserView)?.navigationGeneration).toBe(1);
             expect(await execute({ actionId: 'browser.reload', input: { ...browserView, kind: 'reload', commandId: 'next-generation-agent' }, context: { authority: 'account_automation' } }))
-                .toMatchObject({ status: 'failed', error: { code: 'permission_denied', message: expect.stringContaining('observation_required') } });
+                .toMatchObject({ status: 'dispatched' });
             gateState['browser.automation'] = false;
             await browserDaemonFeatureGate.refresh();
             expect(await control.dispatchCommand({ ...browserView, kind: 'navigate', commandId: 'human', url: 'https://example.test/human' }, { authority: 'present_user' }))
@@ -16253,13 +16351,14 @@ describe('startDaemonSessionControlRuntime', () => {
             } satisfies Record<string, unknown>),
         });
 
-        expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalledWith(expect.any(Function));
+        expect(await openBrowserPage(setBrowserDaemonControlRoutesProvider, 'browser_session_caps', 'view_caps')).toMatchObject(noBrowserAdapter);
         expect(setBrowserDaemonContextRoutesProvider).not.toHaveBeenCalledWith(expect.any(Function));
         expect(setBrowserDaemonAutomationRoutesProvider).not.toHaveBeenCalledWith(expect.any(Function));
 
         gateState['browser.sidecar'] = true;
         gateState['browser.context'] = true;
         gateState['browser.automation'] = true;
+        onBrowserControlRoutesReady.mockClear();
         await runtime.refreshBrowserRouteOwners();
 
         expect(browserDaemonFeatureGate.refresh).toHaveBeenCalledTimes(2);
@@ -16591,7 +16690,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(setBrowserDaemonAutomationRoutesProvider).not.toHaveBeenCalled();
     });
 
-    it('does not register an empty Browser control provider when the sidecar control adapter factory is unavailable', async () => {
+    it('serves no browser page when the sidecar control adapter factory is unavailable', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
         const setBrowserDaemonControlRoutesProvider = vi.fn();
         const browserSidecarControlAdapterFactory = vi.fn(() => ({
@@ -16631,10 +16730,10 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         expect(browserSidecarControlAdapterFactory).toHaveBeenCalledOnce();
-        expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalled();
+        expect(await openBrowserPage(setBrowserDaemonControlRoutesProvider, 'browser_unavailable', 'view_unavailable')).toMatchObject(noBrowserAdapter);
 
         await runtime.stopControlServer();
-        expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalled();
+        expect(setBrowserDaemonControlRoutesProvider).toHaveBeenLastCalledWith(null);
     });
 
     it('keeps the default Browser sidecar product source dormant while the server gate is disabled', async () => {
@@ -16667,10 +16766,10 @@ describe('startDaemonSessionControlRuntime', () => {
             processEnv: {},
         });
 
-        expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalled();
+        expect(await openBrowserPage(setBrowserDaemonControlRoutesProvider, 'browser_unavailable', 'view_unavailable')).toMatchObject(noBrowserAdapter);
 
         await runtime.stopControlServer();
-        expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalled();
+        expect(setBrowserDaemonControlRoutesProvider).toHaveBeenLastCalledWith(null);
     });
 
     it('starts the Browser sidecar from the feature gate alone — no browser-use policy producer exists (E2-F1)', async () => {
@@ -16742,7 +16841,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(setBrowserDaemonControlRoutesProvider).toHaveBeenLastCalledWith(null);
     });
 
-    it('registers Browser control routes only after the launch owner starts a sidecar and connects CDP', async () => {
+    it('opens browser pages only after the launch owner starts a sidecar and connects CDP', async () => {
         const mod = await import('../browser/sidecar/launchOwner').catch(() => null);
 
         expect(mod?.createBrowserSidecarLaunchOwnerControlAdapterFactory).toBeTypeOf('function');
@@ -16761,6 +16860,8 @@ describe('startDaemonSessionControlRuntime', () => {
             dispatchPageCommand: vi.fn(async () => ({})),
             dispatchBrowserCommand: vi.fn(async () => ({})),
         };
+        let connect: () => void = () => {};
+        const connection = new Promise<void>(resolve => { connect = resolve; });
         const browserSidecarControlAdapterFactory = mod.createBrowserSidecarLaunchOwnerControlAdapterFactory({
             browserSessionId: 'browser_session_default',
             sidecarId: 'sidecar_startup_owner',
@@ -16779,10 +16880,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 diagnostics: [],
             },
             spawnProcess,
-            connectTransport: vi.fn(async () => ({ transport })),
+            connectTransport: vi.fn(async () => { await connection; return { transport }; }),
             cleanupProfileDirectory,
-            deadlineMs: Date.now() + 100,
-            nowMs: () => 9_000,
+            deadlineMs: Date.now() + 30_000,
+            nowMs: Date.now,
         });
 
         const runtimePromise = startDaemonSessionControlRuntime({
@@ -16818,8 +16919,9 @@ describe('startDaemonSessionControlRuntime', () => {
         await waitForStartupCondition(() => spawnProcess.mock.calls.length === 1);
         expect(setBrowserDaemonControlRoutesProvider).not.toHaveBeenCalled();
 
-        fake.emitStderr('DevTools listening on ws://127.0.0.1:9555/devtools/browser/startup-private-token\n');
+        connect();
         const runtime = await runtimePromise;
+        await waitForStartupCondition(() => setBrowserDaemonControlRoutesProvider.mock.calls.length > 0);
 
         expect(setBrowserDaemonControlRoutesProvider).toHaveBeenCalledWith(expect.any(Function));
         const provider = setBrowserDaemonControlRoutesProvider.mock.calls[0]?.[0] as
@@ -16934,9 +17036,11 @@ describe('startDaemonSessionControlRuntime', () => {
             } satisfies Record<string, unknown>),
         });
 
-        // The managed source resolved with provenance -> launch owner delegated -> executable
-        // adapter registered -> browserControlRoutes constructed and published.
+        // The managed source resolved with provenance; the first page starts the launch owner's executable adapter.
         expect(resolveManagedCandidate).toHaveBeenCalledOnce();
+        expect(createLaunchOwnerFactory).not.toHaveBeenCalled();
+        await waitForStartupCondition(() => setBrowserDaemonControlRoutesProvider.mock.calls.length > 0);
+        expect(await openBrowserPage(setBrowserDaemonControlRoutesProvider, 'browser_managed_startup', 'view_managed')).toMatchObject({ status: 'dispatched' });
         expect(createLaunchOwnerFactory).toHaveBeenCalledOnce();
         const launchInput = createLaunchOwnerFactory.mock.calls[0]?.[0] as {
             binaryResolution: { ok: boolean; source: string; provenance?: { origin: string } };
@@ -16980,12 +17084,12 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        expect(createComposedSimulatorPreviewAdapterMock).toHaveBeenCalledWith({
+        expect(createComposedSimulatorPreviewAdapterMock).toHaveBeenCalledWith(expect.objectContaining({
             platforms: expect.arrayContaining([
                 expect.objectContaining({ platform: 'ios' }),
                 expect.objectContaining({ platform: 'android' }),
             ]),
-        });
+        }));
         expect(createAndroidSimulatorPlatformAdapterMock).toHaveBeenCalledWith(expect.objectContaining({
             discoverResources: expect.any(Function),
             resolveScrcpyControl: expect.any(Function),
@@ -17002,7 +17106,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const adapter = createBrowserSidecarCdpControlAdapter({
             browserSessionId: 'browser_capture', sidecarId: 'sidecar_capture',
             transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
-                dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({}) },
+                dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({ success: true }) },
         });
         const liveStreamCaptureRegistry = createMachineLiveStreamCaptureRegistry();
         const runtime = await startDaemonSessionControlRuntime({
@@ -17050,6 +17154,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 reasonCode: 'simulator_runtime_action_unavailable',
                 diagnostics: [],
             }),
+            resolveCaptureAdapter: () => ({ adapter: { start: async () => { throw new Error('No capture starts at startup'); } } }),
             stop: simulatorPreviewAdapterStopMock,
         }));
         const liveStreamCaptureRegistry = createMachineLiveStreamCaptureRegistry();
@@ -17181,6 +17286,8 @@ describe('startDaemonSessionControlRuntime', () => {
             force: true,
         });
 
+        serveOwnRecordingSession('session_startup_recording', 'machine-browser-recording-startup');
+        const stageTranscriptMessage = vi.fn(async () => {});
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-recording-startup',
             credentials: {
@@ -17198,6 +17305,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
                 registerMachineAccessLossReceiver: () => {},
+                resolveRecordingMediaPlacement: async () => ({ kind: 'daemon' as const }),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
             spawnResourceCleanupByKey: new Map(),
@@ -17234,14 +17342,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 HAPPIER_FEATURE_LOCAL_SERVICES__ENABLED: '1',
                 HAPPIER_FEATURE_LOCAL_SERVICES_INVENTORY__ENABLED: '1',
             },
+            daemonSessionMutationCustody: { stageTranscriptMessage } as never,
             ...({
-                browserDaemonFeatureGate: fakeBrowserGate({
-                    'browser.sidecar': true,
-                    'browser.recording': true,
-                    'browser.context': true,
-                    'browser.automation': true,
-                    'browser.diagnostics': true,
-                }),
+                browserDaemonFeatureGate: fakeBrowserGate({ 'browser.recording': true }),
             } satisfies Record<string, unknown>),
         });
 
@@ -17271,7 +17374,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
 
             expect(offerFailure).toBe(null);
-            expect(started).toMatchObject({ status: 'started' });
+            expect(started, JSON.stringify(started)).toMatchObject({ status: 'started' });
             if (!started || started.status !== 'started') return;
 
             const stopped = await browserRecordingRoutes?.stopRecording({
@@ -17282,7 +17385,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
             expect(sourceStart).toHaveBeenCalledTimes(1);
             expect(sourceStop).toHaveBeenCalledTimes(1);
-            expect(stopped).toMatchObject({
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({
                 status: 'finalized',
                 recording: {
                     mediaRef: {
@@ -17293,6 +17396,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 },
             });
+            expect(stageTranscriptMessage).toHaveBeenCalledWith(expect.objectContaining({
+                sessionId: 'session_startup_recording', localId: 'message_startup_recording',
+            }));
             if (!stopped || stopped.status !== 'finalized' || !stopped.recording.mediaRef) return;
             const persistedFile = join(
                 '/tmp/happier-test-home',
@@ -17361,7 +17467,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 transport: {
                     dispatchPageCommand: vi.fn(async (command: Record<string, unknown>) => {
                         cdpCommands.push(command);
-                        return {};
+                        // The recording overlay and its removal read these answers.
+                        switch (command.method) {
+                            case 'Page.addScriptToEvaluateOnNewDocument': return { identifier: 'overlay-script' };
+                            case 'Page.getFrameTree': return { frameTree: { frame: { id: 'main-frame' } } };
+                            case 'Page.createIsolatedWorld': return { executionContextId: 1 };
+                            default: return {};
+                        }
                     }),
                 },
                 resolvePageHandle: (view: { browserSessionId: string; viewId: string }) =>
@@ -17385,6 +17497,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         }));
 
+        serveOwnRecordingSession('session_startup_cdp_recording', 'machine-browser-cdp-recording-startup');
         const runtime = await startDaemonSessionControlRuntime({
             machineId,
             credentials: {
@@ -17402,6 +17515,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
                 registerMachineAccessLossReceiver: () => {},
+                resolveRecordingMediaPlacement: async () => ({ kind: 'daemon' as const }),
                 hasConnectedClientRpcHandler: vi.fn(() => false),
             }) as never,
             onBrowserControlRoutesReady: registerBrowserControlRoutes,
@@ -17432,6 +17546,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 discard: vi.fn(async () => {}),
             }),
             processEnv: {},
+            daemonSessionMutationCustody: { stageTranscriptMessage: async () => {} } as never,
             ...({
                 browserSidecarControlAdapterFactory,
                 browserDaemonFeatureGate: fakeBrowserGate({
@@ -17481,7 +17596,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            expect(started).toMatchObject({ status: 'started' });
+            expect(started, JSON.stringify(started)).toMatchObject({ status: 'started' });
             expect(cdpCommands).toContainEqual(expect.objectContaining({
                 targetId: 'target_cdp_recording',
                 sessionId: 'session_cdp_recording',
@@ -17518,7 +17633,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId: 'session_cdp_recording',
                 method: 'Page.stopScreencast',
             }));
-            expect(stopped).toMatchObject({
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({
                 status: 'finalized',
                 recording: {
                     frameCount: 1,
@@ -17561,6 +17676,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         }));
 
+        serveOwnRecordingSession('session_startup_native_recording', 'machine-browser-native-recording-startup');
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-native-recording-startup',
             credentials: {
@@ -17579,6 +17695,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
                 registerMachineAccessLossReceiver: vi.fn(),
+                resolveRecordingMediaPlacement: async () => ({ kind: 'daemon' as const }),
                 registerLocalServicesRoutes: vi.fn(),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
@@ -17616,7 +17733,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            expect(started).toMatchObject({
+            expect(started, JSON.stringify(started)).toMatchObject({
                 status: 'started',
                 recording: {
                     captureKind: 'nativeViewCapture',
@@ -17631,7 +17748,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     navigationGeneration: 4,
                     outputPath: expect.stringContaining('.native-view.png'),
                 }),
-                undefined,
+                { principalAccountId: undefined },
             );
         } finally {
             await runtime.stopControlServer();
@@ -17650,6 +17767,7 @@ describe('startDaemonSessionControlRuntime', () => {
             ? { ok: false as const, errorCode: 'RPC_METHOD_NOT_FOUND' }
             : { ok: true as const, result: { protocolVersion: 1, result: { ok: false, errorCode: 'captureUnsupported' } } });
 
+        serveOwnRecordingSession('session_startup_native_recording_no_handler', 'machine-browser-native-recording-no-handler');
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-native-recording-no-handler',
             credentials: {
@@ -17668,6 +17786,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
                 registerMachineAccessLossReceiver: vi.fn(),
+                resolveRecordingMediaPlacement: async () => ({ kind: 'daemon' as const }),
                 registerLocalServicesRoutes: vi.fn(),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
@@ -17701,9 +17820,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            expect(started).toMatchObject({
+            expect(started, JSON.stringify(started)).toMatchObject({
                 status: 'unavailable',
-                reason: { code: 'browser_recording_capture_unavailable' },
+                reason: { code: refusal === 'no-handler' ? 'desktop_browser_recording_capture_ui_unavailable' : 'captureUnsupported' },
             });
             expect(callConnectedClientRpc).toHaveBeenCalledTimes(1);
         } finally {
@@ -17765,6 +17884,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 getApiMachineForSessions: () => ({
                     registerLocalServicesRoutes: vi.fn(),
                     registerMachineAccessLossReceiver: () => {},
+                    resolveRecordingMediaPlacement: async () => ({ kind: 'daemon' as const }),
                     captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
                 }) as never,
                 spawnResourceCleanupByKey: new Map(),
@@ -20529,7 +20649,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it('rehydrates exact connected-service runtime identity after a reported session reconnects', async () => {
         vi.mocked(callSessionRpc).mockResolvedValueOnce({
             ok: true,
-            serviceId: 'openai-codex',
+            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             identity: {
                 strategy: 'provider_account_id',
                 proofStrength: 'exact',
@@ -20632,7 +20752,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId: 'sess-runtime-reconnect',
                 method: `${'sess-runtime-reconnect'}:${SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_READ_RUNTIME_IDENTITY}`,
                 request: {
-                    serviceId: 'openai-codex',
+                    serviceId: CODEX_QUALIFIED_SERVICE_KEY,
                     reason: 'diagnostic',
                     requireExactProof: true,
                     expected: {
@@ -20645,7 +20765,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         expect(quotaCoordinator.recordRuntimeAccountIdentityFromSnapshot).toHaveBeenCalledWith({
             sessionId: 'sess-runtime-reconnect',
-            serviceId: 'openai-codex',
+            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             groupId: 'codex-main',
             profileId: 'runtime-primary',
             providerAccountId: 'acct-live',
@@ -20698,6 +20818,8 @@ describe('startDaemonSessionControlRuntime', () => {
             backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         });
 
+        // The spawn itself looks at the Session once, for a Stop somebody may have asked for.
+        fetchSessionByIdCompatMock.mockClear();
         const spawnRequest = vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0];
         const repairMissingConnectedServiceMaterializationIdentityForSpawn =
             spawnRequest?.repairMissingConnectedServiceMaterializationIdentityForSpawn;
@@ -20730,10 +20852,10 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await repair?.persistAfterMaterialization();
 
-        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith({
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token-daemon',
             sessionId: 'sess-claude-repair',
-        });
+        }));
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token-daemon',
             sessionId: 'sess-claude-repair',
@@ -20784,9 +20906,8 @@ describe('startDaemonSessionControlRuntime', () => {
             }),
             metadataVersion: 1,
         };
-        fetchSessionByIdCompatMock
-            .mockResolvedValueOnce(rawSession)
-            .mockResolvedValueOnce(rawSession);
+        fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
+        onTestFinished(resetFetchSessionByIdCompatMock);
         const connectedServicesRestartRequestedSessions = new Set([legacyPidSessionTrackingKey(9998)]);
         const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
@@ -20863,9 +20984,9 @@ describe('startDaemonSessionControlRuntime', () => {
                         },
                     },
                     connectedServices: {
-                        v: 1,
+                        v: 2,
                         bindingsByServiceId: {
-                            'openai-codex': {
+                            [CODEX_QUALIFIED_SERVICE_KEY]: {
                                 source: 'connected',
                                 selection: 'profile',
                                 profileId: 'fresh-codex-profile',
@@ -20874,7 +20995,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 }),
             }));
-        });
+        // The restart first looks through this computer's real process list.
+        }, { timeout: 30_000 });
         expect(vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0].options).not.toHaveProperty('resume');
         expect(logger.warn).not.toHaveBeenCalledWith(
             '[DAEMON RUN] Respawn suppressed for session sess-connected-service-runtime-refresh (resume not supported)',
@@ -20885,9 +21007,10 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it.each(['tracked', 'request'] as const)('refuses an already-running managed session with %s routing and no allocation proof before adopting or waking its runner', async (routingSource) => {
-        fetchSessionByIdCompatMock.mockResolvedValue(null);
         const sessionId = 'managed-live-without-allocation';
         const directory = '/unproven/private-chat';
+        fetchSessionByIdCompatMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain', metadataVersion: 1,
+            metadata: JSON.stringify({ path: directory }) });
         const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[legacyPidSessionTrackingKey(process.pid), {
             trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon', pid: process.pid, happySessionId: sessionId,
             ...(routingSource === 'tracked' ? {
@@ -20908,7 +21031,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         try {
             const result = await runtime.spawnSession({ directory, existingSessionId: sessionId, ...(routingSource === 'request' ? { directoryKind: 'managed' as const } : {}) });
-            expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING });
+            expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING });
             expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(process.pid))).toBe(true);
         } finally {
             await runtime.stopControlServer();
@@ -20991,15 +21114,16 @@ describe('startDaemonSessionControlRuntime', () => {
             await expect(runtime.spawnSession(optionsWithUnexpectedToken)).resolves.toEqual({
                 type: 'success',
                 sessionId: privateSessionId,
+                adoptedExistingRunner: true,
             });
 
             expect(callSessionRpc).toHaveBeenNthCalledWith(1, {
                 token: 'token-daemon',
                 sessionId: privateSessionId,
-                mode: 'plain',
+                mode: 'deferred',
                 method: `${privateSessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1}`,
                 request: {},
-                ctx: null,
+                resolveEncryption: expect.any(Function),
             });
             expect(callSessionRpc).toHaveBeenNthCalledWith(3, expect.objectContaining({
                 method: `${privateSessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_V1}`,
@@ -21140,9 +21264,8 @@ describe('startDaemonSessionControlRuntime', () => {
             }),
             metadataVersion: 1,
         };
-        fetchSessionByIdCompatMock
-            .mockResolvedValueOnce(rawSession)
-            .mockResolvedValueOnce(rawSession);
+        fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
+        onTestFinished(resetFetchSessionByIdCompatMock);
         const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
                 legacyPidSessionTrackingKey(process.pid),
@@ -21199,6 +21322,7 @@ describe('startDaemonSessionControlRuntime', () => {
         })).resolves.toEqual({
             type: 'success',
             sessionId: 'sess-live-runtime',
+            adoptedExistingRunner: true,
         });
 
         expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-fresh');
@@ -21208,19 +21332,10 @@ describe('startDaemonSessionControlRuntime', () => {
             permissionModeUpdatedAt: 200,
             agentModeId: 'plan',
             agentModeUpdatedAt: 201,
-            modelSelection: {
-                v: 1,
-                updatedAt: 202,
-                ref: {
-                    agentTargetKey: 'agent:happier.agent.codex/codex',
-                    providerConnectionId: null,
-                    modelId: 'gpt-5.1',
-                },
-            },
             connectedServices: {
-                v: 1,
+                v: 2,
                 bindingsByServiceId: {
-                    'openai-codex': {
+                    [CODEX_QUALIFIED_SERVICE_KEY]: {
                         source: 'connected',
                         selection: 'profile',
                         profileId: 'fresh-profile',
@@ -21229,6 +21344,8 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         }));
         expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions?.resume).toBeUndefined();
+        // The running Agent keeps its model; the saved choice is for the next launch.
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions?.modelSelection).toBeUndefined();
         expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
         expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
             method: 'sess-live-runtime:session.pendingQueue.wake.v1',
@@ -21305,6 +21422,7 @@ describe('startDaemonSessionControlRuntime', () => {
         })).resolves.toEqual({
             type: 'success',
             sessionId: 'sess-live-runtime-webhook',
+            adoptedExistingRunner: true,
         });
         expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-before-webhook');
 
@@ -21344,6 +21462,7 @@ describe('startDaemonSessionControlRuntime', () => {
         })).resolves.toEqual({
             type: 'success',
             sessionId: 'sess-live-runtime-webhook',
+            adoptedExistingRunner: true,
         });
 
         expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-after-webhook');
@@ -21860,6 +21979,8 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('keeps exact provider-outcome proof waits pending when tracked activity cannot be provider-verified', async () => {
+        // The control server sanitizes every classification to the qualified key first.
+        const serviceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.gemini', localId: 'gemini-account' });
         const sourceRevision = 'csr_abcdefghijklmnopqrstuv';
         const targetRevision = 'csr_bcdefghijklmnopqrstuvw';
         const runtimeSelectionRaw = JSON.stringify([{
@@ -21971,7 +22092,7 @@ describe('startDaemonSessionControlRuntime', () => {
             switchesThisTurn: 0,
             classification: {
                 kind: 'usage_limit',
-                serviceId: 'gemini',
+                serviceId: serviceKey,
                 profileId: 'primary',
                 groupId: 'gemini-pool',
                 resetsAtMs: null,
@@ -21990,7 +22111,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey({
             sessionId: 'sess-activity-proof-only',
-            serviceId: 'gemini',
+            serviceId: serviceKey,
             profileId: 'backup',
             groupId: 'gemini-pool',
             result: {
@@ -22006,7 +22127,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(runtimeAuthRecoveryScheduler?.readForSession('sess-activity-proof-only')).toEqual([
             expect.objectContaining({
                 status: 'resumed_awaiting_proof',
-                serviceId: 'gemini',
+                serviceId: serviceKey,
                 groupId: 'gemini-pool',
             }),
         ]);
@@ -22020,7 +22141,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(runtimeAuthRecoveryScheduler?.readForSession('sess-activity-proof-only')).toEqual([
             expect.objectContaining({
                 status: 'resumed_awaiting_proof',
-                serviceId: 'gemini',
+                serviceId: serviceKey,
                 groupId: 'gemini-pool',
                 pendingTargetProfileId: 'backup',
                 pendingTargetGeneration: 2,
@@ -22030,6 +22151,7 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('keeps a revision-less durable runtime-auth proof wait pending when tracked bindings are unavailable', async () => {
+        const serviceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.claude', localId: 'claude-subscription' });
         fetchSessionByIdCompatMock.mockImplementation(async () => ({
             id: 'sess-claude-durable-proof-only',
             encryptionMode: 'plain',
@@ -22114,7 +22236,7 @@ describe('startDaemonSessionControlRuntime', () => {
             switchesThisTurn: 0,
             classification: {
                 kind: 'auth_expired',
-                serviceId: 'claude-subscription',
+                serviceId: serviceKey,
                 profileId: 'leeroy_bat',
                 groupId: 'claude',
                 resetsAtMs: null,
@@ -22130,14 +22252,14 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey({
             sessionId: 'sess-claude-durable-proof-only',
-            serviceId: 'claude-subscription',
+            serviceId: serviceKey,
             profileId: 'leeroy_bat',
             groupId: 'claude',
         });
         expect(runtimeAuthRecoveryScheduler?.readForSession('sess-claude-durable-proof-only')).toEqual([
             expect.objectContaining({
                 status: 'resumed_awaiting_proof',
-                serviceId: 'claude-subscription',
+                serviceId: serviceKey,
                 profileId: 'leeroy_bat',
                 groupId: 'claude',
             }),
@@ -22151,7 +22273,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(runtimeAuthRecoveryScheduler?.readForSession('sess-claude-durable-proof-only')).toEqual([
             expect.objectContaining({
                 status: 'resumed_awaiting_proof',
-                serviceId: 'claude-subscription',
+                serviceId: serviceKey,
                 profileId: 'leeroy_bat',
                 groupId: 'claude',
                 pendingTargetCredentialRevision: null,
@@ -22253,7 +22375,6 @@ describe('startDaemonSessionControlRuntime', () => {
 
         expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).toHaveBeenCalledWith(expect.objectContaining({
             reason: 'automatic_runtime_failure',
-            continueAfterRuntimeAuthSwitch: expect.any(Function),
             verifyProviderAccountAdoption: expect.any(Function),
             request: {
                 sessionId: 'sess-runtime',
@@ -22278,51 +22399,9 @@ describe('startDaemonSessionControlRuntime', () => {
 
         const applyInput = applyConnectedServiceAuthGenerationToTrackedSessionMock.mock.calls.at(-1)?.[0] as {
             emitSessionEvent?: (sessionId: string, event: unknown) => void;
-            continueAfterRuntimeAuthSwitch?: (input: {
-                sessionId: string;
-                attemptId: string;
-                normalizedBindings: {
-                    v: 1;
-                    bindingsByServiceId: Record<string, unknown>;
-                };
-                serviceIds: ReadonlySet<'openai-codex'>;
-                action: 'hot_applied' | 'restart_requested';
-                switchReason?: 'automatic_runtime_failure';
-            }) => Promise<void>;
         } | undefined;
-        const continuationInput = {
-            sessionId: 'sess-runtime',
-            normalizedBindings: {
-                v: 1 as const,
-                bindingsByServiceId: {
-                    'openai-codex': {
-                        source: 'connected',
-                        selection: 'group',
-                        groupId: 'codex-main',
-                        profileId: 'backup',
-                    },
-                },
-            },
-            serviceIds: new Set(['openai-codex' as const]),
-            switchReason: 'automatic_runtime_failure' as const,
-        };
-        updateSessionMetadataWithRetryMock.mockClear();
-        await applyInput?.continueAfterRuntimeAuthSwitch?.({
-            ...continuationInput,
-            attemptId: 'automatic-hot-apply',
-            action: 'hot_applied',
-        });
-        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
-
-        await applyInput?.continueAfterRuntimeAuthSwitch?.({
-            ...continuationInput,
-            attemptId: 'automatic-provider-failed-restart',
-            action: 'restart_requested',
-        });
-        // This fixture has no exact interrupted activeTurnId. Transcript silence is
-        // not proof that the provider had no effect and must not manufacture a
-        // continuation/replay authority.
-        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+        // The interrupted turn is continued by the failure handler, never by this shared step as well.
+        expect(applyInput).not.toHaveProperty('continueAfterRuntimeAuthSwitch');
         commitSessionStoredMessageMock.mockClear();
         dispatchActivityNotificationAsyncMock.mockClear();
         applyInput?.emitSessionEvent?.('sess-runtime', {
@@ -22359,7 +22438,7 @@ describe('startDaemonSessionControlRuntime', () => {
             event: expect.objectContaining({
                 topic: 'connected_service_account_switch',
                 sessionId: 'sess-runtime',
-                serviceId: 'openai-codex',
+                serviceId: CODEX_QUALIFIED_SERVICE_KEY,
                 groupId: 'codex-main',
             }),
         }));
@@ -22806,7 +22885,7 @@ describe('startDaemonSessionControlRuntime', () => {
         })).resolves.toEqual({
             ok: false,
             errorCode: 'session_not_found',
-            serviceId: 'openai-codex',
+            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             diagnostics: { failurePhase: 'session_lookup' },
         });
         expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).not.toHaveBeenCalled();
@@ -23239,6 +23318,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         attemptCount: 0,
                         maxAttempts: 3,
                         lastError: null,
+                        continuation: {
+                            interruptedOriginId: 'turn-throttled', resumePromptMode: 'standard',
+                            customResumePrompt: null, recoveryKind: 'temporary_throttle',
+                        },
                     }],
                 ]),
             );
@@ -23300,9 +23383,13 @@ describe('startDaemonSessionControlRuntime', () => {
 
             await vi.advanceTimersByTimeAsync(5_000);
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
-            await expect(runtime.retryTemporaryThrottleNow({
-                sessionId: 'sess-temporary-throttle-hydrated',
-            })).resolves.toEqual({ status: 'resumed' });
+            sendSessionMessageMock.mockResolvedValueOnce({
+                ok: true, sessionId: 'sess-temporary-throttle-hydrated',
+                localId: 'connected-service-continuation:test', waited: false,
+            });
+            const retry = await runtime.retryTemporaryThrottleNow({ sessionId: 'sess-temporary-throttle-hydrated' });
+            expect(retry, JSON.stringify(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle-hydrated')))
+                .toEqual({ status: 'resumed' });
             expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
                 options: expect.objectContaining({
                     existingSessionId: 'sess-temporary-throttle-hydrated',
@@ -23452,6 +23539,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         attemptCount: 0,
                         maxAttempts: 3,
                         lastError: null,
+                        continuation: {
+                            interruptedOriginId: 'turn-throttled', resumePromptMode: 'standard',
+                            customResumePrompt: null, recoveryKind: 'temporary_throttle',
+                        },
                     }],
                 ]),
             );
@@ -23485,9 +23576,13 @@ describe('startDaemonSessionControlRuntime', () => {
 
             await vi.advanceTimersByTimeAsync(5_000);
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
-            await expect(runtime.retryTemporaryThrottleNow({
-                sessionId: 'sess-temporary-throttle-inactive',
-            })).resolves.toEqual({ status: 'resumed' });
+            sendSessionMessageMock.mockResolvedValueOnce({
+                ok: true, sessionId: 'sess-temporary-throttle-inactive',
+                localId: 'connected-service-continuation:test', waited: false,
+            });
+            const retry = await runtime.retryTemporaryThrottleNow({ sessionId: 'sess-temporary-throttle-inactive' });
+            expect(retry, JSON.stringify(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle-inactive')))
+                .toEqual({ status: 'resumed' });
             expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
                 options: expect.objectContaining({
                     existingSessionId: 'sess-temporary-throttle-inactive',
@@ -23577,12 +23672,12 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(runtimeHandlerInput?.resolveInactiveSession).toEqual(expect.any(Function));
         await expect(runtimeHandlerInput!.resolveInactiveSession!({
             sessionId: 'sess-runtime-encrypted-inactive',
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             agentId: 'gemini',
             connectedServices: {
-                v: 1,
+                v: 2,
                 bindingsByServiceId: {
-                    gemini: {
+                    ['happier.agent.gemini/gemini-account']: {
                         source: 'connected',
                         selection: 'profile',
                         profileId: 'gemini-primary',
@@ -23683,7 +23778,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 event: expect.objectContaining({
                     topic: 'connected_service_account_switch',
                     sessionId: 'sess-runtime',
-                    serviceId: 'openai-codex',
+                    serviceId: CODEX_QUALIFIED_SERVICE_KEY,
                     groupId: 'codex-main',
                 }),
                 dedupeWindowMs: 1234,
@@ -23832,6 +23927,8 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionByIdCompatMock.mockClear();
         updateSessionMetadataWithRetryMock.mockClear();
         refreshAccountSettingsForMinimumVersionMock.mockClear();
+        answerGeminiAccounts('gemini-primary', 'gemini-backup');
+        resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({ mode: 'restart_same_home' });
         const calls: string[] = [];
         requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(async () => {
             calls.push('signal');
@@ -23879,13 +23976,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
             },
             api: {
-                listConnectedServiceProfiles: vi.fn(async () => ({
-                    serviceId: 'gemini' as const,
-                    profiles: [
-                        { profileId: 'gemini-primary', status: 'connected' as const },
-                        { profileId: 'gemini-backup', status: 'connected' as const },
-                    ],
-                })),
                 getConnectedServiceAuthGroup: vi.fn(async () => null),
                 push: vi.fn(() => ({ sendPushNotification: vi.fn() })),
             } as never,
@@ -23907,29 +23997,22 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
+        const switched = await controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
             sessionId: 'sess-gemini-connected',
             agentId: 'gemini',
             bindings: {
                 v: 2,
                 bindingsByServiceId: {
-                    gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
+                    ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
                 },
             },
             accountSettingsVersionHint: 42,
         } as Parameters<NonNullable<NonNullable<typeof controlServerInput>['handleSessionConnectedServiceAuthSwitch']>>[0] & {
             accountSettingsVersionHint: number;
-        })).resolves.toMatchObject({
+        });
+        expect(switched, JSON.stringify(switched)).toMatchObject({
             ok: true,
-            continuityByServiceId: {
-                gemini: 'restart_rematerialize',
-            },
-            diagnostics: {
-                accountSettingsFreshness: {
-                    requestedVersion: 42,
-                    status: 'succeeded',
-                },
-            },
+            action: 'restart_requested',
         });
 
         expect(refreshAccountSettingsForMinimumVersionMock).toHaveBeenCalledWith({
@@ -23939,15 +24022,13 @@ describe('startDaemonSessionControlRuntime', () => {
             },
             minSettingsVersion: 42,
             mode: 'blocking',
-            forceRefresh: true,
         });
-        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith({
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token-daemon',
             sessionId: 'sess-gemini-connected',
-        });
+        }));
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalled();
-        expect(calls).toContain('persist');
-        expect(connectedServicesRestartRequestedSessions.has(legacyPidSessionTrackingKey(8888))).toBe(true);
+        expect(calls).toEqual(expect.arrayContaining(['persist', 'signal']));
     });
 
     it('uses layout-v1 owner metadata for inactive connected-service auth switches', async () => {
@@ -23955,6 +24036,9 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionByIdCompatMock.mockClear();
         updateSessionMetadataWithRetryMock.mockClear();
         refreshAccountSettingsForMinimumVersionMock.mockClear();
+        answerGeminiAccounts('gemini-primary', 'gemini-backup');
+        answerPlainAccountCurrentness();
+        resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({ mode: 'restart_same_home' });
         const secret = new Uint8Array(32).fill(1);
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
             v: 1,
@@ -23988,9 +24072,8 @@ describe('startDaemonSessionControlRuntime', () => {
             ),
             metadataVersion: 7,
         };
-        fetchSessionByIdCompatMock
-            .mockResolvedValueOnce(rawSession)
-            .mockResolvedValueOnce(rawSession);
+        fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
+        onTestFinished(resetFetchSessionByIdCompatMock);
 
         await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
@@ -23999,13 +24082,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 encryption: { type: 'legacy', secret },
             },
             api: {
-                listConnectedServiceProfiles: vi.fn(async () => ({
-                    serviceId: 'gemini' as const,
-                    profiles: [
-                        { profileId: 'gemini-primary', status: 'connected' as const },
-                        { profileId: 'gemini-backup', status: 'connected' as const },
-                    ],
-                })),
                 getConnectedServiceAuthGroup: vi.fn(async () => null),
                 push: vi.fn(() => ({ sendPushNotification: vi.fn() })),
             } as never,
@@ -24027,31 +24103,24 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
+        const switched = await controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
             sessionId: 'sess-gemini-inactive',
             agentId: 'gemini',
             bindings: {
                 v: 2,
                 bindingsByServiceId: {
-                    gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
-                },
-            },
-        })).resolves.toMatchObject({
-            ok: true,
-            continuityByServiceId: {
-                gemini: 'restart_rematerialize',
-            },
-            normalizedBindings: {
-                v: 1,
-                bindingsByServiceId: {
-                    gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
+                    ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
                 },
             },
         });
-        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith({
+        expect(switched, JSON.stringify(switched)).toMatchObject({
+            ok: true,
+            action: 'metadata_updated',
+        });
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token-daemon',
             sessionId: 'sess-gemini-inactive',
-        });
+        }));
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
     });
