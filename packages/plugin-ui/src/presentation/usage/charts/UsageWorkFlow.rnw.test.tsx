@@ -80,3 +80,15 @@ it('reads every band through one keyboard stop and opens the exact amounts as ro
     expect(rows).toContain('codexappmergednot measured');
   } finally { view.unmount(); }
 });
+
+it('keeps the names of the rest bands whole beside a long amount', () => {
+  const long = { ...model, outcomes: [entry('merged'), { ...entry('not linked'), label: 'Not linked to a PR' }],
+    agents: [entry('claude'), entry('codex'), { ...entry('no agent'), label: 'Agent not reported' }] };
+  const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow"
+    testID="flow" model={long} agentMarks={new Map()} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Cost',
+      amount: (value, least) => `${least ? 'at least ' : ''}$${value}.40`, values: { show: 'Exact values', hide: 'Hide' } }} />);
+  try {
+    const drawn = [...view.container.querySelectorAll('svg text')].map(node => node.textContent);
+    expect(drawn).toEqual(expect.arrayContaining(['Not linked to a PR', 'Agent not reported', 'at least $60.40']));
+  } finally { view.unmount(); }
+});
