@@ -386,7 +386,11 @@ describe('runner skill resolution', () => {
     try {
       const destination = join(shaped.env.HOME, '.agents', 'skills');
       expect(await readFile(join(destination, 'a', '..', 'source-b', 'SKILL.md'), 'utf8')).toContain(`name: ${rename ? 'renamed-b' : declaredName}`);
-      if (platform) expect((await fs.lstat(join(destination, 'source-b'))).isSymbolicLink()).toBe(false);
+      if (platform) {
+        expect((await fs.lstat(join(destination, 'source-b'))).isSymbolicLink()).toBe(false);
+        // Windows deletes a folder whatever its mode bits say; this host needs them writable first.
+        for (const name of await readdir(destination)) await fs.chmod(join(destination, name), 0o700);
+      }
     } finally { await shaped.cleanup(); }
     expect(resolveHappierSkillIdentity({ path: join(delivery.skillsRoot, 'source-b', 'SKILL.md') }, delivery)).toBe(added.skillIds[1]);
   });
@@ -396,7 +400,7 @@ describe('runner skill resolution', () => {
     const native = join(extra, '.claude', 'skills', 'sample');
     await mkdir(native, { recursive: true });
     await writeFile(join(native, 'SKILL.md'), '---\nname: sample\n---\nNative');
-    const plugin = await createPluginTestkit({ manifest: CLAUDE_PLUGIN.manifest, module: CLAUDE_PLUGIN });
+    const plugin = await createPluginTestkit({ manifest: CLAUDE_PLUGIN.manifest, module: { activate: CLAUDE_PLUGIN.activate } });
     onTestFinished(() => plugin.dispose());
     const contribution = plugin.registration('agents', 'claude')?.preflightSessionControls;
     expect(contribution).toBeDefined();

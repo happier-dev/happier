@@ -1,10 +1,11 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema, ScmDiffFileResponseSchema } from '@happier-dev/protocol';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -20,7 +21,9 @@ import { configuration } from '@/configuration';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createExecutionRunOccurrenceWitnessRegistry } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveRunnerMcpServers } from './resolveRunnerMcpServers';
+import { connectSessionMcpClient } from './sessionMcpLocalClient';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { prepareExternalActionRequesterAccountAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -116,7 +119,8 @@ describe('Session SCM daemon placement', () => {
       vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invoke);
       const lifetime = new AbortController();
       const witness = { turnId: 'scm-turn', inputId: 'scm-input', userMessageSeq: 1, userMessageSeqs: [1],
-        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const } };
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const },
+        agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
       // Native controller identity is the provider boundary; current Run custody is real.
       const controller = { kind: 'backend', controllerOccurrenceId: 'scm-occurrence' } as Extract<ExecutionRunController, { kind: 'backend' }>;
       const registry = createExecutionRunOccurrenceWitnessRegistry(new Map([['scm-run', controller]]));
@@ -124,71 +128,74 @@ describe('Session SCM daemon placement', () => {
         runtimeLifetimeSignal: lifetime.signal, readActiveTurnAdmissionWitness: () => witness });
       const settings = accountSettingsParse({});
       const proofInputs: unknown[] = [];
+      const operations: unknown[] = [];
       let proofBoundaryFailure: unknown;
-      let authority: Parameters<typeof removeAgentRuntimeDaemonServiceAuthorityIfOwned>[0] | undefined;
-      if (restricted) {
-        const command = 'node /runtime/.runner-snapshots/scm-route/dist/index.mjs';
-        const runner = { pid: process.pid, processStartTimeMs: 12345, processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:scm-route' };
-        processIdentity.mockResolvedValue({ pid: process.pid, processStartTimeMs: runner.processStartTimeMs, command });
-        const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
-        const binding = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId, runner,
-          retainedAgent: createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'acme.agent', pluginVersion: '1.0.0',
-            agentId: 'acme.agent/agent', localAgentId: 'agent', sourceCustody: { kind: 'managed',
-              immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'localPath' },
-            locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
-            normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js' }) };
-        await publishAgentRuntimeDaemonServiceAuthority({ ...binding, httpPort: 31001, capability: 'A'.repeat(43) });
-        authority = { ...binding, capabilityDigest: hashPrivateBearer('A'.repeat(43)) };
-        vi.stubEnv('HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE', path);
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-          try {
-          if (new URL(String(url)).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('scm.diff.file')) {
-            expect(body).toEqual({ v: 1 });
-            return { status: 200, data: { ok: true } };
-          }
-          const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-          if (request.envelope.v !== 1) throw new Error('Plain fixture requires a plain Action envelope');
-          proofInputs.push(request.envelope.input);
-          return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-proof', binding: {
-            serverIdentityId: 'srv_scm_fixture', accountId: 'fixture-account', custodianAccountId: 'fixture-account',
-            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId,
-            installationId: 'scm-fixture-installation', actionId: 'scm.diff.file', requestId: request.envelope.requestId,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
-            sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
-          } }) };
-          } catch (error) { proofBoundaryFailure = error; throw error; }
-        });
-        const daemon = createDaemonSessionAccountActionExecutor({ machineId, serverId: configuration.activeServerId,
-          serverHttpBaseUrl: configuration.serverUrl, token: credentials.token, credentials,
-          prepareExternalActionAuthorization: async admission => {
-            const target = admission.workflowTarget;
-            if (!target) throw new Error('SCM must retain its host-selected workspace');
-            const authorization = await prepareExternalActionRequesterAccountAuthorization({ ...admission.operation, target,
-              machineId, sourceMachineId: machineId, accountId: 'fixture-account', accountEncryptionMode: 'plain', tokenEpochHint: 0,
-              token: credentials.token, serverId: configuration.activeServerId, serverIdentityId: 'srv_scm_fixture',
-              serverHttpBaseUrl: configuration.serverUrl, installationId: 'scm-fixture-installation', privateKey: keys.secretKey,
-              sessionActionOrigin: admission.sessionActionOrigin, isCurrent: admission.isCallerCurrent, signal: admission.authority.signal });
-            return authorization ? { authorization, target } : null;
-          },
-          createExecutor: () => createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
-            sessionId: '', mode: 'plain', ctx: null, externalActionMachineRequestPrivateKey: keys.secretKey,
-            externalActionMachineInstallationId: 'scm-fixture-installation' })),
-        });
-        const actualFetch = globalThis.fetch;
-        vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-          if (new URL(url instanceof Request ? url.url : String(url)).port !== '31001') return actualFetch(url, init);
-          const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
-          if (request.operation.kind !== 'action.execute') throw new Error('Unexpected daemon operation');
-          expect(request.operation).toMatchObject({ scmWorkspace: { machineId, directory: cwd },
-            executionRun: { runId: 'scm-run', occurrenceId: 'scm-occurrence' } });
-
-          const outcome = await daemon(request.operation, { sessionId, isCurrent: async () => true, signal: lifetime.signal });
-          return Response.json({ ok: true, result: { kind: 'action.execution', requestId: request.operation.requestId, outcome } });
-        });
-      }
-      const client = new Client({ name: 'scm-route-test', version: '1' });
+      const command = 'node /runtime/.runner-snapshots/scm-route/dist/index.mjs';
+      const runner = { pid: process.pid, processStartTimeMs: 12345, processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:scm-route' };
+      processIdentity.mockResolvedValue({ pid: process.pid, processStartTimeMs: runner.processStartTimeMs, command });
+      const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
+      const authorityBinding = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId, runner,
+        retainedAgent: createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'acme.agent', pluginVersion: '1.0.0',
+          agentId: 'acme.agent/agent', localAgentId: 'agent', sourceCustody: { kind: 'managed',
+            immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'localPath' },
+          locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+          normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js' }) };
+      const authority = { ...authorityBinding, capabilityDigest: hashPrivateBearer('A'.repeat(43)) };
+      vi.stubEnv('HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE', path);
+      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        try {
+        if (new URL(String(url)).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('scm.diff.file')) {
+          expect(body).toEqual({ v: 1 });
+          return { status: 200, data: { ok: true } };
+        }
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        if (request.envelope.v !== 1) throw new Error('Plain fixture requires a plain Action envelope');
+        proofInputs.push(request.envelope.input);
+        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-proof', binding: {
+          serverIdentityId: 'srv_scm_fixture', accountId: 'fixture-account', custodianAccountId: 'fixture-account',
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId,
+          installationId: 'scm-fixture-installation', actionId: 'scm.diff.file', requestId: request.envelope.requestId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
+          sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
+        } }) };
+        } catch (error) { proofBoundaryFailure = error; throw error; }
+      });
+      const daemon = createDaemonSessionAccountActionExecutor({ machineId, serverId: configuration.activeServerId,
+        serverHttpBaseUrl: configuration.serverUrl, token: credentials.token, credentials,
+        prepareExternalActionAuthorization: async admission => {
+          const target = admission.workflowTarget;
+          if (!target) throw new Error('SCM must retain its host-selected workspace');
+          const authorization = await prepareExternalActionRequesterAccountAuthorization({ ...admission.operation, target,
+            machineId, sourceMachineId: machineId, accountId: 'fixture-account', accountEncryptionMode: 'plain', tokenEpochHint: 0,
+            token: credentials.token, serverId: configuration.activeServerId, serverIdentityId: 'srv_scm_fixture',
+            serverHttpBaseUrl: configuration.serverUrl, installationId: 'scm-fixture-installation', privateKey: keys.secretKey,
+            sessionActionOrigin: admission.sessionActionOrigin, isCurrent: admission.isCallerCurrent, signal: admission.authority.signal });
+          return authorization ? { authorization, target } : null;
+        },
+        createExecutor: () => createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+          sessionId: '', mode: 'plain', ctx: null, externalActionMachineRequestPrivateKey: keys.secretKey,
+          externalActionMachineInstallationId: 'scm-fixture-installation' })),
+      });
+      // The daemon's local control server: a runner reaches Machine Actions only through it.
+      const control = createServer(async (incoming, outgoing) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (request.operation.kind !== 'action.execute') throw new Error('Unexpected daemon operation');
+        operations.push(request.operation);
+        const outcome = await daemon(request.operation, { sessionId, isCurrent: async () => true, signal: lifetime.signal });
+        outgoing.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true,
+          result: { kind: 'action.execution', requestId: request.operation.requestId, outcome } }));
+      });
+      await new Promise<void>(resolve => control.listen(0, '127.0.0.1', resolve));
+      onTestFinished(() => new Promise<void>(resolve => { control.close(() => resolve()); control.closeAllConnections(); }));
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authorityBinding, httpPort: (control.address() as AddressInfo).port, capability: 'A'.repeat(43) });
+      let connection: Awaited<ReturnType<typeof connectSessionMcpClient>> | undefined;
       let binding: Awaited<ReturnType<typeof resolveRunnerMcpServers>> | undefined;
+      const accountSettingsSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const,
+            revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
       try {
       binding = await resolveRunnerMcpServers({
         session: createMutableApiSessionClientFixture({ sessionId, overrides: {
@@ -202,37 +209,47 @@ describe('Session SCM daemon placement', () => {
           getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
             features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
         } }), credentials, accountCredentials: restricted ? null : credentials, accountSettings: settings,
-        accountSettingsSnapshot: { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), mcpServerCatalog: { status: 'ready', authority: 'active',
-            revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } } },
+        accountSettingsSnapshot,
         machineId, directory: parent, env: {},
-        ...(child ? { executionRun: { runId: 'scm-run', workDepth: 1, cwd, signal: lifetime.signal,
+        // The Session host decides whose MCP servers may start here before it asks for them.
+        readExecutionSource: async () => ({ kind: 'local_user' }),
+        ...(child ? { executionRun: {
+          managedMcp: restricted ? { kind: 'withheld' } : { kind: 'requester',
+            operationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettingsSnapshot,
+              serverHttpBaseUrl: configuration.serverUrl, isCurrent: async () => !lifetime.signal.aborted }) },
+          runId: 'scm-run', workDepth: 1, cwd, signal: lifetime.signal,
           isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'read-only' as const,
           readActiveTurnAdmissionWitness: () => witness, readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence } } : {}),
       });
-        await client.connect(new StreamableHTTPClientTransport(new URL(binding.happierMcpServer.url)));
-        const output = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
-          actionId: 'scm.diff.file', input: { cwd: '/authored/elsewhere', path: 'arithmetic.js', area: 'pending',
-            backendPreference: { kind: 'prefer', backendId } },
-        } }));
+        connection = await connectSessionMcpClient(binding.happierMcpServer.localContext!);
+        const { client } = connection;
+        const diffFile = async (input: Readonly<{ cwd?: string }>) => CallToolResultSchema.parse(await client.callTool({
+          name: 'action_execute', arguments: { actionId: 'scm.diff.file', input: { ...input, path: 'arithmetic.js', area: 'pending',
+            backendPreference: { kind: 'prefer', backendId } } },
+        }));
+        const output = await diffFile({});
         const content = output.content.find(block => block.type === 'text');
         if (proofBoundaryFailure) throw proofBoundaryFailure;
-        if (restricted) expect(proofInputs, 'Restricted SCM must reach original Home minting').toHaveLength(1);
+        expect(proofInputs, 'SCM must reach original Home minting').toHaveLength(1);
         if (content?.type !== 'text') throw new Error('Missing SCM MCP response');
         expect(output.isError, content.text).not.toBe(true);
         const response = ScmDiffFileResponseSchema.parse(JSON.parse(content.text));
         expect(response).toMatchObject({ success: true, diff: `preferred:${child ? cwd : parent}:arithmetic.js` });
-        if (restricted) expect(proofInputs).toEqual([expect.objectContaining({ cwd })]);
-        if (restricted) {
-          expect(machineCalls[0]).toMatchObject({ requestId: expect.any(String), externalAction: { effectActionId: 'scm.diff.file',
-            context: { runtimeRunId: 'scm-run', runtimeRunOccurrenceId: 'scm-occurrence' } } });
-          expect(receivedInputs).toEqual(proofInputs);
-        }
+        expect(proofInputs).toEqual([expect.objectContaining({ cwd: child ? cwd : parent })]);
+        expect(operations).toEqual([expect.objectContaining({ scmWorkspace: { machineId, directory: child ? cwd : parent },
+          ...(child ? { executionRun: { runId: 'scm-run', occurrenceId: 'scm-occurrence' } } : {}) })]);
+        expect(machineCalls[0]).toMatchObject({ requestId: expect.any(String), externalAction: { effectActionId: 'scm.diff.file',
+          context: child ? { runtimeRunId: 'scm-run', runtimeRunOccurrenceId: 'scm-occurrence' } : {} } });
+        expect(receivedInputs).toEqual(proofInputs);
         expect(machineCalls).toMatchObject([{ machineId, method: 'scm.diff.file', authorityCeiling: 'account_automation',
           request: { kind: 'targeted_action_rpc', target: { kind: 'machine', machineId, project: { directory: child ? cwd : parent } },
             input: { cwd: child ? cwd : parent, backendPreference: { kind: 'prefer', backendId }, outcomeVersion: 1 } } }]);
-      } finally { await client.close(); binding?.happierMcpServer.stop(); occurrence.dispose();
-        if (authority) await removeAgentRuntimeDaemonServiceAuthorityIfOwned(authority); }
+        // A path the Agent names itself is read as written, and refused outside the work's own folders.
+        const elsewhere = (await diffFile({ cwd: '/authored/elsewhere' })).content.find(block => block.type === 'text');
+        if (elsewhere?.type !== 'text') throw new Error('Missing SCM MCP response');
+        expect(JSON.parse(elsewhere.text)).toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+      } finally { await connection?.close(); binding?.happierMcpServer.stop(); occurrence.dispose();
+        await removeAgentRuntimeDaemonServiceAuthorityIfOwned(authority); }
     });
   });
 
@@ -248,7 +265,8 @@ describe('Session SCM daemon placement', () => {
       // The Machine refusal itself is the outcome (the fixture's sentinel, not
       // product copy): a local fallback would surface the runner's own SCM
       // failure instead, and a retry would call again.
-      expect(response).toEqual({ ok: false, errorCode: 'action_failed', error: 'Wrong Machine route' });
+      expect(response).toEqual({ ok: false, errorCode: 'action_failed', error: 'Wrong Machine route',
+        failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null } });
       expect(exact).toHaveBeenCalledTimes(1); expect(ordinary).not.toHaveBeenCalled();
     });
   });
