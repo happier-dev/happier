@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "表",
   "plugins.database.insights.tablesAndIndexes": "表和索引",
   "plugins.database.insights.tablesDescription": "按大小降序排列。死行占用的空间尚未由 VACUUM 清理回收。",
+  "plugins.database.insights.tablesOrder": "按大小降序排列",
   "plugins.database.insights.tablesFailed": "无法读取表的统计信息",
   "plugins.database.insights.title": "洞察",
   "plugins.database.insights.topShare": "开销最大的语句",

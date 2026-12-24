@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { Action, CodeBlock, ContentInset, ErrorState, Icon, IconButton, LoadingState, Metric, Row, ScrollArea, Select, Stack, Text, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { Action, Button, CodeBlock, ContentInset, ErrorState, Icon, IconButton, LoadingState, Metric, Row, ScrollArea, Select, Stack, Text, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import { databaseMeanTimeMs, type DatabaseFindingReason } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
@@ -71,8 +71,9 @@ function Failure({ details, retry }: Readonly<{ details?: string; retry: () => v
     details={details} onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} />;
 }
 
-export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Readonly<{
+export function NativeFindings({ target, targetKey, onOpenConsole, onDetailIsPageChange }: Readonly<{
   target: DatabaseTargetV1; targetKey: string;
+  onOpenConsole?: (sql: string) => void;
   /** A phone's opened finding is the page: what stands above the list steps aside. */
   onDetailIsPageChange?: (isPage: boolean) => void;
 }>) {
@@ -94,7 +95,7 @@ export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Read
   const choice = <Select presentation="segmented" label={t('plugins.database.insights.findingGroup', 'Evidence')} options={groups} value={group}
     onChange={value => { const selected = groups.find(option => option.value === value); if (selected) setGroup(selected.value); }} />;
   const instance = useWorkbenchInstance();
-  const shared = { target, shapes, choice, onDetailIsPageChange };
+  const shared = { target, shapes, choice, onOpenConsole, onDetailIsPageChange };
   // Without the statistics there is nothing to find: say what turns them on, as the Statements tab does.
   if (group === 'statements' && statements?.status === 'unavailable') return <Stack gap="medium" grow>
     <FindingsLead choice={choice} refresh={refreshStatements} />
@@ -114,6 +115,7 @@ type FindingsView = Readonly<{
   shapes: ReadonlyMap<string, string>;
   /** Which evidence the list reads, at the list's head. */
   choice: React.ReactNode;
+  onOpenConsole?: (sql: string) => void;
   onDetailIsPageChange?: (isPage: boolean) => void;
 }>;
 
@@ -171,7 +173,7 @@ function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.Reac
   </ContentInset>;
 }
 
-function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange, onRefresh }: FindingsView & Readonly<{
+function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetailIsPageChange, onRefresh }: FindingsView & Readonly<{
   request: DatabaseStatsReadV1;
   /** Reads again what names the rows, so a new statement isn't left without its name. */
   onRefresh?: () => void;
@@ -267,7 +269,7 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange, 
         const finding = byKey.get(key);
         return finding === undefined ? null : <WorkbenchProvider instance={instance}>
           <NativeFinding key={key} target={target} request={request} recordKey={key} isPage={pushed}
-            onDetailIsPageChange={reportDetailIsPage} relation={finding.object?.relation} dismissalKey={finding.dismissalKey}
+            onOpenConsole={onOpenConsole} onDetailIsPageChange={reportDetailIsPage} relation={finding.object?.relation} dismissalKey={finding.dismissalKey}
             onDismiss={dismissed => {
               setHidden(current => new Set([...current, dismissed]));
               setOpenKey(null);
@@ -278,10 +280,11 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange, 
   </Stack>;
 }
 
-function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChange, relation, dismissalKey, onDismiss }: Readonly<{
+function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDetailIsPageChange, relation, dismissalKey, onDismiss }: Readonly<{
   target: DatabaseTargetV1; request: DatabaseStatsReadV1; recordKey: string;
   /** Pushed over its list (a phone): the finding is the page. */
   isPage: boolean;
+  onOpenConsole?: (sql: string) => void;
   onDetailIsPageChange: (isPage: boolean) => void;
   relation?: DatabaseRelationV1;
   dismissalKey?: string; onDismiss: (key: string) => void;
@@ -371,8 +374,9 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
           {total ? <Metric size="stat" showLabel label={t('plugins.database.insights.totalTime', 'Total time')} value={total} /> : null}
           {mean ? <Metric size="stat" showLabel label={t('plugins.database.insights.mean', 'Mean')} value={mean} /> : null}
         </Row> : null}
-        <MountedNativeFindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding}
-          more={more} />
+        <MountedNativeFindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding} more={more}
+          lead={shape && onOpenConsole ? <Button variant="primary" title={t('plugins.database.insights.openConsole', 'Open in Console')}
+            onPress={() => onOpenConsole(shape)} /> : null} />
       </Stack>
     </ContentInset>
     {typeof dismissError === 'string' ? <ErrorState layout="line" title={dismissError} />

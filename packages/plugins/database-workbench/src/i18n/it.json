@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Tabella",
   "plugins.database.insights.tablesAndIndexes": "Tabelle e indici",
   "plugins.database.insights.tablesDescription": "Le tabelle più grandi sono in cima. Le righe morte occupano spazio che il vacuum non ha ancora recuperato.",
+  "plugins.database.insights.tablesOrder": "Le tabelle più grandi sono in cima",
   "plugins.database.insights.tablesFailed": "Impossibile leggere le statistiche delle tabelle",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Istruzione più costosa",

@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Tabelle",
   "plugins.database.insights.tablesAndIndexes": "Tabellen und Indizes",
   "plugins.database.insights.tablesDescription": "Größte Tabellen zuerst. Tote Zeilen belegen Speicherplatz, den Vacuum noch nicht freigegeben hat.",
+  "plugins.database.insights.tablesOrder": "Größte Tabellen zuerst",
   "plugins.database.insights.tablesFailed": "Die Tabellenstatistik konnte nicht gelesen werden",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Anweisung mit dem größten Zeitaufwand",

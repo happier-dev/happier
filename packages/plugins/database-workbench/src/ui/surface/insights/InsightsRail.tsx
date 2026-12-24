@@ -178,11 +178,17 @@ function readChange(context: RenderContext): StatementChange | undefined {
 export function InsightsDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey?: string }>) {
   const { statementKey, targetKey } = props;
   const instance = useWorkbenchInstance();
-  if (!statementKey) return <NativeFindings key={targetKey} targetKey={targetKey} target={instance.target(targetKey).target} />;
-  return <StatementDetailsTab context={props.context} targetKey={targetKey} statementKey={statementKey} />;
+  const descriptor = instance.target(targetKey);
+  const openConsole = async (sql: string) => {
+    await instance.console(targetKey).setText(sql);
+    await openWorkbenchPage(props.context.hostApi, descriptor, { mode: 'console' });
+  };
+  if (!statementKey) return <NativeFindings key={targetKey} targetKey={targetKey} target={descriptor.target} onOpenConsole={openConsole} />;
+  return <StatementDetailsTab context={props.context} targetKey={targetKey} statementKey={statementKey} onOpenConsole={openConsole} />;
 }
 
-function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey: string }>) {
+function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey: string;
+  onOpenConsole: (sql: string) => void }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
@@ -239,8 +245,5 @@ function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey
       />
     );
   }
-  return <StatementDetail view={view} descriptor={descriptor} onOpenConsole={async sql => {
-    await instance.console(props.targetKey).setText(sql);
-    await openWorkbenchPage(props.context.hostApi, descriptor, { mode: 'console' });
-  }} />;
+  return <StatementDetail view={view} descriptor={descriptor} onOpenConsole={props.onOpenConsole} />;
 }

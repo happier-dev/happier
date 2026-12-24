@@ -614,9 +614,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             {modeControl}
             {pricingControl}
             {runControl}
-            {stopControl}
             {explainControl}
             {analyzeControl}
+            {/* Last, so nothing under the pointer moves while a statement runs. */}
+            {stopControl}
           </Row>
         </ContentInset>
       )}

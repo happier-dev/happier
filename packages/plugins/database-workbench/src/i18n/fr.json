@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Table",
   "plugins.database.insights.tablesAndIndexes": "Tables et index",
   "plugins.database.insights.tablesDescription": "Les plus volumineux en premier. Les lignes mortes occupent de l’espace qu’une opération VACUUM n’a pas encore récupéré.",
+  "plugins.database.insights.tablesOrder": "Les plus volumineux en premier",
   "plugins.database.insights.tablesFailed": "Impossible de lire les statistiques des tables",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Instruction la plus coûteuse",

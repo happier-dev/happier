@@ -19,7 +19,7 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats } from '../../hooks.js';
+import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats, useWorkbenchInstance } from '../../hooks.js';
 import { isDatabaseIndexUnused } from '../../../insights/presentation.js';
 import { CataloguePagination } from '../CataloguePagination.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
@@ -144,6 +144,8 @@ function TablesCollection(
   props: Readonly<{
     rows: readonly TableRow[];
     loading: boolean;
+    /** Only PostgreSQL leaves dead rows for a vacuum; another engine's tables show neither. */
+    vacuums: boolean;
     footer?: React.ReactNode;
     onOpenTable?: (relation: DatabaseRelationV1) => void;
   }>,
@@ -160,8 +162,9 @@ function TablesCollection(
     },
   });
   const anatomy = React.useMemo<CollectionAnatomy<TableRow>>(() => {
-    const fields: CollectionField<TableRow>[] = [
-      ...tableFigureFields<TableRow>(row => row, translate),
+    const figures = tableFigureFields<TableRow>(row => row, translate);
+    const fields: CollectionField<TableRow>[] = !props.vacuums ? figures.filter(field => field.key !== 'dead') : [
+      ...figures,
       {
         key: 'vacuum',
         title: translate('plugins.database.insights.lastVacuum', 'Last vacuum'),
@@ -189,7 +192,7 @@ function TablesCollection(
         title: translate('plugins.database.insights.table', 'Table'),
       },
     };
-  }, [translate]);
+  }, [props.vacuums, translate]);
   return (
     <Collection
       accessibilityLabel={translate(
@@ -205,10 +208,10 @@ function TablesCollection(
             {slots.title}
             <Text
               tone="secondary"
-              value={translate(
+              value={props.vacuums ? translate(
                 'plugins.database.insights.tablesDescription',
                 'Biggest first. Dead rows are space a vacuum hasn’t reclaimed yet.',
-              )}
+              ) : translate('plugins.database.insights.tablesOrder', 'Biggest first')}
             />
           </Stack>
         </ContentInset>
@@ -325,6 +328,7 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
     () => insightsSchemaStatsSelection(props.schema),
     [props.schema],
   );
+  const vacuums = useWorkbenchInstance().target(props.targetKey).engine === 'postgresql';
   const tables = useDatabaseTableStats(props.targetKey, props.schema, WORKBENCH_DISPLAY_PAGE_ROWS);
   const indexes = useDatabaseInsights(props.targetKey, {
     kind: 'stats.read',
@@ -352,7 +356,7 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
           details={tables.error instanceof Error ? tables.error.message : undefined}
           onRetry={tables.refresh}
           retryLabel={translate('plugins.database.retry', 'Try again')}
-        /> : <TablesCollection rows={tableRows} loading={tables.status === 'loading'}
+        /> : <TablesCollection rows={tableRows} vacuums={vacuums} loading={tables.status === 'loading'}
           footer={<CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />}
           {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})} />}
       {tableObservation?.status !== 'unavailable' && tables.status !== 'unavailable' ? <UnusedIndexes rows={indexRows} /> : null}

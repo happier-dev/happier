@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Tabela",
   "plugins.database.insights.tablesAndIndexes": "Tabele i indeksy",
   "plugins.database.insights.tablesDescription": "Od największych. Martwe wiersze zajmują miejsce, którego operacja VACUUM jeszcze nie odzyskała.",
+  "plugins.database.insights.tablesOrder": "Od największych",
   "plugins.database.insights.tablesFailed": "Nie udało się odczytać statystyk tabel",
   "plugins.database.insights.title": "Analizy",
   "plugins.database.insights.topShare": "Najkosztowniejsza instrukcja",

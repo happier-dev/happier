@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Таблица",
   "plugins.database.insights.tablesAndIndexes": "Таблицы и индексы",
   "plugins.database.insights.tablesDescription": "Сначала самые большие таблицы. Мёртвые строки занимают место, пока очистка (VACUUM) его не освободит.",
+  "plugins.database.insights.tablesOrder": "Сначала самые большие таблицы",
   "plugins.database.insights.tablesFailed": "Не удалось прочитать статистику таблиц",
   "plugins.database.insights.title": "Аналитика",
   "plugins.database.insights.topShare": "Самая ресурсоёмкая инструкция",

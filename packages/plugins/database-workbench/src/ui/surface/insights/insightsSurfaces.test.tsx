@@ -1136,6 +1136,7 @@ describe('Database Insights surfaces', () => {
         expect(document.querySelector(`[role="group"][aria-label^="${metric}"]`), metric).toBeTruthy();
       }
       expect(await page.queryByRole('button', { name: 'Dismiss finding' })).toBeUndefined();
+      expect(await page.queryByRole('button', { name: 'Open in Console' })).toBeTruthy();
       await openMore(page);
       expect(await page.queryByRole('menuitem', { name: 'Copy statement' })).toBeTruthy();
       const workflow = await page.findByRole('menuitem', { name: 'Create workflow from finding' });
@@ -1214,6 +1215,13 @@ describe('Database Insights surfaces', () => {
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
       expect(list).toHaveBeenCalledTimes(5);
       expect(detail).toHaveBeenCalledTimes(1);
+      if (entry === 'workbench') {
+        await page.press(await page.getByRole('button', { name: slow.replace('41.2', '41.4') }));
+        await settle();
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Open in Console' })); });
+        await settle();
+        expect(await page.queryByRole('heading', { name: 'Console' })).toBeTruthy();
+      }
     } finally {
       await page.dispose();
     }
@@ -1619,15 +1627,15 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('shows the latest vacuum for automatically maintained PostgreSQL tables', async () => {
+  it.each(['postgresql', 'mysql'] as const)('shows the latest vacuum only where the engine has one: %s', async engine => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
     const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
     const now = Date.now();
     const snapshot: DatabaseStatsObservationV1 = {
-      v: 1, observedAtMs: now, engineId: 'postgresql', scope: { database: 'billing_dev' },
+      v: 1, observedAtMs: now, engineId: engine, scope: { database: 'billing_dev' },
       intervalBasis: basis, status: 'available', group: 'tables',
       coverage: { status: 'complete' }, completeness: { complete: true },
-      data: [
+      data: engine === 'mysql' ? [{ relation: { schema: 'public', name: 'invoices' }, estimatedRows: '12' }] : [
         { relation: { schema: 'public', name: 'invoices' }, lastAutovacuum: new Date(now - 120_000).toISOString() },
         { relation: { schema: 'public', name: 'invoice_lines' }, lastVacuum: new Date(now - 600_000).toISOString(),
           lastAutovacuum: new Date(now - 180_000).toISOString() },
@@ -1638,7 +1646,7 @@ describe('Database Insights surfaces', () => {
       identity: { instanceId: 'vacuum', mountNonce: 'vacuum' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: renderPage,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: { ...descriptor, engine } }),
       subPath: 'insights',
       surfaceContext: pageContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -1656,6 +1664,12 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
       await settle();
       expect(await page.queryByText('invoices')).toBeTruthy();
+      if (engine === 'mysql') {
+        expect(document.body.textContent).toContain('Biggest first');
+        for (const words of ['Last vacuum', 'Dead rows', 'never']) expect(document.body.textContent).not.toContain(words);
+        return;
+      }
+      expect(document.body.textContent).toContain('Last vacuum');
       expect(await page.queryByText('2 min ago')).toBeTruthy();
       expect(await page.queryByText('3 min ago')).toBeTruthy();
     } finally {

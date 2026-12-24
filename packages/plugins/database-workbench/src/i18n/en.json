@@ -556,6 +556,7 @@
   "plugins.database.insights.table": "Table",
   "plugins.database.insights.tablesAndIndexes": "Tables and indexes",
   "plugins.database.insights.tablesDescription": "Biggest first. Dead rows are space a vacuum hasn’t reclaimed yet.",
+  "plugins.database.insights.tablesOrder": "Biggest first",
   "plugins.database.insights.tablesFailed": "Table statistics could not be read",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Costliest statement",

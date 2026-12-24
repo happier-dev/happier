@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "テーブル",
   "plugins.database.insights.tablesAndIndexes": "テーブルとインデックス",
   "plugins.database.insights.tablesDescription": "サイズの大きい順に表示します。デッド行は VACUUM でまだ回収されていない領域です。",
+  "plugins.database.insights.tablesOrder": "サイズの大きい順に表示します",
   "plugins.database.insights.tablesFailed": "テーブル統計を読み取れませんでした",
   "plugins.database.insights.title": "インサイト",
   "plugins.database.insights.topShare": "最もコストの高いステートメント",

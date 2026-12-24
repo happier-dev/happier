@@ -255,7 +255,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
         </Tabs.Item>
         <Tabs.Item value="findings" title={translate('plugins.database.insights.findings', 'Findings')}>
           <NativeFindings key={props.targetKey} target={descriptor.target} targetKey={props.targetKey}
-            onDetailIsPageChange={setDetailIsPage} />
+            onOpenConsole={openConsole} onDetailIsPageChange={setDetailIsPage} />
         </Tabs.Item>
         {worktree ? <Tabs.Item value="queries" title={translate('plugins.database.capture.queries', 'Queries')}>
           {tab === 'queries' && presented ? <WorktreeCaptureQueries key={props.targetKey} target={worktree}

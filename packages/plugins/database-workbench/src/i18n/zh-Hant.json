@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "資料表",
   "plugins.database.insights.tablesAndIndexes": "資料表和索引",
   "plugins.database.insights.tablesDescription": "依大小排序。失效資料列所占用的空間尚未由 VACUUM 回收。",
+  "plugins.database.insights.tablesOrder": "依大小排序",
   "plugins.database.insights.tablesFailed": "無法讀取資料表統計資料",
   "plugins.database.insights.title": "洞察",
   "plugins.database.insights.topShare": "成本最高的陳述式",

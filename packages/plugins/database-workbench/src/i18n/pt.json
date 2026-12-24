@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Tabela",
   "plugins.database.insights.tablesAndIndexes": "Tabelas e índices",
   "plugins.database.insights.tablesDescription": "As maiores tabelas aparecem primeiro. As linhas mortas ainda ocupam espaço que o vacuum não recuperou.",
+  "plugins.database.insights.tablesOrder": "As maiores tabelas aparecem primeiro",
   "plugins.database.insights.tablesFailed": "Não foi possível ler as estatísticas das tabelas",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Instrução de maior custo",

@@ -550,6 +550,7 @@
   "plugins.database.insights.table": "Tabla",
   "plugins.database.insights.tablesAndIndexes": "Tablas e índices",
   "plugins.database.insights.tablesDescription": "Las tablas más grandes aparecen primero. Las filas muertas ocupan espacio que todavía no ha recuperado una operación VACUUM.",
+  "plugins.database.insights.tablesOrder": "Las tablas más grandes aparecen primero",
   "plugins.database.insights.tablesFailed": "No se pudieron leer las estadísticas de tablas",
   "plugins.database.insights.title": "Insights",
   "plugins.database.insights.topShare": "Sentencia con mayor coste",
