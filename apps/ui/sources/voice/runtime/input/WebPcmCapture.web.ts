@@ -401,7 +401,7 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
   const pendingSamples = new Int16Array(targetSamplesPerChunk);
   const pendingSampleBytes = new Uint8Array(pendingSamples.buffer, pendingSamples.byteOffset, pendingSamples.byteLength);
   let pendingSampleCount = 0;
-  let monoScratch = new Float32Array(0);
+  let monoScratch: Float32Array = new Float32Array(0);
   const resampler = createStreamingLinearResampler(targetSampleRate);
   let queuedChunks = 0;
   let latestLevel = 0;

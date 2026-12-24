@@ -76,7 +76,7 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
     if (!scope.isCurrent() || typeof accountId !== 'string') throw new VoiceCredentialClientError('cancelled');
     try {
       return await runWithServerAccountScopeRequestGuard({
-        scope: { serverId: scope.serverId, accountId },
+        scope: { serverId: scope.serverId },
         isCurrent: scope.isCurrent,
         signal: signal ?? undefined,
         staleError: () => new VoiceCredentialClientError('cancelled'),

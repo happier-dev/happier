@@ -255,7 +255,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         const actionToken = ++nextActionTokenRef.current;
         const actionScopeGeneration = actionScopeGenerationRef.current;
         const actionAbortController = new AbortController();
-        const actionAccount = account ?? captureActiveServerAccountScopeCurrentness();
+        const actionLifetime = account ?? captureActiveServerAccountScopeLifetime();
+        const actionAccount = actionLifetime ?? captureActiveServerAccountScopeCurrentness();
         const retirement = actionAccount.onRetire(() => actionAbortController.abort());
         activeActionTokenRef.current = actionToken;
         activeActionAbortControllerRef.current = actionAbortController;
@@ -266,7 +267,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         );
         const command = createVoiceModelCancellationCommand({ packId, execution: 'daemon',
             machineId: machineScope?.machineId ?? resolveVoiceExecutionMachineId(),
-            account: 'scope' in actionAccount ? actionAccount : null,
+            account: actionLifetime,
             isCurrent: () => actionStillOwnsState() && !actionAbortController.signal.aborted,
             cancel: () => actionAbortController.abort() });
         setCancellationCommand(command);

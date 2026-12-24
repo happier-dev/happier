@@ -124,8 +124,8 @@ export function createHostedDictationCapture(deps: Readonly<{
                     driver = createOpenAiRealtimeWebSocketDriver({
                         endpoint: endpoint.href, platform, model: null, conversationId: null,
                         auth: platform === 'web'
-                            ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${admission.token}`, expiresAtMs: admission.expiresAtMs }
-                            : { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs },
+                            ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${admission.token}` }
+                            : { kind: 'bearer_token', placement: 'authorization_header', value: admission.token },
                         diagnosticPrefix: 'hosted_dictation',
                         subprotocols: ['realtime'],
                         sessionUpdate: { type: 'session.update', session: { type: 'transcription' } },

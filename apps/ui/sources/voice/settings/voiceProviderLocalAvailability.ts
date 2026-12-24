@@ -49,21 +49,13 @@ import type {
 } from './resolveVoiceProviderAvailability';
 import { getDefaultBrowserWebSpeechCapability, useBrowserWebSpeechCapability } from './browserWebSpeechCapability';
 import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from './executionMachine';
+import type { DaemonVoiceModelCatalogErrorCode } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 export type VoiceProviderLocalAvailability = NonNullable<ResolveVoiceProviderAvailabilityInput['local']>;
 export type VoiceDaemonRouteDiagnosticReason = Extract<
     VoiceProviderUnavailableReason,
     'daemon_unreachable' | 'daemon_relay_disabled' | 'daemon_relay_capped'
 >;
-export type VoiceDaemonModelCatalogErrorCode =
-    | 'feature_disabled'
-    | 'machine_unreachable'
-    | 'runtime_unavailable'
-    | 'unsupported_runtime_family'
-    | 'request_timeout'
-    | 'internal_error'
-    | null;
-
 export type VoiceDaemonModelCatalogAvailability = Readonly<{
     modelState: VoiceDaemonModelAvailability;
     runtimeState: VoiceDaemonRuntimeAvailability;
@@ -261,7 +253,7 @@ function isSelectedDaemonRuntimeSupported(status: DaemonVoiceInferenceModelStatu
 
 export function resolveVoiceDaemonModelKindAvailabilityFromCatalogState(input: Readonly<{
     loading: boolean;
-    errorCode: VoiceDaemonModelCatalogErrorCode;
+    errorCode: DaemonVoiceModelCatalogErrorCode;
     statuses: readonly DaemonVoiceInferenceModelStatus[];
     kind: ModelPackKind;
     selectedPackId: string | null;
@@ -310,7 +302,7 @@ function combineModelStates(states: readonly VoiceDaemonModelAvailability[]): Vo
 
 export function resolveVoiceDaemonModelAvailabilityFromCatalogState(input: Readonly<{
     loading: boolean;
-    errorCode: VoiceDaemonModelCatalogErrorCode;
+    errorCode: DaemonVoiceModelCatalogErrorCode;
     statuses: readonly DaemonVoiceInferenceModelStatus[];
     selectedSttPackId: string | null;
     selectedTtsPackId: string | null;
