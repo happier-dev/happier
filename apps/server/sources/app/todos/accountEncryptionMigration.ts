@@ -2,6 +2,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import * as privacyKit from 'privacy-kit';
 import type { AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { ItemShareAudienceV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { accountJsonKvModeKeysWhere, classifyAccountJsonKvStoredContent } from '@/app/kv/accountJsonKvStoredContent';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from '@/app/discussions/taskDiscussionIdentity';
@@ -53,6 +54,20 @@ export async function readTaskAccountEncryptionMigrationRowsInTx(tx: Tx, account
     });
 }
 
+/** Whom the owner shares each Task with, in the form their own record keeps. */
+async function readTaskShareAudiencesInTx(tx: Tx, taskRowIds: readonly string[]): Promise<ReadonlyMap<string, ItemShareAudienceV1>> {
+    const audiences = new Map<string, ItemShareAudienceV1>();
+    for (const ids of portableQueryChunks({ values: taskRowIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        for (const { taskId, accountId, teamId, teamGroupId } of await tx.taskGrant.findMany({ where: { taskId: { in: [...ids] } },
+            select: { taskId: true, accountId: true, teamId: true, teamGroupId: true } })) {
+            const { accountIds, teamIds, groupIds } = audiences.get(taskId) ?? { accountIds: [], teamIds: [], groupIds: [] };
+            audiences.set(taskId, { accountIds: accountId ? [...accountIds, accountId] : accountIds,
+                teamIds: teamId ? [...teamIds, teamId] : teamIds, groupIds: teamGroupId ? [...groupIds, teamGroupId] : groupIds });
+        }
+    }
+    return audiences;
+}
+
 /** This authenticated transition inventory does not widen ordinary KV admission. */
 export async function readTaskAccountEncryptionInventoryInTx(tx: Tx, accountId: string): Promise<AccountEncryptionMigrateTodosInventoryResponse> {
     const migrationRows = await readTaskAccountEncryptionMigrationRowsInTx(tx, accountId);
@@ -64,6 +79,11 @@ export async function readTaskAccountEncryptionInventoryInTx(tx: Tx, accountId: 
             taskRowIds: managedRows.map(row => row.id),
         })
         : new Map();
+    // An encrypted Account keeps a record of its own.
+    const audiences = await readTaskShareAudiencesInTx(tx, managedRows.flatMap(({ id }) => {
+        const census = censusesByRowId.get(id);
+        return census?.ok && census.value.encryptionMode === 'plain' ? [id] : [];
+    }));
 
     const items: AccountEncryptionMigrateTodosInventoryResponse['items'] = [];
     for (const row of migrationRows) {
@@ -76,7 +96,8 @@ export async function readTaskAccountEncryptionInventoryInTx(tx: Tx, accountId: 
         if (!census) throw new Error('task_not_found');
         if (!census.ok) throw new Error(census.error);
         const { taskId: _taskId, ...resource } = census.value;
-        items.push({ ...item, resource });
+        const audience = audiences.get(row.id);
+        items.push({ ...item, resource, ...(audience ? { audience } : {}) });
     }
     return { items };
 }

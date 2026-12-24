@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Compartida amb tu",
   "plugins.triage.internal.sharedViewOnly": "Compartida amb tu · Només veure",
   "plugins.triage.internal.sharedCanEdit": "Compartida amb tu · Pots editar",
-  "plugins.triage.internal.encryptedUnavailable": "Aquesta tasca està xifrada d’extrem a extrem i aquest compte encara no la pot obrir",
+  "plugins.triage.internal.encryptedUnavailable": "Aquesta tasca està xifrada d’extrem a extrem i aquest compte encara no la pot obrir. Si s’acaba de compartir amb tu o amb el teu equip, la podràs obrir quan la persona que l’ha compartida torni a obrir Happier",
   "plugins.triage.internal.noLongerShared": "Aquesta tasca ja no està compartida amb tu",
   "plugins.triage.internal.loading": "Llegint la tasca…",
   "plugins.triage.internal.title": "Tasques de Happier",

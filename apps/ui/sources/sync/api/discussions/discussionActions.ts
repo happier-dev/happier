@@ -18,6 +18,7 @@ import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/ta
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, DiscussionTitleV1StoredSchema, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
@@ -268,7 +269,7 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
     const key = openedKey === undefined ? await resourceKey(options, row) : openedKey;
     const path = (template: string) => template.replace(':discussionId', encodeURIComponent(row.id));
     await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
-        randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId,
+        randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
         validateIdentity: census => { if (census.discussionId !== row.id) throw refusal('discussion_not_found'); },
@@ -515,7 +516,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     sourceRecipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
                         purpose: 'discussion', dataKey: key.dataKey, homeId: options.serverIdentityId, randomBytes: getRandomBytes,
                         recipients: census.recipients.filter(row => row.recipientAccountId !== options.scope.accountId),
-                        replaceExisting: true,
+                        replaceExisting: true, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
                     });
                     assertCurrent();
                 }

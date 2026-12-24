@@ -282,7 +282,7 @@ it('says where notes go on a task with none that this person can edit, and nothi
 it('says why a shared task cannot be opened instead of a generic read failure', async () => {
   const { fixture: keyless } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_content_unavailable' }),
     detailInput('task-a', 1, 'other'));
-  await expect(keyless.getByText('This task is end-to-end encrypted, and this Account can’t open it yet')).resolves.toBeDefined();
+  await expect(keyless.getByText('This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again')).resolves.toBeDefined();
   const { fixture: revoked } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_not_found' }),
     detailInput('task-b', 1, 'other'));
   await expect(revoked.getByText('This task isn’t shared with you anymore')).resolves.toBeDefined();

@@ -1,11 +1,12 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
 import {
-  TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
+  buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
@@ -35,6 +36,8 @@ export type TaskResourceClientOptionsV1 = Readonly<{
     seal: (value: unknown, key: Uint8Array) => Promise<string>;
   }>;
 }>;
+/** Whom the person chose for each Task, by its address key. The Home's list alone never gives anybody a key. */
+export type TaskRecipientAdmissionsV1 = (taskAddressKey: string) => ItemRecipientAdmissionV1;
 export type OpenedTaskResourceV1 = Readonly<{ resource: TaskResourceV1; todo: TodoItemV1; dataKey: Uint8Array | null }>;
 function fail(code: string): never { throw new TaskResourceClientErrorV1(code); }
 export async function openTaskResourceContentV1(resource: TaskResourceV1,
@@ -158,7 +161,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return result;
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
-    'dataKey' | 'recipients' | 'replaceExisting'>) => {
+    'dataKey' | 'recipients' | 'admits' | 'replaceExisting'>) => {
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
@@ -168,11 +171,13 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       throw error;
     }
   };
-  const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>) => runResourceRecipientKeyPreparationV1({
+  /** Opening a Task checks that its content carries this Task's id, so the key that opened it is this Task's key. */
+  const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>, admits: ItemRecipientAdmissionV1,
+    readCensus = () => census(current.resource)) => runResourceRecipientKeyPreparationV1({
     purpose: 'task',
     dataKey: current.dataKey, openedDataEncryptionKey: current.resource.encryptedDataKey,
-    randomBytes: options.crypto.randomBytes, readCensus: () => census(current.resource),
-    validateIdentity: () => {}, signal: options.signal, prepare: prepareRecipientKeys,
+    randomBytes: options.crypto.randomBytes, readCensus,
+    validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits }),
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
     commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
@@ -194,16 +199,18 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(resource)}/recipients/commit`, body)) });
   };
   // The caller can pair promotion with another write in the same server transaction.
-  const preparePromotion = async (current: OpenedTaskResourceV1, principal?: PrincipalRefV1): Promise<{
+  const preparePromotion = async (current: OpenedTaskResourceV1,
+    share?: Readonly<{ principal: PrincipalRefV1; admits: ItemRecipientAdmissionV1 }>): Promise<{
     promotion: TaskResourcePromotionV1; dataKey: Uint8Array;
   }> => {
     const { resource, todo } = current;
     if (resource.ownerAccountId !== options.accountId || resource.access !== 'owner') fail('task_access_forbidden');
     if (resource.encryptionMode !== 'e2ee' || current.dataKey) fail('task_encryption_mode_mismatch');
-    const prospective = await census(resource, principal);
+    const prospective = await census(resource, share?.principal);
     const dataKey = options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
     try {
-      const prepared = await prepareRecipientKeys({ dataKey, recipients: prospective.recipients, replaceExisting: true });
+      const prepared = await prepareRecipientKeys({ dataKey, recipients: prospective.recipients, replaceExisting: true,
+        admits: accountId => accountId === options.accountId || share?.admits(accountId) === true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
       if (!ownerKeyEnvelope) fail('recipient_key_unavailable');
       const c = await options.crypto.seal(todo, dataKey);
@@ -217,18 +224,20 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       throw error;
     }
   };
-  const share = async (address: TaskResourceAddressV1, principal: PrincipalRefV1, accessLevel: ResourceAccessLevelV1) => {
+  const share = async (address: TaskResourceAddressV1, principal: PrincipalRefV1, accessLevel: ResourceAccessLevelV1,
+    admissions: TaskRecipientAdmissionsV1) => {
     const current = await read(address);
+    const admits = admissions(buildTaskAddressKeyV1(address));
     const body: TaskAccessGrantSetRequestV1 = { principal, accessLevel };
     if (current.resource.encryptionMode === 'e2ee' && !current.dataKey) {
-      const prepared = await preparePromotion(current, principal);
+      const prepared = await preparePromotion(current, { principal, admits });
       prepared.dataKey.fill(0);
       body.promotion = prepared.promotion;
     }
     TaskAccessGrantMutationResponseV1Schema.parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
     try {
       // Existing resource keys need envelopes for newly admitted direct/collective recipients.
-      if (current.dataKey) await prepareOpened(current);
+      if (current.dataKey) await prepareOpened(current, admits);
       return await read(address);
     } catch (error) {
       throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
@@ -244,49 +253,51 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only
-   * owned keyed Tasks that owe an envelope, and each runs the existing seal and fenced commit on that census.
-   * Nothing owed costs one request; content is opened only to refresh the owner's own copy.
+   * owned keyed Tasks that owe an envelope. Whoever the owner's record admits gets one; everybody else keeps waiting.
+   * Nothing owed costs one request, the record is read once per pass, and a Task that delivers is read once, because
+   * its content has to name it before its key goes to anybody.
    */
-  const prepareOwed = (onOwnerRefreshDeferred: () => void) => prepareOwedResourceRecipientKeysV1({ signal: options.signal,
-    readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
-      cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
-    prepare: async owed => {
-      // The server query decides ownership; the commit's expected-key fence stays the currentness check.
-      if (!owed.dataEncryptionKey) return;
-      const dataKey = await options.crypto.openKey(owed.dataEncryptionKey).catch(() => null);
-      if (dataKey?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) return;
-      const address = { ownerAccountId: owed.ownerAccountId, taskId: owed.taskId };
-      try {
-        await runResourceRecipientKeyPreparationV1({ purpose: 'task', dataKey, openedDataEncryptionKey: owed.callerDataEncryptionKey,
-          randomBytes: options.crypto.randomBytes, readCensus: async () => owed, validateIdentity: () => {}, signal: options.signal,
-          prepare: prepareRecipientKeys,
-          dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
-          commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/commit`, body)),
-        });
-        // Last, because the other recipients' commit compares against the copy that is stored now.
-        if (owed.recipients.some(recipient => recipient.recipientAccountId === owed.ownerAccountId)) {
-          // The census carries no content, so read the Task its key has to open.
-          try {
-            const current = await read(address);
-            try {
-              if (current.dataKey) await refreshOwnKeyCopy(current.resource, current.dataKey, owed.recipients);
-            } finally { current.dataKey?.fill(0); }
-          } catch {
-            options.signal?.throwIfAborted();
-            // A deferred owner refresh has its own outcome, independent of recipient delivery.
-            onOwnerRefreshDeferred();
-          }
+  const prepareOwed = (readAdmissions: () => Promise<TaskRecipientAdmissionsV1>, onOwnerRefreshDeferred: () => void) => {
+    let admissions: Promise<TaskRecipientAdmissionsV1> | undefined;
+    return prepareOwedResourceRecipientKeysV1({ signal: options.signal,
+      readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
+        cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
+      prepare: async owed => {
+        if (owed.ownerAccountId !== options.accountId) return;
+        const isOwner = (recipient: typeof owed.recipients[number]) => recipient.recipientAccountId === owed.ownerAccountId;
+        const refreshesOwner = owed.recipients.some(isOwner);
+        const admits = owed.recipients.every(isOwner) ? () => false : (await (admissions ??= readAdmissions()))(buildTaskAddressKeyV1(owed));
+        const delivers = owed.recipients.some(recipient => !isOwner(recipient) && admits(recipient.recipientAccountId));
+        if (!delivers && !refreshesOwner) return;
+        let current: OpenedTaskResourceV1 | null = null;
+        try {
+          current = await read({ ownerAccountId: owed.ownerAccountId, taskId: owed.taskId });
+          if (delivers) await prepareOpened(current, admits, async () => owed);
+        } catch (error) {
+          current?.dataKey?.fill(0);
+          options.signal?.throwIfAborted();
+          if (refreshesOwner) onOwnerRefreshDeferred();
+          if (delivers) throw error;
+          return;
         }
-      } finally { dataKey.fill(0); }
-    },
-  });
+        // Last, because the other recipients' commit compares against the copy that is stored now.
+        try { if (refreshesOwner && current.dataKey) await refreshOwnKeyCopy(current.resource, current.dataKey, owed.recipients); }
+        catch {
+          options.signal?.throwIfAborted();
+          // A deferred owner refresh has its own outcome, independent of recipient delivery.
+          onOwnerRefreshDeferred();
+        } finally { current.dataKey?.fill(0); }
+      },
+    });
+  };
   const remove = async (address: TaskResourceAddressV1) => {
     const result = TaskResourceDeleteResponseV1Schema.safeParse(await request('DELETE', bindTaskResourcePathV1(address)));
     if (!result.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return result.data;
   };
   return { read, list, save, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
-    prepare: async (address: TaskResourceAddressV1) => prepareOpened(await read(address)) };
+    prepare: async (address: TaskResourceAddressV1, admissions: TaskRecipientAdmissionsV1) =>
+      prepareOpened(await read(address), admissions(buildTaskAddressKeyV1(address))) };
 }
 export type TaskResourceClientV1 = ReturnType<typeof createTaskResourceClientV1>;
 

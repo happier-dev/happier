@@ -1,10 +1,11 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
+import type { PrincipalRefV1 } from './principal.js';
 import { editShareRecordV1, type ShareRecordTransportV1 } from './shareRecordStoreV1.js';
 
 /** Items whose key goes to other people without anybody pressing something at that moment. */
-export const ItemShareKindV1Schema = lazyZodSchema(() => z.enum(['saved_secret', 'artifact']));
+export const ItemShareKindV1Schema = lazyZodSchema(() => z.enum(['saved_secret', 'artifact', 'task']));
 export type ItemShareKindV1 = z.infer<typeof ItemShareKindV1Schema>;
 
 /** One document per kind. The `workspace:` namespace follows the persisted Account mode and its conversion. */
@@ -82,6 +83,12 @@ const normalize = (audience: ItemShareAudienceV1): ItemShareAudienceV1 => ({
 const listed = (shown: readonly string[] | undefined) => shown?.length ? { shown: [...new Set(shown)].sort() } : {};
 
 export const EMPTY_ITEM_SHARE_AUDIENCE_V1: ItemShareAudienceV1 = { accountIds: [], teamIds: [], groupIds: [] };
+
+export const itemShareAudienceOfV1 = (principals: readonly PrincipalRefV1[]): ItemShareAudienceV1 => ({
+  accountIds: principals.flatMap(principal => principal.kind === 'account' ? [principal.accountId] : []),
+  teamIds: principals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []),
+  groupIds: principals.flatMap(principal => principal.kind === 'group' ? [principal.groupId] : []),
+});
 
 export const emptyItemSharesV1 = (itemKind: ItemShareKindV1): ItemSharesV1 => ({ v: 1, kind: 'item_shares', itemKind, items: [] });
 

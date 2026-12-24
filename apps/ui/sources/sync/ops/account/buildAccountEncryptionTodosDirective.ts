@@ -4,7 +4,8 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
     type AdmittedAccountSealRecipient, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
-import { TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { buildTaskAddressKeyV1, TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { openTaskResourceContentV1, sealTaskResourceContentV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -16,6 +17,13 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import type { RawAccountStorageEncryption } from '@/sync/encryption/accountStorageContext';
 
 export type TaskDiscussionMigrationDataKeys = Readonly<{ source: Uint8Array | null; target: Uint8Array | null }>;
+
+/** The first record of a Plain Account's shared Tasks, as they are shared now. Undefined when it shares none. */
+export function readTaskSharesOfInventory(ownerAccountId: string, rows: readonly AccountEncryptionMigrateTodosInventoryResponse['items'][number][]): ItemSharesV1 | undefined {
+    const changes = rows.flatMap(({ key, audience }) => audience
+        ? [{ id: buildTaskAddressKeyV1({ ownerAccountId, taskId: key.slice('todo.'.length) }), audience }] : []);
+    return changes.length ? setItemShareAudiencesV1(emptyItemSharesV1('task'), changes) : undefined;
+}
 
 /** The Account transition retains the Todo census and consumes the task owner's codec. */
 export async function buildAccountEncryptionTodosDirective(input: Readonly<{
@@ -75,7 +83,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                 recipientKeyEnvelopes.push(await sealAccountRecipientDataKey({ recipient, purpose: 'task',
                     dataKey: targetDataKey, randomBytes: getRandomBytes }));
                 recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
-                    recipients, randomBytes: getRandomBytes, replaceExisting: true,
+                    recipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
                     homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined }));
                 input.reportSharedRecipients?.(recipients);
             }

@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "共有されたタスク",
   "plugins.triage.internal.sharedViewOnly": "共有されたタスク · 閲覧のみ",
   "plugins.triage.internal.sharedCanEdit": "共有されたタスク · 編集できます",
-  "plugins.triage.internal.encryptedUnavailable": "このタスクはエンドツーエンドで暗号化されており、このアカウントではまだ開けません",
+  "plugins.triage.internal.encryptedUnavailable": "このタスクはエンドツーエンドで暗号化されており、このアカウントではまだ開けません。あなたやチームに共有されたばかりの場合は、共有した人が Happier を再び開くと開けるようになります",
   "plugins.triage.internal.noLongerShared": "このタスクはもう共有されていません",
   "plugins.triage.internal.loading": "タスクを読み込み中…",
   "plugins.triage.internal.title": "Happier タスク",

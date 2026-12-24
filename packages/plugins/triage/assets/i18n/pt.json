@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Compartilhada com você",
   "plugins.triage.internal.sharedViewOnly": "Compartilhada com você · Só visualizar",
   "plugins.triage.internal.sharedCanEdit": "Compartilhada com você · Você pode editar",
-  "plugins.triage.internal.encryptedUnavailable": "Esta tarefa é criptografada de ponta a ponta e esta conta ainda não consegue abri-la",
+  "plugins.triage.internal.encryptedUnavailable": "Esta tarefa é criptografada de ponta a ponta e esta conta ainda não consegue abri-la. Se ela acabou de ser compartilhada com você ou com sua equipe, você poderá abri-la quando a pessoa que a compartilhou abrir o Happier novamente",
   "plugins.triage.internal.noLongerShared": "Esta tarefa não está mais compartilhada com você",
   "plugins.triage.internal.loading": "A ler tarefa…",
   "plugins.triage.internal.title": "Tarefas Happier",

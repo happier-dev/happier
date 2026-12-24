@@ -4,7 +4,7 @@ export function presentInternalTaskReadFailure(
   text: (key: string, fallback: string) => string,
 ): string | null {
   if (reason === 'task_content_unavailable') {
-    return text('plugins.triage.internal.encryptedUnavailable', 'This task is end-to-end encrypted, and this Account can’t open it yet');
+    return text('plugins.triage.internal.encryptedUnavailable', 'This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again');
   }
   if (reason === 'task_not_found') {
     return text('plugins.triage.internal.noLongerShared', 'This task isn’t shared with you anymore');

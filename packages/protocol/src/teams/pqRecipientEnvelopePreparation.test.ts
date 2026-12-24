@@ -67,7 +67,8 @@ describe('PQ recipient envelope preparation', () => {
 
   describe.each([
     { purpose: 'discussion' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.row,
-      seal: sealResourceRecipientKeyEnvelopesV1 },
+      seal: (params: Omit<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0], 'admits'>) =>
+        sealResourceRecipientKeyEnvelopesV1({ ...params, admits: () => true }) },
     { purpose: 'artifact' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.artifactRow,
       seal: (params: Omit<Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0], 'admits'>) =>
         sealArtifactRecipientKeyEnvelopesV1({ ...params, admits: () => true, provenanceDataKey }) },

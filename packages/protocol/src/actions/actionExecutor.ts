@@ -8869,11 +8869,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const sessionId = caller?.kind === 'session' ? caller.sessionId
             : caller?.kind === 'workflowRun' ? (origin ? origin.sessionId : ctx.defaultSessionId) : undefined;
           const runId = caller?.kind === 'workflowRun' ? caller.runId : (origin ? origin.runId : ctx.runtimeRunId);
-          const result = await deps.internalTaskAction({ actionId, input: parsed.data, context: ctx,
-            ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
-            linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput) =>
-              executeHostChild(childId, childInput, ordinaryChildContext(ctx))),
-            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          const { internalTaskAction } = deps;
+          const result = await executeItemShareActionV1({ actionId, input: parsed.data,
+            openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
+            callHome: shares => internalTaskAction({ actionId, input: parsed.data, context: ctx, ...(shares ? { shares } : {}),
+              ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
+              linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput) =>
+                executeHostChild(childId, childInput, ordinaryChildContext(ctx))),
+              ...(ctx.signal ? { signal: ctx.signal } : {}) }) });
+          if ('ok' in result) return result;
           if (result.status === 'refused' && (result.reason === 'task_version_conflict'
             || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
             return { ok: false, errorCode: result.reason, error: result.reason };

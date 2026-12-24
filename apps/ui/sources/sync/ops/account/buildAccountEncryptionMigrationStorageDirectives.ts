@@ -21,7 +21,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { buildItemSharesKvKeyV1, emptyItemSharesForKvKeyV1, HOME_READABLE_ITEM_RECIPIENTS_V1, nameShownItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesForKvKeyV1, HOME_READABLE_ITEM_RECIPIENTS_V1, nameShownItemRecipientsV1, type ItemShareAudienceV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { emptyTeamCredentialSharesV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -68,7 +68,7 @@ import { buildAccountEncryptionDiscussionsDirective, type DiscussionMigrationAtt
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { buildAccountEncryptionSavedSecretResourcesDirective } from './buildAccountEncryptionSavedSecretResourcesDirective';
-import { buildAccountEncryptionTodosDirective, type TaskDiscussionMigrationDataKeys } from './buildAccountEncryptionTodosDirective';
+import { buildAccountEncryptionTodosDirective, readTaskSharesOfInventory, type TaskDiscussionMigrationDataKeys } from './buildAccountEncryptionTodosDirective';
 import {
     buildAccountEncryptionPrivateLabelsDirective,
     type AccountEncryptionMigrationPrivateLabelCandidate,
@@ -101,6 +101,7 @@ export type AccountEncryptionMigrationKvRow = Readonly<{
     value: string;
     version: number;
     resource?: ResourceAccessRecipientCensusV1;
+    audience?: ItemShareAudienceV1;
 }>;
 
 export type AccountEncryptionMigrationArtifactRow = Readonly<{
@@ -318,7 +319,7 @@ async function buildMachineDirective(params: Readonly<{
 }
 
 /** A Plain Account keeps no record of what the person shared, so nothing stored under these keys becomes one.
- * What it shares now comes with the Artifact inventory. */
+ * What it shares now comes with the Artifact and Task inventories. */
 const emptyShareRecordForKvKey = (key: string) => key === TEAM_CREDENTIAL_SHARES_KV_KEY_V1
     ? emptyTeamCredentialSharesV1() : emptyItemSharesForKvKeyV1(key);
 
@@ -328,16 +329,17 @@ async function buildWorkspaceDirective(params: Readonly<{
     rows: readonly AccountEncryptionMigrationKvRow[];
     sourceEncryption: Pick<RawAccountStorageEncryption, 'decryptRaw'> | null;
     targetEncryption: RawAccountStorageEncryption | null;
-    artifactShares?: ItemSharesV1;
+    /** The first records an Account that turns encryption on keeps of what it shares. */
+    shares: readonly ItemSharesV1[];
 }>): Promise<AccountEncryptionMigrateWorkspaceDirective> {
-    const artifactSharesKey = buildItemSharesKvKeyV1('artifact');
-    if (params.artifactShares && !params.rows.some(row => row.key === artifactSharesKey)) throw new Error('Account migration has no row for the record of shared items');
+    const firstRecords = new Map(params.shares.map(record => [buildItemSharesKvKeyV1(record.itemKind), record]));
+    if ([...firstRecords.keys()].some(key => !params.rows.some(row => row.key === key))) throw new Error('Account migration has no row for the record of shared items');
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
     for (const row of params.rows) {
         if (classifyAccountJsonKvModeKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
-        const decoded = (params.artifactShares && row.key === artifactSharesKey ? params.artifactShares
-            : params.fromMode === 'plain' ? emptyShareRecordForKvKey(row.key) : null)
+        const decoded = (firstRecords.get(row.key)
+            ?? (params.fromMode === 'plain' ? emptyShareRecordForKvKey(row.key) : null))
             ?? await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;
@@ -795,7 +797,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         todos: readonly AccountEncryptionMigrationKvRow[];
         workspace?: readonly AccountEncryptionMigrationKvRow[];
         artifacts: readonly AccountEncryptionMigrationArtifactRow[];
-        /** What a Plain Account shares, for the first record its owner keeps. `workspace` then holds that row. */
+        /** The Artifacts a Plain Account shares, for the first record its owner keeps. `workspace` then holds that row, and one for shared Tasks. */
         artifactShares?: ItemSharesV1;
         discussionsInventory?: DiscussionAccountEncryptionInventoryV1;
         readDiscussionAttachment?: DiscussionMigrationAttachmentTransport['readAttachment'];
@@ -866,7 +868,9 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         const cipher = createUiAccountKvCipher('e2ee', material, { writePolicy: targetWritePolicy });
         return { encryptRaw: cipher.seal, decryptRaw: async (ciphertext: string) => (await cipher.open(ciphertext)).value };
     })();
-    let artifactShares = params.fromMode === 'plain' && params.toMode === 'e2ee' ? params.artifactShares : undefined;
+    const startsRecords = params.fromMode === 'plain' && params.toMode === 'e2ee';
+    let artifactShares = startsRecords ? params.artifactShares : undefined;
+    const taskShares = startsRecords ? readTaskSharesOfInventory(params.scope.scope.accountId, params.todos) : undefined;
     const artifacts = await buildArtifactDirective({
         fromMode: params.fromMode,
         toMode: params.toMode,
@@ -886,7 +890,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
         fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
-        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption, artifactShares,
+        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption,
+        shares: [artifactShares, taskShares].filter(record => record !== undefined),
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sessions = await buildSessionDirective({

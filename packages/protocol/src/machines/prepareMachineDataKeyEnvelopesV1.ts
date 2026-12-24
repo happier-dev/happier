@@ -125,6 +125,7 @@ async function prepareForRecord(params: Parameters<typeof prepareMachineDataKeyE
   if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
   if (!statement) return { kind: 'pending_holder' };
 
+  const admits = (item: Recipient) => machineOwnerShareAdmitsV1(statement, item.recipientAccountId, item.teamIds ?? [], 'use');
   let initial = true;
   let incompatible = false;
   let invalidBinding = false;
@@ -136,8 +137,7 @@ async function prepareForRecord(params: Parameters<typeof prepareMachineDataKeyE
       if (!isSameRecord(page, basis)) {
         throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
       }
-      return { items: page.recipients.filter(item =>
-        machineOwnerShareAdmitsV1(statement, item.recipientAccountId, item.teamIds ?? [], 'use')), nextCursor: page.nextCursor };
+      return { items: page.recipients.filter(admits), nextCursor: page.nextCursor };
     },
     itemKey: item => item.recipientAccountId,
     prepareEntries: async items => {
@@ -153,7 +153,7 @@ async function prepareForRecord(params: Parameters<typeof prepareMachineDataKeyE
         }
         try {
           const [entry] = await sealResourceRecipientKeyEnvelopesV1({
-            purpose: 'machine', dataKey: key, recipients: [item], homeId: params.homeId, randomBytes: params.randomBytes,
+            purpose: 'machine', dataKey: key, recipients: [item], admits: () => admits(item), homeId: params.homeId, randomBytes: params.randomBytes,
           });
           if (entry) entries.push(entry);
           else failedItemKeys.push(item.recipientAccountId);

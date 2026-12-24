@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  buildTaskAddressKeyV1,
   InternalTaskAccessOutputSchema,
   InternalTaskMutationOutputSchema,
   InternalTaskPrepareOutputSchema,
@@ -9,6 +10,7 @@ import {
 import type {
   ResourceCallerAccessV1,
 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { itemShareAudienceOfV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
@@ -16,6 +18,7 @@ import { useSessionAccessDirectory } from '@/components/sessions/access/useSessi
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
@@ -410,11 +413,19 @@ export function useTaskShareController(
 
   const sendKeys = React.useCallback(async () => {
     setSendingKeys(true);
-    const result = await execute(
-      'tasks.internal.prepare',
-      { scope: actionScope, ...address },
-      context,
-    ).catch(() => null);
+    // The person sees whom the sheet lists and sends them the keys, so their own record names exactly those first.
+    const result = await recordItemShare(actionScope, 'task', {
+      id: buildTaskAddressKeyV1(address),
+      audience: itemShareAudienceOfV1(grants.map((row) => row.principal)),
+    })
+      .then(() =>
+        execute(
+          'tasks.internal.prepare',
+          { scope: actionScope, ...address },
+          context,
+        ),
+      )
+      .catch(() => null);
     if (current.current !== identity) return;
     const parsed = result?.ok
       ? InternalTaskPrepareOutputSchema.safeParse(result.result)
@@ -430,7 +441,7 @@ export function useTaskShareController(
       setNotice(presentTaskShareFailure(failureCode(result)));
     }
     setSendingKeys(false);
-  }, [actionScope, address, applyAccess, context, execute, identity]);
+  }, [actionScope, address, applyAccess, context, execute, grants, identity]);
 
   const actions = React.useMemo<ShareSheetActions<TaskShareLevel>>(
     () => ({

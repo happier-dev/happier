@@ -114,6 +114,10 @@ details; this list is the overview.
   into another person's folder that is shared with a Team, today's members get the key.
   Somebody who joins the Team later can't open the document until you share the document
   itself with the Team.
+- **A Task's owner gives its key to later members.** Somebody who joins a Team after a Task
+  was shared with it can open the Task once its owner's App has been open again. If another
+  person shared the Task on, later members wait until somebody who can share it sends the keys
+  again. For such a Task, whose it is stays the Home's answer.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item belongs to a Team is the Home's answer.** Automatic

@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Compartida contigo",
   "plugins.triage.internal.sharedViewOnly": "Compartida contigo · Solo ver",
   "plugins.triage.internal.sharedCanEdit": "Compartida contigo · Puedes editar",
-  "plugins.triage.internal.encryptedUnavailable": "Esta tarea está cifrada de extremo a extremo y esta cuenta aún no puede abrirla",
+  "plugins.triage.internal.encryptedUnavailable": "Esta tarea está cifrada de extremo a extremo y esta cuenta aún no puede abrirla. Si se acaba de compartir contigo o con tu equipo, podrás abrirla cuando la persona que la compartió vuelva a abrir Happier",
   "plugins.triage.internal.noLongerShared": "Esta tarea ya no está compartida contigo",
   "plugins.triage.internal.loading": "Leyendo tarea…",
   "plugins.triage.internal.title": "Tareas de Happier",

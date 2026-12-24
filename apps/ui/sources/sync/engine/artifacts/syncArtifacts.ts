@@ -399,7 +399,7 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
         const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
-        const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, purpose: 'artifact-provenance',
+        const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
                 randomBytes: getRandomBytes, replaceExisting: true, homeId }))[0];
         const prepared = protectedOwner?.encryptedDataKey;
         if (!prepared)

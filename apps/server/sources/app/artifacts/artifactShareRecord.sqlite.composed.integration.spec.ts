@@ -13,6 +13,8 @@ import { readArtifactAccountEncryptionMigrationInventoryInTx } from "./artifactA
 import { mutateArtifactSharedFolderGrantInTx } from "./artifactSharedFolderService";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
+import { taskRoutes } from "@/app/api/routes/todos/taskRoutes";
 import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
@@ -71,6 +73,9 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
         registerAccountEncryptionRoutes(app);
         artifactsRoutes(app);
         kvRoutes(app);
+        taskRoutes(app);
+        // The CLI reads the Home's id here before it checks a Task recipient.
+        featuresRoutes(app);
         const serverHttpBaseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
         try {
             const cli = await loadCli();
@@ -155,6 +160,29 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(opened), recipient: unchosen.currentRecipient, purpose: "artifact", kem: await loadXWingDraft11() }))
                 .toEqual((await readHeader(joint)).dataKey);
             expect(kvRequests.every(entry => entry.endsWith(":true"))).toBe(true);
+
+            // The same press step for a Task: the Home alone lists one person, the owner chooses another.
+            const scope = { serverId: serverIdentityId, accountId: ownerId };
+            const task = async (actionId: ActionId, input: object) => await createActionExecutor(deps).execute(actionId, input,
+                { surface: "agent", bypassApprovals: true, serverId: serverIdentityId, serverIdentityId });
+            const made = await task("tasks.internal.create", { fields: { title: "Water the plants" } });
+            const { todo } = (made as { result?: { todo?: { id: string } } }).result ?? {};
+            if (!todo) throw new Error(JSON.stringify({ made, kvRequests }));
+            const taskShare = { scope, taskId: todo.id, accessLevel: "view" };
+            const recordWrites = () => db.userKVStore.findFirst({ where: { accountId: ownerId, key: buildItemSharesKvKeyV1("task") }, select: { version: true } });
+            const toChosen = await task("tasks.internal.share", { ...taskShare, principal: { kind: "account", accountId: chosen.accountId } });
+            expect(toChosen, JSON.stringify({ toChosen, kvRequests })).toMatchObject({ ok: true, result: { status: "applied" } });
+            const taskRow = await db.userKVStore.findFirstOrThrow({ where: { accountId: ownerId, key: `todo.${todo.id}` } });
+            await db.taskGrant.create({ data: { taskId: taskRow.id, principalKind: "account", accountId: unchosen.accountId, accessLevel: "view", createdByAccountId: ownerId } });
+            const taskReaders = async () => (await db.taskKeyEnvelope.findMany({ where: { taskId: taskRow.id } })).map(key => key.recipientAccountId).sort();
+            const written = await recordWrites();
+            expect(written).not.toBeNull();
+            expect(await task("tasks.internal.prepare", { scope, taskId: todo.id })).toMatchObject({ ok: true, result: { status: "prepared", appliedRecipientAccountIds: [] } });
+            expect(await taskReaders()).toEqual([ownerId, chosen.accountId].sort());
+            expect(await recordWrites()).toEqual(written);
+            expect(await task("tasks.internal.unshare", { scope, taskId: todo.id, principal: { kind: "account", accountId: chosen.accountId } })).toMatchObject({ ok: true, result: { status: "access" } });
+            expect(await task("tasks.internal.share", { ...taskShare, principal: { kind: "account", accountId: unchosen.accountId } })).toMatchObject({ ok: true, result: { status: "applied" } });
+            expect(await taskReaders()).toEqual([ownerId, chosen.accountId, unchosen.accountId].sort());
 
             const row = await db.userKVStore.findFirstOrThrow({ where: { accountId: ownerId, key: buildItemSharesKvKeyV1("artifact") } });
             for (const id of [chosen.accountId, inFolder.accountId, folder.id]) expect(Buffer.from(row.value!).toString("utf8")).not.toContain(id);

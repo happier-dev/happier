@@ -17,6 +17,9 @@ export const TaskResourceAddressV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TaskResourceAddressV1 = z.infer<typeof TaskResourceAddressV1Schema>;
 
+/** One string per Task, whoever owns it: two owners can have Tasks with the same id. The owner's share record stores it. */
+export const buildTaskAddressKeyV1 = ({ ownerAccountId, taskId }: TaskResourceAddressV1): string => JSON.stringify([ownerAccountId, taskId]);
+
 /** Bare and personal blocker references are relative to the Task owner. */
 export function readTaskBlockerAddressV1(blocker: string | TriageEntryRefV1, ownerAccountId: string): TaskResourceAddressV1 | null {
   if (typeof blocker === 'string') return blocker === 'index' ? null : { ownerAccountId, taskId: blocker };

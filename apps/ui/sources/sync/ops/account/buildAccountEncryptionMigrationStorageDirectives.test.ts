@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, emptyItemSharesV1, ItemSharesV1Schema, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
@@ -1034,6 +1035,35 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(admitItemRecipientsV1(record, 'granted')('later')).toBe(true);
 
         // Without a row to hold it, the record would be lost without a word.
+        await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
+    });
+
+    it('starts the record of shared Tasks with the Team a Plain Account shares one with, so a later member still gets a key', async () => {
+        const homeId = 'srv_task_conversion_shares';
+        const secret = new Uint8Array(32).fill(7);
+        const encryption = await Encryption.create(secret);
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: secret });
+        const peer = await makeSignedAccountResourceRecipient({ homeId, accountId: 'peer', recoverySecret: new Uint8Array(32).fill(23) });
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
+        const key = buildItemSharesKvKeyV1('task');
+        const row = (id: string) => ({ key: `todo.${id}`, version: 1, value: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain',
+            v: { id, title: id, done: false, createdAt: 1, updatedAt: 1 } })), 'base64') });
+        const inputs = { ...emptyTransitionInventories, machines: [], artifacts: [], sessions: [],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            fromMode: 'plain' as const, toMode: 'e2ee' as const, sourceEncryption: null, targetEncryption: encryption,
+            scope: { ...emptyTransitionInventories.scope, scope: { ...emptyTransitionInventories.scope.scope, serverId } },
+            targetAccountRecipient: owner.verified,
+            todos: [row('private'), { ...row('shared'), audience: { accountIds: [], teamIds: ['team'], groupIds: [] },
+                resource: { ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'plain' as const, dataEncryptionKey: null, callerDataEncryptionKey: null,
+                    recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const }, ...peer.projection,
+                        contentPublicKeyFingerprint: peer.verified.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] } }] };
+        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [{ key, version: 2,
+            value: await encodeAccountStoredJsonContent({ mode: 'plain', value: emptyItemSharesV1('task'), encryption: null }) }] });
+        if (converted.workspace?.action !== 'migrate' || converted.todos.action !== 'migrate') throw new Error('Missing migration');
+        const record = ItemSharesV1Schema.parse(await decodeAccountStoredJsonContent({ encoded: converted.workspace.items[0]!.value, expectedMode: 'e2ee', encryption }));
+        const admits = (taskId: string) => admitItemRecipientsV1(record, buildTaskAddressKeyV1({ ownerAccountId: 'account-a', taskId }))('later');
+        expect([admits('shared'), admits('private')]).toEqual([true, false]);
+        expect(converted.todos.items.find(item => item.key === 'todo.shared')?.recipientKeyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual(['account-a', 'peer']);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
     });
 

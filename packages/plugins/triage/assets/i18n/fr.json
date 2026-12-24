@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Partagée avec vous",
   "plugins.triage.internal.sharedViewOnly": "Partagée avec vous · Lecture seule",
   "plugins.triage.internal.sharedCanEdit": "Partagée avec vous · Vous pouvez modifier",
-  "plugins.triage.internal.encryptedUnavailable": "Cette tâche est chiffrée de bout en bout et ce compte ne peut pas encore l’ouvrir",
+  "plugins.triage.internal.encryptedUnavailable": "Cette tâche est chiffrée de bout en bout et ce compte ne peut pas encore l’ouvrir. Si elle vient d’être partagée avec vous ou votre équipe, vous pourrez l’ouvrir quand la personne qui l’a partagée rouvrira Happier",
   "plugins.triage.internal.noLongerShared": "Cette tâche n’est plus partagée avec vous",
   "plugins.triage.internal.loading": "Lecture de la tâche…",
   "plugins.triage.internal.title": "Tâches Happier",

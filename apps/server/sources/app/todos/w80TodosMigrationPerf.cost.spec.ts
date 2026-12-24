@@ -47,6 +47,7 @@ describe("W80 Corridor 1 — Todos migration perf cost contracts", () => {
             userKVFindFirst: 0,
             accountFindMany: 0,
             envelopeFindMany: 0,
+            grantFindMany: 0,
         };
 
         const tx = {
@@ -82,17 +83,25 @@ describe("W80 Corridor 1 — Todos migration perf cost contracts", () => {
                     return [];
                 }),
             },
+            taskGrant: {
+                findMany: vi.fn(async () => {
+                    counts.grantFindMany += 1;
+                    return rows.map(({ id }) => ({ taskId: id, accountId: recipientId, teamId: null, teamGroupId: null }));
+                }),
+            },
         } as any;
 
         const inventory = await readTaskAccountEncryptionInventoryInTx(tx, accountId);
         expect(inventory.items).toHaveLength(taskCount);
         expect(inventory.items.every((item) => item.resource !== undefined)).toBe(true);
+        expect(inventory.items.every((item) => item.audience?.accountIds.join() === recipientId)).toBe(true);
         // Cost contract: O(1) batched queries, zero per-task findFirst/account/envelope N+1.
         expect(counts.userKVFindFirst).toBe(0);
         expect(counts.userKVFindMany).toBeLessThanOrEqual(2);
         // Account readiness and current recipient admission each read the batch once.
         expect(counts.accountFindMany).toBeLessThanOrEqual(2);
         expect(counts.envelopeFindMany).toBeLessThanOrEqual(1);
+        expect(counts.grantFindMany).toBe(1);
         expect(tx.simpleCache.findUnique.mock.calls.length).toBeLessThanOrEqual(1);
     });
 

@@ -3,7 +3,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
-import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
+import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
@@ -16,7 +16,9 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
 import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
+import { listOwedResourceRecipientsV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ResourceAccessGrantRowV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1, type ItemShareAudienceV1 } from '../teams/itemShareRecordV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 
 const homeId = 'srv_task-resource';
@@ -45,10 +47,11 @@ async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   return JSON.parse(Buffer.concat([cipher.update(parsed.ciphertext), cipher.final()]).toString());
 }
 function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current') {
-  const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer')]) : null;
+  const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer'), recipient('listed')]) : null;
   const accountKey = randomBytes(32);
   const todo = createTodoItemV1({ id: 'task', title: 'Original', notes: 'Private notes', links: [{ url: 'https://example.com' }] }, 1);
   const writes: { method: string; body: unknown }[] = [];
+  const requests: string[] = [];
   const envelopes = new Map<string, string>();
   let row: TaskResourceV1, revoked = false;
   const initialized = (async () => { row = TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: 'task', version: 1,
@@ -60,13 +63,25 @@ function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' =
         recipient: (await accounts!)[accountId === 'owner' ? 0 : 1].recipient }) },
     request: async request => {
       await initialized;
+      requests.push(`${request.method} ${request.path}`);
       if (accountId === 'peer' && revoked) return { status: 404, body: { error: 'task_not_found' } };
-      if (request.path.endsWith('/recipients/census')) return { status: 200, body: TaskAccessRecipientCensusResponseV1Schema.parse({
+      if (request.path.endsWith('/recipients/commit')) {
+        const { recipientKeyEnvelopes } = TaskRecipientKeyEnvelopeCommitInputV1Schema.parse(request.body);
+        for (const envelope of recipientKeyEnvelopes) envelopes.set(envelope.recipientAccountId, envelope.encryptedDataKey);
+        return { status: 200, body: { appliedRecipientAccountIds: recipientKeyEnvelopes.map(item => item.recipientAccountId), skippedRecipientAccountIds: [] } };
+      }
+      const census = async () => TaskAccessRecipientCensusResponseV1Schema.parse({
         ownerAccountId: 'owner', taskId: 'task', access: 'owner', encryptionMode: mode,
         dataEncryptionKey: envelopes.get('owner') ?? null, callerDataEncryptionKey: envelopes.get(accountId) ?? null,
         recipients: (await accounts ?? []).map(account => enrollment === 'current' ? account.row : account.predecessor).map(item => ({ ...item, encryptedDataKey: envelopes.get(item.recipientAccountId) ?? null,
           recipientContentPublicKeyFingerprint: envelopes.has(item.recipientAccountId) ? item.contentPublicKeyFingerprint : null })),
-      }) };
+      });
+      if (request.path.endsWith('/recipients/census')) return { status: 200, body: await census() };
+      if (request.path === '/v1/tasks/recipients/owed') {
+        const current = await census();
+        const recipients = listOwedResourceRecipientsV1(current, { includeOwnerRefresh: true });
+        return { status: 200, body: { items: recipients.length ? [{ ...current, recipients }] : [], nextCursor: null } };
+      }
       if (request.method === 'PUT' && request.path.endsWith('/grants')) {
         writes.push({ method: request.method, body: request.body });
         const body = TaskAccessGrantSetRequestV1Schema.parse(request.body);
@@ -88,16 +103,75 @@ function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' =
       return { status: 200, body: TaskResourceV1Schema.parse({ ...row, access: accountId === 'owner' ? 'owner' : 'edit', encryptedDataKey: envelopes.get(accountId) ?? null }) };
     },
   });
-  return { options, writes, todo, getRow: async () => { await initialized; return row; } };
+  return { options, writes, requests, envelopes, todo, getRow: async () => { await initialized; return row; } };
 }
 
+const nobody: ItemShareAudienceV1 = { accountIds: [], teamIds: [], groupIds: [] };
+/** What the owner recorded for one Task, as the press step and the App's repair hand it over. */
+const chosen = (audience: Partial<ItemShareAudienceV1> = { accountIds: ['peer'] }, address = { ownerAccountId: 'owner', taskId: 'task' }) => {
+  const record = setItemShareAudiencesV1(emptyItemSharesV1('task'), [{ id: buildTaskAddressKeyV1(address), audience: { ...nobody, ...audience } }]);
+  return (id: string) => admitItemRecipientsV1(record, id);
+};
+
 describe('resource-aware task operations', () => {
+  it('gives a Task key to the people the owner chose, not to an Account that only the Home lists', async () => {
+    const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const pass = async (admissions: ReturnType<typeof chosen>) => {
+      const from = state.requests.length;
+      let recordReads = 0;
+      await owner.prepareOwed(async () => { recordReads++; return admissions; }, () => { throw new Error('No owner refresh is due'); });
+      return { requests: state.requests.slice(from), recordReads };
+    };
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'view', chosen());
+    expect([...state.envelopes.keys()].sort()).toEqual(['owner', 'peer']);
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
+    await owner.prepare(address, chosen());
+    // Somebody waits whom nobody chose: the record says so before the Task is opened.
+    expect(await pass(chosen())).toEqual({ requests: ['GET /v1/tasks/recipients/owed'], recordReads: 1 });
+    // The same Task id with another owner is another Task.
+    expect(await pass(chosen({ teamIds: ['team'] }, { ownerAccountId: 'peer', taskId: 'task' }))).toMatchObject({ requests: ['GET /v1/tasks/recipients/owed'] });
+    expect([...state.envelopes.keys()].sort()).toEqual(['owner', 'peer']);
+    // A named Team brings whoever the Home counts among its members.
+    expect(await pass(chosen({ teamIds: ['team'] }))).toEqual({ recordReads: 1,
+      requests: ['GET /v1/tasks/recipients/owed', 'GET /v1/tasks/owner/task', 'POST /v1/tasks/owner/task/recipients/commit'] });
+    expect([...state.envelopes.keys()].sort()).toEqual(['listed', 'owner', 'peer']);
+    expect(await pass(chosen())).toEqual({ requests: ['GET /v1/tasks/recipients/owed'], recordReads: 0 });
+  });
+
+  it('delivers no key of a Task that the Home put in the place of another one', async () => {
+    const state = fixture('e2ee'), options = state.options('owner');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    await createTaskResourceClientV1(options).share(address, { kind: 'account', accountId: 'peer' }, 'view', chosen());
+    const row = await state.getRow();
+    if (row.content.t !== 'encrypted') throw new Error('Expected the promoted Task');
+    const dataKey = (await options.crypto.openKey(state.envelopes.get('owner')!))!;
+    const other = await seal({ ...state.todo, id: 'private-task' }, dataKey);
+    const client = createTaskResourceClientV1({ ...options, request: async request => {
+      const response = await options.request(request);
+      return request.method === 'GET' && request.path === '/v1/tasks/owner/task'
+        ? { status: 200, body: { ...row, encryptedDataKey: state.envelopes.get('owner'), content: { t: 'encrypted', k: 'task', c: other } } } : response;
+    } });
+    const team = chosen({ teamIds: ['team'] });
+    await expect(client.prepareOwed(async () => team, () => {})).rejects.toMatchObject({ code: 'task_content_invalid' });
+    await expect(client.prepare(address, team)).rejects.toMatchObject({ code: 'task_content_invalid' });
+    await expect(client.share(address, { kind: 'team', teamId: 'team' }, 'view', team)).rejects.toMatchObject({ code: 'task_content_invalid' });
+    expect([...state.envelopes.keys()].sort()).toEqual(['owner', 'peer']);
+  });
+
+  it('makes a Task ready for a comment thread without a key for anybody else', async () => {
+    const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
+    const { promotion } = await owner.preparePromotion(await owner.read({ ownerAccountId: 'owner', taskId: 'task' }));
+    expect(promotion.ownerKeyEnvelope.recipientAccountId).toBe('owner');
+    expect(promotion.recipientKeyEnvelopes).toEqual([]);
+  });
+
   it('refuses Task promotion when the owner census only has a predecessor recipient', async () => {
     const state = fixture('e2ee', 'predecessor');
     const client = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };
     await expect(client.read(address)).resolves.toMatchObject({ todo: state.todo, dataKey: null });
-    await expect(client.share(address, { kind: 'account', accountId: 'peer' }, 'view'))
+    await expect(client.share(address, { kind: 'account', accountId: 'peer' }, 'view', chosen()))
       .rejects.toMatchObject({ code: 'recipient_key_unavailable', outcome: 'refused' });
     expect(state.writes).toEqual([]);
   });
@@ -197,7 +271,7 @@ describe('resource-aware task operations', () => {
   it('isolates unreadable shared E2EE content without swallowing Account withdrawal', async () => {
     const state = fixture('e2ee'), options = state.options('owner');
     const owner = createTaskResourceClientV1(options);
-    await owner.share({ ownerAccountId: 'owner', taskId: 'task' }, { kind: 'account', accountId: 'peer' }, 'edit');
+    await owner.share({ ownerAccountId: 'owner', taskId: 'task' }, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
     const good = await owner.read({ ownerAccountId: 'owner', taskId: 'task' });
     const bad = TaskResourceV1Schema.parse({ ...good.resource, ownerAccountId: 'foreign', taskId: 'bad', access: 'view',
       content: { t: 'encrypted', k: 'task', c: 'unreadable-ciphertext' } });
@@ -283,7 +357,7 @@ describe('resource-aware task operations', () => {
       openKey: async () => { throw new Error('Plain cannot open keys'); },
       seal: async () => { throw new Error('Plain cannot seal content'); } };
     const client = createTaskResourceClientV1({ ...options, crypto });
-    const result = await client.share({ ownerAccountId: 'owner', taskId: 'task' }, { kind: 'account', accountId: 'peer' }, 'edit');
+    const result = await client.share({ ownerAccountId: 'owner', taskId: 'task' }, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
     expect(result.todo).toEqual(state.todo);
     expect(state.writes).toEqual([{ method: 'PUT', body: { principal: { kind: 'account', accountId: 'peer' }, accessLevel: 'edit' } }]);
     expect((await state.getRow()).version).toBe(1);
@@ -293,12 +367,12 @@ describe('resource-aware task operations', () => {
     const state = fixture('e2ee');
     const owner = createTaskResourceClientV1(state.options('owner')), peer = createTaskResourceClientV1(state.options('peer'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };
-    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit');
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
     const shared = await peer.read(address);
     expect(shared.todo).toEqual(state.todo);
     await peer.save(shared, updateTodoItemV1(shared.todo, { title: 'Peer edit' }, 2));
     expect((await owner.read(address)).todo.title).toBe('Peer edit');
-    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'view');
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'view', chosen());
     expect(state.writes.filter(write => TaskAccessGrantSetRequestV1Schema.safeParse(write.body).success && 'promotion' in (write.body as object))).toHaveLength(1);
     expect((await state.getRow()).content).toMatchObject({ t: 'encrypted', k: 'task' });
   });
@@ -306,7 +380,7 @@ describe('resource-aware task operations', () => {
   it('never treats absent E2EE recipient material as Plain content', async () => {
     const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };
-    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit');
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
     const options = state.options('peer');
     const peer = createTaskResourceClientV1({ ...options, crypto: { ...options.crypto, openKey: async () => null } });
     await expect(peer.read(address)).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });

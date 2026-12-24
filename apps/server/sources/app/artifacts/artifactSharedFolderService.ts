@@ -5,7 +5,7 @@ import { withdrawBoundApiTokenGrantsForProfilesInTx } from '@/app/auth/apiTokenP
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { editItemShareV1, editSharedFolderV1, emptyItemSharesV1, type ItemShareAudienceV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { editItemShareV1, editSharedFolderV1, emptyItemSharesV1, itemShareAudienceOfV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { publishWorkflowActionIndexChangesBatchInTx } from '@/app/automations/automationActionIndex';
@@ -82,12 +82,6 @@ export async function listArtifactSharedFoldersInTx(tx: Tx, input: FolderActor &
     }) };
 }
 
-const principalAudience = (principals: readonly PrincipalRefV1[]): ItemShareAudienceV1 => ({
-    accountIds: principals.flatMap(principal => principal.kind === 'account' ? [principal.accountId] : []),
-    teamIds: principals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []),
-    groupIds: principals.flatMap(principal => principal.kind === 'group' ? [principal.groupId] : []),
-});
-
 /** What the owner of a Plain Account shares, in the form their own record keeps. Null when they share nothing. */
 export async function readArtifactSharesInTx(tx: Tx, accountId: string): Promise<ItemSharesV1 | null> {
     const shared = await tx.artifact.findMany({ where: { ...artifactVisibleWhere, accountId,
@@ -96,7 +90,7 @@ export async function readArtifactSharesInTx(tx: Tx, accountId: string): Promise
     const paths = await readArtifactSharedFolderPathsInTx(tx, await readReadableArtifactFolderIdsInTx(tx, accountId));
     let record = emptyItemSharesV1('artifact');
     for (const { id, sharedFolderId, grants } of shared) {
-        record = editItemShareV1(record, id, () => ({ ...(sharedFolderId ? { folderId: sharedFolderId } : {}), audience: principalAudience(grantPrincipals(grants)) }));
+        record = editItemShareV1(record, id, () => ({ ...(sharedFolderId ? { folderId: sharedFolderId } : {}), audience: itemShareAudienceOfV1(grantPrincipals(grants)) }));
     }
     for (const path of paths.values()) {
         const access = resolveArtifactSharedFolderAccess(path, accountId);
@@ -104,7 +98,7 @@ export async function readArtifactSharesInTx(tx: Tx, accountId: string): Promise
         const { id, parentId } = projectFolder(path, access, accountId);
         // The folder's owner opens what others put there.
         const people = pathPrincipals([path[0]]).filter(principal => principal.kind !== 'account' || principal.accountId !== accountId);
-        record = editSharedFolderV1(record, id, () => ({ ...(parentId ? { parentId } : {}), audience: principalAudience(people) }));
+        record = editSharedFolderV1(record, id, () => ({ ...(parentId ? { parentId } : {}), audience: itemShareAudienceOfV1(people) }));
     }
     return record.items.length || record.folders?.length ? record : null;
 }

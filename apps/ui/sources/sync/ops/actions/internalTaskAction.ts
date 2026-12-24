@@ -1,5 +1,6 @@
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { InternalTaskActionId, InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKvTransport';
@@ -11,7 +12,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 
 export async function executeInternalTaskHostAction(args: Readonly<{
-  actionId: InternalTaskActionId; input: unknown; signal?: AbortSignal;
+  actionId: InternalTaskActionId; input: unknown; shares?: ItemSharesV1; signal?: AbortSignal;
 }>): Promise<InternalTaskActionOutput> {
   const lifetime = captureActiveServerAccountScopeLifetime();
   const credentials = sync?.getCredentials();

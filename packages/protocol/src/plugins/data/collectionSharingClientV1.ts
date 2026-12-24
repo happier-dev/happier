@@ -6,6 +6,7 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelo
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { AccountRecipientKeyUnavailableError, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
   runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../../teams/itemShareRecordV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
@@ -174,7 +175,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     'dataKey' | 'recipients' | 'replaceExisting'>) => {
     const homeId = await options.readHomeId?.();
     try {
-      return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
+      return await sealResourceRecipientKeyEnvelopesV1({ ...input, admits: UNRECORDED_ITEM_RECIPIENTS_V1, homeId: homeId ?? undefined,
         purpose: 'collection', randomBytes: options.crypto.randomBytes });
     } catch (cause) {
       if (cause instanceof AccountRecipientKeyUnavailableError) throw error(cause.code);

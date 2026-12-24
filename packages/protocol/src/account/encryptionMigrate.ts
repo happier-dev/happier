@@ -44,6 +44,7 @@ import { AccountEncryptionMigrateProfileRowsDirectiveSchema, AccountEncryptionMi
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustContentV1Schema, ProjectTrustInventoryRowV1Schema,
   ProjectWorkflowTrustContentV1Schema, QualifiedProjectTrustProjectV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from '../artifacts/artifactAccessV1.js';
+import { ItemShareAudienceV1Schema } from '../teams/itemShareRecordV1.js';
 import { ResourceAccessRecipientCensusV1Schema, ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -521,6 +522,8 @@ export const AccountEncryptionMigrateTodosInventoryResponseSchema = lazyZodSchem
     version: NonNegativeSafeIntegerSchema,
     value: z.string(),
     resource: z.optional(ResourceAccessRecipientCensusV1Schema),
+    /** Whom a Plain Account shares this Task with. `resource` lists people only and would lose a named Team. */
+    audience: z.optional(ItemShareAudienceV1Schema),
   })),
 }));
 export type AccountEncryptionMigrateTodosInventoryResponse = z.infer<typeof AccountEncryptionMigrateTodosInventoryResponseSchema>;

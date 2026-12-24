@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Mit dir geteilt",
   "plugins.triage.internal.sharedViewOnly": "Mit dir geteilt · Nur ansehen",
   "plugins.triage.internal.sharedCanEdit": "Mit dir geteilt · Du kannst bearbeiten",
-  "plugins.triage.internal.encryptedUnavailable": "Diese Aufgabe ist Ende-zu-Ende-verschlüsselt, und dieses Konto kann sie noch nicht öffnen",
+  "plugins.triage.internal.encryptedUnavailable": "Diese Aufgabe ist Ende-zu-Ende-verschlüsselt, und dieses Konto kann sie noch nicht öffnen. Wurde sie gerade erst mit dir oder deinem Team geteilt, kannst du sie öffnen, sobald die Person, die sie geteilt hat, Happier wieder öffnet",
   "plugins.triage.internal.noLongerShared": "Diese Aufgabe ist nicht mehr mit dir geteilt",
   "plugins.triage.internal.loading": "Aufgabe wird gelesen…",
   "plugins.triage.internal.title": "Happier-Aufgaben",

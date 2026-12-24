@@ -1301,7 +1301,7 @@ describe('signed Account Discussion HTTP admission', () => {
             const { recipients } = DiscussionAccessRecipientCensusResponseV1Schema.parse(census.json());
             const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey,
                 recipients: recipients.filter(row => row.recipientAccountId === recipient.accountId),
-                purpose: 'discussion', homeId: serverId, randomBytes: tweetnacl.randomBytes });
+                purpose: 'discussion', homeId: serverId, randomBytes: tweetnacl.randomBytes, admits: () => true });
             expect(recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual([recipient.accountId]);
             const commit = { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes };
             const path = DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', selectedId);

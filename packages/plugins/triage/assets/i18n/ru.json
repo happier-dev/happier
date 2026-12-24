@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Доступно вам",
   "plugins.triage.internal.sharedViewOnly": "Доступно вам · Только просмотр",
   "plugins.triage.internal.sharedCanEdit": "Доступно вам · Можно редактировать",
-  "plugins.triage.internal.encryptedUnavailable": "Эта задача зашифрована сквозным шифрованием, и этот аккаунт пока не может её открыть",
+  "plugins.triage.internal.encryptedUnavailable": "Эта задача зашифрована сквозным шифрованием, и этот аккаунт пока не может её открыть. Если задачей только что поделились с вами или вашей командой, вы сможете открыть её, когда поделившийся ею человек снова откроет Happier",
   "plugins.triage.internal.noLongerShared": "Эта задача больше вам не доступна",
   "plugins.triage.internal.loading": "Чтение задачи…",
   "plugins.triage.internal.title": "Задачи Happier",

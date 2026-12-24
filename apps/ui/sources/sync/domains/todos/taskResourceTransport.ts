@@ -7,6 +7,7 @@ import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveTodoAccountStorageContext } from './todoOps';
+import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
 
 export function createUiTaskResourceOptions(args: Readonly<{
@@ -80,7 +81,7 @@ export async function prepareOwedTaskKeys(args: Readonly<{
   const requireCurrent = () => { if (!args.isCurrent()) throw new TaskResourceClientErrorV1('account_currentness_unavailable', 'failed'); };
   try {
     await createUiTaskResourceClient({ credentials: args.credentials, accountId: args.accountId, serverId: args.serverId,
-      request, requireCurrent }).prepareOwed(() => {
+      request, requireCurrent }).prepareOwed(() => readItemShareAdmissions({ serverId: args.serverId, accountId: args.accountId }, 'task'), () => {
         if (args.isCurrent()) log.log('Task owner key refresh deferred');
       });
   } catch (error) {

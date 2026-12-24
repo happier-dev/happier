@@ -13,7 +13,8 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1 } from './taskResourceClientV1.js';
 import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
-import { readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
+import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
+import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -41,10 +42,9 @@ function retainTaskLabelChange(todo: TodoItemV1, previous: TodoItemV1 | null, ne
   return { ...todo, labelChange: { version: nextVersion, occurredAt: todo.updatedAt } };
 }
 type TodoBlocker = NonNullable<TodoItemV1['blockedBy']>[number];
-const taskAddressKey = ({ ownerAccountId, taskId }: TaskResourceAddressV1) => JSON.stringify([ownerAccountId, taskId]);
 function blockerState(states: ReadonlyMap<string, TodoStateV1>, blocker: TodoBlocker, ownerAccountId: string) {
   const address = readTaskBlockerAddressV1(blocker, ownerAccountId);
-  return address ? states.get(taskAddressKey(address)) : undefined;
+  return address ? states.get(buildTaskAddressKeyV1(address)) : undefined;
 }
 function assignmentId(todo: TodoItemV1) {
   switch (todo.assignee?.kind) {
@@ -96,11 +96,14 @@ export async function executeInternalTaskAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; scope: InternalTaskScope; port: AccountJsonKvCollectionPort;
   requireCurrent: () => void; createId: () => string; resources?: TaskResourceClientOptionsV1;
   claimant?: TodoClaimAttemptBindingV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
+  /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
+  shares?: ItemSharesV1;
 }>): Promise<InternalTaskActionOutput> {
   let writing = false;
   try {
     args.requireCurrent();
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
+    const admissions = (id: string) => admitItemRecipientsV1(args.shares ?? null, id);
     const readLabelCatalog = async () => {
       const row = await args.port.read(TODO_LABEL_CATALOG_KEY_V1);
       args.requireCurrent();
@@ -166,16 +169,16 @@ export async function executeInternalTaskAction(args: Readonly<{
             ? (prefetchedIndexRow ?? await args.port.read('todo.index'))
             : { value: null };
           const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
-          const states = new Map(result.tasks.map(task => [taskAddressKey(task.resource), resolveTodoStateV1(task.todo)]));
+          const states = new Map(result.tasks.map(task => [buildTaskAddressKeyV1(task.resource), resolveTodoStateV1(task.todo)]));
           if (selection !== undefined || parent !== undefined) {
             const missing = new Map<string, TaskResourceAddressV1>();
             for (const task of tasks) for (const blocker of task.todo.blockedBy ?? []) {
               const address = readTaskBlockerAddressV1(blocker, task.resource.ownerAccountId);
-              if (address && !states.has(taskAddressKey(address))) missing.set(taskAddressKey(address), address);
+              if (address && !states.has(buildTaskAddressKeyV1(address))) missing.set(buildTaskAddressKeyV1(address), address);
             }
             if (missing.size > 0) {
               const blockers = await resources.list({ selection: { kind: 'ids', tasks: [...missing.values()] } });
-              for (const task of blockers.tasks) states.set(taskAddressKey(task.resource), resolveTodoStateV1(task.todo));
+              for (const task of blockers.tasks) states.set(buildTaskAddressKeyV1(task.resource), resolveTodoStateV1(task.todo));
             }
           }
           args.requireCurrent();
@@ -192,7 +195,7 @@ export async function executeInternalTaskAction(args: Readonly<{
         .map(row => project(parseTodo(row.key.slice(5), row.value), row.version));
       const indexRow = parent === undefined ? rows.find(row => row.key === 'todo.index') : undefined;
       const index = indexRow ? indexSchema.parse(indexRow.value) : { undoneOrder: [], completedOrder: [] };
-      const states = new Map(todos.map(todo => [taskAddressKey({ ownerAccountId: args.scope.accountId, taskId: todo.id }), todo.state]));
+      const states = new Map(todos.map(todo => [buildTaskAddressKeyV1({ ownerAccountId: args.scope.accountId, taskId: todo.id }), todo.state]));
       return finishList(todos.filter(isInParentScope), index, states);
     }
     const createInput = args.actionId === 'tasks.internal.create' ? InternalTaskCreateInputSchema.safeParse(args.input) : null;
@@ -290,12 +293,12 @@ export async function executeInternalTaskAction(args: Readonly<{
         const states = new Map<string, TodoStateV1>();
         if (addresses.length && resources && useResources) {
           const { tasks } = await resources.list({ selection: { kind: 'ids', tasks: addresses } });
-          for (const task of tasks) states.set(taskAddressKey(task.resource), resolveTodoStateV1(task.todo));
+          for (const task of tasks) states.set(buildTaskAddressKeyV1(task.resource), resolveTodoStateV1(task.todo));
         } else if (addresses.some(address => address.ownerAccountId === args.scope.accountId)) {
           const keys = new Set(addresses.filter(address => address.ownerAccountId === args.scope.accountId).map(address => `todo.${address.taskId}`));
           for (const row of await args.port.list('todo.')) if (keys.has(row.key)) {
             const taskId = row.key.slice(5);
-            states.set(taskAddressKey({ ownerAccountId: args.scope.accountId, taskId }), resolveTodoStateV1(parseTodo(taskId, row.value)));
+            states.set(buildTaskAddressKeyV1({ ownerAccountId: args.scope.accountId, taskId }), resolveTodoStateV1(parseTodo(taskId, row.value)));
           }
         }
         readiness = resolveTodoReadinessV1(existing, blocker => blockerState(states, blocker, ownerAccountId));
@@ -312,8 +315,8 @@ export async function executeInternalTaskAction(args: Readonly<{
       try {
         if (grants) return { status: 'access', ...await resources.grants(address) };
         if (unshare) { writing = true; const result = await resources.unshare(address, unshare.principal); writing = false; return { status: 'access', ...result }; }
-        if (prepare) { writing = true; const result = await resources.prepare(address); writing = false; return { status: 'prepared', ...result }; }
-        if (share) { writing = true; const result = await resources.share(address, share.principal, share.accessLevel); writing = false; return { status: 'applied', scope: args.scope, todo: projectResource(result) }; }
+        if (prepare) { writing = true; const result = await resources.prepare(address, admissions); writing = false; return { status: 'prepared', ...result }; }
+        if (share) { writing = true; const result = await resources.share(address, share.principal, share.accessLevel, admissions); writing = false; return { status: 'applied', scope: args.scope, todo: projectResource(result) }; }
         const current = await resources.read(address);
         if (read) return { status: 'applied', scope: args.scope, todo: { ...projectResource(current),
           labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) } };

@@ -8,6 +8,8 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import {
@@ -29,6 +31,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/pr
 import { resolveTaskGrantAccessForAccountsInTx, resolveTaskAnchorInTx, resolveTaskAnchorsInTx } from './taskGrantStorageAdapter';
 import { promoteTaskResourceInTx } from './taskAccessService';
 import { lockTaskMutationInTx } from './taskResourceService';
+import { readTaskAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 
 // The real Task client drives the real Task routes; only HTTP transport and the
 // platform cipher (a symmetric box standing in for the app's Account cipher) are adapters.
@@ -212,6 +215,22 @@ describe('Task keys for later Team members', () => {
     expect(await ownerClient.read(address)).toMatchObject({ dataKey: prepared.dataKey, todo });
   });
 
+  it('names the Teams, Groups and people of a Plain Account\'s Tasks for the record that starts when it turns encryption on', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'Plain Task audience' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Reviewers' } });
+    const task = (taskId: string) => db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+      value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: taskId, title: taskId, done: false } })) } });
+    const [shared] = [await task('shared'), await task('private')];
+    const grant = { taskId: shared.id, accessLevel: 'view' as const, createdByAccountId: owner.id };
+    await db.taskGrant.createMany({ data: [{ ...grant, principalKind: 'team', teamId: team.id },
+      { ...grant, principalKind: 'group', teamGroupId: group.id }, { ...grant, principalKind: 'account', accountId: reader.id }] });
+    const read = async () => (await inTx(tx => readTaskAccountEncryptionInventoryInTx(tx, owner.id))).items.map(({ key, audience }) => ({ key, audience }));
+    expect(await read()).toEqual([{ key: 'todo.private', audience: undefined },
+      { key: 'todo.shared', audience: { accountIds: [reader.id], teamIds: [team.id], groupIds: [group.id] } }]);
+  });
+
   it('persists and projects Task promotion for two rotated Accounts', async () => {
     const owner = await createRotatedE2eeAccount({ seed: 56 });
     const peer = await createRotatedE2eeAccount({ seed: 57 });
@@ -279,7 +298,11 @@ describe('Task keys for later Team members', () => {
     const row = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: owner.id, key: `todo.${taskId}` } }, select: { id: true } });
     const address = { ownerAccountId: owner.id, taskId };
     const ownerClient = client(owner);
-    await ownerClient.share(address, { kind: 'team', teamId: team.id }, 'view');
+    const record = setItemShareAudiencesV1(emptyItemSharesV1('task'), [{ id: buildTaskAddressKeyV1(address),
+      audience: { accountIds: [], teamIds: [team.id], groupIds: [] } }]);
+    const admissions = (id: string) => admitItemRecipientsV1(record, id);
+    const readAdmissions = async () => admissions;
+    await ownerClient.share(address, { kind: 'team', teamId: team.id }, 'view', admissions);
     expect((await client(early).read(address)).todo.title).toBe(
       'Shared before join',
     );
@@ -292,10 +315,16 @@ describe('Task keys for later Team members', () => {
       code: 'task_content_unavailable',
     });
 
-    // The membership-change wake's repair: one owed census page, then one fenced commit for the owed Task.
+    // The Home owes this member a key, but only the owner's own record can admit them.
+    const unrecorded: string[] = [];
+    await client(owner, unrecorded).prepareOwed(async () => id => admitItemRecipientsV1(null, id), noOwnerRefreshDue);
+    expect(unrecorded).toEqual(['GET /v1/tasks/recipients/owed']);
+
+    // The membership-change wake's repair: one owed census page, then one read and one fenced commit for the owed Task.
     const wake: string[] = [];
-    await client(owner, wake).prepareOwed(noOwnerRefreshDue);
+    await client(owner, wake).prepareOwed(readAdmissions, noOwnerRefreshDue);
     expect(wake).toEqual(['GET /v1/tasks/recipients/owed',
+      `GET /v1/tasks/${owner.id}/${taskId}`,
       `POST /v1/tasks/${owner.id}/${taskId}/recipients/commit`]);
 
     expect((await client(later).read(address)).todo.title).toBe(
@@ -313,12 +342,12 @@ describe('Task keys for later Team members', () => {
     // Nothing owed: a second wake is exactly one request and commits nothing.
     const before = await db.taskKeyEnvelope.findMany({ where: { taskId: row.id }, orderBy: { recipientAccountId: 'asc' } });
     const idle: string[] = [];
-    await client(owner, idle).prepareOwed(noOwnerRefreshDue);
+    await client(owner, idle).prepareOwed(readAdmissions, noOwnerRefreshDue);
     expect(idle).toEqual(['GET /v1/tasks/recipients/owed']);
     expect(await db.taskKeyEnvelope.findMany({ where: { taskId: row.id }, orderBy: { recipientAccountId: 'asc' } })).toEqual(before);
     // The owed census is owner-only by query: a member's own wake sees nothing of the owner's Tasks.
     const memberWake: string[] = [];
-    await client(later, memberWake).prepareOwed(noOwnerRefreshDue);
+    await client(later, memberWake).prepareOwed(readAdmissions, noOwnerRefreshDue);
     expect(memberWake).toEqual(['GET /v1/tasks/recipients/owed']);
   });
 });

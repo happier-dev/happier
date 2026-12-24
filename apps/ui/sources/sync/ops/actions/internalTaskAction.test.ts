@@ -142,6 +142,8 @@ describe('internal Task Action captured Account authority', () => {
             peerEnvelope = commit.recipientKeyEnvelopes.find(row => row.recipientAccountId === 'peer')?.encryptedDataKey ?? null;
             return { body: TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse({ appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] }) };
         } });
+        const { serveItemShareRecord } = await import('@/dev/testkit/harness/itemShareRecordHome');
+        serveItemShareRecord(homes, serverId, 'task');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
         const { createTaskShareAdapter } = await import('@/components/sharing/tasks/taskShareAdapter');
@@ -156,6 +158,9 @@ describe('internal Task Action captured Account authority', () => {
             const grantReads = homes.requests.filter(request => request.path === '/v1/tasks/owner/shared/grants').length;
             await act(async () => { hook.getCurrent().sendKeys?.(); });
             await vi.waitFor(() => expect(homes.requests.filter(request => request.path === '/v1/tasks/owner/shared/recipients/commit')).toHaveLength(1));
+            // The sheet lists the Team, so pressing records it before anybody gets a key.
+            expect(homes.requests.map(request => new URL(request.path, request.serverUrl).pathname)
+                .filter(path => path === '/v1/kv' || path.endsWith('/recipients/commit'))).toEqual(['/v1/kv', '/v1/tasks/owner/shared/recipients/commit']);
             await vi.waitFor(() => expect(hook.getCurrent().sendingKeys).toBe(false));
             const current = hook.getCurrent();
             expect(current.readiness.get('team:core')).toEqual(readiness());

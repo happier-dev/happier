@@ -1,6 +1,7 @@
 import tweetnacl from 'tweetnacl';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../teams/itemShareRecordV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AvailableE2eeAutomationAccountEncryptionV1, type AutomationAccountCurrentnessWitnessV1, type ValidatedAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
@@ -275,7 +276,7 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
     : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: accountEncryption!.material,
         census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
   if (heldRun) return { runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true }, recipientKeyEnvelopes: [owner] };
-  const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
+  const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
     homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId) });
   return { runCrypto: { mode: 'e2ee', runDataKey }, recipientKeyEnvelopes: [owner, ...recipients] };
@@ -343,7 +344,7 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
     || !census.callerDataEncryptionKey || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw Object.assign(new Error('workflow_run_key_changed'), { code: 'currentness_conflict' });
   }
-  const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey,
+  const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
     recipients: census.recipients.filter(item => item.recipientAccountId !== census.ownerAccountId),
     homeId: params.homeId, randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;

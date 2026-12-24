@@ -36,6 +36,7 @@ import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/f
 import { createArtifactAccessApi, fetchArtifactBlob, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
 import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
 import { fetchAccountEncryptionMigrationArtifactInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory';
@@ -432,11 +433,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         ]);
         requireCurrentScope();
         // The conversion replaces rows that exist, so an Account that never had this record gets an empty one first.
-        const artifactSharesKey = buildItemSharesKvKeyV1('artifact');
-        const workspaceRows = nextMode === 'e2ee' && artifactShares && !storedWorkspaceRows.some(row => row.key === artifactSharesKey)
-            ? [...storedWorkspaceRows, await createPlainAccountKvRow(artifactSharesKey, emptyItemSharesV1('artifact'), credentials, homeRequest)]
-            : storedWorkspaceRows;
-        requireCurrentScope();
+        const workspaceRows = [...storedWorkspaceRows];
+        for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows)] : []) {
+            const key = record && buildItemSharesKvKeyV1(record.itemKind);
+            if (!key || workspaceRows.some(row => row.key === key)) continue;
+            workspaceRows.push(await createPlainAccountKvRow(key, emptyItemSharesV1(record.itemKind), credentials, homeRequest));
+            requireCurrentScope();
+        }
         // The owner's Saved Secret materials: the migration reseals the ones it
         // owns with no grants. A Home without the resource route has none.
         const savedSecretCatalog = await readSavedSecretCatalog(capturedRequest.scope, params.signal);

@@ -2,12 +2,15 @@ import type { ActionId } from '../actionIds.js';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
+import { InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, type InternalTaskScope } from '../internalTaskActions.js';
+import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
 import { emptyItemSharesV1, isEmptyItemShareAudienceV1, ItemSharesUnreadableError, restoreItemSharesV1, setItemShareAudiencesV1, type ItemShareAudienceV1,
   type ItemShareChangeV1, type ItemShareKindV1, type ItemSharesV1, type ItemShareStoreV1 } from '../../teams/itemShareRecordV1.js';
 import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
-import { readArtifactSharesOfActionV1, type ItemShareEditV1 } from './artifactShares.js';
+import { readArtifactSharesOfActionV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1 } from './artifactShares.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { AccountKvCipherError } from '../../crypto/accountKvCipher.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 
 /** The person's own record for one kind of item. `needs_key`: this host can't hold it, so the share stays unrecorded. */
@@ -15,7 +18,33 @@ export type ItemShareRecordHost =
   | Readonly<{ mode: 'plain' | 'needs_key' }>
   | Readonly<{ mode: 'e2ee'; store: ItemShareStoreV1 }>;
 
-type ItemShares = ItemShareEditV1 & Readonly<{ itemKind: ItemShareKindV1 }>;
+type ItemShares = ItemShareEditV1 & Readonly<{
+  itemKind: ItemShareKindV1;
+  /** How this Action's result says that nothing was shared. Omitted for the usual failure envelope. */
+  readFailure?: (result: unknown) => ActionExecuteFailure | null;
+}>;
+
+/** A Task Action answers with a status. An uncertain one may have reached the Home. */
+function readTaskFailure(result: unknown): ActionExecuteFailure | null {
+  const { status, reason } = readRecord(result);
+  if (status !== 'refused' && status !== 'failed' && status !== 'unavailable' && status !== 'uncertain') return null;
+  const errorCode = status === 'uncertain' ? 'outcome_unknown' : typeof reason === 'string' ? reason : status;
+  return { ok: false, errorCode, error: errorCode };
+}
+
+function readTaskSharesOfAction(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
+  const recordId = ({ scope, ownerAccountId = scope.accountId, taskId }: Readonly<{ scope: InternalTaskScope; ownerAccountId?: string; taskId: string }>) => buildTaskAddressKeyV1({ ownerAccountId, taskId });
+  if (actionId === 'tasks.internal.share') {
+    const share = InternalTaskShareInputSchema.parse(input);
+    return shareItemEditV1(recordId(share), share.principal);
+  }
+  if (actionId === 'tasks.internal.unshare') {
+    const share = InternalTaskUnshareInputSchema.parse(input);
+    return unshareItemEditV1(recordId(share), share.principal);
+  }
+  // Sending the keys again chooses nobody, so the record is only read.
+  return actionId === 'tasks.internal.prepare' ? { narrow: document => document, widen: document => document, adds: true, preview: true } : null;
+}
 
 const grantsOf = (input: Readonly<{ accountGrants?: string[]; teamGrants?: string[]; groupGrants?: string[] }>): ItemShareAudienceV1 =>
   ({ accountIds: input.accountGrants ?? [], teamIds: input.teamGrants ?? [], groupIds: input.groupGrants ?? [] });
@@ -28,6 +57,8 @@ const created = (resources: readonly SharedSavedSecretCreateInputV1[]) => resour
 function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares | null {
   const artifact = readArtifactSharesOfActionV1(actionId, input);
   if (artifact) return { itemKind: 'artifact', ...artifact };
+  const task = readTaskSharesOfAction(actionId, input);
+  if (task) return { itemKind: 'task', readFailure: readTaskFailure, ...task };
   let changes: readonly ItemShareChangeV1[] = [];
   if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
@@ -61,12 +92,12 @@ const isDamagedRecord = (error: unknown) => error instanceof ItemSharesUnreadabl
  * result names as new. `callHome` gets the record as it will be, so a delivery inside the same press needs no
  * second read.
  */
-export async function executeItemShareActionV1(input: Readonly<{
+export async function executeItemShareActionV1<Result>(input: Readonly<{
   actionId: ActionId;
   input: unknown;
   openRecord(itemKind: ItemShareKindV1): Promise<ItemShareRecordHost>;
-  callHome(shares?: ItemSharesV1): Promise<unknown>;
-}>): Promise<unknown> {
+  callHome(shares?: ItemSharesV1): Promise<Result>;
+}>): Promise<Result | ActionExecuteFailure> {
   const shares = readItemSharesOfAction(input.actionId, input.input);
   if (!shares) return await input.callHome();
   let host: ItemShareRecordHost;
@@ -98,13 +129,13 @@ export async function executeItemShareActionV1(input: Readonly<{
     // The Home already answered. A share that couldn't be recorded shows as waiting and can be finished by its owner.
     await store.edit(current => refused ? restoreItemSharesV1(current, previous, narrowed) : widen(current, gained, createdId)).catch(() => undefined);
   };
-  let result: unknown;
+  let result: Result;
   try { result = await input.callHome(widen(narrowed, [])); }
   catch (error) {
     const failure = parseActionExecuteFailure(error);
     if (failure) await settle(failure);
     throw error;
   }
-  await settle(readActionFailureEnvelope(result), readGainedAccessV1(result), ArtifactSharedFolderV1Schema.safeParse(result).data?.id);
+  await settle((shares.readFailure ?? readActionFailureEnvelope)(result), readGainedAccessV1(result), ArtifactSharedFolderV1Schema.safeParse(result).data?.id);
   return result;
 }

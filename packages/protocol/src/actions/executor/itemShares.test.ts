@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { InternalTaskActionOutput } from '../internalTaskActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
@@ -114,6 +115,56 @@ function documents(options: Readonly<{ recorded?: Partial<ItemSharesV1>; mode?: 
       callHome: async shares => { events.push('home'); delivered = shares; return await options.home?.() ?? { ok: 'saved' }; } }) };
 }
 const account = (accountId: string) => ({ kind: 'account' as const, accountId });
+
+describe('recording whom a Task is shared with', () => {
+  const scope = { serverId: 'home', accountId: 'me' };
+  const id = JSON.stringify(['me', 'task']);
+  function tasks(recorded: readonly string[] = [], home: () => InternalTaskActionOutput = () => ({ status: 'access', ownerAccountId: 'me', taskId: 'task', access: 'owner', grants: [] })) {
+    let value: unknown = { ...empty, itemKind: 'task', items: recorded.length ? [{ id, audience: audience(recorded) }] : [] };
+    const events: string[] = [];
+    let delivered: ItemSharesV1 | undefined;
+    const store = createItemShareStoreV1('task', { read: async () => ({ value: structuredClone(value), version: 0 }),
+      compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
+    return { events, delivered: () => delivered!, recorded: () => (value as ItemSharesV1).items, damage: () => { value = { damaged: true }; },
+      press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: object) => executeItemShareActionV1({ actionId, input: { scope, taskId: 'task', ...input },
+        openRecord: async itemKind => { expect(itemKind).toBe('task'); return { mode: 'e2ee', store }; },
+        callHome: async shares => { events.push('home'); delivered = shares; return home(); } }) };
+  }
+  const allows = (shares: ItemSharesV1, recordId = id) => ['ada', 'bob'].filter(admitItemRecipientsV1(shares, recordId));
+
+  it('adds a person after the Home accepted, and takes one out before the Home is asked', async () => {
+    const w = tasks(['ada']);
+    await w.press('tasks.internal.share', { principal: account('bob'), accessLevel: 'view' });
+    expect(w.events).toEqual(['home', 'record']);
+    expect(allows(w.delivered())).toEqual(['ada', 'bob']);
+    await w.press('tasks.internal.unshare', { ownerAccountId: 'me', principal: account('ada') });
+    expect(w.events).toEqual(['home', 'record', 'record', 'home']);
+    expect(w.recorded()).toEqual([{ id, audience: audience(['bob']) }]);
+    // Somebody else's Task with the same id has an entry of its own.
+    await w.press('tasks.internal.share', { ownerAccountId: 'eve', principal: account('ada'), accessLevel: 'view' });
+    expect(w.recorded()).toEqual([{ id, audience: audience(['bob']) }, { id: JSON.stringify(['eve', 'task']), audience: audience(['ada']) }]);
+  });
+
+  it.each(['refused', 'failed', 'uncertain'] as const)('keeps the record truthful after a %s answer', async status => {
+    const add = tasks(['ada'], () => ({ status, reason: 'task_access_forbidden' }));
+    await add.press('tasks.internal.share', { principal: account('bob'), accessLevel: 'view' });
+    expect(add.recorded()).toEqual([{ id, audience: audience(['ada']) }]);
+    const remove = tasks(['ada'], () => ({ status, reason: 'task_access_forbidden' }));
+    await remove.press('tasks.internal.unshare', { principal: account('ada') });
+    // Nobody knows whether an uncertain removal happened, so the narrower record stays.
+    expect(remove.recorded()).toEqual(status === 'uncertain' ? [] : [{ id, audience: audience(['ada']) }]);
+  });
+
+  it('sends keys again to the recorded people only, writes nothing and refuses while the record is damaged', async () => {
+    const w = tasks(['ada'], () => ({ status: 'prepared', appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] }));
+    await w.press('tasks.internal.prepare', {});
+    expect(w.events).toEqual(['home']);
+    expect(allows(w.delivered())).toEqual(['ada']);
+    w.damage();
+    await expect(w.press('tasks.internal.prepare', {})).resolves.toMatchObject({ ok: false, errorCode: 'share_record_unavailable' });
+    expect(w.events).toEqual(['home']);
+  });
+});
 const allowed = (shares: ItemSharesV1, id: string, people: readonly string[]) => people.filter(admitItemRecipientsV1(shares, id));
 
 describe('recording whom a document is shared with', () => {

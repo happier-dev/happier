@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "Condivisa con te",
   "plugins.triage.internal.sharedViewOnly": "Condivisa con te · Solo lettura",
   "plugins.triage.internal.sharedCanEdit": "Condivisa con te · Puoi modificare",
-  "plugins.triage.internal.encryptedUnavailable": "Questa attività è cifrata end-to-end e questo account non può ancora aprirla",
+  "plugins.triage.internal.encryptedUnavailable": "Questa attività è cifrata end-to-end e questo account non può ancora aprirla. Se è stata appena condivisa con te o con il tuo team, potrai aprirla quando la persona che l’ha condivisa riaprirà Happier",
   "plugins.triage.internal.noLongerShared": "Questa attività non è più condivisa con te",
   "plugins.triage.internal.loading": "Lettura attività…",
   "plugins.triage.internal.title": "Attività Happier",

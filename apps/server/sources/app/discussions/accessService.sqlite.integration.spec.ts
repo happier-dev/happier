@@ -113,7 +113,7 @@ describe("Discussion grant service (SQLite)", () => {
         if (!census.ok) throw new Error(census.error);
         const { recipients } = DiscussionAccessRecipientCensusResponseV1Schema.parse(census.value);
         const audience = recipients.filter(row => row.recipientAccountId !== owner.accountId);
-        const envelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients: audience,
+        const envelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients: audience, admits: () => true,
             purpose: 'discussion', homeId: await getOrCreateServerIdentityId(), randomBytes: tweetnacl.randomBytes });
         expect(summarizeResourceRecipientReadinessV1('e2ee', audience)).toMatchObject({
             pendingCount: 1, unavailableCounts: { encryption_setup_required: 1 },

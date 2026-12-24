@@ -172,7 +172,8 @@ An encrypted Account records whom its owner chose for each shared item, in one e
 Account KV document per kind of item: `workspace:item-shares:<kind>:v1`
 ([`itemShareRecordV1.ts`](../packages/protocol/src/teams/itemShareRecordV1.ts)). It follows
 the Key-value store envelope and Account conversion rules. An entry names the item and the
-chosen Accounts, Teams and Groups. The kinds so far are `saved_secret` and `artifact`.
+chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
+`artifact` and `task`.
 
 - **Deciding.** The census says who is owed an envelope; `admitItemRecipientsV1` says who
   may have one. An entry that names a Team or Group admits the roster the Home reports for
@@ -184,7 +185,8 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret` and `arti
   both versions allow stays. While the record is damaged nobody can be added; ending a share
   with everybody still works.
 - **Account conversion.** A Plain Account keeps no document. When it becomes encrypted, the
-  records of Saved Secrets and of Team credentials start empty. The `artifact` record starts
+  records of Saved Secrets and of Team credentials start empty. The `task` record starts with the
+  grants of each shared Task, which the Task inventory carries (`audience`). The `artifact` record starts
   with what the Account shares at that moment: the inventory that the conversion reads carries
   the item grants, the folder of each item and the folders with their grants, and the
   recipient census adds whoever comes through a folder the owner can't see.
@@ -200,6 +202,15 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret` and `arti
   ended.
 - **An older copy.** The Home can return an older genuine record, as for Team credentials.
   A person removed since is then admitted again if the Home also lists them.
+- **Tasks** use the `task` document. An entry's id joins the owner's Account id and the Task id
+  (`buildTaskAddressKeyV1`), because two owners can have Tasks with the same id. Sharing or
+  unsharing a Task writes the entry; an Agent's or the CLI's `tasks.internal.prepare` only reads
+  the record and delivers to the people in it. *Send keys now* in the Task's share sheet records
+  the people the sheet lists and then delivers. On the Team-change wake the owner's App reads
+  each owed Task once and seals the key that opened it, after the content named that Task.
+  Somebody who shares a Task they don't own keeps their choice in their own record; only the
+  owner's App delivers later by itself. A new member who still waits reads that the Task opens
+  after the person who shared it opens Happier again.
 - **Artifacts and shared folders** share the `artifact` document. Besides items it lists
   folders: an item entry can name its folder, and a folder entry names its parent and the
   people its owner chose for it. `admitItemRecipientsV1` follows that chain. The Action

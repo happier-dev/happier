@@ -20,7 +20,7 @@ export function createCliTasksActionDeps(
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, claimant, linkedEvidence, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, linkedEvidence, shares, signal }) => {
       const authorization = context?.externalActionExecutionAuthorization;
       const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
@@ -40,7 +40,7 @@ export function createCliTasksActionDeps(
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
-        claimant, linkedEvidence,
+        claimant, linkedEvidence, shares,
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
           requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,

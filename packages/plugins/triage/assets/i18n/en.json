@@ -656,7 +656,7 @@
   "plugins.triage.internal.sharedWithYou": "Shared with you",
   "plugins.triage.internal.sharedViewOnly": "Shared with you · View only",
   "plugins.triage.internal.sharedCanEdit": "Shared with you · You can edit",
-  "plugins.triage.internal.encryptedUnavailable": "This task is end-to-end encrypted, and this Account can’t open it yet",
+  "plugins.triage.internal.encryptedUnavailable": "This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again",
   "plugins.triage.internal.noLongerShared": "This task isn’t shared with you anymore",
   "plugins.triage.internal.loading": "Reading task…",
   "plugins.triage.internal.title": "Happier tasks",

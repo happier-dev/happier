@@ -655,7 +655,7 @@
   "plugins.triage.internal.sharedWithYou": "与你共享",
   "plugins.triage.internal.sharedViewOnly": "与你共享 · 仅查看",
   "plugins.triage.internal.sharedCanEdit": "与你共享 · 你可以编辑",
-  "plugins.triage.internal.encryptedUnavailable": "此任务已端到端加密，此账户暂时无法打开",
+  "plugins.triage.internal.encryptedUnavailable": "此任务已端到端加密，此账户暂时无法打开。如果它刚刚共享给你或你的团队，等共享者再次打开 Happier 后，你就可以打开它",
   "plugins.triage.internal.noLongerShared": "此任务已不再与你共享",
   "plugins.triage.internal.loading": "正在读取任务…",
   "plugins.triage.internal.title": "Happier 任务",

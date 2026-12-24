@@ -12,6 +12,7 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1, ResourceRecipientReadinessSummaryV1 } from './resourceGrantAccessV1.js';
+import type { ItemRecipientAdmissionV1 } from './itemShareRecordV1.js';
 import type { AccountEncryptionCurrentnessResponse, AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
 
 /** Translate the Account's public currentness projection for a resource writer. */
@@ -296,9 +297,13 @@ export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
     !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey, params.purpose) });
 }
 
-/** Seal the missing or replacement key channel for already admitted resource recipients. */
+/**
+ * Seal the missing or replacement key channel for the recipients that `admits` allows. The census only says who is owed
+ * a key; anybody the owner didn't choose is left out and keeps waiting.
+ */
 export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array;
+  admits: ItemRecipientAdmissionV1;
   recipients: readonly ResourceRecipientCensusRowV1[];
   purpose: ResourceDataKeyPurpose;
   randomBytes: (length: number) => Uint8Array;
@@ -310,6 +315,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
     // A row that owes no envelope emits nothing. Missing or inconsistent proofs are detected when it next owes one.
     if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row)) continue;
+    if (!params.admits(row.recipientAccountId)) continue;
     if (!row.signedXWingRecipient || !row.recipientEd25519Pk || !params.homeId) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
@@ -371,11 +377,14 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Omit<R
   validateIdentity: (census: Census) => void;
   dataKeyChangedError?: () => Error;
   homeId?: string;
-  prepare?: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) =>
-    ResourceRecipientKeyEnvelopeInputV1[] | Promise<ResourceRecipientKeyEnvelopeInputV1[]>;
   commit: (input: ResourceRecipientKeyEnvelopeCommitInputV1, census: Census) => Promise<ResourceRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
-}>): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
+} & (
+  | { admits: ItemRecipientAdmissionV1; prepare?: undefined }
+  /** A resource with its own sealer decides there who is admitted. */
+  | { admits?: undefined; prepare: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) =>
+    ResourceRecipientKeyEnvelopeInputV1[] | Promise<ResourceRecipientKeyEnvelopeInputV1[]> }
+)>): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
   params.signal?.throwIfAborted();
   const census = await params.readCensus();
   params.signal?.throwIfAborted();
@@ -393,7 +402,7 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Omit<R
   }
   const input = { dataKey: params.dataKey, recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) };
   const recipientKeyEnvelopes = params.prepare ? await params.prepare(input, census)
-    : await sealResourceRecipientKeyEnvelopesV1({ ...input, purpose: params.purpose, randomBytes: params.randomBytes, homeId: params.homeId });
+    : await sealResourceRecipientKeyEnvelopesV1({ ...input, admits: params.admits, purpose: params.purpose, randomBytes: params.randomBytes, homeId: params.homeId });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes }, census);

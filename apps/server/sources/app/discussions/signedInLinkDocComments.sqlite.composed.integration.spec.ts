@@ -274,7 +274,7 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     if (!census.ok) throw new Error(census.error);
     const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
       purpose: 'discussion', dataKey: discussionKey, homeId: await getOrCreateServerIdentityId(),
-      randomBytes: tweetnacl.randomBytes, replaceExisting: true,
+      randomBytes: tweetnacl.randomBytes, replaceExisting: true, admits: () => true,
       recipients: census.value.recipients.filter(row => row.recipientAccountId !== grantee.accountId),
     });
     expect(recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([owner.accountId]);

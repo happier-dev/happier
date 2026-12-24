@@ -3,6 +3,7 @@ import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-de
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -443,7 +444,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (discussion.encryptionMode === 'plain') return;
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
-        purpose: 'discussion',
+        purpose: 'discussion', admits: UNRECORDED_ITEM_RECIPIENTS_V1,
         homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined,
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({

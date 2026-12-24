@@ -6,7 +6,7 @@ import type { ArtifactAccessRecipientCensusResponseV1 } from '../../artifacts/ar
 import type { ArtifactSealedForV1 } from '../../artifacts/artifactSealedForV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
-import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, editItemShareV1, editSharedFolderV1, type ItemRecipientAdmissionV1,
+import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, editItemShareV1, editSharedFolderV1, itemShareAudienceOfV1, type ItemRecipientAdmissionV1,
   type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 
 type Edit = (document: ItemSharesV1) => ItemSharesV1;
@@ -23,20 +23,23 @@ const without = (audience: ItemShareAudienceV1, removed: ItemShareAudienceV1): I
 const together = (left: ItemShareAudienceV1, right: ItemShareAudienceV1): ItemShareAudienceV1 => ({
   accountIds: [...left.accountIds, ...right.accountIds], teamIds: [...left.teamIds, ...right.teamIds], groupIds: [...left.groupIds, ...right.groupIds],
 });
-const audienceOf = (principal: PrincipalRefV1): ItemShareAudienceV1 => ({ ...EMPTY_ITEM_SHARE_AUDIENCE_V1,
-  ...(principal.kind === 'account' ? { accountIds: [principal.accountId] }
-    : principal.kind === 'team' ? { teamIds: [principal.teamId] } : { groupIds: [principal.groupId] }) });
 
 const same: Edit = document => document;
 const add = (principal: PrincipalRefV1) => <E extends Readonly<{ audience: ItemShareAudienceV1 }>>(entry: E): E =>
-  ({ ...entry, audience: together(entry.audience, audienceOf(principal)) });
+  ({ ...entry, audience: together(entry.audience, itemShareAudienceOfV1([principal])) });
 const drop = (principal: PrincipalRefV1) => <E extends Readonly<{ audience: ItemShareAudienceV1 }>>(entry: E): E =>
-  ({ ...entry, audience: without(entry.audience, audienceOf(principal)) });
+  ({ ...entry, audience: without(entry.audience, itemShareAudienceOfV1([principal])) });
 const removal = (edit: Edit): ItemShareEditV1 => ({ narrow: edit, widen: edit, adds: false });
 
 /** The record of one share alone, for a delivery to exactly the person or Team chosen now. */
 export const shareArtifactWithV1 = (document: ItemSharesV1, artifactId: string, principal: PrincipalRefV1): ItemSharesV1 =>
   editItemShareV1(document, artifactId, add(principal));
+
+/** One person, Team or Group enters an item's entry, or leaves it. */
+export const shareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemShareEditV1 =>
+  ({ narrow: same, widen: document => editItemShareV1(document, id, add(principal)), adds: true });
+export const unshareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemShareEditV1 =>
+  removal(document => editItemShareV1(document, id, drop(principal)));
 
 /** Whom a placement names, beside the ones already recorded with it. The folder's own record names the others. */
 const shownWithLink = (document: ItemSharesV1, folderId: string, before: readonly string[] | undefined, gained: readonly string[]) => {
@@ -69,11 +72,11 @@ const readFolderPressAddress = (input: unknown): Readonly<Record<string, unknown
 export function readArtifactSharesOfActionV1(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
   if (actionId === 'artifact.access.grants.set') {
     const grant = ArtifactAccessActionInputSchemasV1[actionId].parse(input);
-    return { narrow: same, widen: document => shareArtifactWithV1(document, grant.artifactId, grant.principal), adds: true };
+    return shareItemEditV1(grant.artifactId, grant.principal);
   }
   if (actionId === 'artifact.access.grants.remove') {
     const grant = ArtifactAccessActionInputSchemasV1[actionId].parse(input);
-    return removal(document => editItemShareV1(document, grant.artifactId, drop(grant.principal)));
+    return unshareItemEditV1(grant.artifactId, grant.principal);
   }
   if (actionId === folderAction.create) {
     const { parentId } = ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);

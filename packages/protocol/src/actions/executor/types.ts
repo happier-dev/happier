@@ -2392,7 +2392,7 @@ export type ActionExecutorDeps = Readonly<{
   listReorder?: (args: Readonly<{ actionId: 'session.pending.reorder' | 'tasks.internal.reorder'; input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
   internalTaskAction?: (args: Readonly<{
     actionId: InternalTaskActionId; input: unknown; context: ActionExecutorContext; claimant?: TodoClaimAttemptBindingV1;
-    linkedEvidence?: TodoLinkedEvidenceReaderV1; signal?: AbortSignal;
+    linkedEvidence?: TodoLinkedEvidenceReaderV1; shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1; signal?: AbortSignal;
   }>) => Promise<InternalTaskActionOutput>;
   todoSessionLink?: (args: Readonly<{ input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<TodoSessionLinkOutputV1>;
   sessionTerminalAction?: (args: Readonly<{ actionId: SessionTerminalActionId; input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
