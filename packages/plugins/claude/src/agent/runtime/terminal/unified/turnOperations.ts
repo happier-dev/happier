@@ -1002,8 +1002,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // The answer's first row can be its text; its turn opens before that is published.
       observeTaskNotificationReactionTranscriptRow(row);
       const orderedPrimary = observation.orderedSource && primary && !isReplayClaudeAgentSdkMessage(row);
-      const typedPrompt = orderedPrimary && row.type === 'user' ? readClaudeTypedPrompt(row, params.happierSessionId) : null;
-      if (typedPrompt && !undeliveredTextLog.matches(typedPrompt.text)) typedTurn.typed(row);
+      const typedPrompt = orderedPrimary ? readClaudeTypedPrompt(row, params.happierSessionId) : null;
+      if (typedPrompt && !undeliveredTextLog.matches(typedPrompt.text)) {
+        if (row.type === 'user') typedTurn.typed(row);
+        // The App already shows the messages it pasted here itself.
+        if (!ownInjectedTextLog.matches(typedPrompt.text)) await publishHistorical?.(typedPrompt);
+      }
       const belongsToTurn = orderedPrimary && observeOrderedTurnTaskRow(row, taskActivity, {
         notification: taskLifecycle?.subtype === 'task_notification' ? taskLifecycle : null,
         independentPrompt: row.type === 'user' && payload?.kind === 'text',
@@ -4597,7 +4601,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
         if (state.turnCompleted) resetCompletedTurnState();
         if (!state.turnInFlight && !state.terminalOriginTurnInFlight) await runtimeAuthIdentity.captureRequest();
         const runningTurnId = state.activeTurnId;
-        recordTerminalOriginTurnStarted(observation.promptText);
+        // A message of the App that only arrives now can be another person's.
+        recordTerminalOriginTurnStarted(observation.promptText,
+          pendingTaskNotificationReaction !== null && !undeliveredTextLog.matches(observation.promptText));
         if (state.activeTurnId && state.activeTurnId !== runningTurnId) {
           openedByPrompt = { turnId: state.activeTurnId, promptId: observation.acceptanceEvidenceId };
         }

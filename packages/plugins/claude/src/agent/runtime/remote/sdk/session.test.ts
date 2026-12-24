@@ -668,7 +668,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     try {
       await observe({ ...written('from-the-app', 'Sent in the app'), promptSource: 'sdk' });
       await observe(typed('second', 'Second message'));
-      // Some rows of newer Claude versions leave out `origin`.
+      // A Claude started from inside another one leaves out `origin`.
       await observe({ ...written('third', 'Third message'), promptSource: 'typed', turnOrigin: 'human' });
       await observe({ ...written('scheduled', 'Not typed'), promptSource: 'typed', turnOrigin: 'scheduled' });
       await observe({ ...typed('child', 'Not typed'), isSidechain: true });

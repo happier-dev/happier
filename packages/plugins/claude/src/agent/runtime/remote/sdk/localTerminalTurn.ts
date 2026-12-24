@@ -16,7 +16,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The message a person typed in Claude's own terminal. Claude marks those rows with a human
- * `origin`; some rows of newer versions leave it out and only name the prompt and turn source.
+ * `origin`. A Claude started from inside another one leaves it out; its rows still name the
+ * prompt and turn source, and a message read during a running turn says `humanTurn`.
  */
 export function readClaudeTypedPrompt(row: unknown, sessionId: string): Extract<ClaudeHistoricalSourceEvent, { kind: 'transcript-user-text' }> | null {
     if (!isRecord(row)) return null;
@@ -24,7 +25,8 @@ export function readClaudeTypedPrompt(row: unknown, sessionId: string): Extract<
     const origin = row.origin ?? attachment?.origin;
     const classification = classifyClaudeNativeTranscriptRow(row);
     const typed = isRecord(origin) ? origin.kind === 'human'
-        : origin === undefined && row.promptSource === 'typed' && row.turnOrigin === 'human';
+        : origin === undefined && (attachment ? attachment.humanTurn === true
+            : row.promptSource === 'typed' && row.turnOrigin === 'human');
     if (!typed || classification.sidechain) return null;
     const { content } = classification;
     const text = attachment?.type === 'queued_command' ? attachment.prompt

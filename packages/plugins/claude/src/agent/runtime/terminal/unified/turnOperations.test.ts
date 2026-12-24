@@ -906,16 +906,18 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       let screen: string | null = null;
       const idleScreen = host.service.captureInputState!;
       host.service.captureInputState = vi.fn(async (...input: Parameters<typeof idleScreen>) =>
-        screen === null ? await idleScreen(...input) : { stable: true, currentInput: screen, observedAt: Date.now() });
+        screen === null ? await idleScreen(...input) : { stable: true, currentInput: screen, observedAt: Date.now(), cursor: { x: 7, y: 0 } });
       const ctx = createPluginContextFixture(host.service, createEventsFixture().service, { transcripts: transcripts.service });
       const operations = createClaudeUnifiedTerminalProviderOperations({
         ctx, directory: '/tmp/claude-project', happierSessionId: 'background-causes', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+        staleTurnRecovery: { windowMs: 10, pollIntervalMs: 5 },
       });
       const session = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'background-causes', cwd: '/tmp/claude-project' },
         { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext);
       onTestFinished(() => session.dispose());
       const events: AgentSessionRuntimeEvent[] = [];
       session.watch(event => events.push(event));
+      const shownAsWritten: string[] = [];
       await operations.startProviderSession();
       const onSessionHook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]![0].onSessionHook!;
       const hook = (payload: Record<string, unknown>) => onSessionHook(providerSessionId, { session_id: providerSessionId,
@@ -923,7 +925,8 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       // Two readers follow the same file; either can be first.
       const row = async (value: Record<string, unknown> & { uuid: string }, first: 'follow' | 'source' = 'follow') => {
         const scoped = { sessionId: providerSessionId, ...value };
-        const source = () => session.observeSourceTranscript!({ providerSessionId, sourceId: value.uuid, row: scoped as never });
+        const source = () => session.observeSourceTranscript!({ providerSessionId, sourceId: value.uuid, row: scoped as never,
+          publishHistorical: async event => { if (event.kind === 'transcript-message-committed' && event.role === 'user') shownAsWritten.push(event.text); } });
         if (first === 'source') await source();
         await transcripts.emitRow(scoped);
         if (first === 'follow') await source();
@@ -932,6 +935,13 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       return {
         hook, row,
         shows: (next: string) => { screen = next; },
+        /** The person interrupts a turn; Claude puts its message back into the input. */
+        async putsBack(turnId: string) {
+          screen = `❯ ${turnId}\n  ⏵⏵ accept edits on (shift+tab to cycle)`;
+          operations.notifyPromptQueuedDuringTurn?.();
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId })));
+          screen = null;
+        },
         sends: (turnId: string, text = turnId) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } }),
         async asks(turnId: string) {
           await this.sends(turnId);
@@ -951,7 +961,12 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         /** A task ends while Claude works: Claude reads the notice in the running turn, without a hook. */
         toldMeanwhile: (taskId: string, parentUuid: string) => row({ type: 'attachment', uuid: `told-${taskId}`, parentUuid,
           attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: notice(taskId) } }),
-        /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. Newer versions can leave out `origin`. */
+        /** Somebody types while Claude works: Claude reads the text in the running turn. A Claude started inside another one leaves out `origin`. */
+        typedMeanwhile: (text: string) => row({ type: 'attachment', uuid: `meanwhile-${text}`,
+          attachment: { type: 'queued_command', commandMode: 'prompt', humanTurn: true, prompt: text } }),
+        /** What the App shows as written by a person. */
+        shownAsWritten,
+        /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. A Claude started inside another one leaves out `origin`. */
         typedHook: (text: string, id = text) => hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `typed-${id}`, prompt: text }),
         typedRow: (text: string, id = text, turnOrigin = 'human') => row({ type: 'user', uuid: `typed-${id}`, promptId: `typed-${id}`,
           promptSource: 'typed', turnOrigin, message: { role: 'user', content: text } }),
@@ -1161,6 +1176,24 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await claude.uses();
       expect(claude.own()[1]).toMatchObject({ causedByTurnId: claude.own()[0]!.turnId });
       expect(claude.typed()).toHaveLength(1);
+      // The App shows it once, and neither its own message nor Claude's notice.
+      await claude.noticeRow('command');
+      expect(claude.shownAsWritten).toEqual(['typed here']);
+    });
+
+    it('answers a finished command for its person when somebody types before Claude\'s answer', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.notified('command');
+      await claude.noticeRow('command');
+      await claude.typedHook('typed meanwhile');
+      await claude.uses();
+      await claude.typedMeanwhile('typed meanwhile');
+      expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-a', continuationId: 'command' }]);
+      expect(claude.typed()).toEqual([]);
+      expect(claude.shownAsWritten).toEqual(['typed meanwhile']);
     });
 
     it('doesn\'t take a message of the App for typed text, also when it reaches Claude after its delivery failed', async () => {
@@ -1173,6 +1206,34 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await claude.sends('turn-b').catch(() => undefined);
       await claude.typedHook('turn-b');
       await claude.typedRow('turn-b');
+      expect(claude.typed()).toEqual([]);
+      expect(claude.shownAsWritten).toEqual([]);
+    });
+
+    it('shows a message of the App once when somebody submits it again after an interruption', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.putsBack('turn-a');
+      await claude.typedHook('turn-a', 'again');
+      await claude.typedRow('turn-a', 'again');
+      expect(claude.typed()).toEqual([]);
+      expect(claude.shownAsWritten).toEqual([]);
+    });
+
+    it('names nobody for a message whose delivery failed when it reaches Claude before the answer to a finished command', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.stops();
+      claude.failsToPaste();
+      await claude.sends('turn-b').catch(() => undefined);
+      await claude.asks('turn-c');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.notified('command');
+      await claude.typedHook('turn-b');
+      await claude.uses();
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.own()[0]).not.toHaveProperty('causedByTurnId');
       expect(claude.typed()).toEqual([]);
     });
 
@@ -4182,7 +4243,11 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
   it('reopens the exact completed workflow child through an authenticated SubagentStart hook', async () => {
     const terminalHost = createTerminalHostFixture();
     const historicalRows: JsonValue[] = [{
+      type: 'assistant', session_id: 'claude-provider-session-1', uuid: 'hook-workflow', timestamp: '2026-01-02T03:04:04.000Z',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'workflow', name: 'Workflow', input: { name: 'Parent' } }] },
+    }, {
       type: 'assistant', session_id: 'claude-provider-session-1', uuid: 'hook-child-launch', timestamp: '2026-01-02T03:04:05.000Z',
+      parent_tool_use_id: 'workflow',
       message: { role: 'assistant', content: ['a', 'b'].map(id => ({ type: 'tool_use', id, name: 'Agent', input: { description: id } })) },
     }];
     for (const id of ['a', 'b']) {
@@ -4251,7 +4316,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await transcripts.emitRow({ type: 'system', subtype: 'task_notification', session_id: 'claude-provider-session-1',
         uuid: 'hook-resumed-complete', task_id: 'native-a', status: 'completed',
       });
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ status: 'complete', completedAgents: 2 }));
+      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ status: 'active', completedAgents: 2 }));
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 }));
       // The known foreground sibling resumes its roster without becoming background Activity.
       await hookRequest.onSessionHook('claude-provider-session-1', {
