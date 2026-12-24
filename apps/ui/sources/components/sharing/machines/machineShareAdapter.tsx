@@ -175,6 +175,13 @@ export function createMachineShareAdapter(input: Readonly<{
                 notices.push(notice('approval', 'warning', t('machines.sharing.approvalPending'),
                     { label: t('approvals.details'), onPress: () => input.openApproval?.(id) }));
             }
+            // People are added with the access chosen here, so nobody has Full for a moment on the way to Restricted.
+            const forAdding = controller.accessClass.forAdding;
+            if (forAdding && !refusal && (context.revealSuggestions || context.directoryKind)) leading.push({ kind: 'static', id: 'machine-add-access-class', options: [{
+                id: 'machine-add-access-class', label: t('machines.sharing.accessClass.grantLabel'), disabled: true,
+                content: <AccessClassChoice testID={`${context.idPrefix}machine-share-add-access-class`} accessClass={forAdding}
+                    restrictedChoiceEnabled machine={machine} onChange={controller.accessClass.setForAdding} />,
+            }] });
             if (stateNotices.length) leading.unshift({ kind: 'static', id: 'machine-state', options: stateNotices });
             return { leading, ...(notices.length ? { trailing: [{ kind: 'static', id: 'machine-status', options: notices }] } : {}) };
         },
@@ -215,22 +222,32 @@ function OwnAccessClassDetails(props: Readonly<{ controller: ReturnType<typeof u
 function GrantAccessClassDetails(props: Readonly<{ row: MachineShareGrantRow; accessClass: 'full' | 'restricted';
     controller: ReturnType<typeof useMachineShareController>; machine: string; idPrefix: string }>) {
     const { row, controller } = props;
-    const [open, setOpen] = React.useState(false);
     const testID = `${props.idPrefix}machine-share-grant-access-class:${row.principal.key}`;
     if (controller.accessClass.machineRestricted) return <Text style={styles.detail} testID={testID}>
         {t('machines.sharing.accessClass.reasonMachine', { machine: props.machine })}
     </Text>;
+    return <AccessClassChoice testID={testID} accessClass={props.accessClass} machine={props.machine}
+        restrictedChoiceEnabled={controller.accessClass.restrictedChoiceEnabled}
+        disabled={row.operation.kind === 'saving' || row.operation.kind === 'removing'}
+        onChange={next => controller.accessClass.setGrantAccessClass(row.grant, next)} />;
+}
+
+/** Full or Restricted, for someone who has access and for the people added next. */
+function AccessClassChoice(props: Readonly<{ testID: string; accessClass: 'full' | 'restricted'; restrictedChoiceEnabled: boolean;
+    machine: string; disabled?: boolean; onChange: (next: 'full' | 'restricted') => void }>) {
+    const { testID } = props;
+    const [open, setOpen] = React.useState(false);
     return <DropdownMenu testID={`${testID}-field`} open={open} onOpenChange={setOpen} selectedId={props.accessClass}
         items={[
             { id: 'full', testID: `${testID}:full`, title: t('machines.sharing.accessClass.full'),
                 subtitle: t('machines.sharing.accessClass.fullDetail', { machine: props.machine }), checked: props.accessClass === 'full' },
-            ...(controller.accessClass.restrictedChoiceEnabled ? [{ id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
+            ...(props.restrictedChoiceEnabled ? [{ id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
                 subtitle: t('machines.sharing.accessClass.restrictedDetail'), checked: props.accessClass === 'restricted' }] : []),
         ]}
-        onSelect={id => { if (id === 'full' || id === 'restricted') controller.accessClass.setGrantAccessClass(row.grant, id); }}
+        onSelect={id => { if (id === 'full' || id === 'restricted') props.onChange(id); }}
         itemTrigger={{ title: t('machines.sharing.accessClass.grantLabel'),
             detailFormatter: () => accessClassLabel(props.accessClass),
-            itemProps: { testID, disabled: row.operation.kind === 'saving' || row.operation.kind === 'removing' } }} />;
+            itemProps: { testID, disabled: props.disabled } }} />;
 }
 
 /** A cause someone else must fix is not a failure: reserved to the owner reads as denied, waiting on the owner as unavailable. */

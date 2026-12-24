@@ -1447,6 +1447,49 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 await vi.waitFor(() => expect(field()?.props.selectedId).toBe('restricted'));
             } finally { await home.dispose(); }
         });
+
+        it.each([
+            { enabled: true, machineAccessClass: 'full' as const, chosen: 'restricted' as const },
+            { enabled: true, machineAccessClass: 'full' as const, chosen: null },
+            { enabled: true, machineAccessClass: 'restricted' as const, chosen: null },
+            { enabled: false, machineAccessClass: 'full' as const, chosen: null },
+        ])('lets the owner choose Account access before adding someone (%j)', async ({ enabled, machineAccessClass, chosen }) => {
+            const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-add-class.test', accountId: 'alice', settings: {
+                actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+            } }], route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(choicePayload(enabled));
+                if (request.path === '/v1/user/search') return Response.json({ users: [{ id: 'bob', username: 'bob', firstName: 'Bob', lastName: null,
+                    avatar: null, bio: null, status: 'none', publicKey: null }], nextCursor: null });
+                if (request.path !== accessPath) return undefined;
+                if (request.method === 'GET') return Response.json({ ...initial, machineAccessClass, grants: [] });
+                if (request.method === 'PUT') return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: bob, level: 'view' },
+                    readiness: 'ready', canPrepareKeys: false });
+                return undefined;
+            } });
+            choiceFeature(home.homes.machine!.id, enabled);
+            try {
+                const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'alice' }} />);
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-search')).not.toBeNull());
+                const field = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-share-add-access-class-field');
+                // At rest the sheet lists who has access; the choice comes with the people to add.
+                expect(field()).toBeUndefined();
+                screen.changeTextByTestId('machine-share-search', 'Bob');
+                await vi.waitFor(() => expect(screen.findByTestId('machine-share-candidate-account:bob')).not.toBeNull());
+                if (!enabled || machineAccessClass === 'restricted') expect(field()).toBeUndefined();
+                else {
+                    expect(field()?.props.selectedId).toBe('full');
+                    expect(field()?.props.items.map((item: { id: string }) => item.id)).toEqual(['full', 'restricted']);
+                }
+                if (chosen) {
+                    await act(async () => { field()!.props.onSelect(chosen); });
+                    expect(field()?.props.selectedId).toBe(chosen);
+                }
+                await screen.pressByTestIdAsync('machine-share-candidate-account:bob');
+                await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body))
+                    .toEqual([{ principal: bob, level: 'view', ...(chosen ? { accessClass: chosen } : {}) }]));
+                await screen.unmount();
+            } finally { await home.dispose(); }
+        });
     });
 
     it('leaves the only direct access on one press without opening a review', async () => {

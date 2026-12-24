@@ -132,6 +132,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const pending = React.useRef<AbortController | null>(null);
     const [state, setState] = React.useState<State>({ response: null, phase: 'initial', operations: {} });
     const [query, setQuery] = React.useState('');
+    // What people added from this sheet get; it stays while the sheet is open.
+    const [addAccessClass, setAddAccessClass] = React.useState<MachineAccessClassV1>('full');
     const [revision, setRevision] = React.useState(0);
     const [notice, setNotice] = React.useState<ShareUiReason>();
     const [intents] = React.useState(() => ({ current: new Map<string, Mutation>() }));
@@ -441,10 +443,15 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const workState = workTargets[0] ? workRead.states.get(machineWorkSummaryKey(workTargets[0])) : undefined;
     const workRequesters = workState?.kind === 'summary' && workState.summary.kind === 'current' ? workState.summary.requesters : null;
 
+    const forAdding = restrictedChoiceEnabled && canWrite && response?.machineAccessClass === 'full' ? addAccessClass : null;
+    // Search results keep the Add they were found with, so it reads the choice when it is pressed.
+    const forAddingRef = React.useRef(forAdding);
+    forAddingRef.current = forAdding;
     const actions = React.useMemo<ShareSheetActions>(() => ({
         setQuery, retryDirectory: directory.retry, loadMore: directory.loadMore,
         addPrincipal: ref => { const operation = state.operations[sessionAccessSubjectKey(ref)];
-            if (canWrite && !(operation?.kind === 'error' && !operation.error.retryable)) void mutate({ actionId: 'machines.access.grant.set', principal: ref, level: 'view' }); },
+            if (canWrite && !(operation?.kind === 'error' && !operation.error.retryable)) void mutate({ actionId: 'machines.access.grant.set', principal: ref, level: 'view',
+                ...(forAddingRef.current === 'restricted' ? { accessClass: forAddingRef.current } : {}) }); },
         setAccessLevel: (ref, level) => { if (canWrite && (level === 'view' || level === 'admin')
             && !response?.grants.some(row => sessionAccessSubjectKey(row.principal) === sessionAccessSubjectKey(ref)
                 && row.principal.kind === 'account' && row.audience.some(member => member.reason === 'recipient_encryption_incompatible')))
@@ -554,6 +561,9 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             })();
         },
         machineRestricted,
+        /** The class for people added next; `null` where there is nothing to choose. */
+        forAdding,
+        setForAdding: setAddAccessClass,
         setGrantAccessClass: (ref: PrincipalRefV1, next: MachineAccessClassV1) => {
             const row = response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === sessionAccessSubjectKey(ref));
             if (!canWrite || machineRestricted || !row || row.accessClass === undefined || row.accessClass === next) return;
