@@ -89,7 +89,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageNothingToMiss, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -732,7 +732,7 @@ function readUsagePageFacts(
       // A read in flight is not a gap, and neither is one a card never asks for (Limits reads only allowances): the
       // filter's amber dot waits for an answer that is short, and keeps it while that answer is read again (USAGE-DESIGN-326 D7).
       coverageIncomplete: reading.historyReasons.length > 0 || slices.some(slice => readUsageCoverageGaps(slice, ['accounting'])
-        .some(gap => gap.status !== 'pending' && gap.status !== 'not_loaded' && gap.status !== 'unsupported')) },
+        .some(gap => !(gap.status === 'unknown' && isUsageNothingToMiss(slice.accounting)) && gap.status !== 'pending' && gap.status !== 'not_loaded' && gap.status !== 'unsupported')) },
   };
 }
 
@@ -784,7 +784,7 @@ function readUsagePageInventory(slice: UsageQueryResultSlice | null, pending: bo
 /** The displayed accounting's own coverage, so a quiet refresh of the same facts never changes the header. */
 function readUsagePageHistoryReasons(slices: readonly UsageQueryResultSlice[]): readonly string[] {
   const reasons = new Set(slices.flatMap(slice => {
-    const coverage = usageAdmittedAccountingCoverage(slice.accounting);
+    const coverage = isUsageNothingToMiss(slice.accounting) ? undefined : usageAdmittedAccountingCoverage(slice.accounting);
     return coverage ? [coverage.long] : [];
   }));
   return [...reasons];

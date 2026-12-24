@@ -17,6 +17,7 @@ import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/M
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { t } from '@/text';
+import { UsageFilterBar } from './UsageFilterBar';
 import { UsageWidgetPage } from './UsageWidgetPage';
 
 vi.mock('expo-router', async () => {
@@ -98,7 +99,9 @@ describe('a period with nothing recorded', () => {
             ? Response.json({ values: [] })
             : request.path === '/v2/usage/query'
               ? Response.json(unread ? { ...nothing, coverage: { status: 'partial', sources: [], reasons: ['incomplete_history'],
-                missingDimensions: [], ranked: [], range: { complete: false } } } : nothing)
+                missingDimensions: [], ranked: [], range: { complete: false } } }
+                // What a Home answers for an Account that never recorded anything: no source, no reason.
+                : { ...nothing, coverage: { status: 'unknown', sources: [], reasons: [], missingDimensions: [], ranked: [], range: { complete: false } } })
               : request.path === '/v2/usage/query-batch'
                 ? undefined
                 : (artifacts.handle(request.url.toString(), {
@@ -165,6 +168,10 @@ describe('a period with nothing recorded', () => {
     const text = screen.getTextContent();
     expect(text.split(t('usage.board.page.noUsageTitle')).length - 1).toBe(unread ? 0 : 1);
     expect(text.split(t('usage.board.page.coverageReason_incomplete_history')).length - 1).toBe(unread ? 1 : 0);
+    // Nothing is missing from an Account that never recorded anything: no mark on Sources, no reason to read.
+    expect(screen.findByType(UsageFilterBar).props.coverageIncomplete).toBe(unread);
+    expect(text).not.toContain(t('usage.board.sources.coverageUnknown'));
+    expect(screen.findHostByTestId('usage-page.header.nothingRecorded.detail') !== null).toBe(unread);
     expect(text).not.toContain(t('usage.board.page.noUsageReason'));
     expect(text).not.toContain(t('usage.board.work.emptyReason'));
   });

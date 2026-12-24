@@ -502,7 +502,9 @@ describe('mounted Usage page scope commands', () => {
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
         const chip = (field: string) => screen.findAllByType(SelectionListFilterChip).find(node => node.props.filter.id === field)!.props.filter;
-        const ledger = () => screen.findByType(UsageProjectLedgerWidget).findByType(HappierDataTable).props.rows;
+        // The Work view draws the ledger twice: as a flow, and as the table read here.
+        const ledgerTable = () => screen.findAllByType(UsageProjectLedgerWidget).find(node => node.props.presentation?.style !== 'workFlow')!;
+        const ledger = () => ledgerTable().findByType(HappierDataTable).props.rows;
         await waitForHomeGovernance(() => expect(ledger()).toHaveLength(unfilteredProjectCount));
         // A period selection echoes through the real route/state owner before any scope selection.
         await act(async () => { await screen.findByType(UsageFilterBar).props.onPeriodChange('30days'); });
@@ -542,7 +544,7 @@ describe('mounted Usage page scope commands', () => {
             await waitForHomeGovernance(() => expect(ledger()).toHaveLength(count));
             if (selection.startsWith('unnamed')) expect(ledger()[0], 'Selecting the folded group preserves its entire unfiltered row total').toEqual(unnamedRow);
             // The page scope carries the exact keys (a folded Project group expands to every key in it); the widgets read it.
-            expect(screen.findByType(UsageProjectLedgerWidget).props.query[field]).toEqual([...keys]);
+            expect(ledgerTable().props.query[field]).toEqual([...keys]);
             const all = chip(field).options[0]!;
             await screen.pressByTestIdAsync(`${chip(field).testID}:${all.id}`);
             await screen.pressByTestIdAsync(chip(field).testID);

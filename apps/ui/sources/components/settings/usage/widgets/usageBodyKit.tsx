@@ -525,6 +525,12 @@ export function isUsageNothingFoundYet(accounting: UsageQueryResultSlice['accoun
   return accounting?.totals.eventCount === 0 && accounting.coverage?.reasons.includes('incomplete_history') === true;
 }
 
+/** Nothing was ever recorded for this question: no event, no source and no reason, so nothing can be missing either. */
+export function isUsageNothingToMiss(accounting: UsageQueryResultSlice['accounting']): boolean {
+  return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown'
+    && accounting.coverage.sources.length === 0 && accounting.coverage.reasons.length === 0;
+}
+
 /** "No usage in this period" only once the usage read answered; until then the body is loading. */
 export function UsageBodyNoUsage(props: Readonly<{
   slice: UsageQueryResultSlice;
