@@ -1,4 +1,13 @@
-type Materialization = Readonly<{ activeServerDir: string }>;
+import type { CatalogAgentId } from '@/agent/catalog/ids';
+
+type Materialization = Readonly<{
+  activeServerDir: string;
+  /** The home store; another person's homes on this Machine have their own. */
+  materializationBaseDir: string;
+  agentId: CatalogAgentId;
+  /** The one home this start prepared. */
+  homeDirectory: string;
+}>;
 type Listener = (materialization: Materialization) => Promise<void>;
 
 const listeners = new Set<Listener>();

@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { rmdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { normalizeMaterializationKeyForPath } from './normalizeMaterializationKeyForPath';
@@ -22,4 +23,21 @@ export function resolveConnectedServiceMaterializedRootDir(input: Readonly<{
   materializationKey: string;
 }>): string {
   return join(input.baseDir, normalizeMaterializationKeyForPath(input.materializationKey), input.agentId);
+}
+
+/**
+ * Removes the folders a removed home leaves empty, up to and including its identity folder. `rmdir`
+ * refuses a folder that holds anything, so another Agent's home or a start creating one here stays.
+ * The stored-home sweep retries whatever stays behind.
+ */
+export async function removeEmptiedConnectedServiceIdentityRoot(input: Readonly<{
+  rootDir: string;
+  identityRoot: string;
+}>): Promise<void> {
+  const identityRoot = resolve(input.identityRoot);
+  let folder = dirname(resolve(input.rootDir));
+  while (folder.startsWith(identityRoot)) {
+    try { await rmdir(folder); } catch { return; }
+    folder = dirname(folder);
+  }
 }

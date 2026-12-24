@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // Observe directory reads at the OS boundary; all home/materializer logic stays real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
+  return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
 });
 
 // Isolate platform home lookup while preserving the real materializer and filesystem.
@@ -474,6 +474,94 @@ it('reapplies the latest Account preference after a delayed materialization comp
     retentionPolicyForTest = null;
     bindingLease?.dispose();
     for (const result of results.reverse()) await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('reads the same few folders for a start however many older homes exist, and removes the whole home at exit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'start-cost-homes-'));
+  const baseDir = join(root, 'materialized');
+  const errors: unknown[] = [];
+  const controller = createProviderAccountSettingsController({
+    scopeKey: 'start-cost-account', activeServerDir: root, materializationBaseDir: baseDir,
+    processEnv: { CLAUDE_CONFIG_DIR: join(root, 'native') },
+    apiMachine: { updateDaemonState: async updater => { updater({ status: 'running', startedAt: 101 }); return 'published'; } },
+    onError: error => { errors.push(error); },
+  });
+  const start = async (agentId: 'claude' | 'codex', materializationKey: string) => {
+    vi.mocked(filesystem.readdir).mockClear();
+    vi.mocked(filesystem.lstat).mockClear();
+    const result = await materializeConnectedServicesForSpawnProduction({
+      agentId, materializationKey, activeServerDir: root, baseDir, recordsByServiceId: new Map(),
+      allowNativeAccountState: false, processEnv: {},
+    });
+    const olderHomes = [...vi.mocked(filesystem.lstat).mock.calls, ...vi.mocked(filesystem.readdir).mock.calls]
+      .filter(([path]) => String(path).includes('older-home-')).length;
+    const listsStore = vi.mocked(filesystem.readdir).mock.calls.some(([path]) => String(path) === baseDir);
+    expect(result?.targetMaterializedRoot).toBeTruthy();
+    await result?.cleanupOnExit?.();
+    return { olderHomes, listsStore };
+  };
+  try {
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'start-cost-account',
+      settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    let created = 0;
+    for (const count of [2, 40]) {
+      while (created < count) await mkdir(join(baseDir, `older-home-${created++}`), { recursive: true });
+      for (const agentId of ['claude', 'codex'] as const) {
+        expect(await start(agentId, `start-${agentId}-${count}`), `${agentId} beside ${count} homes`)
+          .toEqual({ olderHomes: 0, listsStore: false });
+      }
+    }
+    // Each start's own folder went away with its home.
+    expect((await readdir(baseDir)).filter(name => !name.startsWith('older-home-') && name !== '.attempts')).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await controller.stop();
+    resetActiveAccountSettingsSnapshotForTests();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("applies the installed Account's preference to its own started home, never to a guest's home on the same Machine", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'started-home-account-'));
+  const baseDir = join(root, 'materialized');
+  const errors: unknown[] = [];
+  const controller = createProviderAccountSettingsController({
+    scopeKey: 'owner-account', activeServerDir: root, materializationBaseDir: baseDir,
+    processEnv: { CLAUDE_CONFIG_DIR: join(root, 'native') },
+    apiMachine: { updateDaemonState: async updater => { updater({ status: 'running', startedAt: 101 }); return 'published'; } },
+    onError: error => { errors.push(error); },
+  });
+  // A guest's Run in the owner's Session keeps the owner's server directory; only its home store differs.
+  const guestStore = resolveRequesterSessionRuntimeDirectories({ activeServerDir: root,
+    connectedServicesMaterializationBaseDir: baseDir, attribution: { accountId: 'guest' } }).connectedServicesMaterializationBaseDir;
+  const startedDays = async (homeStore: string) => {
+    const result = await materializeConnectedServicesForSpawnProduction({
+      agentId: 'claude', materializationKey: 'started', activeServerDir: root, baseDir: homeStore,
+      recordsByServiceId: new Map(), allowNativeAccountState: false, processEnv: {},
+      accountPluginSettingsSource: {
+        recordAdapter: { bindOperation: async () => ({
+          readRecord: async () => ({ status: 'present', revision: 1, values: { claudeSessionRetentionV1: { mode: 'days', days: 120 } } }),
+          writeRecord: async () => { throw new Error('Launch must not rewrite Account preferences'); },
+        }) },
+        readReleasedAccountSettings: () => null,
+      },
+    });
+    try { return JSON.parse(await readFile(join(result!.targetMaterializedRoot!, 'settings.json'), 'utf8')).cleanupPeriodDays; }
+    finally { await result?.cleanupOnExit?.(); }
+  };
+  try {
+    retentionPolicyForTest = { mode: 'days', days: 365 };
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'owner-account',
+      settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    expect(await startedDays(baseDir)).toBe(365);
+    expect(await startedDays(guestStore)).toBe(120);
+    expect(errors).toEqual([]);
+  } finally {
+    await controller.stop();
+    resetActiveAccountSettingsSnapshotForTests();
+    retentionPolicyForTest = null;
     await rm(root, { recursive: true, force: true });
   }
 });

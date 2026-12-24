@@ -11,6 +11,7 @@ import {
   readConnectedServiceMaterializationIdentityFromEnvironment,
   readConnectedServiceMaterializationIdentityFromSpawnOptions,
 } from '../../materialization/identity';
+import { removeEmptiedConnectedServiceIdentityRoot } from '../resolveConnectedServiceMaterializedRootDir';
 import {
   ConnectedServiceMaterializedHomeCleanupScheduler,
   isContainedMaterializedHomeDirectory,
@@ -64,6 +65,7 @@ export async function settleStoppedConnectedServiceMaterializedHome(input: Reado
 }>): Promise<void> {
   if (input.probe || !input.retainedForSession && !await isConnectedServiceMaterializedHomeRetainedOnExit(input)) {
     await input.remove();
+    await removeEmptiedConnectedServiceIdentityRoot({ rootDir: input.homeRoot, identityRoot: input.identityRoot });
     return;
   }
   if (!await isContainedMaterializedHomeDirectory(input.identityRoot, input.containmentRoot).catch(() => false)) return;

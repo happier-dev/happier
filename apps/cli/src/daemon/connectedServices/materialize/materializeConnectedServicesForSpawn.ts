@@ -1069,10 +1069,12 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
     return await observeConnectedServiceMaterializationPhase(params, 'run_materialization',
       () => materializeConnectedServicesForSpawnUnlocked(params, rootDir));
   }, params.signal);
-  // Reconcile a captured preference only after every root/home/file lock has
-  // been released. The Account controller admits only its own server scope.
-  if (materialized && params.probePurpose !== 'probe') {
-    await notifyProviderAccountSettingsMaterialization({ activeServerDir: params.activeServerDir });
+  // A preference changed while this home was being prepared missed it: the change reached only the
+  // homes that existed then. Reconcile this home alone, after every root/home/file lock has been
+  // released. The Account controller admits only its own server scope and home store.
+  if (materialized?.targetMaterializedRoot && params.probePurpose !== 'probe') {
+    await notifyProviderAccountSettingsMaterialization({ activeServerDir: params.activeServerDir,
+      materializationBaseDir: params.baseDir, agentId: params.agentId, homeDirectory: materialized.targetMaterializedRoot });
   }
   return materialized;
 }
@@ -1354,8 +1356,15 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
         await cleanupAttemptRoot();
       } else {
         if (preparedRoot === attemptRoot) {
-          await mkdir(dirname(rootDir), { recursive: true });
-          await rename(attemptRoot, rootDir);
+          const moveIntoPlace = async () => {
+            await mkdir(dirname(rootDir), { recursive: true });
+            await rename(attemptRoot, rootDir);
+          };
+          await moveIntoPlace().catch(async (error: unknown) => {
+            // Cleanup may remove the still-empty identity folder between these two steps.
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+            await moveIntoPlace();
+          });
         }
         promoted = true;
       }

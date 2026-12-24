@@ -19,7 +19,6 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import { createManagedActivityInventory, type LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
 import { createProviderAccountSettingsController } from '@/daemon/lifecycle/providerAccountSettings';
-import { notifyProviderAccountSettingsMaterialization } from '@/daemon/lifecycle/providerAccountSettingsMaterializations';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { listDaemonStatusesForAllKnownServers } from '@/daemon/multiDaemon';
 import { createLeftBehindPass } from '@/daemon/processes/leftBehind/leftBehindPass';
@@ -486,12 +485,11 @@ describe('daemon background runtime cost contracts (W26-H)', () => {
       const firstRefresh = controller.refresh();
       await firstReadStarted.promise;
 
-      // Update policy and fire 20 overlapping materialization/refresh triggers while refresh #1 is in flight.
+      // Update policy and fire 20 overlapping refresh triggers while refresh #1 is in flight.
       policyDays = 365;
       const overlapping: Promise<void>[] = [];
-      for (let i = 0; i < 10; i += 1) {
+      for (let i = 0; i < 20; i += 1) {
         overlapping.push(controller.refresh());
-        overlapping.push(notifyProviderAccountSettingsMaterialization({ activeServerDir: root }));
       }
 
       releaseFirstRead.resolve();

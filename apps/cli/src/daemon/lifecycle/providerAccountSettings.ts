@@ -5,6 +5,7 @@ import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass
 import { listExistingConnectedServiceHomeSelections } from '@/daemon/connectedServices/homes/inventory';
 import { isDeepStrictEqual } from 'node:util';
 import type { JsonValue, Disposable } from '@happier-dev/plugin-sdk';
+import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -122,6 +123,21 @@ export function createProviderAccountSettingsController(params: Readonly<{
       if (releaseLease) await lease.release();
     }
   };
+  /**
+   * A start applies the settings to its own home only. Its cost must not grow with the homes earlier
+   * Sessions left behind, and the published report stays the last full pass over all of them.
+   */
+  const applyToStartedHome = async (agentId: CatalogAgentId, homeDirectory: string): Promise<void> => {
+    if (!isCurrentAccount()) return;
+    const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    try {
+      const entry = await lease.registry.acquireAgentCatalogEntry?.(agentId);
+      if (!entry?.applyAccountSettings || !isCurrentAccount()) return;
+      await entry.applyAccountSettings([{ id: 'materialized', directory: homeDirectory }]);
+    } finally {
+      await lease.release();
+    }
+  };
   const { trigger: refresh, waitForIdle } = createCoalescedAsyncPass(executePass);
   const unsubscribers = [
     subscribeActiveAccountSettingsKeys(() => ({ settings: settingIds, rawSettings: settingIds }), () => {
@@ -129,7 +145,9 @@ export function createProviderAccountSettingsController(params: Readonly<{
     }),
     pluginReloadController.subscribe(() => { void refresh().catch(params.onError); }),
     subscribeProviderAccountSettingsMaterializations(async materialization => {
-      if (materialization.activeServerDir === params.activeServerDir) await refresh().catch(params.onError);
+      if (materialization.activeServerDir !== params.activeServerDir
+        || materialization.materializationBaseDir !== params.materializationBaseDir) return;
+      await applyToStartedHome(materialization.agentId, materialization.homeDirectory).catch(params.onError);
     }),
   ];
   return {

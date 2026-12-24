@@ -1,4 +1,4 @@
-import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { isAbsolute, relative, resolve } from 'node:path';
 
@@ -40,6 +40,7 @@ type MaterializedHomeCleanupFileOperation =
   | 'readdir'
   | 'realpath'
   | 'rm'
+  | 'rmdir'
   | 'sanitizeRetainedHome'
   | 'readResumeState'
   | 'stat';
@@ -442,9 +443,22 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     };
   }
 
+  /** An empty folder holds no home to retain; `rmdir` leaves any folder that holds something. */
+  async #removeEmptyIdentityTarget(target: MaterializedHomeCleanupTarget): Promise<boolean> {
+    if (target.targetKind !== 'identity_root') return false;
+    return await runFileOperationWithTimeout({
+      operation: 'rmdir',
+      path: target.path,
+      timeoutMs: this.#fileOperationTimeoutMs,
+      run: async () => await rmdir(target.path),
+    }).then(() => true, () => false);
+  }
+
   async #reconcileLocalHomes(sanitizeStopped: boolean): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
     const identityRoots = await listConnectedServiceMaterializedIdentityRoots(this.#baseDir, this.#fileOperationTimeoutMs);
-    const targets = await this.#listCleanupTargets(identityRoots);
+    const listed = await this.#listCleanupTargets(identityRoots);
+    const emptied = await mapWithConcurrency(listed, CLEANUP_FS_CONCURRENCY, target => this.#removeEmptyIdentityTarget(target));
+    const targets = listed.filter((_target, index) => !emptied[index]);
     const needsRetainedHomes = targets.some(target => target.targetKind !== 'attempt_root')
       || Boolean(sanitizeStopped && this.#sanitizeRetainedMaterializedHome && identityRoots.length);
     const retained = await this.#readRetainedSegments(needsRetainedHomes);

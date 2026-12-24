@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -76,6 +76,23 @@ describe('createAdoptedExecutionRunRootCleanup', () => {
         } finally {
             envScope.restore(); reloadConfiguration(); await rm(sandbox, { recursive: true, force: true });
         }
+    });
+
+    it('removes the emptied Run folder with its home, but not one another Agent still uses', async () => {
+        const base = await mkdtemp(join(tmpdir(), 'happier-adopted-home-folder-'));
+        try {
+            const homeOf = (agentId: string) => resolveConnectedServiceMaterializedRootDir({ baseDir: base, agentId, materializationKey: 'run_shared' });
+            const cleanup = (agentId: string) => createAdoptedExecutionRunRootCleanup({ materializationBaseDir: base,
+                materializedRoot: homeOf(agentId), agentId, materializationKey: 'run_shared',
+                removeRoot: async root => { await rm(root, { recursive: true }); } })!();
+            const qualified = 'example.agent/local';
+            await mkdir(homeOf('codex'), { recursive: true });
+            await mkdir(homeOf(qualified), { recursive: true });
+            await cleanup(qualified);
+            expect(await readdir(dirname(homeOf('codex')))).toEqual(['codex']);
+            await cleanup('codex');
+            expect(await readdir(base)).toEqual([]);
+        } finally { await rm(base, { recursive: true, force: true }); }
     });
 
     it('accepts only the exact canonical run-key and agent root', () => {

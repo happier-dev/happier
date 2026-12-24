@@ -90,6 +90,36 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     } finally { await removeTempDir(root); }
   });
 
+  it('removes empty old folders without Session deletion authority and never one that holds or may soon hold a home', async () => {
+    const root = await createTempDir('happier-empty-home-cleanup-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const emptyRoot = (key: string) => join(baseDir, normalizeMaterializationKeyForPath(key));
+      const old = emptyRoot('old-empty');
+      const fresh = emptyRoot('fresh-empty');
+      await mkdir(old, { recursive: true });
+      await mkdir(fresh);
+      const readRetained = vi.fn(async () => ({ status: 'unavailable' as const }));
+      const removePath = vi.fn<typeof rm>(rm);
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir, nowMs: () => 10_000, orphanTtlMs: 1_000, removePath,
+        getLiveMaterializationKeys: () => [], getRetainedMaterializationKeys: readRetained,
+      });
+      await touchOld(old, 1_000);
+      await touchOld(fresh, 9_500);
+      await scheduler.cleanupPendingMaterializedHomes();
+      await expectMissing(old);
+      await expectExists(fresh);
+      // An empty folder proves nothing about a Session, so no Session page is read for it.
+      expect(readRetained).not.toHaveBeenCalled();
+      const filled = await createIdentityRoot(baseDir, 'old-filled');
+      await touchOld(filled, 1_000);
+      await scheduler.cleanupPendingMaterializedHomes();
+      await expectExists(join(filled, 'codex'));
+      expect(removePath).not.toHaveBeenCalled();
+    } finally { await removeTempDir(root); }
+  });
+
   it('does not apply custodian Session deletion authority to the requester Account namespace', async () => {
     const root = await createTempDir('happier-requester-home-cleanup-');
     try {
