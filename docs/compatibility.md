@@ -20417,6 +20417,13 @@ earlier daemon the warning read stays unavailable and the app keeps delivered
 notifications without starting the ambient Guard view. Aligned 0.3 daemon,
 Protocol and app builds restore live warning updates. No persisted shape changes.
 
+## Failed tests in a finished turn (unreleased 0.3)
+
+The end-of-turn facts (`AutomationSessionLifecycleFactsSchema`) may carry `testsFailed: true`, which starts
+Workflows with the "turn tests fail" trigger. Stored turns without it stay readable, and 0.2 has no such facts.
+The object is strict, so an earlier 0.3 development Home refuses the whole end-of-turn message: this needs a
+matching 0.3 Home, daemon and App, with the Home updated first.
+
 ## Step failure references (unreleased 0.3)
 
 A step-owned error branch can reference the exact failed invocation’s error

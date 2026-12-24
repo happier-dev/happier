@@ -33,7 +33,7 @@ const start = (id: string, previous?: TriggerWhenValue): TriggerWhenValue => {
 const savedId = AutomationTriggerIdSchema.parse('trigger-saved');
 // Lab round 1116c "Add a trigger, grouped once": Time, Sessions ("A session starts" first), …, Actions last.
 const lifecycleKinds = ['sessionStarts', 'turnStarts', 'turnEnds', 'needsYou', 'sessionArchived', 'contextNearLimit',
-  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'planProposed'];
+  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'turnTestsFailed', 'planProposed'];
 
 it('prebinds Environment backup and specific Health check Event sources', async () => {
   const { HEALTH_CHECK_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
@@ -250,10 +250,6 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     expect(options.at(-1)).toMatchObject({ id: 'event:gone.plugin/evt', title: 'Old event' });
     expect(buildWorkflowTriggerStartOptions([], { when: { kind: 'sessionStarts' }, title: 'x' })
       .some((option) => option.id === 'session:sessionStarts')).toBe(true);
-    const savedLifecycle = { kind: 'turnTestsFailed' } as const;
-    expect(buildWorkflowTriggerStartOptions([], { when: savedLifecycle, title: 'Saved failed tests' })
-      .some((option) => option.id === 'session:turnTestsFailed')).toBe(false);
-    expect(createWorkflowTriggerStartWhen('session:turnTestsFailed', null)).toBeNull();
   });
 
   it('reads every trigger kind as the start it is edited with', () => {

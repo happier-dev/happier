@@ -7,7 +7,9 @@ import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
-import { readToolCallPullRequestAction, strongerPullRequestAction, type PullRequestAction } from './turnToolFacts.js';
+import {
+    isTestRunToolCall, readToolCallPullRequestAction, reportsFailedTests, strongerPullRequestAction, type PullRequestAction,
+} from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
     sessionId: string;
@@ -118,6 +120,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let pullRequestAction: PullRequestAction | null = null;
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestActions = new Map<string, PullRequestAction>();
+    /** The last test run of the turn decides. */
+    let testsFailed = false;
+    const testRunToolCallIds = new Set<string>();
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
@@ -125,6 +130,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
             ...(turnEnded && pullRequestAction ? { prAction: pullRequestAction } : {}),
+            ...(turnEnded && testsFailed ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
     };
@@ -402,6 +408,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     providerAnswered = false;
                     pullRequestAction = null;
                     pendingPullRequestActions.clear();
+                    testsFailed = false;
+                    testRunToolCallIds.clear();
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
@@ -462,9 +470,14 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
                 const action = readToolCallPullRequestAction(event.toolName, event.input);
                 if (action) pendingPullRequestActions.set(event.toolCallId, action);
+                if (isTestRunToolCall(event.input)) testRunToolCallIds.add(event.toolCallId);
             }
             if (event.kind === 'tool-result' && event.isError !== true) {
                 pullRequestAction = strongerPullRequestAction(pullRequestAction, pendingPullRequestActions.get(event.toolCallId) ?? null);
+            }
+
+            if (event.kind === 'tool-result' && testRunToolCallIds.has(event.toolCallId)) {
+                testsFailed = reportsFailedTests(event.output);
             }
 
             if (event.kind === 'usage-observed' && event.context?.windowTokens) {

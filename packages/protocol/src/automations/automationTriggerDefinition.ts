@@ -154,7 +154,6 @@ export const AutomationSessionLifecycleRegistrationErrorCodeSchema = lazyZodSche
   'sourceMatchesExecutionTarget',
   'session_already_started',
   'session_trigger_current_turn_requires_session',
-  'unsupported_lifecycle_event',
 ]));
 export type AutomationSessionLifecycleRegistrationErrorCode = z.infer<
   typeof AutomationSessionLifecycleRegistrationErrorCodeSchema

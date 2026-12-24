@@ -359,6 +359,14 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged"]);
     });
 
+    it("starts for a finished turn whose tests failed", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
+        await finishTurn(current, current.turnId, { testsFailed: true });
+        await finishTurn(current, "turn-passed", { contextUsagePercent: 20 });
+        expect(await readFiredTurnIds(trigger.id)).toEqual([current.turnId]);
+    });
+
     it("starts for a proposed plan and leaves an ordinary permission request alone", async () => {
         const current = await createSourceSession();
         const plan = await createLifecycleTrigger({ ...current, events: ["planProposed"] });

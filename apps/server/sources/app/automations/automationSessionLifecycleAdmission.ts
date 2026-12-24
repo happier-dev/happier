@@ -125,6 +125,7 @@ function readTurnSignals(occurrence: SessionLifecycleOccurrence, source: Readonl
     const events: TurnSignalOccurrence["event"][] = [
         ...(source.providerLimited && occurrence.event === "parentTurnFailed" ? ["usageLimitOrAuthFailed" as const] : []),
         ...(facts?.prAction ? ["sessionPrUpdated" as const] : []),
+        ...(facts?.testsFailed ? ["turnTestsFailed" as const] : []),
         ...(typeof facts?.contextUsagePercent === "number" ? ["contextNearLimit" as const] : []),
     ];
     return events.map(event => ({ ...occurrence, event, signalId: occurrence.sourceTurnId }));

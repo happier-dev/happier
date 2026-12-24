@@ -152,25 +152,8 @@ describe("Session lifecycle trigger registration", () => {
         })).not.toThrow();
     });
 
-    it("D3-C5: refuses new registrations of unproduced U2 lifecycle events while keeping produced events accepted", async () => {
-        for (const unproducedEvent of [
-            "turnTestsFailed",
-        ] as const) {
-            await expect(code(validateSessionLifecycleTriggerRegistrationTx({
-                tx: txFixture(),
-                accountId: "account",
-                automationTargetType: "new_session",
-                serverIdentityId,
-                input: {
-                    enabled: true,
-                    subjectKind: "account",
-                    subjectKey: "account",
-                    events: [unproducedEvent],
-                    policy: { kind: "everyMatch" },
-                },
-            }))).resolves.toBe("unsupported_lifecycle_event");
-        }
-        for (const producedEvent of ["sessionIdle", "usageLimitOrAuthFailed"] as const) {
+    it("accepts new registrations of Session signal events", async () => {
+        for (const producedEvent of ["sessionIdle", "usageLimitOrAuthFailed", "turnTestsFailed"] as const) {
             await expect(validateSessionLifecycleTriggerRegistrationTx({
                 tx: txFixture(),
                 accountId: "account",

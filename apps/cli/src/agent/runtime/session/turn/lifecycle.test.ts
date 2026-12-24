@@ -206,6 +206,38 @@ describe('createSessionTurnLifecycle', () => {
         ]);
     });
 
+    it('reports failed tests from what the last test run of the turn printed', async () => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'tests-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId: 'tests-session', emittedAtMs: at += 1, ...event }));
+        const turn = (turnId: string, ...runs: readonly (readonly [command: string, output: unknown, isError?: boolean])[]) => {
+            observe({ kind: 'turn-start', turnId });
+            for (const [index, [command, output, isError]] of runs.entries()) {
+                const toolCallId = `${turnId}-${index}`;
+                observe({ kind: 'tool-call', turnId, toolCallId, toolName: 'Bash', input: { command } });
+                observe({ kind: 'tool-result', turnId, toolCallId, output, ...(isError ? { isError } : {}) });
+            }
+            observe({ kind: 'turn-complete', turnId });
+        };
+        turn('piped', ['cd app && pnpm --dir web exec vitest run a.test.ts 2>&1 | tail -5', ' Test Files  1 failed (1)\n      Tests  2 failed | 5 passed (7)']);
+        turn('structured', ['go test ./...', { stdout: '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', exitCode: 1 }, true]);
+        turn('cut off', ['npm test 2>&1 | tail -20', { stdout: '✖ failing tests:\n\ntest at sum.test.mjs:2:1\n✖ adds (3.05ms)\n  AssertionError [ERR_ASSERTION]: 2 !== 4', stderr: '' }]);
+        turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
+        turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
+        turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
+        turn('denied', ['npm run test:unit', 'The user refused this command', true]);
+        turn('read', ['cat vitest.log', '2 failed | 5 passed'], ['npm install vitest', '1 failed']);
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        expect(mutations.flatMap(mutation => mutation.action === 'complete' && mutation.automationLifecycleFacts?.testsFailed
+            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off']);
+    });
+
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {
         vi.useFakeTimers();
         const mutations: SessionTurnMutationV1[] = [];
