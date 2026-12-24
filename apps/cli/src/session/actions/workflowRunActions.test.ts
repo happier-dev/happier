@@ -1147,7 +1147,8 @@ describe('workflow Run Actions', () => {
     expect(execute.mock.calls.every(([operation]) => operation.operation === 'get')).toBe(true);
   });
 
-  it.each(['review.start', 'subagents.plan.start'] as const)('refuses a known forbidden %s fan-out member before storing a Run with a future target', async (actionId) => {
+  // A Review of several reviewers starts its own Workflow, whose steps are single-reviewer starts like this one.
+  it.each(['review.start', 'subagents.plan.start'] as const)('refuses a known forbidden %s target before storing a Run', async (actionId) => {
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'get') throw Object.assign(new Error('not found'), { response: { status: 404 } });
       return { kind: 'created', run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
@@ -1183,7 +1184,8 @@ describe('workflow Run Actions', () => {
             [actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys']: { kind: 'list', items: [
               { kind: 'literal', value: actionId === 'review.start'
                 ? { kind: 'engine', engineId: 'agent:forbidden.agent/agent' } : 'agent:forbidden.agent/agent' },
-              { kind: 'result', producer: { blockId: 'choose', scope: { kind: 'current' } }, path: [] },
+              ...(actionId === 'review.start' ? []
+                : [{ kind: 'result' as const, producer: { blockId: 'choose', scope: { kind: 'current' as const } }, path: [] }]),
             ] },
           } },
         ],
