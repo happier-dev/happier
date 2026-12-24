@@ -54,7 +54,7 @@ type StartModel = Readonly<{
 
 /**
  * What belongs with a start action (Start walkthrough, Propose commits) in the empty state: the model it will use,
- * as one quiet line, and under it the one reason it did not start with its next step. The refusal's room is
+ * as the ordinary select, and under it the one reason it did not start with its next step. The refusal's room is
  * reserved, so nothing jumps when it arrives or clears.
  */
 export function ScmDiffSummaryStartOptions(props: Readonly<{
@@ -76,7 +76,7 @@ export function ScmDiffSummaryStartOptions(props: Readonly<{
             {props.model ? (
                 <LlmTaskRunnerPicker
                     task="scm_diff_summary"
-                    presentation="chips"
+                    presentation="selects"
                     engineFieldTitle={null}
                     value={props.model.value}
                     onChange={props.model.onChange}

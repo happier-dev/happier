@@ -104,6 +104,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '../reviewRequesterPresentation';
 import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -1072,7 +1073,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           description={t('reviewWalkthrough.detail.assumptionsDescription')}>
           {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
             testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
-            {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ${assumption.text}` : assumption.text}
+            {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ` : null}{withInlineCode(assumption.text, Typography.variant('body').fontSize)}
           </Text>)}
         </ItemGroup> : null}
         {/* Each reviewer's overview, at the foot after the findings it explains (lab decision 5): it restates the verdict and

@@ -60,8 +60,8 @@ export type LlmTaskRunnerPickerProps = LlmTaskRunnerLeadingChoice & Readonly<{
     unsetMeansAuto?: boolean;
     /** The Session the task runs for: Auto stays on its own Agent. Absent outside a Session (the default Agent). */
     sessionAgentTargetKey?: string | null;
-    /** `fields` (default) for Settings rows; `chips` for a quiet choice beside the action it affects. */
-    presentation?: 'fields' | 'chips';
+    /** `fields` (default) for Settings rows; `chips` for a quiet choice in a form or a row of chips; `selects` for one that stands alone. */
+    presentation?: 'fields' | 'chips' | 'selects';
     /** The Machine the task runs on: Agents, models and Auto come from it. */
     machineId: string | null;
     serverId: string | null;
