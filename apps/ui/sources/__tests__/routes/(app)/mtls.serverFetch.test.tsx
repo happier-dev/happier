@@ -434,6 +434,7 @@ describe('MtlsCallbackScreen', () => {
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', false],
         ['not-eligible', 'homesJourneys.certificate.rejectedTitle', false],
         ['invalid-code', 'terminal.invalidConnectionLink', false],
+        ['method-off', 'welcome.certificateOffTitle', false],
         // A refusal carries no admission reference, and a Team sign-in must still hear why.
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', true],
     ])('says why the Home sent the browser back with %s', async (error, title, team) => {

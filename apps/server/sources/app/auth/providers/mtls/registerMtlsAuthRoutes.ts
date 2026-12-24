@@ -282,6 +282,17 @@ type MtlsBrowserStartQuery = Readonly<{
     purpose?: z.infer<typeof MtlsBrowserPurposeSchema>;
 }>;
 
+/** A person's browser is on this address: a refusal goes back to the allowed app address that explains it. */
+function returnBrowserWithRefusal(
+    reply: FastifyReply,
+    returnTo: string,
+    error: "mtls-required" | "not-eligible" | "invalid-code" | "method-off",
+): FastifyReply {
+    const url = new URL(returnTo);
+    url.searchParams.set("error", error);
+    return reply.redirect(url.toString());
+}
+
 export function registerMtlsAuthRoutes(app: Fastify): void {
     const authenticateIdentityOperation = async (request: FastifyRequest, reply: FastifyReply) => {
         await app.authenticate(request, reply);
@@ -292,9 +303,17 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         await readRequestHomeLoginEligibilityEnv(request);
     };
 
+    const refuseTurnedOff = async (request: FastifyRequest, reply: FastifyReply) => {
+        const returnTo = request.method === "GET" ? (request.query as { returnTo?: unknown }).returnTo : undefined;
+        const { returnToAllowPrefixes } = readAuthMtlsFeatureEnv(await readRequestHomeEnv(request));
+        return typeof returnTo === "string" && isAllowedReturnTo({ returnTo, allowPrefixes: returnToAllowPrefixes })
+            ? returnBrowserWithRefusal(reply, returnTo, "method-off")
+            : reply.callNotFound();
+    };
+
     const requireCertificateEntry = async (request: FastifyRequest, reply: FastifyReply) => {
         const env = await readRequestHomeLoginEligibilityEnv(request);
-        if (!isMtlsForwardedAuthenticationEnabled(env)) return reply.callNotFound();
+        if (!isMtlsForwardedAuthenticationEnabled(env)) return await refuseTurnedOff(request, reply);
         const input = request.method === "POST" ? request.body : request.query;
         if (isIdentityPurpose(input)) return;
         const { authentication } = await readRequestHomeGovernancePolicy(request);
@@ -304,7 +323,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             : admission.keylessLogin || admission.restoreExisting;
         if (!offered) {
             if (request.routeOptions.url === "/v1/auth/mtls") return reply.code(403).send({ error: "not-eligible" });
-            return reply.callNotFound();
+            return await refuseTurnedOff(request, reply);
         }
     };
 
@@ -420,17 +439,18 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const requestHomeEnv = await readRequestHomeEnv(request);
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
             const { returnTo, proofHash, admissionReference, handoffReference, purpose } = request.query as MtlsBrowserStartQuery;
-            const gateway = resolveMtlsPublicGateway(requestHomeEnv);
-            if (!gateway || !isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
+            if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
+            const gateway = resolveMtlsPublicGateway(requestHomeEnv);
+            if (!gateway) return returnBrowserWithRefusal(reply, returnTo, "method-off");
 
             const existing = admissionReference ?? handoffReference;
-            if ([admissionReference, handoffReference, proofHash].filter(Boolean).length !== 1) {
-                return reply.code(400).send({ error: "invalid-returnTo" });
-            }
             const entry = MtlsEnrollmentClaimPurposeSchema.safeParse(purpose);
-            if (purpose && !entry.success && !handoffReference) return reply.code(400).send({ error: "invalid-returnTo" });
+            if ([admissionReference, handoffReference, proofHash].filter(Boolean).length !== 1
+                || (purpose && !entry.success && !handoffReference)) {
+                return returnBrowserWithRefusal(reply, returnTo, "invalid-code");
+            }
             const reference = existing ?? (proofHash && await inTx(tx => createMtlsBrowserHandoffInTx(tx, {
                 env: requestHomeEnv,
                 scope: { purpose: entry.success ? entry.data : "sign_in" },
@@ -442,7 +462,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             if (!reference || (existing && !await beginMtlsBrowserHandoff({
                 env: requestHomeEnv, reference, returnTo, scope: { purpose: purpose ?? "sign_in" },
             }))) {
-                return reply.code(400).send({ error: "invalid-returnTo" });
+                return returnBrowserWithRefusal(reply, returnTo, "invalid-code");
             }
 
             const completeUrl = buildPublicHomeUrl(gateway, "/v1/auth/mtls/complete");
@@ -477,15 +497,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
-            // A person's browser is on this address: a refusal goes back to the app that explains it.
-            const refuse = (error: "mtls-required" | "not-eligible" | "invalid-code") => {
-                const url = new URL(returnTo);
-                url.searchParams.set("error", error);
-                return reply.redirect(url.toString());
-            };
             const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, settings: mtlsEnv, headers: request.headers, request: request.raw });
-            if (evidence.status === "certificate_required" || evidence.status === "connection_required") return refuse("mtls-required");
-            if (evidence.status !== "recognized") return refuse("not-eligible");
+            if (evidence.status === "certificate_required" || evidence.status === "connection_required") return returnBrowserWithRefusal(reply, returnTo, "mtls-required");
+            if (evidence.status !== "recognized") return returnBrowserWithRefusal(reply, returnTo, "not-eligible");
             const completed = handoffReference && await inTx(tx => completeMtlsBrowserHandoffInTx(tx, {
                 env: requestHomeEnv,
                 settings: mtlsEnv,
@@ -494,7 +508,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 scope: { purpose: purpose ?? "sign_in" },
                 identity: evidence.identity,
             }));
-            if (!completed) return refuse("invalid-code");
+            if (!completed) return returnBrowserWithRefusal(reply, returnTo, "invalid-code");
 
             const url = new URL(returnTo);
             url.searchParams.set("code", completed.code);
@@ -550,7 +564,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         }),
                     ]),
                     403: z.union([
-                        z.object({ error: z.enum(["e2ee-required", "not-eligible", "account-disabled", "terms_acceptance_required"]) }),
+                        z.object({ error: z.enum(["e2ee-required", "not-eligible", "account-disabled", "terms_acceptance_required", "invalid-code"]) }),
                         PresentUserRequiredResponseSchema,
                     ]),
                     409: z.object({ error: z.enum(["restore-required", "identity-changed"]) }),
@@ -565,7 +579,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 const candidate = await inReadSnapshot(tx => acquireMtlsAuthenticationClaimInTx(tx, {
                     env: requestHomeEnv, code, proof, scope: { purpose, accountId: request.userId },
                 }), { singleStatementRead: true });
-                if (!candidate?.claim.returnTo) return reply.code(401).send({ error: "invalid-code" });
+                // The person's own sign-in is fine; only this check is refused. A 401 would tell the app the session ended.
+                if (!candidate?.claim.returnTo) return reply.code(403).send({ error: "invalid-code" });
                 return reply.send(projectMtlsIdentityPreview(code, purpose, candidate.claim.identity));
             }
             const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, headers: request.headers, request: request.raw });
@@ -795,7 +810,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     400: z.object({ error: z.literal("invalid-code") }),
                     401: z.object({ error: z.string() }),
                     403: z.union([
-                        z.object({ error: z.enum(["account-disabled", "e2ee-required", "not-eligible", "terms_acceptance_required"]) }),
+                        z.object({ error: z.enum(["account-disabled", "e2ee-required", "not-eligible", "terms_acceptance_required", "invalid-code"]) }),
                         PresentUserRequiredResponseSchema,
                     ]),
                     409: z.object({ error: z.enum(["restore-required", "identity-changed", "identity-unavailable"]) }),
@@ -895,6 +910,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
                 if (error.code === "e2ee-required") return reply.code(403).send({ error: "e2ee-required" });
                 if (error.code === "not-eligible" && "purpose" in body) return reply.code(403).send({ error: "not-eligible" });
+                if (isIdentityPurpose(body)) return reply.code(403).send({ error: "invalid-code" });
                 return reply.code(401).send({ error: "invalid-code" });
             }
         },

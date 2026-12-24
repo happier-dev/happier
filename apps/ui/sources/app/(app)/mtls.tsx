@@ -62,6 +62,7 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
 function readBrowserRefusal(error: string, serverUrl: string): CertificateProblem {
     if (error === 'mtls-required') return { kind: 'certificate-required' };
     if (error === 'not-eligible') return { kind: 'refused', cause: createAuthenticationFailure(403, { error }), serverUrl };
+    if (error === 'method-off') return { kind: 'method-off' };
     return { kind: 'invalid-link' };
 }
 

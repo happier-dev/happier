@@ -626,6 +626,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
             HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: "x-happier-client-cert-email",
+            HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: "https://app.example.test",
         });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
         await db.accountIdentity.create({ data: {
@@ -649,6 +650,28 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         expect(response.statusCode, response.body).toBe(403);
         expect(response.json()).toEqual({ error: "not-eligible" });
+
+        // A page opened before certificates were turned off still has its button: the browser goes back to the app.
+        const browse = (path: "start" | "complete", returnTo: string, purpose = "") => app.inject({
+            method: "GET", url: `/v1/auth/mtls/${path}?proofHash=${"a".repeat(64)}${purpose}&returnTo=${encodeURIComponent(returnTo)}`,
+        });
+        const expectTurnedOff = async () => {
+            for (const path of ["start", "complete"] as const) {
+                for (const purpose of ["", "&purpose=mtls_account_enrollment"]) {
+                    const returned = await browse(path, "https://app.example.test/mtls?from=setup", purpose);
+                    expect(returned.statusCode, returned.body).toBe(302);
+                    expect(returned.headers.location).toBe("https://app.example.test/mtls?from=setup&error=method-off");
+                }
+                for (const elsewhere of ["https://elsewhere.test/mtls", "https://app.example.test.elsewhere.test/mtls", "not an address"]) {
+                    const refused = await browse(path, elsewhere);
+                    expect(refused.statusCode).toBe(404);
+                    expect(refused.headers.location).toBeUndefined();
+                }
+            }
+        };
+        await expectTurnedOff();
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__ENABLED = "0";
+        await expectTurnedOff();
     });
 
     it("authenticates an existing forwarded-mTLS Account without silently accepting its Team invitation", async () => {
@@ -953,8 +976,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(first.json()).toMatchObject({ intent: "connect", identity: { displayName: "first@example.com" } });
         expect(await db.accountIdentity.count()).toBe(0);
         const pending = first.json().pending;
-        expect((await confirm(pending, "connect", otherHeaders)).statusCode).toBe(401);
-        expect((await confirm(pending, "connect", headers, "wrong-verifier")).statusCode).toBe(401);
+        expect((await confirm(pending, "connect", otherHeaders)).statusCode).toBe(403);
+        expect((await confirm(pending, "connect", headers, "wrong-verifier")).statusCode).toBe(403);
         const proofless = await app.inject({
             method: "POST", url: "/v1/auth/mtls/claim", headers,
             payload: { code: pending, purpose: "account_identity_connect" },
@@ -967,10 +990,10 @@ describe("authRoutes (mTLS) (integration)", () => {
         const stale = await prepare("stale@example.com", "replace");
         const replacement = await prepare("second@example.com", "replace");
         expect(replacement.json()).toMatchObject({ intent: "replace", identity: { displayName: "second@example.com" } });
-        expect((await confirm(replacement.json().pending)).statusCode).toBe(401);
+        expect((await confirm(replacement.json().pending)).statusCode).toBe(403);
         expect((await confirm(replacement.json().pending, "replace")).statusCode).toBe(200);
         expect((await confirm(stale.json().pending, "replace")).statusCode).toBe(409);
-        expect((await confirm(replacement.json().pending, "replace")).statusCode).toBe(401);
+        expect((await confirm(replacement.json().pending, "replace")).statusCode).toBe(403);
         const replaced = await db.accountIdentity.findFirstOrThrow({ where: { accountId: account!.id } });
         expect(replaced).toMatchObject({ providerUserId: "second@example.com", showOnProfile: false });
         expect(replaced.id).not.toBe(linked.id);
@@ -1024,7 +1047,9 @@ describe("authRoutes (mTLS) (integration)", () => {
             expect(startUrl.searchParams.has("proofHash")).toBe(false);
             const wrongPurpose = new URL(startUrl);
             wrongPurpose.searchParams.set("purpose", "mtls_account_enrollment");
-            expect((await get(wrongPurpose)).statusCode).toBe(400);
+            const wrongPurposeReturn = await get(wrongPurpose);
+            expect(wrongPurposeReturn.statusCode, wrongPurposeReturn.body).toBe(302);
+            expect(wrongPurposeReturn.headers.location).toBe(`${returnTo}?error=invalid-code`);
             const started = await get(startUrl);
             expect(started.statusCode, started.body).toBe(302);
             const completeUrl = new URL(String(started.headers.location), gateway);
@@ -1042,14 +1067,19 @@ describe("authRoutes (mTLS) (integration)", () => {
 
         const connect = "account_identity_connect";
         const code = await browser(connect, "first@example.com");
-        expect((await post("", connect, code, otherHeaders)).statusCode).toBe(401);
-        expect((await post("", connect, code, headers, "different-proof")).statusCode).toBe(401);
-        expect((await post("", "account_identity_replace", code)).statusCode).toBe(401);
+        // The person's own sign-in is fine, only the certificate check is refused: a 401 would end their session.
+        const expectRefusedCheck = async (response: Awaited<ReturnType<typeof post>>) => {
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: "invalid-code" });
+        };
+        await expectRefusedCheck(await post("", connect, code, otherHeaders));
+        await expectRefusedCheck(await post("", connect, code, headers, "different-proof"));
+        await expectRefusedCheck(await post("", "account_identity_replace", code));
         expect((await post("", connect, code)).json()).toMatchObject({ intent: "connect", identity: { displayName: "first@example.com" } });
         expect(await db.accountIdentity.count()).toBe(0);
-        expect((await post("/claim", connect, code, otherHeaders)).statusCode).toBe(401);
+        await expectRefusedCheck(await post("/claim", connect, code, otherHeaders));
         expect((await post("/claim", connect, code)).json()).toEqual({ success: true, connected: true });
-        expect((await post("", connect, code)).statusCode).toBe(401);
+        await expectRefusedCheck(await post("", connect, code));
 
         const replace = "account_identity_replace";
         const stale = await browser(replace, "stale@example.com");
@@ -1675,6 +1705,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await refusal(refusedUrl)).toBe("mtls-required");
         expect(await refusal(refusedUrl, certificate("alice@elsewhere.test"))).toBe("not-eligible");
         expect(await refusal(completeUrl, certificate("alice@example.com"))).toBe("invalid-code");
+        const oldLink = `/v1/auth/mtls/start?handoffReference=used-or-expired&returnTo=${encodeURIComponent("happier://auth/return")}`;
+        expect(await refusal(oldLink)).toBe("invalid-code");
         const elsewhere = new URL(refusedUrl, "https://gateway.example.test");
         elsewhere.searchParams.set("returnTo", "https://elsewhere.test/");
         const notAllowed = await app.inject({ method: "GET", url: `${elsewhere.pathname}${elsewhere.search}` });
@@ -1962,7 +1994,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         const expiringStartUrl = new URL(expiring.startUrl);
         const expired = await app.inject({ method: "GET", url: `${expiringStartUrl.pathname}${expiringStartUrl.search}` });
-        expect(expired.statusCode).toBe(400);
+        expect(expired.statusCode).toBe(302);
+        expect(expired.headers.location).toBe("happier://auth/return?error=invalid-code");
         expect(await db.teamMembership.findUnique({
             where: { teamId_accountId: { teamId: team.id, accountId: account.id } },
         })).toBeNull();
@@ -2009,7 +2042,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const active = await createInvitation();
         const prepared = (await prepare(active.token)).json() as { startUrl: string; admissionReference: string };
         const started = await app.inject({ method: "GET", url: prepared.startUrl });
-        expect((await app.inject({ method: "GET", url: prepared.startUrl })).statusCode).toBe(400);
+        expect((await app.inject({ method: "GET", url: prepared.startUrl })).headers.location).toBe("happier://auth/return?error=invalid-code");
         const completed = await app.inject({ method: "GET", url: String(started.headers.location), headers });
         expect(completed.statusCode).toBe(302);
         const code = new URL(String(completed.headers.location)).searchParams.get("code");
