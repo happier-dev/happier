@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DATABASE_ACTION_IDS_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
-  DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+  DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1,
   DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
 } from './actionIdsDatabaseV1.js';
 import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
@@ -40,6 +40,18 @@ describe('the question before a database change', () => {
       ['Row keys', 'confidential'], ['Current values', 'confidential'], ['New values', 'confidential'],
     ]);
     expect(JSON.stringify(facts)).not.toContain('private-');
+  });
+
+  it('keeps an operand that only repeats the Action under Technical details and reads a login by its Saved Secret', () => {
+    const savedSecretRef = 'happier:shared-secret:v1:readonly-login';
+    const visible = (request: Parameters<typeof describeApprovalRequestFields>[0]) => describeApprovalRequestFields(request).rows
+      .flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.reference ?? row.value]] : []);
+    const [pluginId, localId] = DATABASE_STATS_ENABLE_ACTION_ID_V1.split('/actions/') as [string, string];
+    const input = { operation: 'stats.enable', savedSecretRef };
+    const secret = [['Saved secret ref', { kind: 'savedSecret', id: savedSecretRef }]];
+    expect(visible({ kind: 'plugin_target_action', qualifiedActionId: DATABASE_STATS_ENABLE_ACTION_ID_V1, input, secretInputPaths: [] })).toEqual(secret);
+    // The same operands before a person's own press, whose receiver could not read the declaration.
+    expect(visible({ actionId: 'action.invoke', actionArgs: { action: { pluginId, localId }, input } })).toEqual(secret);
   });
 
   it('leads with the exact SQL of a write', () => {

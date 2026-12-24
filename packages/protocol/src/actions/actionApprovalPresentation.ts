@@ -15,6 +15,7 @@ import { ApprovalRequestGetResultV1Schema } from '../approvals/approvalRequestPu
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 import { isDiscussionReplyActionIdV1 } from '../discussions/actionIds.js';
 import { readContributedActionReviewV1 } from './contributedActionReviewV1.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoiceV1Schema, NativePermissionChoicesV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
@@ -1285,6 +1286,11 @@ function describeNativePermissionChoice(input: Readonly<{
   ], unrepresentable: null };
 }
 
+/** An operand that only repeats the plugin Action's own name (`stats.enable` for `stats/enable`) says nothing about the request. */
+function restatesPluginActionName(localId: string | undefined, value: unknown): boolean {
+  return localId !== undefined && typeof value === 'string' && value.replaceAll('.', '/') === localId;
+}
+
 /** One Protocol-owned reading governs both rendered fields and approval admission. */
 /** A pressed contribution reads by its own field names; its ids and raw declared input stay under Technical details. */
 function describeContributedActionInvocation(actionArgs: unknown, preview: unknown): ApprovalActionFieldsPresentation | null {
@@ -1292,6 +1298,7 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
   const invocation = ActionInvokeInputSchema.safeParse(actionArgs);
   if (!invocation.success) return null;
   const declared = invocation.data.input;
+  const { localId } = invocation.data.action;
   const rows: ApprovalActionFieldRow[] = review ? review.fields.flatMap(field => {
     const value = field.path.split('.').reduce<unknown>((at, key) => isRecord(at) ? at[key] : undefined, declared);
     if (value === undefined || value === null) return [];
@@ -1300,11 +1307,11 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
     const structured = !reference && typeof value === 'object';
     return [{ kind: 'value' as const, path: `input.${field.path}`,
       title: field.title, value: typeof value === 'string' ? value : JSON.stringify(value), ...(reference ? { reference } : {}),
-      ...(structured ? { technical: true as const } : {}) }];
-  }) : describeUndeclaredContributedInput(declared);
+      ...(structured || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
+  }) : describeUndeclaredContributedInput(declared, localId);
   rows.push(
     { kind: 'value', path: 'action.pluginId', title: 'Plugin id', value: invocation.data.action.pluginId, technical: true },
-    { kind: 'value', path: 'action.localId', title: 'Action id', value: invocation.data.action.localId, technical: true },
+    { kind: 'value', path: 'action.localId', title: 'Action id', value: localId, technical: true },
     { kind: 'value', path: 'input', title: 'Declared Action input', value: JSON.stringify(declared ?? null), technical: true },
   );
   return { rows, unrepresentable: null };
@@ -1314,8 +1321,8 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
  * Without the contribution's declaration (the receiver could not read its catalog), its input reads by its own keys
  * in words, one row per value. Keys that name an identifier only route the press, so they stay under Technical details.
  */
-function describeUndeclaredContributedInput(value: unknown, path: readonly string[] = []): ApprovalActionFieldRow[] {
-  if (isRecord(value)) return Object.entries(value).flatMap(([key, entry]) => describeUndeclaredContributedInput(entry, [...path, key]));
+function describeUndeclaredContributedInput(value: unknown, localId: string, path: readonly string[] = []): ApprovalActionFieldRow[] {
+  if (isRecord(value)) return Object.entries(value).flatMap(([key, entry]) => describeUndeclaredContributedInput(entry, localId, [...path, key]));
   // A list of records has no one-line reading; the raw input under Technical details carries it.
   if (value === undefined || value === null || path.length === 0 || (Array.isArray(value) && value.some(isRecord))) return [];
   const key = path[path.length - 1]!;
@@ -1323,7 +1330,7 @@ function describeUndeclaredContributedInput(value: unknown, path: readonly strin
   const reference = describeApprovalOperandReference(path.join('.'), value);
   return [{ kind: 'value', path: `input.${path.join('.')}`, title: humanizeApprovalKey(path.join('_')),
     value: formatApprovalScalar(value), ...(reference ? { reference }
-      : /(^id|Ids?)$/.test(key) ? { technical: true as const } : {}) }];
+      : /(^id|Ids?)$/.test(key) || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
 }
 
 function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readonly unknown[]): readonly Pick<ActionInputOption, 'label' | 'labelKey'>[] | undefined {
@@ -1979,6 +1986,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
   const confidentialRow = (path: string, title: string): ApprovalActionFieldRow => ({
     kind: 'value', path: path ? `input.${path}` : 'input', title, value: '', valueFormat: 'confidential',
   });
+  const localId = parseQualifiedPluginActionId(request.qualifiedActionId)?.localId;
   const fields = isRecord(redacted) && Object.keys(redacted).length > 0
     ? Object.entries(redacted).map(([key, value]) => ({ key, value }))
     : [{ key: '', value: redacted }];
@@ -2044,7 +2052,8 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       // A structured operand has no one-line reading: its exact literal stays disclosed under Technical details.
       const structured = !reference && typeof value === 'object' && value !== null;
       // Technical details leave `v` out as a schema version, so only a version number may move there.
-      const checkOnly = key === 'v' ? typeof value === 'number' : isTechnicalApprovalKey(key);
+      const checkOnly = key === 'v' ? typeof value === 'number'
+        : isTechnicalApprovalKey(key) || restatesPluginActionName(localId, value);
       rows.push({ kind: 'value', path: key ? `input.${key}` : 'input',
         title: key ? humanizeApprovalKey(key) : 'Arguments', value: reference && typeof value === 'string' ? value : literal,
         ...(reference ? { reference } : {}),

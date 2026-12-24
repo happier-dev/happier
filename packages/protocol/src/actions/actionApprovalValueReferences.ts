@@ -155,7 +155,7 @@ export function readApprovalSavedSecretReference(
   if (inputType && 'hostType' in inputType && inputType.hostType === 'savedSecretReference') {
     return { kind: 'savedSecret', id: value.trim() };
   }
-  if (key === 'savedSecretId') return { kind: 'savedSecret', id: value.trim() };
+  if (key === 'savedSecretId' || key === 'savedSecretRef') return { kind: 'savedSecret', id: value.trim() };
   if (key !== 'secretId') return undefined;
   // Nested operation inputs (notably settings.invoke Voice bindings) carry the canonical shared
   // reference without an input hint. Recognize that value-free namespace here so structured
