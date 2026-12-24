@@ -1,6 +1,8 @@
 import { UsageModelPriceOverridesV1Schema as canonicalUsageModelPriceOverridesV1Schema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { UsageModelPriceReadResultSchema as canonicalUsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { UsageCoachFindingProtocolSchema as canonicalUsageCoachFindingProtocolSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
+import type { UsageCoachFinding } from './actions/dtos/pluginActionDtoSupport.generated.js';
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
 
 export const UsageModelPriceOverridesV1Schema: ProtocolComposableSchema<
@@ -13,7 +15,8 @@ export const UsageModelPriceReadResultSchema: ProtocolComposableSchema<
 > = projectZodProtocolSchema(canonicalUsageModelPriceReadResultSchema);
 
 export { SessionContextUsageSnapshotV1Schema } from '@happier-dev/protocol/usage/contextUsage';
-export { UsageCoachFindingProtocolSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
+/** Typed with the published finding, so an author's emitted declarations can name it. */
+export const UsageCoachFindingProtocolSchema: ProtocolComposableSchema<UsageCoachFinding> = canonicalUsageCoachFindingProtocolSchema;
 export type { UsagePromptCache } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 export { UsageObservationContextSchema, UsageObservationCostSchema, UsageObservationScopeSchema, UsageObservationTokensSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 /** Pure reducers shared by private/public and external chart producers; no Session access. */

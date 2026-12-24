@@ -25,6 +25,7 @@ import { ingestPluginManifestV2, validatePublicPluginManifestPolicy } from '@hap
 import type { PluginManifestIngestionDiagnostic } from '@happier-dev/protocol/plugins/manifest/ingest';
 import type { PluginManifest as ProtocolPluginManifest } from '@happier-dev/protocol/plugins/manifest';
 import { isValidPluginJsonSchemaValue as canonicalIsValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { USAGE_QUERY_INPUT_FIELDS as canonicalUsageQueryInputFields } from '@happier-dev/protocol/inputs/usageQuery';
 import { PluginIdJsonSchema as canonicalPluginIdJsonSchema, PluginIdSchema as canonicalPluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type {
   ComposerContentMediaKindV1,
@@ -66,7 +67,8 @@ export type PluginWorkflowContributionV1 = Readonly<{
 
 /** Typed input declarations use the incumbent Resource and UI-view families. */
 export type PluginInputTypeReferenceV1 = Readonly<NonNullable<ActionInputFieldHint['inputType']>>;
-export { USAGE_QUERY_INPUT_FIELDS } from '@happier-dev/protocol/inputs/usageQuery';
+/** Typed with the published field hint, so an author's emitted declarations can name it. */
+export const USAGE_QUERY_INPUT_FIELDS: readonly ActionInputFieldHint[] = canonicalUsageQueryInputFields;
 
 export type PluginInputTypeContributionV1 = Readonly<{
   id: string;
