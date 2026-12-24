@@ -26,6 +26,9 @@ import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/action
 // The workspace's router: a hosted pane (the Session's Share) navigates through its destination owner.
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { presentSessionAccessFailure } from './presentSessionAccessFailure';
 import { projectSessionAccessPrincipal } from './projectSessionAccessEditorSnapshot';
 import type {
     SessionAccessCandidateRowModel,
@@ -54,6 +57,8 @@ type Page = Readonly<{
     failed: boolean;
     /** The Home's typed answer when the read failed with one. */
     failure?: HomeDomainFailure<string>;
+    /** What the Account search says about its failure. */
+    issue?: SessionAccessUiError;
     loadingMore?: boolean;
     query?: string;
 }>;
@@ -663,6 +668,7 @@ export function useSessionAccessDirectory(input: Readonly<{
     const resolveAccount = React.useCallback(async (
         query: string,
         signal: AbortSignal,
+        reportIncomplete?: () => void,
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
         if (!scope) return [];
         const existing = pagesRef.current.account;
@@ -691,7 +697,12 @@ export function useSessionAccessDirectory(input: Readonly<{
             return applyOperations(next.rows);
         } catch (error) {
             if (currentScope.current === scopeKey && !signal.aborted) {
-                setPages((current) => ({ ...current, account: { ...EMPTY_PAGE, query, failed: true } }));
+                setPages((current) => ({ ...current, account: { ...EMPTY_PAGE, query, failed: true, issue: presentSessionAccessFailure(error) } }));
+                // The section carries the failure and its Retry; the results only say they are incomplete.
+                if (reportIncomplete) {
+                    reportIncomplete();
+                    return [];
+                }
             }
             throw error;
         }
@@ -827,10 +838,10 @@ export function useSessionAccessDirectory(input: Readonly<{
                             failed: false,
                         } };
                     });
-                } catch {
+                } catch (error) {
                     if (currentScope.current !== scopeKey) return;
                     setPages((current) => current.account?.query !== existing.query ? current : ({ ...current, account: {
-                        ...current.account, loadingMore: false, failed: true,
+                        ...current.account, loadingMore: false, failed: true, issue: presentSessionAccessFailure(error),
                     } }));
                 }
             })();
@@ -884,7 +895,6 @@ export function useSessionAccessDirectory(input: Readonly<{
     const sections = React.useMemo(() => {
         if (!enabled) return [];
         const accountPage = pages.account ?? EMPTY_PAGE;
-        const directoryError = { code: 'session_access_directory_failed', message: t('errors.operationFailed'), retryable: true } as const;
         if (teamAddress) {
             const accountRows = teamMemberRows(teamMembers.rows, viewer);
             const groupCandidateRows: readonly SessionAccessCandidateRowModel[] = teamGroups.rows.map((group) => {
@@ -926,7 +936,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             // must not publish a new empty candidate inventory.
             candidates: EMPTY_PAGE.rows,
             status: accountPage.failed ? 'error' : accountPage.loadingMore ? 'refreshing' : 'idle',
-            ...(accountPage.failed ? { error: directoryError } : {}),
+            ...(accountPage.failed && accountPage.issue ? { error: accountPage.issue } : {}),
             cursor: accountPage.nextCursor,
             hasMore: accountPage.nextCursor !== null,
             loadingMore: accountPage.loadingMore ?? false,
@@ -987,6 +997,21 @@ export function useSessionAccessDirectory(input: Readonly<{
         });
         return built.filter((section) => principalKinds.includes(section.kind));
     }, [applyOperations, availability, contextTeamKey, teamRefusals, contextTeams, enabled, groupDisplayNamesKey, groupPage, listedTeams, openedGroupDisplayNames, operationsKey, pages, principalKinds, resolveAccount, resolveGroups, resolveTeams, resolveTeamMember, revision, scopeKey, sharedTeamPage, teamSource, teamQuery, usesInventory, teamAddress, teamGroups.hasMore, teamGroups.rows, teamGroups.status, teamMemberQuery, teamMembers.hasMore, teamMembers.rows, teamMembers.status, viewer, viewerPresentationKey]);
+
+    // A read lost to an outage is asked again when the Home reconnects; a settled refusal is not.
+    const recoverable = sections.filter((section) => section.status === 'error' && section.error?.retryable !== false)
+        .map((section) => section.kind).join(',');
+    const latestRetry = React.useRef(retry);
+    latestRetry.current = retry;
+    React.useEffect(() => {
+        if (!recoverable || !serverId) return undefined;
+        const kinds = recoverable.split(',') as SessionAccessDirectoryKind[];
+        return subscribeHomeAccountChange((event) => {
+            if (event.source === 'connected' && areServerProfileIdentifiersEquivalent(event.serverId, serverId)) {
+                for (const kind of kinds) latestRetry.current(kind);
+            }
+        }, { serverIds: [serverId], reconnect: { readNotCurrent: () => true } });
+    }, [recoverable, serverId]);
 
     const teamContexts = React.useMemo(() => {
         const byId = new Map(contextTeams.map((team) => [team.teamId, team]));

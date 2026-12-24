@@ -3,6 +3,21 @@ import { HappyError } from '@/utils/errors/errors';
 
 export const SERVER_UNREACHABLE_ERROR_CODE = 'server_unreachable';
 
+/** A request held back until its Home answers again, which never happened: it was not sent. */
+export class ServerReachabilityWaitTimeoutError extends Error {
+    constructor() {
+        super('Timed out waiting for server reachability');
+        this.name = 'ServerReachabilityWaitTimeoutError';
+    }
+}
+
+export class ServerReachabilityOfflineError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'ServerReachabilityOfflineError';
+    }
+}
+
 export function isBrowserOffline(): boolean {
     return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
@@ -15,6 +30,7 @@ export function isFetchTransportFailure(message: string, isTypeError: boolean): 
 export function readServerUnreachableFetchCode(error: unknown): typeof SERVER_UNREACHABLE_ERROR_CODE | null {
     return (error instanceof Error && isFetchTransportFailure(error.message, error instanceof TypeError))
         || (error instanceof HappyError && error.kind === 'network' && error.code === 'endpoint_offline')
+        || error instanceof ServerReachabilityOfflineError || error instanceof ServerReachabilityWaitTimeoutError
         ? SERVER_UNREACHABLE_ERROR_CODE : null;
 }
 

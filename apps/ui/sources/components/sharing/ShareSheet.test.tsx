@@ -610,6 +610,16 @@ describe('ShareSheet full presentation', () => {
         await screen.pressByTestIdAsync('document-share-search-empty-find-friends');
         expect(routerPush).toHaveBeenCalledWith('/friends');
     });
+    it('does not claim that no one matches when the people search could not run', async () => {
+        const lost: ShareSheetModel = { ...model, directory: { query: 'zed', sections: [{
+            kind: 'account', title: 'People', status: 'error', error: { code: 'server_unreachable', message: 'Offline', retryable: true },
+            cursor: null, hasMore: false, loadingMore: false, candidates: [],
+            resolveCandidates: async (_query, _signal, reportIncomplete) => { reportIncomplete?.(); return []; } }] } };
+        const section = buildShareSheetSelectionStep({ host: SHARE_SHEET_HOST, model: lost, actions, adapter, presentation: 'compact',
+            onExpand: noop, idPrefix: '', revealSuggestions: true }).sections.find(entry => entry.id === 'directory:account');
+        if (section?.kind !== 'dynamic') throw new Error('people suggestions missing');
+        expect(await section.resolve('zed', new AbortController().signal)).toEqual({ options: [], emptyHint: t('shareSheet.searchIncomplete') });
+    });
     it('does not ask to connect first when the search only finds someone who already has access', async () => {
         const bob = { ref: { kind: 'account', accountId: 'bob' }, key: 'account:bob', displayName: 'Bob', accessibilityLabel: 'Bob' } as const;
         const added: ShareSheetModel = { ...model, grants: [{

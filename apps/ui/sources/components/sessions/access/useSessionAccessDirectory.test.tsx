@@ -8,6 +8,8 @@ import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { t } from '@/text';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 
@@ -48,8 +50,8 @@ function Probe(props: Readonly<{
     return null;
 }
 
-async function serveAccountSearch(total: number) {
-    const home = await upsertServerProfile({ serverUrl: 'https://session-access-directory.example.test' });
+async function serveAccountSearch(total: number, serverUrl = 'https://session-access-directory.example.test') {
+    const home = await upsertServerProfile({ serverUrl });
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
         token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`,
     });
@@ -256,6 +258,32 @@ describe('useSessionAccessDirectory', () => {
             { kind: 'group', teamId: 'team-b', groupId: 'group-b1' },
         ]));
         expect(finalSource.hasMore).toBe(false);
+    });
+
+    it('names an outage alike for People and Teams, and asks both again when the Home reconnects', async () => {
+        const { serverId } = await serveAccountSearch(1, 'https://session-access-outage.example.test');
+        const online = vi.mocked(runTeamAction);
+        online.mockResolvedValue({ kind: 'failed', failure: { kind: 'unreachable', code: null, retryable: true } } as never);
+        setRuntimeFetch(async (input) => {
+            if (new URL(String(input)).pathname === '/v1/user/search') throw new TypeError('Failed to fetch');
+            return Response.json({});
+        });
+        let latest!: SessionAccessDirectory;
+        await renderScreen(<Probe serverId={serverId} onValue={(value) => { latest = value; }} />);
+        const section = (kind: 'account' | 'team') => latest.sections.find((candidate) => candidate.kind === kind)!;
+        const reportIncomplete = vi.fn();
+        await act(async () => {
+            await expect(section('account').resolveCandidates!('candidate_', new AbortController().signal, reportIncomplete)).resolves.toEqual([]);
+        });
+        expect(reportIncomplete).toHaveBeenCalled();
+        const outage = { status: 'error', error: { message: t('teams.unavailable.offline'), retryable: true } };
+        await vi.waitFor(() => expect(section('team')).toMatchObject(outage));
+        expect(section('account')).toMatchObject(outage);
+
+        online.mockResolvedValue({ kind: 'succeeded', value: { items: [team('team-a')], nextCursor: null } } as never);
+        await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }); });
+        await vi.waitFor(() => expect(section('team').status).toBe('idle'));
+        expect(section('account')).toMatchObject({ status: 'idle' });
     });
 
     it('keeps a partial Team page and retries its exact continuation', async () => {

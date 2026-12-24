@@ -219,13 +219,13 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // whose existence is unknown stay out until they resolve: a heading that appears and then empties
         // moved everything below it twice on every open (RUX-11.2).
         showSkeletonsOnFirstLoad: input.directoryKind !== undefined,
-        options: (rows, query) => {
+        options: (rows, query, incomplete) => {
             const options = candidateOptions(rows);
             // Only friends and teammates can be found, so a people search that finds no one says so and leads to
             // connecting first (the people directory's own empty prompt), instead of a bare "No matches". Someone
             // found who already has access is shown under Who has access, not as a reason to connect.
             const typed = query.trim();
-            const noOne = source.kind === 'account' && source.resolveCandidates !== undefined && typed !== '' && rows.length === 0;
+            const noOne = !incomplete && source.kind === 'account' && source.resolveCandidates !== undefined && typed !== '' && rows.length === 0;
             return noOne ? [{ id: 'search-empty', label: host.noMatchingPeople(typed), disabled: true,
                 content: <ShareConnectedPeoplePrompt host={host} query={typed} testID={`${idPrefix}${ns}-search-empty`} /> }] : options;
         },
@@ -262,6 +262,11 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // Directories that failed for one cause (Groups are found through the Teams) say it once, with the last
     // directory that carries it: the Teams, whose read it was.
     const failureOwner = new Map<string, ShareDirectoryKind>();
+    const retryAllFailedLike = (message: string) => {
+        for (const section of model.directory.sections) {
+            if (section.status === 'error' && section.error?.message === message) actions.retryDirectory(section.kind);
+        }
+    };
     for (const kind of SHARE_DIRECTORY_KINDS) {
         const failed = model.directory.sections.find((section) => section.kind === kind);
         if (failed?.status === 'error' && failed.error) failureOwner.set(failed.error.message, kind);
@@ -296,7 +301,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
                     testID={`${idPrefix}${ns}-directory-refusal-action:${kind}`} onPress={resolution.onPress} /> } : { disabled: true }),
         } : { id: `retry:${kind}`, label: failure.message, labelLines: 0,
             rightAccessoryOutsidePressable: true, rightAccessory: () => <ShareRowAction useHost={host.useGrantRowPresentation} label={host.text('common.retry')}
-                testID={`${idPrefix}${ns}-directory-retry:${kind}`} onPress={() => actions.retryDirectory(kind)} /> };
+                testID={`${idPrefix}${ns}-directory-retry:${kind}`} onPress={() => retryAllFailedLike(failure.message)} /> };
         if (browseRow) controls.push({ id: `browse:${kind}`,
             label: host.text(kind === 'account' ? 'shareSheet.browsePeople' : kind === 'team' ? 'shareSheet.browseTeams' : 'shareSheet.browseGroups'),
             icon: () => <host.Icon name="users" />,

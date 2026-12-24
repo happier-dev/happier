@@ -15,7 +15,7 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
     title: string;
     resolverKey: string;
     showSkeletonsOnFirstLoad: boolean;
-    options: (rows: readonly TRow[], query: string) => readonly SelectionListOption[];
+    options: (rows: readonly TRow[], query: string, incomplete?: boolean) => readonly SelectionListOption[];
 }>): SelectionListSectionDescriptor {
     const { source } = input;
     if (source.status === 'loading' || source.status === 'refreshing') {
@@ -35,7 +35,7 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
             const rows = source.resolveCandidates
                 ? await source.resolveCandidates(query, signal, reportIncomplete)
                 : source.candidates;
-            const options = input.options(rows, query);
+            const options = input.options(rows, query, incomplete);
             return {
                 options,
                 ...(incomplete && options.length === 0 && query.trim() && input.incompleteLabel

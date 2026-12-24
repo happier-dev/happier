@@ -27,23 +27,11 @@ import { delayUnlessAborted } from '@/utils/timing/time';
 
 import { createNotAuthenticatedError } from './authErrors';
 import { recordFailedHomeReach } from './homeReachFailures';
-import { isBrowserOffline } from './transientConnectivityErrors';
+import { isBrowserOffline, ServerReachabilityOfflineError, ServerReachabilityWaitTimeoutError } from './transientConnectivityErrors';
 import { readServerReachabilityBackgroundRetryMs } from './serverReachabilityTuning';
 import { isAbortError } from '@/sync/http/abortError';
 
-export class ServerReachabilityWaitTimeoutError extends Error {
-    constructor() {
-        super('Timed out waiting for server reachability');
-        this.name = 'ServerReachabilityWaitTimeoutError';
-    }
-}
-
-export class ServerReachabilityOfflineError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = 'ServerReachabilityOfflineError';
-    }
-}
+export { ServerReachabilityOfflineError, ServerReachabilityWaitTimeoutError };
 
 const DEFAULT_SERVER_RESTARTING_RETRY_AFTER_MS = 10_000;
 

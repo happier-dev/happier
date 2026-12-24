@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessHttpFailure';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
@@ -134,6 +135,10 @@ export function presentSessionAccessFailure(
     }
     if (error instanceof HappyError) {
         return { code: error.code ?? 'session_access_failed', message: error.message, retryable: error.canTryAgain };
+    }
+    const transportFailure = readHomeTransportFailure(error);
+    if (transportFailure) {
+        return { code: transportFailure, message: t('teams.unavailable.offline'), retryable: true };
     }
     return { code: 'session_access_failed', message: t('errors.operationFailed'), retryable: true };
 }

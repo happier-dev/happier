@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
 import { HappyError } from '@/utils/errors/errors';
-import { isExplicitlyRetryableError, isTransientConnectivityError, shouldRetryError } from './transientConnectivityErrors';
+import { ServerReachabilityOfflineError, ServerReachabilityWaitTimeoutError } from './serverReachabilitySupervisorPool';
+import { SERVER_UNREACHABLE_ERROR_CODE, isExplicitlyRetryableError, isTransientConnectivityError, readServerUnreachableFetchCode, shouldRetryError } from './transientConnectivityErrors';
 
 describe('connectivity retry policy', () => {
     it('recognizes native fetch failure at the shared owner', () => {
         expect(isTransientConnectivityError(new TypeError('Network request failed'))).toBe(true);
+    });
+
+    it('reads a request held back because the Home is offline as an unreachable Home', () => {
+        expect(readServerUnreachableFetchCode(new ServerReachabilityOfflineError('Server unreachable'))).toBe(SERVER_UNREACHABLE_ERROR_CODE);
+        expect(readServerUnreachableFetchCode(new ServerReachabilityWaitTimeoutError())).toBe(SERVER_UNREACHABLE_ERROR_CODE);
+        expect(readServerUnreachableFetchCode(new Error('Server request refused'))).toBeNull();
     });
 
     it('keeps explicit endpoint-offline and terminal auth failures terminal', () => {
