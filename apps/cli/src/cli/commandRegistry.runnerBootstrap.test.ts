@@ -1,6 +1,6 @@
 import fastify from 'fastify';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -126,38 +126,45 @@ describe('admitted runner command selection', () => {
 
   it('keeps daemon-materialized launch secrets out of transcripts and logs while the runner command runs', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-command-secrets-'));
-    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
     reloadConfiguration();
     // Dummy values standing in for a Connected Account env key and a runtime-home file credential.
     const envCredential = 'dummy-bootstrap-connected-env-key';
     const fileCredential = 'dummy-bootstrap-runtime-home-token';
     const bootstrap = await createRecordedAdmittedBootstrap('codex', codexManifest, [envCredential, fileCredential]);
+    const launchEnv = createEnvKeyScope(Object.keys(bootstrap.childEnv));
     const sessionId = 'already-running-secret-redaction';
     const lock = await acquireSessionRunnerLock({ sessionId });
     if (!lock.ok) throw new Error('Unable to establish the running Session fixture');
     const runnerExit = new Error('fixture-runner-exit');
     const echoed = { type: 'tool-result', output: `OPENAI_API_KEY=${envCredential}\n${fileCredential}\ncontrol-ok` };
-    const redactedWhileRunning: Array<{ transcript: unknown; logs: string[] }> = [];
+    const redactedWhileRunning: Array<{ transcript: unknown; logs: string[]; environmentNames: string[] }> = [];
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw runnerExit; });
     // The existing-Session refusal is reported while the runner command still owns redaction.
     const presentation = vi.spyOn(console, 'error').mockImplementation(() => {
       redactedWhileRunning.push({
         transcript: redactTranscriptSecrets(echoed),
         logs: [redactBugReportSensitiveText(envCredential), redactBugReportSensitiveText(fileCredential)],
+        environmentNames: Object.keys(process.env),
       });
     });
     const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
     try {
-      env.patch({ [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: bootstrap.authorization.bootstrapFilePath });
+      const launchFile = await readFile(bootstrap.authorization.bootstrapFilePath, 'utf8');
+      expect(launchFile).not.toContain(envCredential);
+      expect(launchFile).not.toContain(fileCredential);
+      launchEnv.patch(bootstrap.childEnv);
       await expect(dispatchCli({
         args: ['codex', '--started-by', 'daemon', '--existing-session', sessionId],
         rawArgv: [], terminalRuntime: null,
       })).rejects.toBe(runnerExit);
-      expect(redactedWhileRunning[0]).toEqual({
+      expect(redactedWhileRunning[0]).toMatchObject({
         transcript: { type: 'tool-result', output: 'OPENAI_API_KEY=[redacted]\n[redacted]\ncontrol-ok' },
         logs: ['[REDACTED]', '[REDACTED]'],
       });
+      // What the runner starts next inherits neither the values nor their carrier.
+      expect(redactedWhileRunning[0]!.environmentNames).not.toContain('HAPPIER_SESSION_LAUNCH_SECRET_VALUES');
       expect(redactTranscriptSecrets(echoed)).toBe(echoed);
       expect(redactBugReportSensitiveText(envCredential)).toBe(envCredential);
       expect(redactBugReportSensitiveText(fileCredential)).toBe(fileCredential);
@@ -167,6 +174,7 @@ describe('admitted runner command selection', () => {
       fatal.mockRestore();
       await lock.release();
       await bootstrap.cleanupBootstrapFile();
+      launchEnv.restore();
       env.restore();
       reloadConfiguration();
       await rm(happyHomeDir, { recursive: true, force: true });

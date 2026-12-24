@@ -450,12 +450,6 @@ export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictO
     /** A protected requester's Account ACP definition, admitted by the daemon; launch material stays daemon-held. */
     configuredAcp: z.optional(ConfiguredAcpLaunchFactsV1Schema),
   })),
-  /**
-   * The secret values the daemon materialized into this launch (its launch redaction lease:
-   * Profile saved secrets, Provider binding credentials, managed and request-auth credentials).
-   * The runner writes the Session transcript and keeps them out of it for the Session's life.
-   */
-  transcriptSecretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 
 export type AgentRuntimeRunnerBootstrapV1 = z.infer<typeof AgentRuntimeRunnerBootstrapV1Schema>;

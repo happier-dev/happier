@@ -12,6 +12,7 @@ import {
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY,
+  takeSessionLaunchSecretValues,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import type { BackendTargetRefV2Input, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 
@@ -279,11 +280,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       if (bootstrap && bootstrap.descriptor.backendId !== params.backendIdForSessionRuntime.trim()) {
         throw new Error('Runner bootstrap does not match the selected Agent command');
       }
-      if (bootstrap?.transcriptSecretValues?.length) {
+      const launchSecretValues = takeSessionLaunchSecretValues(sessionEnvironment);
+      if (launchSecretValues.length) {
         // The daemon materialized these secrets into this launch. This process spawns the Agent
         // and writes its transcript, so they stay redacted for the Session command's life.
         const { beginSessionLaunchSecretRedaction } = await import('@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction');
-        daemonLaunchSecretRedaction = beginSessionLaunchSecretRedaction(bootstrap.transcriptSecretValues);
+        daemonLaunchSecretRedaction = beginSessionLaunchSecretRedaction(launchSecretValues);
       }
       // The admitted bootstrap is the sole daemon→runner selection carrier.
       // Its declaration identifies the contribution; launch retains the selected

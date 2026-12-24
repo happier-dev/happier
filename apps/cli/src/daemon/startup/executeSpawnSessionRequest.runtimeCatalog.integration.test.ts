@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 import { z } from 'zod/mini';
 import { access, mkdtemp, rm } from 'node:fs/promises';
@@ -1591,7 +1592,7 @@ describe('executeSpawnSessionRequest', () => {
     });
     let runnerTranscriptSecretValues: readonly string[] | undefined;
     vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
-      runnerTranscriptSecretValues = input.runnerAgentSessionBootstrapAuthorization?.bootstrap?.transcriptSecretValues;
+      runnerTranscriptSecretValues = takeSessionLaunchSecretValues({ ...input.extraEnvForChildWithMessage });
       events.push('spawn');
       return { type: 'success', sessionId: 'session-1' };
     });
@@ -1653,7 +1654,7 @@ describe('executeSpawnSessionRequest', () => {
     });
     let runnerTranscriptSecretValues: readonly string[] | undefined;
     vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
-      runnerTranscriptSecretValues = input.runnerAgentSessionBootstrapAuthorization?.bootstrap?.transcriptSecretValues;
+      runnerTranscriptSecretValues = takeSessionLaunchSecretValues({ ...input.extraEnvForChildWithMessage });
       return { type: 'success', sessionId: 'session-1' };
     });
 

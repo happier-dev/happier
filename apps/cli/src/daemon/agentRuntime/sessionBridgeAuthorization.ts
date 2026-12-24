@@ -8,7 +8,11 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
-import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+import {
+  HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
+  HAPPIER_SESSION_LAUNCH_SECRET_VALUES_ENV_KEY,
+  encodeSessionLaunchSecretValues,
+} from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 export { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import {
   AgentRuntimeDaemonSessionDescriptorV1Schema,
@@ -570,7 +574,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
     | typeof HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY
     | typeof HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
     string
-  >>;
+  >> & Readonly<Partial<Record<typeof HAPPIER_SESSION_LAUNCH_SECRET_VALUES_ENV_KEY, string>>>;
   cleanupBootstrapFile(): Promise<void>;
 }>> {
   const descriptor =
@@ -597,8 +601,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
   const { projectRequesterLaunchCatalogs } = await import('./requesterLaunchCatalogs');
   const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
     requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs),
-    ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}),
-    ...(params.transcriptSecretValues?.length ? { transcriptSecretValues: [...params.transcriptSecretValues] } : {}) });
+    ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}) });
   await writePrivateBearerFile({
     path: bootstrapFilePath,
     contents: `${JSON.stringify(bootstrap)}\n`,
@@ -615,6 +618,9 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
         bootstrapFilePath,
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]:
         authorityFilePath,
+      ...(params.transcriptSecretValues?.length ? {
+        [HAPPIER_SESSION_LAUNCH_SECRET_VALUES_ENV_KEY]: encodeSessionLaunchSecretValues(params.transcriptSecretValues),
+      } : {}),
     }),
     cleanupBootstrapFile: async () => {
       await removePrivateBearerFile(bootstrapFilePath)

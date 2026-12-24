@@ -7504,8 +7504,9 @@ is logged.
 A Session's launch secrets reach the same redactor in the process that writes its
 transcript. For a daemon-spawned Session the daemon writes its launch redaction
 lease (Profile saved secrets, Provider binding credentials, managed and
-request-auth credentials materialized before spawn) into the runner bootstrap as
-`transcriptSecretValues`; the runner registers them when it reads the bootstrap.
+request-auth credentials materialized before spawn) into the runner's private
+environment, never into the bootstrap file; the runner takes them out of its
+environment and registers them before it starts the Agent.
 A foreground Session registers secrets from its Profile, Connected Account and
 Provider admissions, including material acquired for late or retained launches.
 `beginSessionLaunchSecretRedaction`
