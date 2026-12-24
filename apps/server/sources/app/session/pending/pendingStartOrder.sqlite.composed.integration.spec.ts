@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import { encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER,
+import tweetnacl from 'tweetnacl';
+import { deriveAccountMachineKeyFromRecoverySecret, encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER,
     SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
@@ -16,10 +17,14 @@ import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSoc
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { writeSessionDataKeyEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
+import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createHostRuntimeActivityProjection } from '../../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { sendSessionMessage } from '../../../../../cli/src/session/services/sendSessionMessage';
 import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
@@ -36,21 +41,33 @@ describe('a message that starts a stopped Session', () => {
 
     // The App hands the message to the Session's computer, which gives it to the Home itself or through its Account.
     it.each([
-        ['the computer', 'after_foreground_ready'], ['the computer', 'after_runtime_idle'],
-        ['the Account', 'after_foreground_ready'], ['the Account', 'after_runtime_idle'],
-    ] as const)('goes behind the one that already waits, to an Agent that reports no activity (through %s, %s)', async (through, deliveryTiming) => {
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        ['the computer', 'after_foreground_ready', 'plain'], ['the computer', 'after_runtime_idle', 'plain'],
+        ['the Account', 'after_foreground_ready', 'plain'], ['the Account', 'after_runtime_idle', 'plain'],
+        ['the computer', 'after_foreground_ready', 'e2ee'], ['the Account', 'after_foreground_ready', 'e2ee'],
+    ] as const)('goes behind the one that already waits, to an Agent that reports no activity (through %s, %s, %s)', async (through, deliveryTiming, mode) => {
+        const secret = new Uint8Array(32).fill(7);
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(
+            tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey), encryptionMode: mode } });
         const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+        const machineKey = await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials, mode });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            ...(machineKey.mode === 'e2ee'
+                ? { metadata: encodeBase64(encrypt(machineKey.dataKey, 'dataKey', {})), dataEncryptionKey: decodeBase64(machineKey.dataEncryptionKey) }
+                : { metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
         const machineTarget = { homeId, accountId: owner.id, machineId: machine.id, installationId: machine.installationId! };
-        const { id: sessionId } = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
-            active: false, currentStorageState: 'hosted', metadata: JSON.stringify({ machineId: machine.id, path: '/repo', claudeSessionId: 'native-session',
-                runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) } });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
+        const metadata = { machineId: machine.id, path: '/repo', claudeSessionId: 'native-session',
+            runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+        const { id: sessionId } = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: mode,
+            active: false, currentStorageState: 'hosted',
+            metadata: resource.mode === 'e2ee' ? encodeBase64(encrypt(resource.dataKey, 'dataKey', metadata)) : JSON.stringify(metadata) } });
+        if (resource.mode === 'e2ee') expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId, recipientAccountId: owner.id,
+            encryptedDataKey: decodeBase64(resource.dataEncryptionKey), markRecipientChanged: false }))).toMatchObject({ ok: true });
         await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { ...machineTarget, sessionId } } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId, data: 'fixture-access' } });
-        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
             data: { clientType: 'machine-scoped', machineId: machine.id, authAuthority: 'present_user',
                 [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }), { handshake: { auth: { token } } });
@@ -66,9 +83,11 @@ describe('a message that starts a stopped Session', () => {
         const uninstall = installAxiosFastifyAdapter({ app, origin });
         try {
             // Sent while the computer was away, under "Only if machine is online".
+            const earlier = { role: 'user', content: { type: 'text', text: 'The earlier one' } };
             const waiting = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`, headers: { authorization: `Bearer ${token}` },
                 payload: { localId: 'earlier', messageRole: 'user', targetMachineId: machine.id, requestedAction: { v: 1, kind: 'enqueue' },
-                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The earlier one' } } } } });
+                    ...(resource.mode === 'e2ee' ? { ciphertext: encodeBase64(encrypt(resource.dataKey, 'dataKey', earlier)) }
+                        : { content: { t: 'plain', v: earlier } }) } });
             expect(waiting.statusCode, waiting.body).toBe(200);
             const readStart = () => db.session.findUniqueOrThrow({ where: { id: sessionId },
                 select: { pendingActivationRequestId: true, pendingActivationStatus: true } });
@@ -76,12 +95,12 @@ describe('a message that starts a stopped Session', () => {
 
             let start: Awaited<ReturnType<typeof readStart>> | undefined;
             const sent = await runWithServerHttpBaseUrl(origin, () => sendSessionMessage({
-                credentials: { token, encryption: null }, idOrPrefix: sessionId, localId: 'later', message: 'The later one',
+                credentials, idOrPrefix: sessionId, localId: 'later', message: 'The later one',
                 requestedAction: { v: 1, kind: 'enqueue' }, wait: false, timeoutMs: 5_000, explicitMessageSend: true,
                 executionAuthority: 'present_user', targetMachineId: machine.id, serverIdentityId: homeId,
                 serverFeaturesSnapshot: FeaturesResponseSchema.parse({ features: {}, capabilities: {
                     serverIdentity: { serverIdentityId: homeId },
-                    encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+                    encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
                     session: { pendingInput: { protocolVersion: 5 } } } }),
                 ...(through === 'the computer' ? {
                     inputAdmission: buildTrustedHostSessionInputAdmissionV1('ui', { requestRef: 'later', origin: null,
