@@ -15,6 +15,7 @@ import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
 import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
@@ -186,6 +187,17 @@ it('gets the computer from the next provider when the first one made nothing, an
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
     expect(vendor.calls.map(({ call }) => call)).toContain(`DELETE /api/v1/sandboxes/${sandboxId}`);
     expect(new Set(vendor.calls.map(({ key }) => key))).toEqual(new Set(['key-of-second']));
+}, 120_000);
+
+it('ends the Run with no provider left when the bill at every one is unpaid, and tells the operator why', async () => {
+    const { vendor, run, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    vendor.answersCreate = noCredit;
+    start();
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' }); }, soon);
+    const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    const unpaid = { lastStart: { result: 'failed', code: 'native_billing_required' } };
+    expect(await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date() }))
+        .toMatchObject({ ok: true, result: { providers: [unpaid, unpaid] } });
 }, 120_000);
 
 it.each(['after', 'before'] as const)('makes one computer at the first provider when its answer gets lost %s it was made', async losesCreate => {

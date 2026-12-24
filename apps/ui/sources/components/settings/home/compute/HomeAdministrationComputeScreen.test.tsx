@@ -146,6 +146,16 @@ describe('Cloud computers', () => {
         expect(line('second')).toBe('homeGovernance.compute.startFailed · homeGovernance.compute.stateActive · homeGovernance.compute.noPrice');
     });
 
+    it('says at the provider that its bill is unpaid, in the list and on its own page', async () => {
+        const home = await openHome({ read: { providers: [provider('first', boat, { lastStart: { result: 'failed', at: Date.now(), code: 'native_billing_required' } })] } });
+        const list = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(list, 'home-compute-provider:first');
+        expect(list.getTextContent()).toContain('homeGovernance.compute.billUnpaid');
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-last-start');
+        expect(page.getTextContent()).toContain('homeGovernance.compute.billUnpaid');
+    });
+
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);

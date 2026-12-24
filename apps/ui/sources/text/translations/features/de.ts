@@ -9885,6 +9885,7 @@ const de: typeof en = {
         thisMonth: 'in diesem Monat',
         keyMissing: 'Kein Schlüssel',
         startFailed: 'Letzter Start fehlgeschlagen',
+        billUnpaid: 'Kein Guthaben oder offene Rechnung beim Anbieter',
         unknownProvider: 'Dieses Home enthält diesen Anbieter nicht mehr',
         emptyTitle: 'Computer für alle auf diesem Home',
         emptyBody: ({ providers }: { providers: string }) => `Verbinde einen Anbieter (${providers}). Danach starten alle Computer über die Maschinenauswahl, und niemand sieht den Schlüssel.`,

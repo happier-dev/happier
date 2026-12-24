@@ -9773,6 +9773,7 @@ const zhHans: typeof en = {
         thisMonth: '本月',
         keyMissing: '没有密钥',
         startFailed: '上次启动失败',
+        billUnpaid: '提供商处余额不足或有未付账单',
         unknownProvider: '此 Home 已不再包含该提供商',
         emptyTitle: '供此 Home 所有人使用的电脑',
         emptyBody: ({ providers }: { providers: string }) => `连接提供商（${providers}）。之后大家可以在机器选择器中启动电脑，而且没有人能看到密钥。`,

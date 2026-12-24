@@ -9876,6 +9876,7 @@ const ca: typeof en = {
         thisMonth: 'aquest mes',
         keyMissing: 'Sense clau',
         startFailed: 'L’últim inici ha fallat',
+        billUnpaid: 'Sense saldo o factura pendent al proveïdor',
         unknownProvider: 'Aquesta Home ja no inclou aquest proveïdor',
         emptyTitle: 'Ordinadors per a tothom d’aquesta Home',
         emptyBody: ({ providers }: { providers: string }) => `Connecta un proveïdor (${providers}). Després, cadascú inicia ordinadors des del selector de màquines i ningú no veu la clau.`,

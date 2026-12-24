@@ -9870,6 +9870,7 @@ const pt: typeof en = {
         thisMonth: 'este mês',
         keyMissing: 'Sem chave',
         startFailed: 'O último início falhou',
+        billUnpaid: 'Sem saldo ou fatura por pagar no fornecedor',
         unknownProvider: 'Este Home já não inclui este fornecedor',
         emptyTitle: 'Computadores para todos neste Home',
         emptyBody: ({ providers }: { providers: string }) => `Ligue um fornecedor (${providers}). Depois, cada pessoa inicia computadores no seletor de máquinas e ninguém vê a chave.`,

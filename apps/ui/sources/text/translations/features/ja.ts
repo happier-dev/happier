@@ -9833,6 +9833,7 @@ const ja: typeof en = {
         thisMonth: '今月',
         keyMissing: 'キーなし',
         startFailed: '前回の起動に失敗',
+        billUnpaid: 'プロバイダーの残高不足または未払いの請求',
         unknownProvider: 'このホームにはこのプロバイダーがもうありません',
         emptyTitle: 'このホームの全員のためのコンピューター',
         emptyBody: ({ providers }: { providers: string }) => `プロバイダー（${providers}）を接続します。その後は全員がマシンの選択画面からコンピューターを起動でき、キーは誰にも見えません。`,

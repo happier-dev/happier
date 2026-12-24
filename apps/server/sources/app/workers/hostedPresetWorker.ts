@@ -34,7 +34,7 @@ import {
     SandboxCreditError,
     settleHostedSandboxLeaseInTx,
 } from '@/app/sandboxes/sandboxLedger';
-import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, reopenHomeComputerInTx, reserveHomeComputerInTx,
+import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, recordHomeProviderRefusalInTx, reopenHomeComputerInTx, reserveHomeComputerInTx,
     selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -405,10 +405,15 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
         // A refused wake releases the hold and stays stopped. Without an answer the computer may be on:
         // the hold stays, and the next look finishes this Start or the person's Stop with it.
         if (error instanceof ManagedMachineNativeRefusal) {
-            await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
-                leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
-            })).catch(input.onError);
-            await withdrawHostedStart(row, error);
+            await inTx(async tx => {
+                await settleHostedSandboxLeaseInTx(tx, {
+                    leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
+                });
+                await recordHomeProviderRefusalInTx(tx, { provider: held.provider, code: error.code, at: input.now() });
+            }).catch(input.onError);
+            // Why this Home's own provider account refuses is for its operator, unless the computer itself is gone.
+            const isGone = error instanceof HostedMachineGoneError || error.code === 'resource_absent_under_current_key';
+            await withdrawHostedStart(row, isGone ? error : new ManagedMachineNativeRefusal('provider_unavailable'));
         }
         throw error;
     }
@@ -1178,9 +1183,10 @@ async function provisionPrivateHostedPreset(
             await assertHostedPresetRunStillQueuedInTx(tx, {
                 homeId: job.homeId, runId, requesterAccountId: job.requesterAccountId, presetId: job.presetId,
             });
-            return await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: managedId, size: arm.funding.size, now: clockNow() });
+            return await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: managedId, size: arm.funding.size,
+                refusal: receipt.code, now: clockNow() });
         }, sandboxReserveTx);
-        if (!next) throw new ManagedMachineNativeRefusal(receipt.code);
+        if (!next || next === 'none_left') throw new ManagedMachineNativeRefusal('provider_unavailable');
         return await provisionPrivateHostedPreset(job, { ...lease, provider: next.id }, clockNow, signal);
     }
     if (receipt.nativeResult.kind !== 'bound') throw new ManagedMachineError('provider_unavailable');
@@ -1589,10 +1595,12 @@ export function startHostedPresetWorker(options: Readonly<{
             const home = await loadHomeCompute();
             const next = await inTx(async tx => {
                 await input.assertCurrentInTx(tx);
-                return await moveToNextHomeProviderInTx(tx, home, { managedMachineId: input.managed.id, now: clockNow() });
+                return await moveToNextHomeProviderInTx(tx, home, { managedMachineId: input.managed.id, refusal: error.code, now: clockNow() });
             }, sandboxReserveTx);
             if (!next) throw error;
             onError(error);
+            // The operator sees what each provider said; for the person there is none left.
+            if (next === 'none_left') throw new ManagedMachineNativeRefusal('provider_unavailable');
             await makeHostedComputer({ ...input, managed: projectManagedMachine(next), presetContent: readManagedOpaquePresetContent(next) });
         }
     }

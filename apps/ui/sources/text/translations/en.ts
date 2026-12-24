@@ -10815,6 +10815,7 @@ const enSession = {
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
       spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
+      provider_bill_unpaid: "The account at the cloud provider has no credit left or an unpaid bill. Check the billing there, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",
       resource_mismatch: "The request does not match the current resource. Review the selection before retrying.",
       action_outcome_unknown: "The external operation could not be confirmed. Check its status before retrying.",

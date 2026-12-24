@@ -6,6 +6,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
 import { db } from '@/storage/db';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -67,7 +68,14 @@ async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[
     const control = async (managedId: string, action: 'power.set' | 'delete', input: object) => await post('/v1/machines/managed/controller/admit-control',
         { action: `machines.managed.${action}`, requestId: randomUUID(), input: { homeId, managedId, when: 'now', expectedRevision: (await row(managedId)).intentRevision, ...input } });
     const online = async (id: string) => (await db.machine.findUniqueOrThrow({ where: { id: (await row(id)).enrolledMachineId! } })).active;
-    return { web, press, row, lease, signedIn, control, online, errors };
+    /** What the operator's page says about the last start at each provider. */
+    const lastStarts = async () => {
+        const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const read = await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date() });
+        if (!read.ok) throw new Error(read.error);
+        return Object.fromEntries(read.result.providers.map(({ entry, lastStart }) => [entry.id, lastStart]));
+    };
+    return { web, press, row, lease, signedIn, control, online, errors, lastStarts };
 }
 
 it('makes a Boat computer, stops it, starts the same one with Happier back on it, and deletes it', async () => {
@@ -112,6 +120,29 @@ it.each([
     await vi.waitFor(async () => { expect((await lease(id)).provider).toBe('second'); }, { timeout: 30_000 });
     expect(web.state.created).toBe(0);
 }, 60_000);
+
+it('tells the person that no provider can start it, and the operator that the bill at each of them is unpaid', async () => {
+    const { web, press, row, signedIn, control, errors, lastStarts } = await openHome('small', ['first', 'second']);
+    const unpaid = { result: 'failed', code: 'native_billing_required' };
+    web.state.refusesCreate = { status: 402, code: 'billing_required' };
+    const refused = await press();
+    await vi.waitFor(async () => { expect((await row(refused)).admittedInput, errors()).toMatchObject({ homeCreation: { errorCode: 'provider_unavailable' } }); }, { timeout: 30_000 });
+    expect(await lastStarts()).toMatchObject({ first: unpaid, second: unpaid });
+
+    // The operator paid. The next computer starts, and its provider has nothing to tell any more.
+    web.state.refusesCreate = undefined;
+    const id = await press();
+    await signedIn(id);
+    expect(await lastStarts()).toEqual({ first: { result: 'started', at: expect.any(Number) }, second: expect.objectContaining(unpaid) });
+
+    await control(id, 'power.set', { intent: 'stop' });
+    await vi.waitFor(async () => { expect(await row(id), errors()).toMatchObject({ desired: 'stop' }); expect([...web.sandboxes.values()][0]!.state).toBe('archived'); }, { timeout: 30_000 });
+    await worker!.settled();
+    web.state.refusesResume = { status: 402, code: 'billing_required' };
+    await control(id, 'power.set', { intent: 'start' });
+    await vi.waitFor(async () => { expect((await row(id)).admittedInput, errors()).toMatchObject({ refusedStart: { errorCode: 'provider_unavailable' } }); }, { timeout: 30_000 });
+    expect(await lastStarts()).toMatchObject({ first: unpaid });
+}, 120_000);
 
 it.each(['after', 'before'] as const)('makes one computer when the answer gets lost %s Boat made it', async losesCreate => {
     const { web, press, lease, signedIn } = await openHome('small', ['first', 'second']);

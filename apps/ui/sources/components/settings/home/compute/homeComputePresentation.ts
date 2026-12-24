@@ -59,11 +59,20 @@ export function homeComputeTotals(read: HomeComputeReadV1) {
   };
 }
 
+/** What the provider wants from the operator before it starts anything again; null when it said nothing the operator can act on. */
+export function homeComputeStartRefusal(row: HomeComputeProviderRow): string | null {
+  switch (row.lastStart?.code) {
+    case 'native_billing_required': return t('homeGovernance.compute.billUnpaid');
+    case 'native_authorization_failed': return t('homeGovernance.compute.refusedKey');
+    default: return null;
+  }
+}
+
 /** Why no computer can start here although the operator wants it to; null when nothing needs them. */
 export function homeComputeProviderProblem(row: HomeComputeProviderRow): string | null {
   if (!row.name) return t('homeGovernance.compute.unknownProvider');
   if (!row.hasKey) return t('homeGovernance.compute.keyMissing');
-  return row.lastStart?.result === 'failed' ? t('homeGovernance.compute.startFailed') : null;
+  return row.lastStart?.result === 'failed' ? homeComputeStartRefusal(row) ?? t('homeGovernance.compute.startFailed') : null;
 }
 
 export function homeComputeSizeText(size: HomeComputeSizeV1): string {

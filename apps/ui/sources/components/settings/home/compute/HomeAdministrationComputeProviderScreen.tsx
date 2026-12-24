@@ -26,6 +26,7 @@ import {
   HOME_COMPUTE_STATES,
   homeComputeProviderName,
   homeComputeSpend,
+  homeComputeStartRefusal,
   homeComputeStateDescription,
   homeComputeStateLabel,
   type HomeComputeProviderRow,
@@ -126,6 +127,7 @@ function ProviderSections(props: Readonly<{ context: HomeAdministrationContext; 
           }}
         />
         <Item testID="home-compute-last-start" mode="info" title={t('homeGovernance.compute.lastStart')} showChevron={false}
+          subtitle={homeComputeStartRefusal(row) ?? undefined}
           detail={lastStart ? `${t(lastStart.result === 'started' ? 'homeGovernance.compute.startWorked' : 'homeGovernance.compute.startNotWorked')} · ${formatRelativeTime(lastStart.at)}`
             : t('homeGovernance.compute.startNever')} />
       </ItemGroup>

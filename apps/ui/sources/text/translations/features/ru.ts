@@ -9913,6 +9913,7 @@ const ru: typeof en = {
         thisMonth: 'в этом месяце',
         keyMissing: 'Нет ключа',
         startFailed: 'Последний запуск не удался',
+        billUnpaid: 'Нет средств или неоплаченный счёт у провайдера',
         unknownProvider: 'В этом Home больше нет этого провайдера',
         emptyTitle: 'Компьютеры для всех в этом Home',
         emptyBody: ({ providers }: { providers: string }) => `Подключите провайдера (${providers}). После этого все смогут запускать компьютеры из выбора машины, а ключ не увидит никто.`,

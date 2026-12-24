@@ -9884,6 +9884,7 @@ const it: typeof en = {
         thisMonth: 'questo mese',
         keyMissing: 'Nessuna chiave',
         startFailed: 'Ultimo avvio non riuscito',
+        billUnpaid: 'Credito esaurito o fattura non pagata presso il provider',
         unknownProvider: 'Questa Home non include più questo provider',
         emptyTitle: 'Computer per tutti su questa Home',
         emptyBody: ({ providers }: { providers: string }) => `Collega un provider (${providers}). Poi ognuno avvia i computer dal selettore delle macchine e nessuno vede la chiave.`,

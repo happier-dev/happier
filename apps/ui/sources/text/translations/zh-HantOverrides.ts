@@ -8540,6 +8540,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               insufficient_credits: "本月已沒有可用於這台雲端電腦的時數。下月初會有新的時數。",
               spend_limit_reached: "此 Home 已達到雲端電腦的使用上限。請稍後再試，或聯絡管理員。",
               plan_lapsed: "為此雲端機器付費的方案已結束。請續訂後再試一次。",
+              provider_bill_unpaid: "雲端供應商處的帳戶餘額不足或有未付帳單。請在供應商處檢查帳單，然後再試一次。",
               lease_unavailable: "為此雲端機器預留的時間在它準備好之前已用完。請再試一次。",
               resource_mismatch: "請求與目前資源不符。請在重試前檢查選擇。",
               action_outcome_unknown: "無法確認外部操作的結果。請在重試前檢查其狀態。",

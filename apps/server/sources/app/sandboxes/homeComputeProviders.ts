@@ -119,35 +119,54 @@ export async function readHomeComputerKeyInTx(tx: Tx, managedMachineId: string):
     return lease && keys && Object.hasOwn(keys, lease.provider) ? { provider: lease.provider, key: keys[lease.provider]! } : null;
 }
 
-/** Gives a hold whose provider certainly made nothing to the next entry that can; null when nobody is left. */
+const providerRefusalKey = (providerId: string) => `home-compute-refusal:${providerId}`;
+
+/** Keeps why a provider last started nothing, for its operator: the computer itself goes on to the next provider. */
+export async function recordHomeProviderRefusalInTx(tx: Tx, refusal: Readonly<{ provider: string; code: string; at: Date }>): Promise<void> {
+    const key = providerRefusalKey(refusal.provider);
+    const value = JSON.stringify({ code: refusal.code, at: refusal.at.getTime() });
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
+/** A provider's last refusal; null once a computer started there after it. */
+export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Promise<Readonly<{ code: string; at: number }> | null> {
+    const stored = await tx.simpleCache.findUnique({ where: { key: providerRefusalKey(provider) }, select: { value: true } });
+    if (!stored) return null;
+    const refusal = JSON.parse(stored.value) as Readonly<{ code: string; at: number }>;
+    return await tx.hostedSandboxLease.count({ where: { provider, startedAt: { gt: new Date(refusal.at) } } }) > 0 ? null : refusal;
+}
+
+/** Gives a hold whose provider certainly made nothing to the next entry that can; null when there is no such hold any more. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    managedMachineId: string; size: HomeComputeSizeV1; now: Date;
-}>): Promise<Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | null> {
+    managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date;
+}>): Promise<Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | 'none_left' | null> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (lease?.status !== 'reserved') return null;
+    await recordHomeProviderRefusalInTx(tx, { provider: lease.provider, code: input.refusal, at: input.now });
     let next: Awaited<ReturnType<typeof selectHomeComputeProviderInTx>>;
     try {
         next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
     } catch (error) {
-        if (error instanceof ManagedMachineError || error instanceof SandboxCreditError) return null;
+        if (error instanceof ManagedMachineError || error instanceof SandboxCreditError) return 'none_left';
         throw error;
     }
     await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.id } });
     return next;
 }
 
-/** Gives a computer that its provider refused to make to the next one that can; null when it isn't such a computer or nobody is left. */
+/** Gives a computer that its provider refused to make to the next one that can; null when it isn't such a computer. */
 export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    managedMachineId: string; now: Date;
-}>): Promise<StoredManagedMachine | null> {
+    managedMachineId: string; refusal: string; now: Date;
+}>): Promise<StoredManagedMachine | 'none_left' | null> {
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedMachineId } });
     // Unsubmitted: the key was gone before anything was asked. Confirmed absent: the provider said no.
     if (!row || (row.allocation !== 'confirmed-absent' && row.allocation !== 'unsubmitted') || row.desired !== 'start') return null;
     const stored = readStoredOpaquePresetLaunch(row.launch);
     const content = ManagedMachinePresetStoredContentV1Schema.parse(stored.content);
     if (content.t !== 'plain' || content.v.funding?.kind !== 'home') return null;
-    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: content.v.funding.size, now: input.now });
-    if (!next) return null;
+    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: content.v.funding.size,
+        refusal: input.refusal, now: input.now });
+    if (!next || next === 'none_left') return next;
     const moved = await tx.managedMachine.update({ where: { id: row.id }, data: { allocation: 'unsubmitted',
         launch: storeOpaquePresetLaunch({ ...stored, content: homeComputerContent(content.v, next.launch) }) } });
     await invalidateManagedMachineInTx(tx, moved);

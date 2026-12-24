@@ -140,6 +140,11 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
     });
 
+    it('sends a person whose own provider account is out of credit to that provider, not to their Happier plan', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'native_billing_required' })?.message)
+            .toBe('session.startFailure.cause.provider_bill_unpaid');
+    });
+
     it('explains retained occurrence failures without using their diagnostic codes as prose', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',

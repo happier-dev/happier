@@ -1102,6 +1102,7 @@ export const en = {
         thisMonth: 'this month',
         keyMissing: 'No key',
         startFailed: 'Last start failed',
+        billUnpaid: 'No credit or an unpaid bill at the provider',
         unknownProvider: 'This Home no longer includes this provider',
         emptyTitle: 'Computers for everyone on this Home',
         emptyBody: ({ providers }: { providers: string }) => `Connect a provider (${providers}). People then start computers from the machine picker, and nobody sees the key.`,

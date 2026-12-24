@@ -9830,6 +9830,7 @@ export const zhHans: TranslationStructure = {
         insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
         spend_limit_reached: "此 Home 已达到云电脑的使用上限。请稍后再试，或联系管理员。",
         plan_lapsed: "为此云机器付费的套餐已结束。请续订后重试。",
+        provider_bill_unpaid: "云提供商处的账户余额不足或有未付账单。请在提供商处检查账单，然后重试。",
         lease_unavailable: "为此云机器预留的时间在它准备好之前已用完。请重试。",
         resource_mismatch: "请求与当前资源不匹配。请在重试前检查选择。",
         action_outcome_unknown: "无法确认外部操作的结果。请在重试前检查其状态。",

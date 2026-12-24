@@ -35,7 +35,8 @@ export const HomeComputeReadV1Schema = lazyZodSchema(() => z.strictObject({
     stopped: count(),
     /** Hours computers were on this UTC month, counted as the standard size. Its cost is this times the entry's rate. */
     standardHoursThisMonth: z.number().check(z.minimum(0)),
-    lastStart: z.optional(z.strictObject({ result: z.enum(['started', 'failed']), at: count() })),
+    /** `code` is the provider's own reason for the refusal. The person who asked only learns that no provider could start it. */
+    lastStart: z.optional(z.strictObject({ result: z.enum(['started', 'failed']), at: count(), code: z.optional(text()) })),
   })),
   /** Providers this Home can be connected to. */
   choices: z.array(ComputeProviderChoiceV1Schema),

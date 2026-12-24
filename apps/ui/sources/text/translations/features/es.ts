@@ -9771,6 +9771,7 @@ const es: typeof en = {
         thisMonth: 'este mes',
         keyMissing: 'Sin clave',
         startFailed: 'El último inicio falló',
+        billUnpaid: 'Sin saldo o factura sin pagar en el proveedor',
         unknownProvider: 'Este Home ya no incluye este proveedor',
         emptyTitle: 'Ordenadores para todas las personas de este Home',
         emptyBody: ({ providers }: { providers: string }) => `Conecta un proveedor (${providers}). Después, cada persona inicia ordenadores desde el selector de máquinas y nadie ve la clave.`,

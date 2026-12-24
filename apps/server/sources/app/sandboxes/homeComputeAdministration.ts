@@ -22,6 +22,7 @@ import { createHostedMachineAccountContext, createHostedMachineMaterializer, hos
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
+import { readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx } from './sandboxLedger';
 
@@ -81,12 +82,13 @@ export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<
             const last = await tx.hostedSandboxLease.findFirst({ where: { provider: entry.id,
                 OR: [{ startedAt: { not: null } }, { status: 'failed' }] }, orderBy: { createdAt: 'desc' },
                 select: { status: true, startedAt: true, createdAt: true } });
+            const refusal = await readHomeProviderRefusalInTx(tx, entry.id);
             const { on, millicredits } = usage.get(entry.id)!;
             const provider = described[index];
             providers.push({ entry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: Object.hasOwn(keys, entry.id), running: on, stopped: stopped.get(entry.id) ?? 0,
                 standardHoursThisMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
-                ...(last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
+                ...(refusal ? { lastStart: { result: 'failed' as const, ...refusal } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
                     at: (last.startedAt ?? last.createdAt).getTime() } } : {}) });
         }
         return { ok: true, result: { revision: input.revision, isDeploymentLocked: ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),

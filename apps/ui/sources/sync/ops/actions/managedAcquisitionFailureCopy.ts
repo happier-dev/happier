@@ -26,6 +26,8 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
         case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');
+        // Only for a person's own provider account: a Home keeps why its own refuses for its operator.
+        case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');
         case 'lease_unavailable': return t('session.startFailure.cause.lease_unavailable');
         case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');

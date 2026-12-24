@@ -9793,6 +9793,7 @@ const zhHant: typeof en = {
         thisMonth: '本月',
         keyMissing: '沒有金鑰',
         startFailed: '上次啟動失敗',
+        billUnpaid: '供應商處餘額不足或有未付帳單',
         unknownProvider: '此 Home 已不再包含該供應商',
         emptyTitle: '供此 Home 所有人使用的電腦',
         emptyBody: ({ providers }: { providers: string }) => `連接供應商（${providers}）。之後大家可以在機器選擇器中啟動電腦，而且沒有人能看到金鑰。`,

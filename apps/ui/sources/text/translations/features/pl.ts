@@ -9904,6 +9904,7 @@ const pl: typeof en = {
         thisMonth: 'w tym miesiącu',
         keyMissing: 'Brak klucza',
         startFailed: 'Ostatnie uruchomienie nie powiodło się',
+        billUnpaid: 'Brak środków lub nieopłacony rachunek u dostawcy',
         unknownProvider: 'Ten Home nie zawiera już tego dostawcy',
         emptyTitle: 'Komputery dla wszystkich w tym Home',
         emptyBody: ({ providers }: { providers: string }) => `Połącz dostawcę (${providers}). Potem każdy uruchamia komputery z wyboru maszyny, a klucza nie widzi nikt.`,

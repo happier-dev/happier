@@ -9909,6 +9909,7 @@ const fr: typeof en = {
         thisMonth: 'ce mois-ci',
         keyMissing: 'Pas de clé',
         startFailed: 'Dernier démarrage échoué',
+        billUnpaid: 'Plus de crédit ou facture impayée chez le fournisseur',
         unknownProvider: 'Ce Home n’inclut plus ce fournisseur',
         emptyTitle: 'Des ordinateurs pour tout ce Home',
         emptyBody: ({ providers }: { providers: string }) => `Connectez un fournisseur (${providers}). Chacun démarre ensuite des ordinateurs depuis le sélecteur de machines, et personne ne voit la clé.`,
