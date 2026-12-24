@@ -861,6 +861,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     refresh === 'auto'
     && canReuseHomeProjection
     && existing
+    // A failed read publishes its fallback as active; that is no answer for a caller that accepts none.
+    && (params.allowCacheFallback !== false || existing.source === 'network')
     && sameAccountSettingsReadCustody(existing, custody)
     && shouldTreatCacheAsFresh({ version: 2, cachedAt: inMemoryIsCurrent ? inMemory.validatedAtMs : existing.loadedAtMs,
       settingsContent: null, settingsVersion: existing.settingsVersion }, nowMs, ttlMs)
@@ -1098,7 +1100,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     : false;
   const shouldForceFetch = refresh === 'force';
   const backoff = refreshBackoffByScopeKey.get(scopeKey);
-  const refreshBackedOff = !shouldForceFetch && minSettingsVersion === null
+  const refreshBackedOff = !shouldForceFetch && minSettingsVersion === null && params.allowCacheFallback !== false
     && backoff !== undefined && nowMs < backoff.nextAttemptAtMs;
   const logRefreshFailure = (message: string, err: unknown) => {
     const { consecutiveFailures, nextAttemptAtMs } = recordRefreshFailure(scopeKey, nowMs,

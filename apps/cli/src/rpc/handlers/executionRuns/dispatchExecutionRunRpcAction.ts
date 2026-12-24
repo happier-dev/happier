@@ -1625,27 +1625,37 @@ export function createExecutionRunRpcActionExecutor(
             : failure;
         }
       }
-      // The same protected snapshot supplies Action governance and native launch.
-      let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
-        ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification });
-      const executor = context.actionAutomationPort
-        ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
+      const retainedRunId = input && typeof input === 'object' && 'runId' in input
+        && typeof input.runId === 'string' ? input.runId.trim() : '';
+      const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
+      const createsRun = startsRun
+        || (actionId === 'execution.run.action' && input && typeof input === 'object'
+          && 'actionId' in input && typeof input.actionId === 'string'
+          && isReviewRunStartActionIdV1(input.actionId));
+      // A new Run needs the person's current choices; reading, continuing or stopping one goes on while Home is away.
+      const needsHomeSettings = createsRun || isAgentStartActionV1(actionId);
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
-        if (!observesProtectedRun && !protectedSettings) await params.context.resolveAccountSettings?.(actionId);
+        if (!observesProtectedRun && !protectedSettings) {
+          await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback: !needsHomeSettings });
+        }
       } catch (error) {
-        if (!isAgentStartActionV1(actionId)) throw error;
+        if (!needsHomeSettings) throw error;
         return {
           ...executionRunSetupFailure(error),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated',
             readUnexpectedActionErrorDiagnosticV1(error).errorClass),
         };
       }
+      // The settings just read, or the protected snapshot, supply Action governance and native launch.
+      let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
+        ? callerContext ?? {}
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification });
+      const executor = context.actionAutomationPort
+        ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);
-      const retainedRunId = input && typeof input === 'object' && 'runId' in input
-        && typeof input.runId === 'string' ? input.runId.trim() : '';
       const detachedRunAction = params.context.sessionId === null && actionId.startsWith('execution.run.');
       const requesterServerId = context?.serverId ?? params.context.serverId;
       // This computer's own daemon hands a detached request over with its admitted Action, as a start reads it.
@@ -1658,12 +1668,6 @@ export function createExecutionRunRpcActionExecutor(
       if (detachedRunAction && retainedRunId && actionId !== EXECUTION_RUN_GET_ACTION_ID_V1) {
         if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution)) return executionRunNotFound();
       }
-      const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
-        || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
-      const createsRun = startsRun
-        || (actionId === 'execution.run.action' && input && typeof input === 'object'
-          && 'actionId' in input && typeof input.actionId === 'string'
-          && isReviewRunStartActionIdV1(input.actionId));
       if (detachedRunAction && requesterAttribution && context) {
         // Derive once from admitted ingress for both start stamping and list selection.
         context = { ...context, requesterWorkAttributionV1: requesterAttribution };

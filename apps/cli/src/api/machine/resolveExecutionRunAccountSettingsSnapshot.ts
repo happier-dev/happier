@@ -1,7 +1,9 @@
+import { isAxiosError } from 'axios';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { AccountSettingsV2RequestError, bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
@@ -10,6 +12,12 @@ import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } f
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+
+/** No answer, or a server that can't answer now; a refusal of the sign-in is something else. */
+function isHomeUnanswered(error: unknown): boolean {
+    return error instanceof AccountSettingsV2RequestError ? error.status >= 500 || error.status === 429
+        : isAxiosError(error) && !error.response;
+}
 
 type AccountSnapshotRefusalPhase =
     | 'machine_credentials_unavailable'
@@ -47,8 +55,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     });
     let operation: SavedSecretOperationContextV1 | null = null;
     let disposed = false;
-    const resolveSnapshot = async (demand?: Readonly<{ mcpServerCatalog?: boolean; secretReferenceOverlay?: import('@happier-dev/protocol').SecretReferenceOverlayV1;
-        savedSecretReferences?: readonly import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationReferenceV1[]; signal?: AbortSignal }>) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+    const resolveSnapshot = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
         demand?.signal?.throwIfAborted();
         const unavailable = (phase: AccountSnapshotRefusalPhase) => {
             input.onSettings(null);
@@ -63,8 +70,14 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             && sameStartedSignIn(credentials, await input.readCredentials())
             && !disposed && input.isOwnerCurrent();
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation',
-            signal: demand?.signal, honorAccountSettingsModeEnv: false,
-            shouldCommit: () => !demand?.signal?.aborted && !disposed && input.isOwnerCurrent() });
+            allowCacheFallback: demand?.allowCacheFallback, signal: demand?.signal, honorAccountSettingsModeEnv: false,
+            shouldCommit: () => !demand?.signal?.aborted && !disposed && input.isOwnerCurrent() }).catch((error: unknown) => {
+            if (demand?.allowCacheFallback === false && isHomeUnanswered(error)) {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'server_unreachable',
+                    error: "Your settings couldn't be read from the Home. Try again when it answers." });
+            }
+            throw error;
+        });
         if (!await isCurrent()) throw unavailable('machine_not_current_after_settings');
         if (!operation || operation.readSnapshot() === null || !sameStoredCredentials(operation.credentials, credentials)) {
             await operation?.isCurrent();

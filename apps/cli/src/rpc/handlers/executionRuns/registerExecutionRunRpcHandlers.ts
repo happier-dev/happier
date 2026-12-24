@@ -159,7 +159,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
-  resolveAccountSettings?: (actionId?: ActionId) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+  resolveAccountSettings?: (actionId?: ActionId, demand?: Readonly<{ allowCacheFallback?: boolean }>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
   resolveProtectedVoicePromptPreparation?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveProtectedVoicePromptPreparation'];
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */

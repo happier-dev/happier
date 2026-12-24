@@ -75,6 +75,8 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
   secretReferenceOverlay?: import('@happier-dev/protocol').SecretReferenceOverlayV1;
   mcpServerCatalog?: boolean;
   savedSecretReferences?: readonly import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationReferenceV1[];
+  /** `false` refuses when Home must be read and does not answer; defaults or an outdated copy never stand in. */
+  allowCacheFallback?: boolean;
   signal?: AbortSignal;
 }>) => Promise<ActiveAccountSettingsSnapshot | null>) & Readonly<{
   /** Machine-owned Run composition binds its admitted invocation's original

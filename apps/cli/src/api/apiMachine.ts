@@ -3000,7 +3000,7 @@ export class ApiMachineClient {
                 executionRunApprovalDeps,
                 executionRunAccountSettings: {
                     get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
-                    resolveAccountSettings: async () => (await resolveExecutionRunAccountSettingsSnapshot()).settings,
+                    resolveAccountSettings: async (_actionId, demand) => (await resolveExecutionRunAccountSettingsSnapshot(demand)).settings,
                     resolveAccountSettingsSnapshot: resolveExecutionRunAccountSettingsSnapshot,
                     readModelProjection: createAccountScopedProviderModelProjectionReader({
                         get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },

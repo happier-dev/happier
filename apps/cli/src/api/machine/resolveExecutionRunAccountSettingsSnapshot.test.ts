@@ -144,7 +144,8 @@ describe('Machine Execution Run owner account snapshot', () => {
             if (!incumbent) throw new Error('Expected the older active Settings snapshot');
             home.mockClear();
             for (let attempt = 0; attempt < 3; attempt++) {
-                const refreshed = await resolver();
+                // A new Run accepts no fallback; settings already held still serve it without a read.
+                const refreshed = await resolver(attempt > 0 ? { allowCacheFallback: false } : undefined);
                 expect(refreshed.settingsVersion).toBe(7);
                 expect(refreshed.settings.preferredLanguage).toBe('fr');
             }

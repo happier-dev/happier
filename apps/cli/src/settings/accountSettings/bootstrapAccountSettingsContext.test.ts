@@ -1696,13 +1696,14 @@ describe('bootstrapAccountSettingsContext', () => {
         if (failing) throw new Error('Failed to fetch /v2/account/settings (502)');
         return { settingsContent: { t: 'encrypted' as const, c: 'cipher' }, settingsVersion: 5 };
       });
-      const read = (nowMs: number, refresh: 'auto' | 'force' = 'auto') => {
+      const read = (nowMs: number, refresh: 'auto' | 'force' = 'auto', allowCacheFallback = true) => {
         clock = nowMs;
         return bootstrapAccountSettingsContext({
           credentials: createCredentialsStub(),
           mode: 'blocking',
           expectedAccountEncryptionMode: 'e2ee',
           refresh,
+          allowCacheFallback,
           nowMs,
           ttlMs,
           deps: {
@@ -1766,6 +1767,16 @@ describe('bootstrapAccountSettingsContext', () => {
       const staleMs = t0 + ttlMs + 1;
       for (let second = 0; second < 30; second++) await server.read(staleMs + second * 1_000);
       expect(server.attemptsAtMs).toEqual([staleMs]);
+    });
+
+    it('gives a caller that accepts no fallback the failure during backoff, never the outdated copy', async () => {
+      const server = createFailingServer();
+      server.fail(true);
+      const staleMs = t0 + ttlMs + 1;
+      expect((await server.read(staleMs)).source).toBe('cache');
+      await expect(server.read(staleMs + 100, 'auto', false)).rejects.toThrow('502');
+      server.fail(false);
+      expect((await server.read(staleMs + 200, 'auto', false)).source).toBe('network');
     });
 
     it('lets a forced refresh or a reconnect reset try the server at once during backoff', async () => {

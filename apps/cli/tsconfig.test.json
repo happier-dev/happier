@@ -1156,7 +1156,6 @@
     "src/api/session/sessionClient.messageCommitQueue.test.ts",
     "src/api/session/sessionClient.notificationCatalog.test.ts",
     "src/api/session/sessionClient.outboundShapeLogging.test.ts",
-    "src/api/session/sessionClient.ownerPolicy.runtimeCatalog.test.ts",
     "src/api/session/sessionClient.pendingCustodyClaim.test.ts",
     "src/api/session/sessionClient.providerInputSettlement.runtimeCatalog.integration.test.ts",
     "src/api/session/sessionClient.questionAnswerDelivery.runtimeCatalog.test.ts",

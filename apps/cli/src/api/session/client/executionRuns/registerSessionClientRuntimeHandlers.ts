@@ -379,12 +379,7 @@ export function registerSessionClientRuntimeHandlers(
     const ownerAccountSnapshots = createExecutionRunAccountSettingsSnapshotResolver({ machineId: sessionMachineId, serverHttpBaseUrl: params.serverUrl,
         readCredentials: async () => await ownerAccountIsCurrent() ? await readOwnerAccountCredentials() : null,
         isOwnerCurrent: () => !disposed, onSettings: settings => { ownerAccountSettingsForRuntime = settings; } });
-    const resolveOwnerAccountSettingsSnapshot = Object.assign(async (input?: Readonly<{
-        secretReferenceOverlay?: import('@happier-dev/protocol').SecretReferenceOverlayV1;
-        mcpServerCatalog?: boolean;
-        savedSecretReferences?: readonly import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationReferenceV1[];
-        signal?: AbortSignal;
-    }>) => {
+    const resolveOwnerAccountSettingsSnapshot = Object.assign(async (input?: Parameters<AccountSettingsSnapshotResolver>[0]) => {
         const snapshot = await ownerAccountSnapshots(input).catch((error: unknown) => {
             // The reader refuses because this Session is ending, not because its Account changed.
             if (disposed && !input?.signal?.aborted) {
@@ -464,8 +459,8 @@ export function registerSessionClientRuntimeHandlers(
         },
     } satisfies Pick<AccountSettingsSnapshotResolver,
         'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
-    const resolveOwnerAccountSettings = async (): Promise<AccountSettings | null> => {
-        return (await resolveOwnerAccountSettingsSnapshot())?.settings ?? null;
+    const resolveOwnerAccountSettings = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]): Promise<AccountSettings | null> => {
+        return (await resolveOwnerAccountSettingsSnapshot(demand))?.settings ?? null;
     };
     const launch = readHostedSessionScope()?.protectedRequesterLaunch;
     const protectedRequesterLaunch = launch?.projection.sessionId === params.sessionId ? launch : undefined;
@@ -1607,14 +1602,14 @@ export function registerSessionClientRuntimeHandlers(
         onExecutionRunVoiceAgentWelcomed: (run, welcomedEpoch) => {
             params.persistVoiceAgentRunMetadataFromPublicRun(run, welcomedEpoch);
         },
-        resolveAccountSettings: async (actionId) => {
+        resolveAccountSettings: async (actionId, demand) => {
             // Restricted Session readers carry host-reviewed policy, not owner
             // Account credentials. Their Action owner still admits the exact
             // principal/corpus; resolving policy must not demand owner material.
             if (actionId === 'session.list' && !await ownerAccountIsCurrent() && !disposed) {
                 return actionsSettingsProvider.getAccountSettings?.() ?? null;
             }
-            return await resolveOwnerAccountSettings();
+            return await resolveOwnerAccountSettings(demand);
         },
         resolveAccountSettingsSnapshot: resolveRunAccountSettingsSnapshot,
         ...(readProtectedRunSettings ? { readProtectedRunSettings } : {}),

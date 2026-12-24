@@ -23,7 +23,7 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspaceWritesPolicyPreparation';
@@ -559,6 +559,117 @@ describe('Session RPC owner Home Settings custody', () => {
         expect(owner.requests).toHaveLength(ownerRequestCount);
       });
     } finally { await registration.dispose(); }
+  });
+  /** A new Session whose Home answers with the settings of the moment and stores approvals. */
+  async function withRunRequests(run: (session: Readonly<{ start: () => Promise<unknown>; run: (method: string) => Promise<unknown>; approvals: () => number;
+    settings: { runStart: Readonly<Record<string, unknown>> | 'unreadable'; onRead?: () => void } }>,
+    registration: Readonly<{ disposeExecutionRuns: () => Promise<void> }>) => Promise<void>) {
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    const credentials = { token: accountToken('run-policy-owner'), encryption: null } as const;
+    const settings: Parameters<typeof run>[0]['settings'] = { runStart: {} };
+    let version = 11;
+    const artifacts = new Map<string, Readonly<{ id: string }> & Readonly<Record<string, unknown>>>();
+    const owner = await home(version, {}, true, undefined, undefined, (request, response) => {
+      const body = request.method === 'GET' && request.url === '/v1/account/encryption' ? { mode: 'plain', updatedAt: 1 }
+        : request.method === 'GET' && request.url === '/v2/account/settings' ? { version: ++version, content: { t: 'plain', v: { schemaVersion: 6,
+          actionsSettingsV1: { v: 1, actions: { 'execution.run.start': settings.runStart } } } } } : null;
+      if (body && 'version' in body) {
+        settings.onRead?.();
+        if (settings.runStart === 'unreadable') response.statusCode = 500;
+      }
+      if (body) {
+        response.end(JSON.stringify(response.statusCode === 500 ? {} : body));
+        return true;
+      }
+      const stored = request.method === 'GET' && artifacts.get(request.url?.slice('/v1/artifacts/'.length) ?? '');
+      if (stored) response.end(JSON.stringify(stored));
+      if (stored) return true;
+      if (request.method !== 'POST' || (request.url !== '/v1/artifacts' && request.url !== '/v1/artifacts/read')) return false;
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id: string };
+        if (request.url === '/v1/artifacts/read') {
+          response.end(JSON.stringify(artifactReadResponse(input, id => artifacts.get(id) ?? null).data));
+          return;
+        }
+        artifacts.set(input.id, { ...input, ownerAccountId: 'run-policy-owner', access: 'owner', encryptionMode: 'plain',
+          publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        response.end(JSON.stringify({ id: input.id, headerVersion: 1, bodyVersion: 1 }));
+      });
+      return true;
+    });
+    const sessionId = 'run-policy-session';
+    const metadata = createTestMetadata({ machineId: 'session-machine' });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
+    const registration = registerSessionClientRuntimeHandlers({
+      rpcHandlerManager: rpc, token: credentials.token, serverId: 'session-owner-home', serverUrl: owner.url,
+      readOwnerAccountCredentials: async () => credentials,
+      metadataPath: metadata.path, metadata, sessionId, getSessionMetadata: () => metadata,
+      enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+      enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+      sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+      getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+      persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+    });
+    let requests = 0;
+    const start = () => rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+      params: ExecutionRunStartRequestSchema.parse({ intent: 'plan', backendTarget: { kind: 'backend', backendId: 'not-installed',
+        configuredBackendId: 'not-installed', sourceKind: 'configured' }, instructions: 'Return a plan.', permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }),
+      requestId: `start-${++requests}`, callerAuthority: 'account_automation' });
+    const runRequest = (method: string) => rpc.handleRequest({ method: `${sessionId}:${method}`, params: { runId: 'earlier-run' },
+      requestId: `run-${++requests}`, callerAuthority: 'present_user' });
+    const approvals = () => owner.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts').length;
+    try {
+      await runWithServerHttpBaseUrl(owner.url, () => run({ start, run: runRequest, approvals, settings }, registration));
+    } finally { await registration.dispose(); }
+  }
+  const ask = { enabled: true, approvalRequiredSurfaces: ['rpc'] };
+  // The start got past the Account's choice and stopped at the Agent this Home doesn't have.
+  const startedWithoutAsking = { ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' };
+  it.each([
+    { choice: 'Ask first', runStart: ask, first: { kind: 'approval_request_created' }, approvals: 1 },
+    { choice: 'Off', runStart: { enabled: false }, first: { ok: false, errorCode: 'action_disabled' }, approvals: 0 },
+  ])('holds the first Run request of a new Session to $choice, and each later one to the settings of that moment', async ({ runStart, first, approvals: asked }) => {
+    await withRunRequests(async ({ start, approvals, settings }) => {
+      settings.runStart = runStart;
+      expect(await start()).toMatchObject(first);
+      expect(approvals()).toBe(asked);
+      settings.runStart = {};
+      expect(await start()).toMatchObject(startedWithoutAsking);
+      settings.runStart = runStart;
+      expect(await start()).toMatchObject(first);
+      expect(approvals()).toBe(asked * 2);
+    });
+  });
+  it('starts no Run while the Account settings cannot be read, and still reads and stops one', async () => {
+    await withRunRequests(async ({ start, run, approvals, settings }) => {
+      const refused = { ok: false, errorCode: 'server_unreachable',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } };
+      settings.runStart = 'unreadable';
+      expect(await start()).toMatchObject(refused);
+      settings.runStart = ask;
+      expect(await start()).toMatchObject({ kind: 'approval_request_created' });
+      settings.runStart = 'unreadable';
+      expect(await start()).toMatchObject(refused);
+      expect(approvals()).toBe(1);
+      // Both reach the Run owner, which answers that this Run isn't there.
+      for (const method of [SESSION_RPC_METHODS.EXECUTION_RUN_GET, SESSION_RPC_METHODS.EXECUTION_RUN_STOP]) {
+        expect(await run(method)).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      }
+    });
+  });
+  it('creates no approval for a request whose Session ended while its settings were read', async () => {
+    await withRunRequests(async ({ start, approvals, settings }, registration) => {
+      settings.runStart = ask;
+      expect(await start()).toMatchObject({ kind: 'approval_request_created' });
+      settings.onRead = () => { void registration.disposeExecutionRuns(); };
+      expect(await start()).toMatchObject(buildSessionRunnerUnavailableRefusal());
+      expect(approvals()).toBe(1);
+    });
   });
   it('keeps an attached agentDefault start Account refusal typed without caller Machine context', async () => {
     vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');

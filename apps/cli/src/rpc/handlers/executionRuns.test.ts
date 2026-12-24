@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -41,6 +41,7 @@ import {
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler } from '@/api/rpc/types';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { createExecutionRunRpcApprovalDeps } from './executionRuns/createExecutionRunRpcApprovalDeps';
 import type { Credentials } from '@/persistence';
 
@@ -1951,6 +1952,49 @@ describe('executionRuns session RPC handlers', () => {
     // Cancellation emits a tool-result with cancelled status.
     const toolResult = [...sent].reverse().find((m) => (m.body as any)?.type === 'tool-result');
     expect((toolResult?.body as any)?.output?.status).toBe('cancelled');
+  });
+
+  it('reads and stops a running Run while its Home does not answer, and refuses a new one', async () => {
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
+    // The Home is another process; once it is away every request to it fails without a response.
+    let away = false;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (away) throw new AxiosError('connect ECONNREFUSED', 'ECONNREFUSED');
+      switch (new URL(url).pathname) {
+        case '/v2/account/settings': return { status: 200, headers: {}, data: { version: 1, content: { t: 'plain', v: {} } } };
+        case '/v1/account/encryption': return { status: 200, headers: {}, data: { mode: 'plain', updatedAt: 1 } };
+        default: return { status: 404, headers: {}, data: {} };
+      }
+    });
+    const settings = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'execution-run-machine',
+      serverHttpBaseUrl: configuration.serverUrl, readCredentials: async () => transcriptLaunch!.credentials,
+      isOwnerCurrent: () => true, onSettings() {} });
+    onTestFinished(() => settings.dispose());
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, {
+          sessionId: 'sess_1',
+          cwd: process.cwd(),
+          parentProvider: 'claude',
+          createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
+          sendAcp: async () => {},
+          resolveAccountSettings: async (_actionId, demand) => (await settings(demand)).settings,
+        });
+      },
+    });
+    const request = {
+      intent: 'review', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    } as const;
+    const start = () => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, request);
+    const { runId } = await start();
+    away = true;
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { runId, status: 'running' } });
+    expect(await start()).toMatchObject({ ok: false, errorCode: 'server_unreachable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true });
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
   });
 
   it('returns the typed update requirement for the released attached execution.run.send body', async () => {
