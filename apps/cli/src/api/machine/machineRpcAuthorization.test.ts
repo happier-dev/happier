@@ -1769,10 +1769,11 @@ describe('authorizeMachineRpcRequest', () => {
         finiteAdmission: { homeId: 'home', accountId: openTargetAdmission.actorAccountId, grantId: 'seed-grant' }, close: async () => {} };
     }
     const credentials = { token: 'target-fixture', encryption: null };
+    const getTargetPhaseContext = () => ({ signal: new AbortController().signal, machineAdmission: openTargetAdmission,
+      callerAuthority: 'present_user' as const, callerInputAuthorization: openAuthorization, workspaceSyncSourceExecution: openSourceExec,
+      workspaceSyncSourceWriterTargetRouting: relationshipSeed.sourceWriterTarget });
     const prepareSeed = createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: 'target-machine', credentials,
-      getTargetPhaseContext: () => ({ signal: new AbortController().signal, machineAdmission: openTargetAdmission,
-        callerAuthority: 'present_user', callerInputAuthorization: openAuthorization, workspaceSyncSourceExecution: openSourceExec,
-        workspaceSyncSourceWriterTargetRouting: relationshipSeed.sourceWriterTarget }) }, {
+      getTargetPhaseContext }, {
       openMachineCarrierTunnel: dialSeedCarrier,
       callMachineRpc: async () => ({ success: true }),
       callWorkspaceSeedExport: (descriptor, context) => openMachine.callWorkspaceSyncSeedExport({ ...descriptor, credentials,
@@ -1789,8 +1790,8 @@ describe('authorizeMachineRpcRequest', () => {
 
     const failureCause = { phase: 'workspace.seed.export', errorClass: 'Error', errorCode: 'relationship_not_ready', httpStatus: null } as const;
     const failedSeed = createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: 'target-machine', credentials,
-      getTargetPhaseContext: () => ({ signal: new AbortController().signal }) }, {
-      openMachineCarrierTunnel: async () => { throw new Error('No carrier expected'); },
+      getTargetPhaseContext }, {
+      openMachineCarrierTunnel: dialSeedCarrier,
       callMachineRpc: async () => ({ success: true }),
       callWorkspaceSeedExport: async () => { throw new RpcError('Source operation ended', 'relationship_not_ready', failureCause); },
     });
