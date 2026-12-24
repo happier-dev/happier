@@ -74,7 +74,7 @@ import { AutomationTriggerInstallationOccurrenceV1Schema, type AutomationTrigger
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
 import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
-import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
+import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { AutomationValidationError } from './automationValidation';
 
 async function readGrantAccountBindingInTx(
@@ -1038,7 +1038,7 @@ export async function readArmedWorkflowStartForRunInTx(
             where: {
                 id: run.triggerId, automationId: grant.automationId, deletedAt: null, revision: run.causeTriggerRevision,
             },
-            select: { definitionEnvelope: true, enabled: true, kind: true },
+            select: { definitionEnvelope: true, enabled: true, kind: true, eventPluginId: true, eventLocalId: true },
         });
     if (accountCurrentness?.mode !== 'e2ee' || (run.triggerId !== null && trigger === null)) return rearmRequired;
 
@@ -1065,7 +1065,7 @@ export async function readArmedWorkflowStartForRunInTx(
             automationRunId: runId,
             definitionEnvelope: run.executionInputEnvelope,
             triggerEvidenceEnvelope: run.triggerEvidenceEnvelope,
-            triggerDefinitionEnvelope: trigger?.definitionEnvelope ?? null,
+            triggerDefinitionEnvelope: trigger && automationTriggerHasPrivateDefinition(trigger) ? trigger.definitionEnvelope : null,
             ...(triggerOccurrence ? { triggerOccurrence } : {}),
             accountCurrentness,
         },

@@ -744,15 +744,28 @@ function envelopeMatchesCurrentness(
 export function readPublicHomeMonitorEvidenceV1(envelope: AutomationRunExecutionRecipeV1['triggerEvidence']): AutomationRunPluginEventTriggerEvidenceV1 | null {
   if (envelope?.t !== 'plain') return null;
   const parsed = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(envelope.v);
-  if (!parsed.success || !isHomeMonitorTransitionEventV1(parsed.data.eventRef)) return null;
-  const localId = parsed.data.eventRef.localId;
+  // Subject contexts can hold any text and the Home never writes them, so they are not its public status.
+  return parsed.success && parsed.data.subjectContexts === undefined && isPublicHomeMonitorStatus(parsed.data) ? parsed.data : null;
+}
+
+/** The same status as a Workflow Run keeps it: the occurrence without the recipe's execution fields. */
+export function readPublicHomeMonitorOccurrenceEvidenceV1(
+  envelope: Readonly<{ t: 'plain'; v?: unknown }> | Readonly<{ t: 'encrypted' }>,
+): AutomationPluginEventOccurrenceEvidenceV1 | null {
+  if (envelope.t !== 'plain') return null;
+  const parsed = AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(envelope.v);
+  return parsed.success && isPublicHomeMonitorStatus(parsed.data) ? parsed.data : null;
+}
+
+function isPublicHomeMonitorStatus(evidence: AutomationPluginEventOccurrenceEvidenceV1): boolean {
+  if (!isHomeMonitorTransitionEventV1(evidence.eventRef)) return false;
+  const localId = evidence.eventRef.localId;
   const daemonOffline = localId === HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId;
   const transition = localId === HOME_MONITOR_EVENT_REFS_V1.recovered.localId ? 'recovered' : 'failed';
-  const payload = HomeMonitorTransitionPayloadV1Schema.safeParse(parsed.data.payload);
-  if (!payload.success || payload.data.transition !== transition) return null;
+  const payload = HomeMonitorTransitionPayloadV1Schema.safeParse(evidence.payload);
+  if (!payload.success || payload.data.transition !== transition) return false;
   const reportsDaemon = 'monitorKind' in payload.data && payload.data.monitorKind === 'daemon_offline';
-  if (transition === 'failed' && reportsDaemon !== daemonOffline) return null;
-  return parsed.data;
+  return transition !== 'failed' || reportsDaemon === daemonOffline;
 }
 
 /**

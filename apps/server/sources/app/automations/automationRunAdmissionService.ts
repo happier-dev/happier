@@ -46,6 +46,7 @@ import {
     requireHostedGrowthPlacementPlanInTx,
 } from "@/app/plans/accountPlanEntitlement";
 import {
+    automationTriggerHasPrivateDefinition,
     readRetainedAutomationRunExecutionInputForWorkflowAdmission,
     validateAutomationStoredContentEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
@@ -351,6 +352,8 @@ const automationAdmissionTriggerSelect = {
     revision: true,
     kind: true,
     scheduleKind: true,
+    eventPluginId: true,
+    eventLocalId: true,
     definitionEnvelope: true,
 } satisfies Prisma.AutomationTriggerSelect;
 
@@ -404,12 +407,12 @@ export type PreloadedAutomationAdmissionTrigger = AutomationAdmissionTrigger & R
 }>;
 
 export function toPreloadedAdmissionTrigger(
-    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope"> & Readonly<{
+    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId"> & Readonly<{
         automation: { scopeSessionId: string | null };
     }>,
 ): PreloadedAutomationAdmissionTrigger {
     const { id, automationId, enabled, revision, kind, scheduleKind } = trigger;
-    return { id, automationId, enabled, revision, kind, scheduleKind, definitionEnvelope: null,
+    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId: null, eventLocalId: null, definitionEnvelope: null,
         scopeSessionId: trigger.automation.scopeSessionId };
 }
 
@@ -767,18 +770,18 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
     const sourceTriggerId = cause.kind === "manual" ? undefined : cause.triggerId;
+    const sourceTrigger = sourceTriggerId ? params.triggersById.get(sourceTriggerId) : undefined;
     if (sourceTriggerId) {
         // Conversation preflight is not admission authority: CRUD may commit
         // while this transaction waits for the trigger's existing row lock.
-        const trigger = params.triggersById.get(sourceTriggerId);
-        if (!trigger || trigger.automationId !== params.request.automationId) {
+        if (!sourceTrigger || sourceTrigger.automationId !== params.request.automationId) {
             return { kind: "ineligible", reason: "triggerNotFound" };
         }
-        if (!trigger.enabled) return { kind: "ineligible", reason: "triggerDisabled" };
-        if (cause.kind === "trigger" && trigger.revision !== cause.triggerRevision) {
+        if (!sourceTrigger.enabled) return { kind: "ineligible", reason: "triggerDisabled" };
+        if (cause.kind === "trigger" && sourceTrigger.revision !== cause.triggerRevision) {
             return { kind: "ineligible", reason: "triggerRevisionMismatch" };
         }
-        if ((cause.kind === "trigger" && trigger.kind !== cause.triggerKind)
+        if ((cause.kind === "trigger" && sourceTrigger.kind !== cause.triggerKind)
             || (cause.kind === "conversation" && !params.scopedConversationMatches)) {
             return { kind: "ineligible", reason: "triggerKindMismatch" };
         }
@@ -803,10 +806,11 @@ function prepareAutomationRunAdmission(params: Readonly<{
             // The queued row must already carry its frozen bytes; the Workflow
             // attachment below changes custody under the same transaction.
             executionInputEnvelope: frozen.executionInputEnvelope,
-            triggerDefinitionEnvelope: sourceTriggerId
+            // A check this Home runs keeps the Home's own state there; no computer opens it.
+            triggerDefinitionEnvelope: sourceTrigger && automationTriggerHasPrivateDefinition(sourceTrigger)
                 && ((cause.kind === "trigger" && cause.triggerKind === "pluginEvent" && frozen.workflowDefinitionEnvelope !== null)
                     || (cause.kind === "conversation" && params.scopedConversationMatches))
-                ? params.triggersById.get(sourceTriggerId)?.definitionEnvelope ?? null
+                ? sourceTrigger.definitionEnvelope
                 : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
