@@ -7,10 +7,12 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveNativeHostAdmissionContext } from '../proc/admission_client.mjs';
 import { readLinuxHostAvailableMemoryKiB } from '../proc/admission_memory.mjs';
+import { focusedIdleDirectories, retireHistoricalFocusedWorktree } from './focused_worktree_pool.mjs';
 import { observeWorkerFilesystem } from './worker_disk_budget.mjs';
 
 // A host's configured number of concurrent focused runs. A run claims a warm
-// checkout or creates one, and returns it, so the pool never exceeds the slots.
+// checkout of its own repository or creates one, and returns it. Checkouts of
+// another repository stay behind unused, so a run short of disk removes them.
 const memoryFloorKiB = 20 * 1024 ** 2;
 const memoryRefusal = 'HSTACK_FOCUSED_SLOT_MEMORY';
 const diskRefusal = 'HSTACK_FOCUSED_SLOT_DISK';
@@ -126,6 +128,28 @@ async function takeSlot(paths, signal) {
   }
 }
 
+/** Removes kept checkouts, longest unused first, until the disk has enough room. Returns the free bytes. */
+function freeDiskFromIdleCheckouts(parent, neededBytes, observeAvailableDiskBytes) {
+  let available = observeAvailableDiskBytes(parent);
+  if (available >= neededBytes) return available;
+  const idle = focusedIdleDirectories(parent, undefined, { dedicated: true })
+    .flatMap(path => {
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      return info ? [{ path, info }] : [];
+    }).sort((a, b) => a.info.ctimeMs - b.info.ctimeMs);
+  for (const { path, info } of idle) {
+    try { retireHistoricalFocusedWorktree(path, info); }
+    catch (error) {
+      // Another run claimed this checkout first.
+      if (error.code !== 'ENOENT' && error.code !== 'EAGAIN') throw error;
+      continue;
+    }
+    available = observeAvailableDiskBytes(parent);
+    if (available >= neededBytes) break;
+  }
+  return available;
+}
+
 export async function runFocusedSlot({ execution, diskFloorBytes, slots, signal, onQueued }, run, {
   observeMemoryKiB = readLinuxHostAvailableMemoryKiB,
   observeAvailableDiskBytes = parent => observeWorkerFilesystem(parent).availableBytes,
@@ -156,7 +180,7 @@ export async function runFocusedSlot({ execution, diskFloorBytes, slots, signal,
       if (!(availableMemory >= memoryFloorKiB)) {
         throw Object.assign(new Error(`MemAvailable=${availableMemory} KiB, floor=${memoryFloorKiB} KiB`), { code: memoryRefusal });
       }
-      const availableDisk = observeAvailableDiskBytes(parent);
+      const availableDisk = freeDiskFromIdleCheckouts(parent, diskFloorBytes, observeAvailableDiskBytes);
       if (!(availableDisk >= diskFloorBytes)) {
         throw Object.assign(new Error(`available disk=${availableDisk} bytes, floor=${diskFloorBytes} bytes`), { code: diskRefusal });
       }

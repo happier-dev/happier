@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, readdirSync } from 'node:fs';
 import { mkdir, readdir, rm, watch } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createInterface } from 'node:readline';
@@ -57,6 +58,26 @@ test('direct slots admit at both floors and refuse before custody below either f
     ...hostAtFloor, observeAvailableDiskBytes: () => diskFloorBytes - 1,
   }), { code: 'HSTACK_FOCUSED_SLOT_DISK' });
   assert.equal(await slot(root, 'after-refusals', { run }), 'custody finished');
+});
+
+test('a run short of disk frees the longest unused kept checkouts before it is refused', linux, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
+  const pool = join(root, `focused-direct-checkouts-${process.getuid()}`);
+  await mkdir(pool, { mode: 0o700 });
+  // Kept for another repository's store, so no run of this one can claim them.
+  const kept = ['older', 'newer'].map((_, index) => join(pool, `checkout-00000000-0000-4000-8000-00000000000${index}`));
+  for (const path of kept) {
+    await mkdir(join(path, '.git'), { recursive: true, mode: 0o700 });
+    await setTimeout(20);
+  }
+  const names = () => readdirSync(pool).length;
+  // Each removed checkout gives its space back.
+  const host = needed => ({ ...hostAtFloor, observeAvailableDiskBytes: () => diskFloorBytes - needed + (2 - names()) });
+  assert.equal(await slot(root, 'one-is-enough', { run: () => 'ran' }, host(1)), 'ran');
+  assert.deepEqual(readdirSync(pool), [basename(kept[1])]);
+  await assert.rejects(slot(root, 'still-short', { run: () => assert.fail('started below the host floor') }, host(3)),
+    { code: 'HSTACK_FOCUSED_SLOT_DISK' });
+  assert.equal(names(), 0);
 });
 
 test('sixteen active custodies bound capacity, and release grants queued requests in arrival order', linux, async t => {

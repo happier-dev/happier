@@ -24,7 +24,7 @@ export const focusedScopeCompletion = (scope, { seedCount, retainedUiAssets, ded
   [scope, seedCount, dedicated ? 'dedicated' : undefined, retainedUiAssets ? 'ui-assets' : undefined].filter(field => field !== undefined).join('\n');
 // The previous historical sweeper recognizes broad happier-/hstack- names
 // as whole-job directories. Keep the shared container outside those prefixes.
-// Direct slots keep their own container, which generic claims and disk cleanup never read.
+// Direct slots keep their own container, which generic claims and the broker's disk cleanup never read.
 export const focusedIdlePoolDirectory = (parent, uid = process.getuid?.(), { dedicated = false } = {}) =>
   linux ? join(parent, `${dedicated ? 'focused-direct-checkouts' : 'focused-checkouts'}-${uid}`) : null;
 const isOwnedDirectory = (path, privateOnly = false, uid = process.getuid()) => {
@@ -210,7 +210,8 @@ function publishFocusedSlot(scratch, parent, options) {
 export function retireHistoricalFocusedWorktree(directory, expected) {
   if (!linux) return false;
   const parent = dirname(directory);
-  const inPool = parent === focusedIdlePoolDirectory(dirname(parent), expected.uid) && idleSlotName.test(basename(directory));
+  const inPool = idleSlotName.test(basename(directory)) && [false, true].some(dedicated =>
+    parent === focusedIdlePoolDirectory(dirname(parent), expected.uid, { dedicated }));
   if (!inPool && directory !== legacyIdleDirectory(parent, expected.uid)) return false;
   const holding = mkdtempSync(join(inPool ? dirname(parent) : parent, 'hstack-focused-retired-'));
   const checkout = join(holding, sourceName);
