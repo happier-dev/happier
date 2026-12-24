@@ -146,6 +146,9 @@ describe('resolveWorkStatusTone', () => {
             expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online, managedMachine: {
                 ...stopping, submittedNativeEffect: undefined, cleanup: { disposition: 'unavailable', reason: 'native_refused' },
             } } })).toMatchObject({ bucket: 'needs_you', tone: 'attention' });
+            expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online, managedMachine: {
+                ...stopping, submittedNativeEffect: undefined, cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            } } })).toMatchObject({ bucket: 'working', tone: 'neutral', word: t('managedMachines.cleanup.running') });
         }
         expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online: true, managedMachine: {
             ...stopping, submittedNativeEffect: undefined, desiredWhen: 'after-idle',

@@ -463,6 +463,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "清理尚未確認。",
             unknownDetail: "建立另一個之前請先檢查此資源。",
+            running: "正在刪除此機器…",
             manualCause: "Happier 無法確認此機器是否已刪除。",
             manualDetail: ({ provider }: { provider: string }) => `如果它在 ${provider} 中仍然存在，請在那裡刪除它。`,
         },

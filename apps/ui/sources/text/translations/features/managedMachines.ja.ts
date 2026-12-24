@@ -463,6 +463,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "クリーンアップが確認されていません。",
             unknownDetail: "別のリソースを作成する前に、このリソースを確認してください。",
+            running: "このマシンを削除しています…",
             manualCause: "Happier はこのマシンが削除されたことを確認できませんでした。",
             manualDetail: ({ provider }: { provider: string }) => `${provider} にまだ残っている場合は、そこで削除してください。`,
         },

@@ -260,6 +260,22 @@ describe('managed creation presentation', () => {
     expect(describeManagedCreation(absent).actions).not.toContain('checkNow');
     expect(canRetryManagedInstallation(absent)).toBe(false);
   });
+  it('says that a computer the Home made was deleted, and when, although its private identity is gone', () => {
+    const deleted: ManagedMachineV1 = { ...machine, allocation: 'confirmed-absent', resource: undefined, enrolledMachineId: 'guest',
+      desired: 'delete', observation: { observedAt: 1_700_000_000_000, availability: 'absent', storage: 'lost' } };
+    expect(managedCreationState(deleted)).toEqual({ kind: 'absent', deletedAt: 1_700_000_000_000 });
+    expect(describeManagedCreation(deleted).line).toBe(t('files.pane.page.deletedAt', { time: formatAsOfTime(1_700_000_000_000) }));
+    // Deleted before it joined: a finished Delete still ended something that was made.
+    expect(managedCreationState({ ...deleted, enrolledMachineId: undefined }).kind).toBe('absent');
+    // Nobody asked for it: the page doesn't claim a Delete.
+    expect(managedCreationState({ ...deleted, desired: 'start' })).toEqual({ kind: 'absent' });
+  });
+  it('says that a Delete is running, and warns only once it ended without confirmation', () => {
+    const deleting: ManagedMachineV1 = { ...machine, desired: 'delete', cleanup: { disposition: 'pending', reason: 'delete_requested' } };
+    expect(describeManagedCreation(deleting)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.running') });
+    expect(describeManagedCreation({ ...deleting, cleanup: { disposition: 'unavailable', reason: 'native_refused' } }))
+      .toMatchObject({ tone: 'warning', cause: t('managedMachines.cleanup.unknownCause') });
+  });
   it.each(['active', 'canceled'] as const)('offers responsibility review when %s cleanup cannot be verified', creationState => {
     const unavailable: ManagedMachineV1 = { ...machine, creationState, desired: 'delete',
       cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } };
@@ -741,6 +757,7 @@ describe('managed creation presentation', () => {
     };
     expect(managedCreationState(removed, { operation: failed })).toEqual({
       kind: 'absent',
+      deletedAt: 30,
     });
     expect(currentManagedCreationOperation(removed, failed)).toBeNull();
     // Retention started before Delete can settle after native absence. Its

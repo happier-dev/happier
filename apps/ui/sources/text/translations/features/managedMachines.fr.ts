@@ -463,6 +463,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "Le nettoyage n’est pas confirmé.",
             unknownDetail: "Vérifie cette même ressource avant d’en créer une autre.",
+            running: "Suppression de cette machine…",
             manualCause: "Happier n’a pas pu confirmer que cette machine a été supprimée.",
             manualDetail: ({ provider }: { provider: string }) => `Si elle existe encore chez ${provider}, supprime-la là-bas.`,
         },

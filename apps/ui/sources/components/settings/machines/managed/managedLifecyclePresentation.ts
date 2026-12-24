@@ -42,7 +42,8 @@ export type ManagedLifecycleState =
       /** When the Home deletes the stopped machine and its files. */
       deleteAt?: number }>
   | Readonly<{ kind: 'storageUnknown' }>
-  | Readonly<{ kind: 'absent' }>
+  /** `deletedAt`: when a Delete the person asked for was seen to have ended it. */
+  | Readonly<{ kind: 'absent'; deletedAt?: number }>
   | Readonly<{ kind: 'expired' }>
   | Readonly<{ kind: 'volumeLost' }>
   | Readonly<{ kind: 'nativeExpiry'; provider: string; at: number }>
@@ -52,6 +53,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'activityUnknown' }>
   | Readonly<{ kind: 'draining' }>
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
+  /** The Home is still deleting it. */
+  | Readonly<{ kind: 'deleting' }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
   | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true }>
   /** Happier no longer tries to delete it: what may be left at the provider is for the person to delete. */
@@ -253,7 +256,8 @@ export function describeManagedLifecycleState(
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':
-      return { ...present('neutral', { detail: t('managedPower.resourceAbsent') }, [
+      return { ...present('neutral', { detail: state.deletedAt === undefined ? t('managedPower.resourceAbsent')
+        : t('files.pane.page.deletedAt', { time: formatAsOfTime(state.deletedAt) }) }, [
         'remove', 'createAnother',
       ]), word: t('managedPower.ended') };
     case 'expired':
@@ -316,6 +320,8 @@ export function describeManagedLifecycleState(
         ['review', 'tryAgain', 'openProvider'],
         { title: t('managedCleanup.pendingTitle') },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
+    case 'deleting':
+      return present('pending', { detail: t('managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
     case 'cleanupUnknown':
       return { ...present(
         'warning',

@@ -836,7 +836,8 @@ describe('managed Machine detail', () => {
                 expect(screen.findByTestId('managed-machine.detail')).not.toBeNull();
                 expect(screen.tree.findByType(ManagedMachineSections).props.machine.intentRevision).toBe(3);
             });
-            expect(screen.getTextContent()).toContain(t('managedPower.resourceAbsent'));
+            // It says when the Delete ended it.
+            expect(screen.getTextContent()).toContain(t('files.pane.page.deletedAt', { time: '' }).trim());
             expect(screen.findByTestId('managed-machine.installation-error')).toBeNull();
             expect(screen.findByTestId('managed-machine.delete')).toBeNull();
             expect(window.location.pathname).toBe(pathname);

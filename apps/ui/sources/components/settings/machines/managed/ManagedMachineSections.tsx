@@ -78,7 +78,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -1003,7 +1003,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 reinstall: () => fireAndForget(run(recovery.actionId, buildManagedInstallationRetryInput(machine)), { tag: 'ManagedMachineSections.retryInstall' }),
             } : {}) }} />
         {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
-        {resourceConfirmedAbsent && machine.resource ? <ItemGroup testID="managed-machine.ended-record" surface="none"
+        {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
             title={t('managedPower.endedRecordTitle')} description={t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
         {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
         {isManagedCreationCanceledBeforeMade(machine) ? null

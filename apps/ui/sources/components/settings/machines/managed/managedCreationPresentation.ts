@@ -137,9 +137,14 @@ export function isManagedCreationCanceledBeforeMade(machine: Pick<ManagedMachine
 }
 
 /** Confirmed absence keeps the distinction between a retained native identity and a never-bound creation. */
-export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSnapshotV1, 'resource'> & Partial<Pick<ManagedMachineReadSnapshotV1, 'creationState'>>): ManagedLifecycleState {
-    return machine.resource ? { kind: 'absent' } : machine.creationState === 'canceled'
-        ? { kind: 'creationCanceled' } : { kind: 'notCreated' };
+export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSnapshotV1, 'resource'>
+    & Partial<Pick<ManagedMachineReadSnapshotV1, 'creationState' | 'enrolledMachineId' | 'desired' | 'observation'>>): ManagedLifecycleState {
+    // A preset's machine never carries its native identity: that it joined, or that its Delete saw it gone, says it was made.
+    const deletedAt = machine.creationState !== 'canceled' && machine.desired === 'delete' && machine.observation?.availability === 'absent'
+        ? machine.observation.observedAt : undefined;
+    return machine.resource || machine.enrolledMachineId || deletedAt !== undefined
+        ? { kind: 'absent', ...(deletedAt === undefined ? {} : { deletedAt }) } : machine.creationState === 'canceled'
+            ? { kind: 'creationCanceled' } : { kind: 'notCreated' };
 }
 
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
@@ -148,6 +153,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (machine.allocation === 'confirmed-absent') return managedConfirmedAbsenceState(machine);
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
+        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting' }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
             : { kind: 'cleanupUnknown', ...(machine.cleanup.reason === 'resource_absent_under_current_key' ? { keyMayHaveChanged: true as const } : {}) };
     if (machine.allocation === 'may-exist') {

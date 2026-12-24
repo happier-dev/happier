@@ -40,8 +40,8 @@ function managedResourceFacts(resource: ManagedResourceDependencyV1): string[] {
 function managedResourceState(resource: ManagedResourceDependencyV1, name: string): ManagedLifecycleState | null {
     if (resource.allocation === 'confirmed-absent') return isManagedOpaquePresetResourceDependencyV1(resource)
         ? { kind: 'absent' } : managedConfirmedAbsenceState(resource);
-    if (resource.cleanup) return resource.cleanup.disposition === 'pending' && resource.cleanup.reason === 'creation_canceled'
-        ? { kind: 'creationCanceledCleanup' } : { kind: 'cleanupUnknown' };
+    if (resource.cleanup) return resource.cleanup.disposition !== 'pending' ? { kind: 'cleanupUnknown' }
+        : { kind: resource.cleanup.reason === 'creation_canceled' ? 'creationCanceledCleanup' : 'deleting' };
     if (resource.allocation === 'may-exist') return { kind: 'mayExist', name };
     if (resource.observation?.availability === 'unavailable') return { kind: 'observationUnavailable' };
     return null;

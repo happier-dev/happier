@@ -121,7 +121,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const error = !prompt && !heldAsk && !newerObservation ? operation?.snapshot.error : undefined;
     const observationDiagnostic = newerObservation && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;
     const failure = observationDiagnostic ? {
-        title: machine.allocation === 'confirmed-absent' ? t('managedMachines.inspect.notCreated')
+        title: machine.allocation === 'confirmed-absent' ? lifecycle.line
             : describeManagedInstallationFailure(operation?.snapshot.error, operation?.snapshot.progress, observationDiagnostic)
                 ?? t('managedMachines.inspect.checkFailed'),
         detail: describeManagedObservationDiagnostic(observationDiagnostic),

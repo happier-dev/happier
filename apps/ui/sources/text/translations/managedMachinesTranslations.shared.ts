@@ -478,6 +478,7 @@ export const managedMachinesEn = {
         cleanup: {
             unknownCause: "Cleanup isn’t confirmed.",
             unknownDetail: "Check this same resource before creating another.",
+            running: "Deleting this machine…",
             manualCause: "Happier couldn’t confirm this machine was deleted.",
             manualDetail: ({ provider }: { provider: string }) => `If it still exists at ${provider}, delete it there.`,
         },
