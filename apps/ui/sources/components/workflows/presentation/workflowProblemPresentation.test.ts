@@ -373,6 +373,19 @@ describe('workflowProblemPresentation', () => {
             code: 'content_unavailable', title: 'common.unavailable', message: 'workflows.contentReasons.invalidHeader', repair: 'none',
         });
     });
+    it('tells how a Run ended that stored nothing, with its own reason when it failed', () => {
+        const refused = (details: { state: 'failed' | 'cancelled' | 'skipped'; errorCode?: string }) =>
+            resolveWorkflowProblemPresentation(new WorkflowActionError({ rawCode: 'content_unavailable', message: 'private implementation text',
+                failure: { ok: false, errorCode: 'content_unavailable', error: 'This Run ended.',
+                    details: { reason: 'ended_before_start', ...details } } }));
+        expect(refused({ state: 'failed', errorCode: 'source_unavailable' })).toMatchObject({
+            code: 'content_unavailable', title: 'workflows.runState.failed',
+            message: resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'source_unavailable' })!.message,
+        });
+        expect(refused({ state: 'failed' })).toMatchObject({ title: 'workflows.runState.failed', message: 'approvals.confidential.inputsNothingRan' });
+        expect(refused({ state: 'cancelled' })).toMatchObject({ title: 'workflows.runState.cancelled', message: 'approvals.confidential.inputsNothingRan' });
+        expect(refused({ state: 'skipped' })).toMatchObject({ title: 'workflows.runState.skipped', message: 'approvals.confidential.inputsNothingRan' });
+    });
     it('maps every closed operation code to localized copy rather than the code or the server sentence', () => {
         for (const code of WORKFLOW_OPERATION_ERROR_CODES_V1) {
             const presentation = resolveWorkflowProblemPresentation(actionError(code));

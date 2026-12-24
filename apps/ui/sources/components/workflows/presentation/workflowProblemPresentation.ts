@@ -435,6 +435,14 @@ function resolveWorkflowProblemCopy(
                 titleKey: 'workflows.problem.accountRolesUnavailableTitle',
                 messageKey: 'workflows.problem.accountRolesUnavailable', repair: 'retry' });
         }
+        if (failure.details.reason === 'ended_before_start') {
+            // Nothing is private here: the Run ended before it stored anything, and it says how.
+            const { state, errorCode } = failure.details;
+            const ended = present(code, { ...workflowProblemShape('content_unavailable'),
+                titleKey: `workflows.runState.${state}`, messageKey: 'approvals.confidential.inputsNothingRan' });
+            const cause = resolveWorkflowRunProblemPresentation({ state, errorCode });
+            return cause ? { ...ended, message: cause.message } : ended;
+        }
         return present(code, { ...workflowProblemShape('content_unavailable'),
             messageKey: WORKFLOW_CONTENT_REASON_KEYS[failure.details.reason] });
     }
