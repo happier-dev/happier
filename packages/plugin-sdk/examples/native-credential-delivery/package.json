@@ -1,0 +1,29 @@
+{
+  "name": "@example/happier-native-credential-delivery",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "External-style machine provider that delivers a shared Team key outside the sandbox through the public SDK.",
+  "happier": {
+    "manifest": ".happier-plugin/plugin.json"
+  },
+  "keywords": [
+    "happier-plugin"
+  ],
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "happier plugins dev build .",
+    "typecheck": "happier plugins dev typecheck .",
+    "test": "happier plugins test .",
+    "pack:plugin": "happier plugins pack ."
+  },
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@typescript/native": "npm:typescript@7.1.0-beta"
+  }
+}

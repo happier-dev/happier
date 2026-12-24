@@ -5588,9 +5588,13 @@ Current-state reconciliation and awaited cleanup stay with the host's existing
 binding/lifecycle owners. Other provisioners remain unsupported until they
 implement and qualify this seam. Enrollment role and guest OS do not imply
 credential-delivery support. See [Provider delivery](providers.md#vendor-native-team-delivery-development-contract).
-The explicit Action/composer source path does not yet wire automatic first
-installation or owning-Session terminal cleanup; their authority integration is
-pending, and loaded integration remains parked.
+An approved Session start installs that Session's own binding, and the end of the
+owning Session releases it, both through the same Action and composer
+(`apps/cli/src/daemon/providers/sessionTeamCredentialNativeLifetime.ts`). No run
+against a real vendor has been recorded yet. The external-author reference is
+`packages/plugin-sdk/examples/native-credential-delivery`;
+`nativeCredentialComposer.installedExample.integration.test.ts` installs it from a
+folder and drives it through the host against a stand-in vendor.
 
 The optional descriptor `enrollmentRole` declares `server`, `personal` or
 `sandbox`. An options base or dimension entry may supply the same optional role;

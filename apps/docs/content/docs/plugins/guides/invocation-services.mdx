@@ -340,6 +340,11 @@ live and saved acknowledgements, and retain partial/unknown updates as
 unconfirmed. Cleanup and pre-resume preparation consume the same host owner;
 do not create a policy store, poller or second reconciliation loop.
 
+The maintained [`native-credential-delivery`](https://github.com/happier-dev/happier/tree/v0.3/packages/plugin-sdk/examples/native-credential-delivery)
+example shows the whole apply Action and tests it against a stand-in vendor. Don't
+pass on a vendor's error text from this Action: it may repeat your request, which
+contains the real key.
+
 ## Existing Remote Host credentials in development
 
 In 0.3 development source, admitted daemon roles for a Remote Host-backed
