@@ -26,6 +26,17 @@ describe('Saved Secret approval operands', () => {
     expect(row.entries?.find(entry => entry.label === 'Value')).not.toHaveProperty('reference');
   });
 
+  it.each([
+    ['secrets.shared.grants.set', { resourceId: 'shared-key', expectedRevision: 1, accountGrants: ['account-1'], teamGrants: [], groupGrants: [] }],
+    ['secrets.shared.delete', { resourceId: 'shared-key', expectedRevision: 1 }],
+    ['secrets.shared.reveal', { ref: 'happier:shared-secret:v1:shared-key', expectedRevision: 1 }],
+    ['secrets.shared.recipients.list', { resourceId: 'shared-key' }],
+  ] as const)('names the shared secret %s is about', (actionId, operands) => {
+    expect(describeApprovalActionFields({ actionId, actionArgs: operands }).rows)
+      .toContainEqual(expect.objectContaining({ path: 'ref' in operands ? 'ref' : 'resourceId',
+        reference: { kind: 'savedSecret', id: 'happier:shared-secret:v1:shared-key' } }));
+  });
+
   it('keeps the existing top-level Saved Secret reading', () => {
     const actionId = 'providers.connections.secrets.bind';
     const actionArgs = getActionSpec(actionId).inputSchema.parse({ action: 'bindSecret', connectionId: 'provider',

@@ -10,6 +10,7 @@ import {
   type SavedSecretCatalogMutationsV1,
   type SharedSavedSecretPromoteInputV1,
 } from '../../account/settings/savedSecretResourceActionsV1.js';
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { isSharedSavedSecretClientReadActionIdV1, SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1 } from '../../account/settings/savedSecretResourceActionIdsV1.js';
 import { HostedWorkerSecretConsentV1Schema, SavedSecretResourceStoredContentV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -62,6 +63,12 @@ const recipientReference: NonNullable<NonNullable<PreNormalizedActionSpec['appro
   return typeof value === 'string' && value && (kind === 'account' || kind === 'team') ? { kind, id: value } : undefined;
 };
 
+/** An Action on one existing shared secret reads by that secret's name. A new one has no name to look up yet. */
+const existingSecretPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
+  referenceForField: (path, value) => (path === 'resourceId' || path === 'ref') && typeof value === 'string' && value
+    ? { kind: 'savedSecret', id: path === 'ref' ? value : formatSharedSavedSecretRefV1(value) } : recipientReference(path, value),
+};
+
 const personDescriptions = {
   'secrets.shared.create': 'Save a new independently managed secret.',
   'secrets.shared.delete': 'Delete the selected Saved Secret.',
@@ -84,7 +91,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       bindings: { mcpToolName: 'secrets_shared_repair' },
       cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'repair'], visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
-      inputHints: { fields: [] },
+      inputHints: { fields: [] }, approvalPresentation: existingSecretPresentation,
     };
     if (id === 'secrets.shared.reveal') return {
       id, title: 'Reveal shared Saved Secret', description: 'Display an exact managed Saved Secret only to the person in the app.',
@@ -96,7 +103,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       bindings: { mcpToolName: 'secrets_shared_reveal' },
       cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'reveal'], visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
-      inputHints: { fields: [] },
+      inputHints: { fields: [] }, approvalPresentation: existingSecretPresentation,
     };
     if (isSharedSavedSecretClientReadActionIdV1(id)) return {
       id,
@@ -112,7 +119,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       bindings: { mcpToolName: id.replaceAll('.', '_') },
       cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
-      inputHints: { description: personDescriptions[id], fields: [] },
+      inputHints: { description: personDescriptions[id], fields: [] }, approvalPresentation: existingSecretPresentation,
     };
     const reviewSchema = id === 'secrets.shared.create'
       ? createReviewSchema
@@ -179,8 +186,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       // Review uses the existing safe resource/audience projection; stored
       // content and recipient key envelopes remain executable operands only.
       ...(reviewSchema && projectInput ? { approvalPresentation: { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
-        projectInput, referenceForField: recipientReference,
-      } } : id === 'secrets.shared.grants.set' ? { approvalPresentation: { referenceForField: recipientReference } } : {}),
+        projectInput, referenceForField: id === 'secrets.shared.update' ? existingSecretPresentation.referenceForField : recipientReference,
+      } } : id === 'secrets.shared.grants.set' || id === 'secrets.shared.delete' ? { approvalPresentation: existingSecretPresentation } : {}),
       // Observation redaction only. `create`/`promote`/`update` deliberately do NOT
       // declare `approvalInputCustody: 'live_only'`, and that is settled, not an
       // oversight: their `storedContent` is the explicit
