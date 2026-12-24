@@ -161,6 +161,8 @@ describe('foreground Connected Account custody through real authored Agent activ
       if (!subject) throw new Error('Published capability has no active subject');
       expect(subject.legacyServiceKeyedCompatibility).toBeUndefined();
       expect(subject.subjectId).toBe('agent-session:canonical-session-external');
+      // A refused request finds its Session by this name, as for a Session the daemon started.
+      expect(subject.modelSourceSessionId).toBe('canonical-session-external');
       const broker = createConnectedAccountRequestAuthService({
         resolveCurrentBinding: async ({ subject, binding }) => await account.owner.resolveCurrentRequestAuthBinding({
           subjectId: subject.subjectId, binding, signal: new AbortController().signal,

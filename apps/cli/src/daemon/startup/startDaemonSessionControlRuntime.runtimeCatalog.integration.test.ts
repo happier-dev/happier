@@ -8291,12 +8291,12 @@ describe('startDaemonSessionControlRuntime', () => {
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
     const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
-        for (const road of ['gateway', 'direct'] as const) {
+        for (const road of ['gateway', 'direct', 'terminal'] as const) {
             await withSessionsOnPool(road, ownSignIn, run).catch(cause => { throw new Error(`On the ${road} road`, { cause }); });
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
@@ -8342,7 +8342,8 @@ describe('startDaemonSessionControlRuntime', () => {
             answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
-        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
+            startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon' };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
         const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
         const requestAuthDirectory = await mkdtemp(join(tmpdir(), 'happier-pool-gateway-'));
@@ -8406,7 +8407,7 @@ describe('startDaemonSessionControlRuntime', () => {
             const poolUse = { binding: { purpose: { consumer: service, purpose: 'upstream' }, target: { kind: 'group' as const, service, groupId: 'two-keys' } },
                 use: { purpose: { consumer: service, purpose: 'upstream' }, materialization: { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] } } };
             const readRequestSubject = async (sessionId: string) => road === 'gateway' ? await admitGatewayRequest(sessionId)
-                : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId, modelSourceSessionId: sessionId, isCurrent: () => true, registerRedaction: () => {},
+                : { subjectId: `agent-session:${sessionId}`, ...(road === 'terminal' ? {} : { parentSessionId: sessionId }), modelSourceSessionId: sessionId, isCurrent: () => true, registerRedaction: () => {},
                     resolvePurposeUse: () => poolUse, listPurposeUses: () => [poolUse] };
             // The daemon's own request owner; only the Home's saved pool and its keys are substituted.
             const { createConnectedAccountRequestAuthService } = await vi.importActual<
@@ -8426,7 +8427,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
                 const usedGeneration = generation;
                 return await dependencies.reportQuotaFailure({
-                    subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { parentSessionId: sessionId,
+                    subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { ...(road === 'terminal' ? {} : { parentSessionId: sessionId }),
                         ...(fromRun ? { subjectId: 'execution-run:run-1/runner:7793/agent:opencode' } : { subjectId: `agent-session:${sessionId}`, modelSourceSessionId: sessionId }),
                         isCurrent: () => true, registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
                     resolved: { account: { service, accountId }, ...(withoutPool ? {} : { group: { groupId: 'two-keys', generation: usedGeneration } }), credentialRevision },

@@ -1963,6 +1963,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 subject: scopeConnectedAccountSessionPurposeBindingLease({
                   lease: sessionPurposeBindingLease,
                   subjectId: sessionPurposeBindingLease.subjectId,
+                  modelSourceSessionId: canonicalSessionId,
                   uses: requestAuthUses,
                   ...(legacyConnectedServiceCatalogAgent
                     ? { legacyServiceKeyedCompatibility: true as const }
