@@ -15840,6 +15840,8 @@ settingsSession: {
             costElapsedCaption: "自首次用量記錄起經過的時間。",
             phasesElapsedCaption: "自首個觀測到的事件起經過的時間。",
             phasesCaption: "實心表示工作，斜線表示等待。",
+            phaseWorked: ({ duration }: { duration: string }) => `工作 ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `等待 ${duration}`,
         }, recap: {
             deliveryUnconfirmed: "系統分享面板已開啟，但無法確認是否完成。重試前請檢查所選應用程式。",
             statMergedPrs: "已連結的已合併 PR",

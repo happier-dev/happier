@@ -19325,6 +19325,8 @@ settingsSession: {
             costElapsedCaption: "自首次用量记录起经过的时间。",
             phasesElapsedCaption: "自会话开始以来的时间。",
             phasesCaption: "实心表示工作，斜线表示等待。",
+            phaseWorked: ({ duration }: { duration: string }) => `工作 ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `等待 ${duration}`,
             linkedOutcome: "关联的成果",
           },
           coach: {

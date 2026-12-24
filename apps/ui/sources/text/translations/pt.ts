@@ -19776,6 +19776,8 @@ settingsSession: {
             costElapsedCaption: "Tempo decorrido desde a primeira leitura de uso.",
             phasesElapsedCaption: "Tempo desde o início da sessão.",
             phasesCaption: "Preenchido é trabalho, hachurado é espera.",
+            phaseWorked: ({ duration }: { duration: string }) => `trabalho ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `espera ${duration}`,
             linkedOutcome: "Resultado vinculado",
           },
           coach: {

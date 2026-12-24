@@ -22243,6 +22243,8 @@ const enUsage = {
       costElapsedCaption: "Elapsed since the first usage reading.",
       phasesElapsedCaption: "Time since the Session started.",
       phasesCaption: "Solid is working, hatched is waiting.",
+      phaseWorked: ({ duration }: { duration: string }) => `worked ${duration}`,
+      phaseWaited: ({ duration }: { duration: string }) => `waited ${duration}`,
       linkedOutcome: "Linked outcome",
     },
     coach: {

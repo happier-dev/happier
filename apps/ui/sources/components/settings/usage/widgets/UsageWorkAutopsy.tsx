@@ -218,7 +218,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             start: span.startMs,
             end: span.endMs,
             color: accent,
-            annotation: formatUsageDuration(span.endMs - span.startMs),
+            annotation: t('usage.board.work.phaseWorked', { duration: formatUsageDuration(span.endMs - span.startMs) }),
           })),
           ...lane.waits.map((span) => ({
             id: `${lane.workId}:${span.evidenceId}`,
@@ -227,7 +227,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             end: span.endMs,
             color: quiet,
             pattern: 'hatched' as const,
-            annotation: `${label} · ${formatUsageDuration(span.endMs - span.startMs)}`,
+            annotation: `${label} · ${t('usage.board.work.phaseWaited', { duration: formatUsageDuration(span.endMs - span.startMs) })}`,
           })),
         ];
       }),
@@ -299,6 +299,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
     && shownTurns.rows.some(turn => turn.amount !== null && !turn.tokensFromParts);
   // Phases keep their witnessed order and the Session's whole extent; a long Session leads with its first ones (sweep 1110 item 16).
   const shownPhases = leadingUsageRows(intervals, phasesExpanded);
+  const plotsPhases = width === undefined || width >= PLOT_MIN_WIDTH_PX;
   // What every turn shares is said once in the summary, not on each row.
   const identities = new Set(turns.map(identityLine));
   const sharedIdentity = identities.size === 1 ? [...identities][0]! : null;
@@ -486,7 +487,8 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       ) : null}
       {domain && intervals.length > 0 ? (
         <View style={styles.section}>
-          <UsageWorkSectionTitle caption={`${t('usage.board.work.phasesElapsedCaption')} ${t('usage.board.work.phasesCaption')}`}>
+          {/* Below the plot's width the phases are a plain list: it has no bars to explain, its rows say worked or waited. */}
+          <UsageWorkSectionTitle caption={[t('usage.board.work.phasesElapsedCaption'), plotsPhases ? t('usage.board.work.phasesCaption') : null].filter(Boolean).join(' ')}>
             {t('usage.board.work.phases')}
           </UsageWorkSectionTitle>
           <IntervalTimeline
@@ -495,7 +497,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             testID={`${props.testID}.phases`}
             intervals={shownPhases.rows}
             domain={domain}
-            size={width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'}
+            size={plotsPhases ? 'full' : 'tile'}
             formatValue={(value) => formatUsageDuration(value - domain.start)}
             startLabel={t('usage.board.howYouWork.started')}
             endLabel={t('usage.board.howYouWork.ended')}

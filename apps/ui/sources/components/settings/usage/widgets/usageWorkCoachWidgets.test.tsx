@@ -78,6 +78,7 @@ import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecord
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { UsagePlanFitWidget } from './UsagePlanFitWidget';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import { resolveUsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { projectProviderAccountUsageQuotaReadV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -2142,6 +2143,23 @@ describe('Work and Coach widget bodies', () => {
     expect(phases().map((interval: { start: number }) => interval.start)).toEqual([0, 1000, 2000, 3000, 4000, 5000]);
     await screen.pressByTestIdAsync('value.autopsy.phases.more.toggle');
     expect(phases().length).toBeGreaterThanOrEqual(12);
+  });
+  it.each([[326, false], [900, true]] as const)('explains the bars of working and waiting only where it draws them (%i px)', async (width, drawn) => {
+    const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });
+    const workId = JSON.stringify(['s1', 't1']);
+    const howYouWork = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 100_000 }, timeZoneOffsetMinutes: 0,
+      detail: { status: 'partial', phaseEvents: [], facts: [{ workId, evidenceId: 't1', agentId: 'claude', machineId: 'machine', kind: 'busy' as const,
+        startMs: 32_000, endMs: 32_500 }] } });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large', geometry: { width, height: 900 },
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' } }}>
+      <UsageSessionValueWidget {...props} query={sessionQuery} slice={{ ...slice, shownQuery: sessionQuery, howYouWork }} id="usage_session_value" testID="value" />
+    </WidgetPresentationProvider>);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('usage.board.work.phasesElapsedCaption'));
+    expect(text.includes(t('usage.board.work.phasesCaption'))).toBe(drawn);
+    // Beside its start a row's duration says what it is.
+    const [phase] = screen.findAllByType(IntervalTimeline).find(node => node.props.testID === 'value.autopsy.phases')!.props.intervals;
+    expect(phase.annotation).toBe(t('usage.board.work.phaseWorked', { duration: formatUsageDuration(500) }));
   });
   it('retains exact Autopsy summary and mixed-basis turn amounts behind their compact values', async () => {
     const sessionQuery = normalizeUsageQuery({ ...query, session: 's1', costBasis: 'auto' });

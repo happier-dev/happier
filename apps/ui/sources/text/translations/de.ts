@@ -19861,6 +19861,8 @@ settingsSession: {
             costElapsedCaption: "Verstrichene Zeit seit der ersten Nutzungsmessung.",
             phasesElapsedCaption: "Zeit seit dem Start der Session.",
             phasesCaption: "Gefüllt bedeutet Arbeit, schraffiert bedeutet Warten.",
+            phaseWorked: ({ duration }: { duration: string }) => `${duration} gearbeitet`,
+            phaseWaited: ({ duration }: { duration: string }) => `${duration} gewartet`,
             linkedOutcome: "Verknüpftes Ergebnis",
           },
           coach: {

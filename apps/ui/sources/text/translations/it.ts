@@ -20051,6 +20051,8 @@ settingsSession: {
             costElapsedCaption: "Tempo trascorso dalla prima rilevazione di utilizzo.",
             phasesElapsedCaption: "Tempo dall'inizio della sessione.",
             phasesCaption: "Pieno è lavoro, tratteggiato è attesa.",
+            phaseWorked: ({ duration }: { duration: string }) => `lavoro ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `attesa ${duration}`,
             linkedOutcome: "Risultato collegato",
           },
           coach: {

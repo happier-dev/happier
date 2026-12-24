@@ -19618,6 +19618,8 @@ settingsSession: {
             costElapsedCaption: "Время с первого замера использования.",
             phasesElapsedCaption: "Время с начала сессии.",
             phasesCaption: "Сплошная заливка — работа, штриховка — ожидание.",
+            phaseWorked: ({ duration }: { duration: string }) => `работа ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `ожидание ${duration}`,
             linkedOutcome: "Связанный результат",
           },
           coach: {

@@ -19555,6 +19555,8 @@ settingsSession: {
             costElapsedCaption: "Temps écoulé depuis le premier relevé d’utilisation.",
             phasesElapsedCaption: "Temps écoulé depuis le début de la session.",
             phasesCaption: "Plein : travail, hachuré : attente.",
+            phaseWorked: ({ duration }: { duration: string }) => `travail ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `attente ${duration}`,
             linkedOutcome: "Résultat lié",
           },
           coach: {

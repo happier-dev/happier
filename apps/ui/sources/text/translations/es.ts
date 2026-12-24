@@ -19672,6 +19672,8 @@ settingsSession: {
             costElapsedCaption: "Tiempo transcurrido desde la primera lectura de uso.",
             phasesElapsedCaption: "Tiempo desde el inicio de la sesión.",
             phasesCaption: "Relleno es trabajo, rayado es espera.",
+            phaseWorked: ({ duration }: { duration: string }) => `trabajo ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `espera ${duration}`,
             linkedOutcome: "Resultado vinculado",
           },
           coach: {

@@ -19959,6 +19959,8 @@ settingsSession: {
             costElapsedCaption: "最初の使用量記録からの経過時間。",
             phasesElapsedCaption: "セッション開始からの時間。",
             phasesCaption: "塗りは作業中、斜線は待機中です。",
+            phaseWorked: ({ duration }: { duration: string }) => `作業 ${duration}`,
+            phaseWaited: ({ duration }: { duration: string }) => `待機 ${duration}`,
             linkedOutcome: "リンクされた成果",
           },
           coach: {
