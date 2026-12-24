@@ -377,6 +377,13 @@ describe("Machine preset relational owner", () => {
         await db.managedMachine.update({ where: { id: managedId }, data: { admittedInput: {
             enrollmentAccountId: accountId, currentAdmission: { kind: 'control', request, resizeSettled: true },
         } } });
+        // The Home still has to turn off and delete a computer it provides, so that one is deleted first.
+        const provided = { v: 1 as const, name: 'Provided', launch, funding: { kind: 'home' as const, size: 'small' as const } };
+        const home = await db.managedMachine.create({ data: { ...row, id: 'preset-migration-home-computer', admittedActionRequestId: 'preset-migration-home',
+            admittedInput: { enrollmentAccountId: accountId }, retention: { kind: 'until-delete' }, desiredWhen: 'now',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: provided }, recipients: [] } } as never });
+        expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, input))).toEqual({ status: 'home_computers_present' });
+        await db.managedMachine.delete({ where: { id: home.id } });
         let plainSourceAccountReads = 0;
         const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
             if (model === 'Account' && action === 'findMany') plainSourceAccountReads++;

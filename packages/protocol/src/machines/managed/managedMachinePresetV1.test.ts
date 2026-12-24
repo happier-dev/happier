@@ -110,15 +110,15 @@ describe('managed preset content and structural contracts', () => {
     expect(contentSchema.safeParse(stored).success).toBe(false);
   });
 
-  it('keeps pool funding separate from a customer Saved Secret', () => {
+  it('takes a computer from the Home by its size, without a launch or key of its own', () => {
     const schema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
-    const secret = { resourceId: 'saved-secret', resourceRevision: 2 };
+    const hostedProviderSecretRef = { resourceId: 'saved-secret', resourceRevision: 2 };
+    const funding = { kind: 'home', size: 'small' };
     expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
-      funding: { kind: 'customerProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(true);
-    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
-      funding: { kind: 'happierCredits', meter: 'awakeSeconds' }, hostedProviderSecretRef: secret }).success).toBe(false);
-    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
-      funding: { kind: 'operatorProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(false);
+      funding: { kind: 'customerProviderAccount' }, hostedProviderSecretRef }).success).toBe(true);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', funding }).success).toBe(true);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', funding, hostedProviderSecretRef }).success).toBe(false);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', funding: { kind: 'home', size: 'huge' } }).success).toBe(false);
   });
 
   it('treats private bodies as opaque while enforcing only mode tags and outer structural constraints', () => {

@@ -5,7 +5,7 @@ import { lazyDefinition } from '@happier-dev/protocol/lazyZodSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, ManagedOpaquePresetMachineV1Schema,
     type ManagedMachineV1, type ManagedMachineFullV1, type ManagedOpaquePresetMachineV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedOpaquePresetObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedOpaquePresetObservationV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetEnvelopeV1Schema, type ManagedMachinePresetEnvelopeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine } from './managedRows';
@@ -142,10 +142,26 @@ export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'control
 }
 
 /** Home alone runs a controllerless preset computer: funded, or created with a provider key its owner let the Home use. */
-export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'presetId' | 'bootstrapCredentialRef' | 'admittedInput'>): boolean {
+export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'presetId' | 'bootstrapCredentialRef' | 'admittedInput' | 'launch'>): boolean {
     if (row.controllerMachineId !== null || row.presetId === null) return false;
     return hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
+        || isHomeProvidedMachine(row)
         || (row.bootstrapCredentialRef as { kind?: unknown } | null)?.kind === 'shared_resource';
+}
+
+/** What opens the provider for a computer the Home runs: the Home's own key, or the one its owner let the Home use. */
+export type HostedCredentialRef = Readonly<{ kind: 'home' } | { kind: 'saved_secret'; resourceId: string; resourceRevision: number }>;
+export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstrapCredentialRef' | 'launch'>): HostedCredentialRef | undefined {
+    if (isHomeProvidedMachine(row)) return { kind: 'home' };
+    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef).data;
+    return ref?.resourceRevision === undefined ? undefined
+        : { kind: 'saved_secret', resourceId: ref.resourceId, resourceRevision: ref.resourceRevision };
+}
+
+/** The Home pays for this one and made it with one of its own providers. */
+export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'>): boolean {
+    const launch = row.launch as { content?: { t?: unknown; v?: { funding?: { kind?: unknown } } } } | null;
+    return launch?.content?.t === 'plain' && launch.content.v?.funding?.kind === 'home';
 }
 
 /** Off, as the Home or one of the person's devices last saw it; some providers call it suspended. */
@@ -155,7 +171,7 @@ export function isManagedMachineObservedAsleep(row: Pick<StoredManagedMachine, '
 }
 
 /** The Home can start a computer it runs only when it can read which one it is; sealed content stays with the person's devices. */
-export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManagedMachine>[0] & Pick<StoredManagedMachine, 'launch'>): boolean {
+export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManagedMachine>[0]): boolean {
     return isHomeRunManagedMachine(row) && (hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
         || (row.launch as { contentEncryptionMode?: unknown } | null)?.contentEncryptionMode === 'plain');
 }

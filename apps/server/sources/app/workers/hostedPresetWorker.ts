@@ -1,12 +1,10 @@
 import type { Prisma } from '@prisma/client';
-import tweetnacl from 'tweetnacl';
 import { openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { isManagedMachineObservedAsleep } from '@/app/machines/managed/managedMachineProjection';
+import { isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
-    HOSTED_SANDBOX_ARCHIVE_AFTER_MS,
     HOSTED_SANDBOX_DELETE_AFTER_MS,
     isManagedOpaquePresetMachineV1,
     type ManagedHostedLifecycleV1,
@@ -17,8 +15,8 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
-import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -27,15 +25,18 @@ import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent'
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import {
     beginHostedSandboxLeaseInTx,
+    extendHostedSandboxLeaseInTx,
     extractHostedSandboxProviderResourceId,
     readPendingHostedSandboxReservation,
     recordHostedSandboxResourceInTx,
     reserveHostedSandboxLease,
     resolveSandboxResourceTier,
+    sandboxReserveTx,
     SandboxCreditError,
     settleHostedSandboxLeaseInTx,
 } from '@/app/sandboxes/sandboxLedger';
-import { AcquireResultV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { loadHomeCompute, moveToNextHomeProviderInTx, reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
+import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -56,10 +57,10 @@ import {
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
-import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
+import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import {
@@ -97,7 +98,6 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
-import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -146,55 +146,8 @@ function resolveHostedSandboxProviderId(pluginId: string): string {
     return pluginId.startsWith('happier.machine.') ? pluginId.slice('happier.machine.'.length) : pluginId;
 }
 
-export type HostedSandboxPoolOptions = Readonly<{
-    globalDailyLimitUsd?: number;
-    providerRates?: Readonly<Record<string, number>>;
-    maxLeaseSeconds?: number;
-    now?: () => Date;
-}>;
-
-function resolveHostedSandboxPoolPolicy(
-    options: HostedSandboxPoolOptions | undefined,
-    env: NodeJS.ProcessEnv,
-): Readonly<{ globalDailyLimitUsd: number; providerRates: Readonly<Record<string, number>>; maxLeaseSeconds: number }> {
-    const envDailyLimit = env.HAPPIER_CLOUD_SANDBOX_DAILY_LIMIT_USD !== undefined
-        ? Number(env.HAPPIER_CLOUD_SANDBOX_DAILY_LIMIT_USD) : 0;
-    const globalDailyLimitUsd = options?.globalDailyLimitUsd ?? (Number.isFinite(envDailyLimit) ? envDailyLimit : 0);
-    let providerRates: Readonly<Record<string, number>> = options?.providerRates ?? {};
-    if (!options?.providerRates && env.HAPPIER_CLOUD_SANDBOX_PROVIDER_RATES_JSON) {
-        try {
-            const parsed = JSON.parse(env.HAPPIER_CLOUD_SANDBOX_PROVIDER_RATES_JSON);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                providerRates = parsed as Record<string, number>;
-            }
-        } catch {
-            providerRates = {};
-        }
-    }
-    const maxLeaseSeconds = options?.maxLeaseSeconds ?? DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS;
-    if (!Number.isSafeInteger(maxLeaseSeconds) || maxLeaseSeconds <= 0) {
-        throw new SandboxCreditError('lease_unavailable');
-    }
-    return { globalDailyLimitUsd, providerRates, maxLeaseSeconds };
-}
-
-function isHappierCreditsHostedLaunch(launch: unknown): boolean {
-    try {
-        const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(launch).content);
-        return stored.success && stored.data.t === 'plain' && stored.data.v.funding?.kind === 'happierCredits';
-    } catch {
-        return false;
-    }
-}
-
-function buildStoppedHostedLifecycle(stoppedAtMs: number, lapsedAtMs?: number): ManagedHostedLifecycleV1 {
-    return {
-        state: 'stopped',
-        stoppedAt: stoppedAtMs,
-        archiveAt: stoppedAtMs + HOSTED_SANDBOX_ARCHIVE_AFTER_MS,
-        deleteAt: (lapsedAtMs ?? stoppedAtMs) + HOSTED_SANDBOX_DELETE_AFTER_MS,
-        ...(lapsedAtMs !== undefined ? { lapsedAt: lapsedAtMs } : {}),
-    };
+function buildStoppedHostedLifecycle(stoppedAt: number, deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS, lapsedAt?: number): ManagedHostedLifecycleV1 {
+    return { state: 'stopped', stoppedAt, deleteAt, ...(lapsedAt !== undefined ? { lapsedAt } : {}) };
 }
 
 async function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: readonly string[]) {
@@ -205,7 +158,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 OR: [
                     { desired: 'start' },
                     { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
-                    { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'happierCredits') },
+                    { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
                     { desired: 'stop', admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
                     { desired: 'stop', desiredWhen: 'now', observation: jsonPathEquals(['power'], 'running') },
                     { desired: 'delete', desiredWhen: 'now' },
@@ -238,45 +191,12 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
 }
 type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
 
-async function runHostedLifecycleNativeReleaseArchivedVm(input: Readonly<{
-    row: HostedLifecycleRow;
-    signal: AbortSignal;
-    fetch: typeof fetch;
-}>): Promise<void> {
-    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
-    const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
-    const nativeResult = content?.nativeResult;
-    const ref = input.row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
-    if (!content || nativeResult?.kind !== 'bound' || typeof ref?.resourceId !== 'string'
-        || typeof ref.resourceRevision !== 'number') {
-        throw new ManagedMachineError('provider_unavailable');
-    }
-    const openedProvider = await openHostedProvider({
-        managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
-        requestId: input.row.admittedActionRequestId,
-        pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
-        resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
-        ifSupported: provisioner => provisioner.actions?.destroy,
-    });
-    if (!openedProvider) throw new ManagedMachineError('provider_unavailable');
-    const { target, provider, policy, credential, savedSecret } = openedProvider;
-    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-        signal: input.signal, fetch: input.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
-    });
-    const destroyAction = provisioner.actions?.destroy;
-    if (!destroyAction) throw new ManagedMachineError('provider_unavailable');
-    await invoke(destroyAction, { resource: nativeResult.resource.value });
-}
-
 function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' | 'launch'>): boolean {
-    return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHappierCreditsHostedLaunch(row.launch);
+    return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHomeProvidedMachine(row);
 }
 async function runHostedLifecycleNativeEffect(input: Readonly<{
     row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'bootstrapCredentialRef' | 'createdAt'>;
     effect: 'renew' | 'stop' | 'start'; signal: AbortSignal; fetch: typeof fetch;
-    overrideResource?: unknown;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
     if (readManagedAdmissionState(input.row.admittedInput).privateProvisionBroker) {
         if (input.effect === 'renew') return undefined;
@@ -288,9 +208,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
     const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
     const nativeResult = content?.nativeResult;
-    const ref = input.row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
-    if (!content || nativeResult?.kind !== 'bound' || typeof ref?.resourceId !== 'string'
-        || typeof ref.resourceRevision !== 'number') {
+    const credentialRef = readHostedCredentialRef(input.row);
+    if (!content?.launch || nativeResult?.kind !== 'bound' || !credentialRef) {
         if (input.effect === 'renew') return undefined;
         throw new ManagedMachineNativeRefusal('provider_unavailable');
     }
@@ -298,20 +217,20 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
         requestId: input.row.admittedActionRequestId,
         pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
-        resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
+        credentialRef,
         ifSupported: provisioner => input.effect === 'renew' ? provisioner.actions?.renew : provisioner.actions?.power,
     });
     if (!openedProvider) {
         if (input.effect === 'renew') return undefined;
         throw new ManagedMachineNativeRefusal('provider_unavailable');
     }
-    const { target, provider, policy, credential, savedSecret } = openedProvider;
+    const { target, provider, policy, credential, account } = openedProvider;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
         signal: input.signal, fetch: input.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
     });
-    const resource = input.overrideResource !== undefined ? input.overrideResource : nativeResult.resource.value;
+    const resource = nativeResult.resource.value;
     // Providers word this failure differently, so the answer comes from the one question they all have: does it still exist?
     const failed = async (error: unknown): Promise<never> => {
         const inspect = provisioner.actions?.inspect;
@@ -320,7 +239,7 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
             if (seen?.availability === 'absent') {
                 // To another team's key every computer is absent, and this one may still be running.
                 const { id, createdAt } = input.row;
-                if (await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: createdAt }))) throw new HostedMachineGoneError(id, error);
+                if (await openedProvider.isKeyUnchangedSince(createdAt)) throw new HostedMachineGoneError(id, error);
                 throw new ManagedMachineNativeRefusal('resource_absent_under_current_key', undefined, undefined, undefined, error);
             }
         }
@@ -426,58 +345,19 @@ async function reapHostedPresetOrphans(input: Readonly<{
     return retry;
 }
 
-/** The one running-state commit for a hosted Machine woken or restored by Home: an owner Start, or a Run reusing a stopped Machine. */
+/** The one running-state commit for a hosted Machine woken by Home: an owner Start, or a Run reusing a stopped Machine. */
 async function commitRestoredHostedMachineInTx(
     tx: Parameters<Parameters<typeof inTx>[0]>[0],
     input: Readonly<{
         managedId: string;
         startedAt: Date;
-        restoredResource?: ReturnType<typeof StrictJsonValueSchema.parse>;
         desired?: 'start' | 'stop';
     }>,
 ): Promise<void> {
     const currentManaged = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (!currentManaged || currentManaged.archivedAt !== null) return;
-    if (input.restoredResource !== undefined) {
-        let nextLaunch: Prisma.InputJsonValue | undefined;
-        try {
-            const storedLaunch = readStoredOpaquePresetLaunch(currentManaged.launch);
-            const parsedContent = ManagedMachinePresetStoredContentV1Schema.safeParse(storedLaunch.content);
-            if (parsedContent.success && parsedContent.data.t === 'plain'
-                && parsedContent.data.v.nativeResult?.kind === 'bound') {
-                nextLaunch = storeOpaquePresetLaunch({
-                    contentEncryptionMode: storedLaunch.contentEncryptionMode,
-                    recipients: storedLaunch.recipients,
-                    ...(storedLaunch.controllerPoolId !== undefined ? { controllerPoolId: storedLaunch.controllerPoolId } : {}),
-                    ...(storedLaunch.stopWhenQuiet !== undefined ? { stopWhenQuiet: storedLaunch.stopWhenQuiet } : {}),
-                    content: {
-                        t: 'plain',
-                        v: {
-                            ...parsedContent.data.v,
-                            nativeResult: {
-                                ...parsedContent.data.v.nativeResult,
-                                resource: {
-                                    ...parsedContent.data.v.nativeResult.resource,
-                                    value: input.restoredResource,
-                                },
-                            },
-                        },
-                    },
-                }) as unknown as Prisma.InputJsonValue;
-            }
-        } catch { /* Non-opaque or unparseable launch retains ManagedMachine.resource update only. */ }
-        await tx.managedMachine.update({
-            where: { id: input.managedId },
-            data: {
-                resource: input.restoredResource as Prisma.InputJsonValue,
-                ...(nextLaunch !== undefined ? { launch: nextLaunch } : {}),
-            },
-            select: { id: true },
-        });
-    }
     await updateManagedHostedLifecycleInTx(tx, currentManaged, {
         state: 'running',
-        archiveAt: null,
         deleteAt: null,
     }, {
         ...(input.desired && currentManaged.desired !== 'delete' ? { desired: input.desired } : {}),
@@ -492,6 +372,56 @@ type HostedMachinePower = (input: Readonly<{
     enrolledMachineId: string;
     signal: AbortSignal;
 }>) => Promise<void>;
+
+/** Start a computer the Home pays for: it runs on a hold of its owner's allowance. */
+async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycleNativeEffect>[0]['row']
+    & Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision' | 'admittedInput'>, input: Readonly<{
+    signal: AbortSignal; fetch: typeof fetch; now(): Date; onError(error: unknown): void;
+}>): Promise<void> {
+    const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
+    let lease: Readonly<{ id: string; fenceToken: string }>;
+    try {
+        lease = held.status === 'reserved' ? held : isHomeProvidedMachine(row)
+            ? await inTx(tx => reopenHomeComputerInTx(tx, { accountId: row.custodianAccountId, managedMachineId: row.id, now: input.now() }), sandboxReserveTx)
+            : await reserveHostedSandboxLease({ accountId: row.custodianAccountId, managedMachineId: row.id, provider: held.provider,
+                resourceTier: resolveSandboxResourceTier(held.resourceTier), now: input.now(), allowReopenHibernated: true });
+    } catch (error) {
+        // A refused hold (no credits, lapsed plan) leaves the Machine stopped instead of retrying the Start.
+        if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row);
+        throw error;
+    }
+    try {
+        await runHostedLifecycleNativeEffect({ row, effect: 'start', signal: input.signal, fetch: input.fetch });
+    } catch (error) {
+        // A refused wake releases the hold and stays stopped. Without an answer the computer may be on:
+        // the hold stays, and the next look finishes this Start or the person's Stop with it.
+        if (error instanceof ManagedMachineNativeRefusal) {
+            await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
+                leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
+            })).catch(input.onError);
+            await withdrawHostedStart(row);
+        }
+        throw error;
+    }
+    const startedAt = input.now();
+    try {
+        await inTx(async tx => {
+            await beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+                providerResourceId: held.providerResourceId ?? row.id, resource: held.resource ?? {}, startedAt });
+            await commitRestoredHostedMachineInTx(tx, { managedId: row.id, startedAt });
+        });
+    } catch (error) {
+        // The hold ran out before the computer was on, so nothing pays for it.
+        if (error instanceof SandboxCreditError) {
+            await runHostedLifecycleNativeEffect({ row, effect: 'stop', signal: input.signal, fetch: input.fetch });
+            await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
+                leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
+            }));
+            await withdrawHostedStart(row);
+        }
+        throw error;
+    }
+}
 
 /** Start a computer the Home runs with its owner's key. When that fails, the computer is known to be stopped. */
 async function startHostedMachineAndCommit(row: Parameters<typeof runHostedLifecycleNativeEffect>[0]['row']
@@ -539,6 +469,25 @@ async function withdrawHostedStart(row: Pick<StoredManagedMachine, 'id' | 'inten
     });
 }
 
+/** What this computer's provider declares about stopping and keeping it. */
+async function readDeclaredHostedRetention(row: Pick<StoredManagedMachine, 'launch'>) {
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
+    const provider = stored.success && stored.data.t === 'plain' ? stored.data.v.launch?.provider : undefined;
+    const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
+    if (!key) return undefined;
+    const { localId, load } = hostedMachineProvisionerTargets[key]!;
+    return (await load()).PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId)?.retention;
+}
+
+/** When a stopped computer has to run for a moment because its provider would delete its files before the Home does. */
+async function readStoppedStorageRenewalAt(row: Pick<StoredManagedMachine, 'launch' | 'admittedInput'>, stoppedAt: number, deleteAt: number): Promise<number | undefined> {
+    if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker) return undefined;
+    const keptMs = Math.min(...((await readDeclaredHostedRetention(row))?.deletionNotices ?? []).flatMap(({ kind, rule }) =>
+        kind === 'stopped-storage' && rule?.kind === 'after-stop' ? [rule.afterMs] : []));
+    // The last quarter is for trying again when the provider doesn't answer.
+    return stoppedAt + keptMs < deleteAt ? stoppedAt + keptMs * 3 / 4 : undefined;
+}
+
 /** The last word on this computer was a person's Start, on a computer the Home starts with its owner's key. */
 function isHomePowerRequest(row: Pick<StoredManagedMachine, 'desired' | 'desiredWhen' | 'admittedInput' | 'launch'>): boolean {
     const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
@@ -557,25 +506,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
     activeRunIds?: ReadonlySet<string>;
     nextRenewAt: Map<string, number>; retryDelayMs: number;
     now?: () => Date;
-    sandboxPool?: HostedSandboxPoolOptions;
     stopHostedMachine?: HostedMachinePower;
     wakeStoppedMachine?: HostedMachinePower;
-    archiveHostedMachine?: (input: Readonly<{
-        homeId: string;
-        managedId: string;
-        enrolledMachineId: string;
-        signal: AbortSignal;
-    }>) => Promise<Readonly<{ recoveryRef: string; releaseVm?: () => Promise<void> }>>;
-    canArchiveHostedMachine?: boolean;
-    releaseArchivedMachineVm?: (input: Readonly<{
-        homeId: string;
-        managedId: string;
-        enrolledMachineId: string;
-        recoveryRef?: string;
-        signal: AbortSignal;
-    }>) => Promise<void>;
-    deleteHostedArchive?: HostedArchiveDeleter;
-    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
+    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>) => Promise<boolean>;
     /** Runs one computer's Start or Stop beside the sweep: a server takes as long as it needs, and nobody else waits for it. */
     changePower(enrolledMachineId: string, change: () => Promise<void>): void;
     /** False for every failure except a computer that no longer exists. */
@@ -653,39 +586,19 @@ async function runHostedLifecycleSweep(input: Readonly<{
             deleteAt?: number;
             lapsedAt?: number;
         }>;
-        type ArchiveDecision = Readonly<{
-            kind: 'archive';
-            reason: 'inactive' | 'plan_lapsed' | 'lease_expired';
-            stopFirst: boolean;
-            stoppedAt: number;
-            deleteAt: number;
-            lapsedAt?: number;
-        }>;
-        type ReleaseArchivedVmDecision = Readonly<{
-            kind: 'release-archived-vm';
-            recoveryRef?: string;
-            deleteAt: number;
-        }>;
-        type RevertInterruptedRestoreDecision = Readonly<{
-            kind: 'revert-interrupted-restore';
-            deleteAt: number | null;
-        }>;
-        /** `deadline` ends a funded computer; one on its owner's key has none. */
-        type StartDecision = Readonly<{ kind: 'start' }> | Readonly<{ kind: 'start'; deadline: number }>;
+        /** Has a `deadline` key when a hold pays for it: a Broker's allocation ends then, one the Home provides has no end. */
+        type StartDecision = Readonly<{ kind: 'start' }> | Readonly<{ kind: 'start'; deadline: number | undefined }>;
         type RowPlan = {
             row: HostedLifecycleRow;
             isFunded: boolean;
-            decision: { kind: 'delete' } | StopDecision | ArchiveDecision | ReleaseArchivedVmDecision | RevertInterruptedRestoreDecision
-                | StartDecision
+            decision: { kind: 'delete' } | Readonly<{ kind: 'renew-storage'; deleteAt: number }> | StopDecision | StartDecision
                 | (ReturnType<typeof decideHostedMachineLifecycle> & { initStoppedLifecycle?: ManagedHostedLifecycleV1 });
             leaseWakeAt?: number;
             privateExpiresAt?: number;
         };
-        const canArchive = input.canArchiveHostedMachine === true && Boolean(input.archiveHostedMachine);
         const plans: RowPlan[] = [];
         const deleteIds: string[] = [];
         const readyCandidateRunIds: string[] = [];
-        const interruptedRestoreRunIds: string[] = [];
         for (const row of eligible) {
             seen.add(row.id);
             if (!row.enrolledMachine || input.signal.aborted) continue;
@@ -694,6 +607,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const admission = readManagedAdmissionState(row.admittedInput);
                 const hostedLifecycle = admission.hostedLifecycle;
                 const privateExpiresAt = admission.privateProvisionBroker?.receipt?.expiresAt;
+                // Until its first start is recorded, the Run that makes it owns its start; afterwards this sweep does.
+                const runMakesIt = hostedLifecycle === undefined && input.activeRunIds?.has(row.admittedActionRequestId) === true;
                 const lease = leaseByManagedId?.get(row.id);
                 const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
@@ -721,7 +636,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         decision = { kind: 'stop', deleteAt: deadline,
                             ...(lapseState?.lapsed ? { reason: 'plan_lapsed', lapsedAt: lapseState.lapsedAt.getTime() } : {}) };
                     } else if (row.desired === 'start' && row.desiredWhen === 'now' && observedStopped
-                        && (lease?.status === 'hibernated' || lease?.status === 'reserved')) {
+                        && (lease?.status === 'hibernated' || lease?.status === 'reserved') && !runMakesIt) {
                         // The owner's Start of a stopped funded Machine: Home reopens its hold and the Broker resumes the allocation.
                         // A hold that is still reserved belongs to a Start whose answer never came; that Start goes on.
                         decision = { kind: 'start', deadline };
@@ -731,104 +646,41 @@ async function runHostedLifecycleSweep(input: Readonly<{
                             leaseWakeAt = now + Math.max(0, lapseState.planEndsAt.getTime() - leaseNow);
                         }
                     }
-                } else if (isFunded && lapseState?.lapsed) {
-                    const lapsedAt = hostedLifecycle?.lapsedAt ?? lapseState.lapsedAt.getTime();
-                    // Never compute a past deleteAt when a Team/plan expired >30d ago; always grant 30d from observation.
-                    const deleteAt = hostedLifecycle?.deleteAt
-                        ?? (Math.max(leaseNow, lapsedAt) + HOSTED_SANDBOX_DELETE_AFTER_MS);
-                    if (leaseNow >= deleteAt) {
-                        decision = { kind: 'delete' as const };
-                    } else if (hostedLifecycle?.state === 'archived' && hostedLifecycle.vmReleased === false) {
-                        decision = { kind: 'release-archived-vm' as const, recoveryRef: hostedLifecycle.recoveryRef, deleteAt };
-                    } else if (hostedLifecycle?.state === 'archived') {
-                        decision = { kind: 'retain' as const, nextAt: now + Math.max(0, deleteAt - leaseNow) };
-                    } else if (!canArchive) {
-                        // Without a complete archive+restore+delete contract, stop once and retain until deleteAt (no 5s retry storm).
-                        if (row.desired === 'start') {
-                            decision = { kind: 'stop' as const, reason: 'plan_lapsed', deleteAt, lapsedAt };
-                        } else {
-                            decision = {
-                                kind: 'retain' as const,
-                                nextAt: now + Math.max(0, deleteAt - leaseNow),
-                                ...(!hostedLifecycle || hostedLifecycle.deleteAt === null
-                                    ? {
-                                        initStoppedLifecycle: {
-                                            state: 'stopped' as const,
-                                            stoppedAt: hostedLifecycle?.stoppedAt ?? leaseNow,
-                                            archiveAt: null,
-                                            deleteAt,
-                                            lapsedAt,
-                                        },
-                                    }
-                                    : {}),
-                            };
-                        }
-                    } else {
-                        decision = {
-                            kind: 'archive' as const,
-                            reason: 'plan_lapsed',
-                            stopFirst: row.desired === 'start',
-                            stoppedAt: hostedLifecycle?.stoppedAt ?? leaseNow,
-                            deleteAt,
-                            lapsedAt,
-                        };
-                    }
-                } else if (isFunded && row.desired === 'stop') {
+                } else if (row.desired === 'stop' && row.desiredWhen === 'now'
+                    && (row.observation as { power?: unknown } | null)?.power === 'running') {
+                    decision = { kind: 'stop', ...(isFunded ? { deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS } : {}) };
+                } else if (isFunded && (row.desired === 'stop' || lapseState?.lapsed)) {
+                    const lapsedAt = lapseState?.lapsed ? hostedLifecycle?.lapsedAt ?? lapseState.lapsedAt.getTime() : undefined;
                     const observedAt = (row.observation as { observedAt?: unknown } | null)?.observedAt;
                     const stoppedAt = hostedLifecycle?.stoppedAt
                         ?? lease?.hibernatedAt?.getTime()
                         ?? lease?.endedAt?.getTime()
                         ?? (typeof observedAt === 'number' ? observedAt : leaseNow);
-                    const archiveAt = hostedLifecycle?.state === 'archived'
-                        ? null
-                        : (hostedLifecycle?.archiveAt ?? (stoppedAt + HOSTED_SANDBOX_ARCHIVE_AFTER_MS));
-                    const deleteAt = hostedLifecycle?.deleteAt ?? (stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS);
+                    // A plan that ended long ago never means a day that is already over: the whole time counts from now.
+                    const deleteAt = hostedLifecycle?.deleteAt
+                        ?? (lapsedAt === undefined ? stoppedAt : Math.max(leaseNow, lapsedAt)) + HOSTED_SANDBOX_DELETE_AFTER_MS;
+                    const renewStorageAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt);
                     if (leaseNow >= deleteAt) {
                         decision = { kind: 'delete' as const };
-                    } else if (hostedLifecycle?.state === 'archived' && hostedLifecycle.vmReleased === false) {
-                        decision = { kind: 'release-archived-vm' as const, recoveryRef: hostedLifecycle.recoveryRef, deleteAt };
-                    } else if (hostedLifecycle?.state !== 'archived' && archiveAt !== null && leaseNow >= archiveAt) {
-                        if (canArchive) {
-                            decision = {
-                                kind: 'archive' as const,
-                                reason: 'inactive',
-                                stopFirst: false,
-                                stoppedAt,
-                                deleteAt,
-                            };
-                        } else {
-                            // No archive contract wired: retain stopped (0 sandbox_seconds) until deleteAt without 5s retry storm.
-                            decision = { kind: 'retain' as const, nextAt: now + Math.max(0, deleteAt - leaseNow) };
-                        }
+                    } else if (row.desired === 'start') {
+                        decision = { kind: 'stop' as const, reason: 'plan_lapsed', deleteAt, lapsedAt };
+                    } else if (renewStorageAt !== undefined && leaseNow >= renewStorageAt) {
+                        decision = { kind: 'renew-storage' as const, deleteAt };
                     } else {
-                        const nextDeadline = (canArchive && archiveAt !== null) ? archiveAt : deleteAt;
                         decision = {
                             kind: 'retain' as const,
-                            nextAt: now + Math.max(0, nextDeadline - leaseNow),
+                            nextAt: now + Math.max(0, (renewStorageAt ?? deleteAt) - leaseNow),
                             ...(!hostedLifecycle || hostedLifecycle.state === 'running'
-                                ? { initStoppedLifecycle: buildStoppedHostedLifecycle(stoppedAt) }
+                                ? { initStoppedLifecycle: buildStoppedHostedLifecycle(stoppedAt, deleteAt, lapsedAt) }
                                 : {}),
                         };
                     }
-                } else if (isFunded && hostedLifecycle?.state === 'archived') {
-                    // An archived Machine with desired='start' is mid-restore if an active job owns it;
-                    // otherwise check DB Run state before reverting desired back to 'stop'.
-                    const deleteAt = hostedLifecycle.deleteAt;
-                    if (input.activeRunIds?.has(row.admittedActionRequestId)) {
-                        decision = {
-                            kind: 'retain' as const,
-                            ...(deleteAt !== null ? { nextAt: now + Math.max(0, deleteAt - leaseNow) } : {}),
-                        };
-                    } else {
-                        interruptedRestoreRunIds.push(row.admittedActionRequestId);
-                        decision = { kind: 'revert-interrupted-restore' as const, deleteAt };
-                    }
-                } else if (!isFunded && row.desired === 'stop' && row.desiredWhen === 'now'
-                    && (row.observation as { power?: unknown } | null)?.power === 'running') {
-                    decision = { kind: 'stop' };
                 } else if (!isFunded && row.desired === 'start' && row.desiredWhen === 'now'
                     && isManagedMachineObservedAsleep(row) && isHomePowerRequest(row)) {
                     decision = { kind: 'start' };
+                } else if (isFunded && row.desired === 'start' && row.desiredWhen === 'now' && isManagedMachineObservedAsleep(row)
+                    && (lease?.status === 'hibernated' || lease?.status === 'reserved') && !runMakesIt) {
+                    decision = { kind: 'start', deadline: undefined };
                 } else {
                     decision = decideHostedMachineLifecycle({ now, startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
                         // A computer known to be stopped has nothing to say; only a running one gets time to report back.
@@ -836,21 +688,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
                     if (lease && decision.kind === 'retain') {
-                        if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
-                            const deleteAt = leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS;
-                            if (canArchive) {
-                                // Unusable/expired lease triggers immediate stop + archive (never delete).
-                                decision = {
-                                    kind: 'archive' as const,
-                                    reason: 'lease_expired',
-                                    stopFirst: row.desired === 'start',
-                                    stoppedAt: leaseNow,
-                                    deleteAt,
-                                };
-                            } else {
-                                // Without archive contract, stop & settle immediately and retain until +30d (never delete).
-                                decision = { kind: 'stop' as const, reason: 'lease_expired', deleteAt };
-                            }
+                        const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow)
+                            ? await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now: new Date(leaseNow) }), sandboxReserveTx)
+                                .catch((error: unknown) => { if (error instanceof SandboxCreditError) return undefined; throw error; }) : undefined;
+                        if (extended) {
+                            leaseWakeAt = now + (extended.expiresAt.getTime() - leaseNow);
+                        } else if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
+                            // Never delete for this: the files stay for the whole time after the stop.
+                            decision = { kind: 'stop' as const, reason: 'lease_expired', deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS };
                         } else {
                             leaseWakeAt = now + (lease.expiresAt.getTime() - leaseNow);
                         }
@@ -864,8 +709,6 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 if (decision.kind === 'delete') deleteIds.push(row.id);
                 else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
                     && (privateExpiresAt === undefined || lease?.status === 'running')
-                    && decision.kind !== 'archive' && decision.kind !== 'release-archived-vm'
-                    && decision.kind !== 'revert-interrupted-restore'
                     && isMachineReachableV1({ machine: serializeMachinePresence(machine) })) {
                     readyCandidateRunIds.push(row.admittedActionRequestId);
                 }
@@ -874,7 +717,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 consider(Date.now() + input.retryDelayMs);
             }
         }
-        const [deleteRowsById, queuedUnassignedRunIds, interruptedRunStateById] = await Promise.all([
+        const [deleteRowsById, queuedUnassignedRunIds] = await Promise.all([
             deleteIds.length > 0
                 ? (async () => {
                     const map = new Map<string, StoredManagedMachine>();
@@ -903,19 +746,6 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         for (const run of rows) ids.add(run.id);
                     }
                     return ids;
-                })()
-                : Promise.resolve(null),
-            interruptedRestoreRunIds.length > 0
-                ? (async () => {
-                    const map = new Map<string, string>();
-                    for (const chunk of portableQueryChunks({ values: interruptedRestoreRunIds, bindingsPerValue: 1 })) {
-                        const rows = await db.automationRun.findMany({
-                            where: { id: { in: [...chunk] } },
-                            select: { id: true, state: true },
-                        });
-                        for (const run of rows) map.set(run.id, run.state);
-                    }
-                    return map;
                 })()
                 : Promise.resolve(null),
         ]);
@@ -994,43 +824,28 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 await failQueuedRunInTx(tx, endedAt);
             });
         };
-        const startFundedHostedMachine = async (row: HostedLifecycleRow, deadline: number): Promise<void> => {
-            const clock = input.now ?? (() => new Date());
-            const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
-            const pool = resolveHostedSandboxPoolPolicy(input.sandboxPool, process.env);
-            const reserveAt = clock();
-            let lease: Readonly<{ id: string; fenceToken: string }>;
+        /**
+         * Starts and stops a computer whose provider would soon delete its files, so the provider counts its time from now.
+         * Nobody uses it meanwhile: no hold is opened for it, and the day the Home deletes it stays.
+         */
+        const renewStoppedStorage = async (row: HostedLifecycleRow): Promise<number> => {
+            const power = (effect: 'start' | 'stop') => runHostedLifecycleNativeEffect({ row, effect, signal: input.signal, fetch: input.fetch });
             try {
-                // The same funded hold as creation, bounded by the Broker allocation's own expiry.
-                lease = held.status === 'reserved' ? held : await reserveHostedSandboxLease({ ...pool, funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
-                    accountId: row.custodianAccountId, managedMachineId: row.id, provider: held.provider,
-                    resourceTier: resolveSandboxResourceTier(held.resourceTier),
-                    maxLeaseSeconds: Math.min(pool.maxLeaseSeconds, Math.floor((deadline - reserveAt.getTime()) / 1000)),
-                    now: reserveAt, allowReopenHibernated: true });
+                await power('start');
             } catch (error) {
-                // A refused hold (no credits, lapsed plan) leaves the Machine stopped instead of retrying the Start.
-                if (error instanceof SandboxCreditError) await withdrawHostedStart(row);
+                // It may have started before the answer got lost.
+                if (!(error instanceof HostedMachineGoneError)) await power('stop').catch(input.onError);
                 throw error;
             }
-            try {
-                await runHostedLifecycleNativeEffect({ row, effect: 'start', signal: input.signal, fetch: input.fetch });
-            } catch (error) {
-                // A refused wake releases the hold and stays stopped. Without an answer the computer may be on:
-                // the hold stays, and the next look finishes this Start or the person's Stop with it.
-                if (error instanceof ManagedMachineNativeRefusal) {
-                    await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
-                        leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clock(), status: 'failed',
-                    })).catch(input.onError);
-                    await withdrawHostedStart(row);
-                }
-                throw error;
-            }
-            const startedAt = clock();
+            await power('stop');
+            const stoppedAt = (input.now ?? (() => new Date()))().getTime();
             await inTx(async tx => {
-                await beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
-                    providerResourceId: held.providerResourceId ?? row.id, resource: held.resource ?? {}, startedAt });
-                await commitRestoredHostedMachineInTx(tx, { managedId: row.id, startedAt });
+                const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
+                const hostedLifecycle = current && readManagedAdmissionState(current.admittedInput).hostedLifecycle;
+                if (hostedLifecycle?.state !== 'stopped') return;
+                await updateManagedHostedLifecycleInTx(tx, current!, { ...hostedLifecycle, stoppedAt });
             });
+            return stoppedAt;
         };
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt }) => {
             if (input.signal.aborted) return;
@@ -1045,24 +860,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const current = deleteRowsById?.get(row.id);
                     const destroyMachine = input.destroyHostedMachine ?? destroyHostedPresetMachine;
                     if (current && current.intentRevision === row.intentRevision) {
-                        const recoveryRef = readManagedAdmissionState(current.admittedInput).hostedLifecycle?.recoveryRef;
-                        // When a custom destroyHostedMachine hook is used, delete durable archive snapshot BEFORE terminal delete.
-                        if (recoveryRef && input.destroyHostedMachine && input.deleteHostedArchive) {
-                            const snapshotDeleted = await input.deleteHostedArchive({
-                                homeId: current.homeId,
-                                managedId: current.id,
-                                recoveryRef,
-                                signal: input.signal,
-                            });
-                            if (!snapshotDeleted) {
-                                consider(now + input.retryDelayMs);
-                                return;
-                            }
-                        }
                         if (await destroyMachine(current, {
                             signal: input.signal,
                             fetch: input.fetch,
-                            deleteHostedArchive: input.deleteHostedArchive,
                             ...(input.now ? { now: input.now } : {}),
                         })) {
                             const endedAt = (input.now ?? (() => new Date()))();
@@ -1092,113 +892,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     input.nextRenewAt.delete(row.id);
                     return;
                 }
-                if (decision.kind === 'revert-interrupted-restore') {
-                    // Only revert if the Run is no longer queued/running in DB (queued Runs are resumed/settled by processJob).
-                    const runState = interruptedRunStateById?.get(row.admittedActionRequestId);
-                    if (runState === 'queued' || runState === 'running') {
-                        if (decision.deleteAt !== null) consider(now + Math.max(0, decision.deleteAt - leaseNow));
-                        return;
-                    }
-                    await inTx(async tx => {
-                        const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
-                        if (!current || current.archivedAt !== null || current.desired !== 'start') return;
-                        const currentLifecycle = readManagedAdmissionState(current.admittedInput).hostedLifecycle;
-                        if (currentLifecycle?.state !== 'archived') return;
-                        const activeLease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
-                        if (activeLease && activeLease.status === 'reserved') {
-                            await settleHostedSandboxLeaseInTx(tx, {
-                                leaseId: activeLease.id,
-                                fenceToken: activeLease.fenceToken,
-                                endedAt: (input.now ?? (() => new Date()))(),
-                                status: 'failed',
-                            });
-                        }
-                        await tx.managedMachine.updateMany({
-                            where: { id: current.id, desired: 'start', archivedAt: null, intentRevision: current.intentRevision },
-                            data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
-                        });
-                    });
-                    if (decision.deleteAt !== null) consider(now + Math.max(0, decision.deleteAt - leaseNow));
-                    return;
-                }
-                if (decision.kind === 'release-archived-vm') {
-                    if (input.releaseArchivedMachineVm && row.enrolledMachineId) {
-                        await input.releaseArchivedMachineVm({
-                            homeId: row.homeId,
-                            managedId: row.id,
-                            enrolledMachineId: row.enrolledMachineId,
-                            recoveryRef: decision.recoveryRef,
-                            signal: input.signal,
-                        });
-                    } else {
-                        await runHostedLifecycleNativeReleaseArchivedVm({ row, signal: input.signal, fetch: input.fetch });
-                    }
-                    await inTx(async tx => {
-                        const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
-                        if (!current || current.archivedAt !== null || current.desired === 'delete') return;
-                        const currentLifecycle = readManagedAdmissionState(current.admittedInput).hostedLifecycle;
-                        if (currentLifecycle?.state !== 'archived') return;
-                        await updateManagedHostedLifecycleInTx(tx, current, { ...currentLifecycle, vmReleased: true });
-                    });
-                    consider(now + Math.max(0, decision.deleteAt - leaseNow));
-                    return;
-                }
-                if (decision.kind === 'archive') {
-                    const archiveAtNow = (input.now ?? (() => new Date()))();
-                    if (decision.stopFirst) {
-                        await stopHostedMachineAndCommit(row, {
-                            endedAt: archiveAtNow,
-                            buildHostedLifecycle: () => ({
-                                state: 'stopped',
-                                stoppedAt: decision.stoppedAt,
-                                archiveAt: archiveAtNow.getTime(),
-                                deleteAt: decision.deleteAt,
-                                ...(decision.lapsedAt !== undefined ? { lapsedAt: decision.lapsedAt } : {}),
-                            }),
-                            ...(decision.reason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const } : {}),
-                        });
-                    }
-                    if (!input.archiveHostedMachine || !row.enrolledMachineId) {
-                        throw new ManagedMachineError('provider_unavailable');
-                    }
-                    const archived = await input.archiveHostedMachine({
-                        homeId: row.homeId,
-                        managedId: row.id,
-                        enrolledMachineId: row.enrolledMachineId,
-                        signal: input.signal,
-                    });
-                    if (typeof archived.recoveryRef !== 'string' || archived.recoveryRef.trim().length === 0) {
-                        throw new ManagedMachineError('provider_unavailable');
-                    }
-                    // Persist durable recovery state (with vmReleased: false) BEFORE releasing the provider VM.
-                    const hasReleaseStep = typeof archived.releaseVm === 'function';
-                    const committed = await inTx(async tx => {
-                        const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
-                        if (!current || current.archivedAt !== null || current.desired === 'delete') return false;
-                        await updateManagedHostedLifecycleInTx(tx, current, {
-                            state: 'archived',
-                            stoppedAt: decision.stoppedAt,
-                            archivedAt: archiveAtNow.getTime(),
-                            archiveAt: null,
-                            deleteAt: decision.deleteAt,
-                            recoveryRef: archived.recoveryRef,
-                            ...(decision.lapsedAt !== undefined ? { lapsedAt: decision.lapsedAt } : {}),
-                            vmReleased: !hasReleaseStep,
-                        }, { desired: 'stop' });
-                        return true;
-                    });
-                    if (committed && archived.releaseVm) {
-                        await archived.releaseVm();
-                        await inTx(async tx => {
-                            const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
-                            if (!current || current.archivedAt !== null || current.desired === 'delete') return;
-                            const currentLifecycle = readManagedAdmissionState(current.admittedInput).hostedLifecycle;
-                            if (currentLifecycle?.state !== 'archived') return;
-                            await updateManagedHostedLifecycleInTx(tx, current, { ...currentLifecycle, vmReleased: true });
-                        });
-                    }
-                    input.nextRenewAt.delete(row.id);
-                    consider(now + Math.max(0, decision.deleteAt - archiveAtNow.getTime()));
+                if (decision.kind === 'renew-storage') {
+                    const stoppedAt = await renewStoppedStorage(row);
+                    consider(now + Math.max(0, (await readStoppedStorageRenewalAt(row, stoppedAt, decision.deleteAt) ?? decision.deleteAt) - leaseNow));
                     return;
                 }
                 if (decision.kind === 'start' && !('deadline' in decision)) {
@@ -1213,8 +909,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 if (decision.kind === 'start') {
-                    await startFundedHostedMachine(row, decision.deadline);
-                    consider(now + Math.max(0, decision.deadline - leaseNow));
+                    await startFundedHostedMachine(row, { ...input, now: input.now ?? (() => new Date()) });
+                    consider(now + Math.max(0, (decision.deadline ?? leaseNow) - leaseNow));
                     return;
                 }
                 if (row.desired === 'stop' && decision.kind !== 'stop') {
@@ -1234,19 +930,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const stopDeleteAt = 'deleteAt' in decision ? decision.deleteAt : undefined;
                     const stopLapsedAt = 'lapsedAt' in decision ? decision.lapsedAt : undefined;
                     const stopReason = 'reason' in decision ? decision.reason : undefined;
-                    const buildStopLifecycle = (endedAtMs: number): ManagedHostedLifecycleV1 => (
-                        stopDeleteAt !== undefined
-                            ? {
-                                state: 'stopped',
-                                stoppedAt: endedAtMs,
-                                archiveAt: canArchive ? endedAtMs + HOSTED_SANDBOX_ARCHIVE_AFTER_MS : null,
-                                deleteAt: stopDeleteAt,
-                                ...(stopLapsedAt !== undefined ? { lapsedAt: stopLapsedAt } : {}),
-                            }
-                            : buildStoppedHostedLifecycle(endedAtMs)
-                    );
                     const stop = () => stopHostedMachineAndCommit(row, {
-                        ...(isFunded ? { buildHostedLifecycle: buildStopLifecycle } : {}),
+                        ...(isFunded ? { buildHostedLifecycle: (endedAt: number) => buildStoppedHostedLifecycle(endedAt, stopDeleteAt, stopLapsedAt) } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
                         ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
@@ -1258,14 +943,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         return;
                     }
                     await stop();
-                    if (privateExpiresAt !== undefined) {
-                        consider(now + Math.max(0, (stopDeleteAt ?? privateExpiresAt) - leaseNow));
-                    } else {
-                        const nextWakeDelta = canArchive
-                            ? HOSTED_SANDBOX_ARCHIVE_AFTER_MS
-                            : (stopDeleteAt !== undefined ? Math.max(0, stopDeleteAt - leaseNow) : HOSTED_SANDBOX_DELETE_AFTER_MS);
-                        consider(now + nextWakeDelta);
-                    }
+                    consider(now + (stopDeleteAt === undefined ? HOSTED_SANDBOX_DELETE_AFTER_MS : Math.max(0, stopDeleteAt - leaseNow)));
                     return;
                 }
                 if (row.desired === 'start' && row.presetId && queuedUnassignedRunIds?.has(row.admittedActionRequestId)) {
@@ -1281,7 +959,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         consider(Date.now() + input.retryDelayMs);
                     }
                 }
-                consider(decision.nextAt);
+                if ('nextAt' in decision) consider(decision.nextAt);
                 consider(leaseWakeAt);
                 if (privateExpiresAt !== undefined) return;
                 const scheduledRenewal = input.nextRenewAt.get(row.id);
@@ -1316,146 +994,107 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     const env = options.env ?? process.env;
     const request = options.fetch ?? fetch;
     return async ({ job, managed, presetContent, signal }) => {
-        const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
         if (job.privateProvisionArm) throw new ManagedMachineError('automation_rearm_required');
-        if (baseUrl && job.hostedEscrowArmingGrantId) throw new ManagedMachineError('provider_unavailable');
-        if (!baseUrl) {
-            const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
-                const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
-                const pinned = row && row.intentRevision === managed.intentRevision
-                    ? await openHostedPresetSandboxEscrowInTx(tx, job, row) : null;
-                if (!pinned) throw new ManagedMachineError('automation_rearm_required');
-                return pinned;
-            }) : null;
-            const snapshot = escrow?.presetContent ?? presetContent;
-            const content = ManagedMachinePresetStoredContentV1Schema.safeParse(snapshot?.content);
-            const opened = escrow?.opened ?? (content.data?.t === 'plain' ? content.data.v : undefined);
-            const launch = opened?.launch;
-            const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
-            if (!isManagedOpaquePresetMachineV1(managed) || !snapshot || !content.success
-                || !opened || !launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
-                throw new ManagedMachineError('provider_unavailable');
-            }
-            const { resourceId } = ref;
-            const resourceRevision = ref.resourceRevision;
-            const { target, provider, policy, credential } = await openHostedProvider({
-                managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
-                pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId, resourceRevision,
-            });
-            // An encrypted Account's own device makes these servers; the Home has no way to finish one for it.
-            if (target.transport === 'ssh' && escrow) throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
-            const readHome = async () => {
-                const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-                const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
-                const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
-                if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
-                return { descriptor, applicationUrl };
-            };
-            const { PLUGIN: plugin } = provider;
-            // Legacy hosted aliases resolve through the bundled target. Retain its
-            // canonical identity with the provider's qualified native result.
-            // A rented server gets the same user and protections as one a person's device makes.
-            const normalized = { ...opened, ...(target.transport === 'ssh' ? { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } : {}), launch: { ...launch, provider: {
-                pluginId: plugin.manifest.id, localId: target.localId,
-            } } };
-            const normalizedContent = content.data.t === 'plain'
-                ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalized }) : content.data;
-            const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
-                expectedIntentRevision: managed.intentRevision };
-            // Before anything is rented: a Home without an address or a secret of its own could not finish the server.
-            const home = target.transport === 'ssh' ? await readHome() : undefined;
-            const server = home && { keys: deriveHostedServerSshKeys(env, managed.id), credentialRef: ref, correlation,
-                ...(managed.enrolledMachineId ? { enrolledMachineId: managed.enrolledMachineId } : {}),
-                homeTarget: { ...resolveHomeTargetFromDescriptor({ descriptor: home.descriptor, authority: 'trusted_enrollment' as const }),
-                    applicationUrl: home.applicationUrl } };
-            signal.throwIfAborted();
-            if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
-                throw new ManagedMachineError('intent_changed');
-            }
-            let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
-            const provisioned = await runManagedMachineProviderSandboxProvision({
-                plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-                choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
-                ...policy,
-                retainedResult: opened.nativeResult,
-                recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
-                guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => (await readHome()).applicationUrl,
-                    ...(server ? { server } : {}) },
-                async reportResult(nativeResult, preparationExecution) {
-                    const dataKey = escrow ? decodeBase64(escrow.copyDataKey) : undefined;
-                    let prepared: ReturnType<typeof prepareManagedOpaquePresetReportV1>;
-                    try {
-                        prepared = prepareManagedOpaquePresetReportV1({
-                            machine: managed, content: normalizedContent, recipients: snapshot.recipients,
-                            opened: normalized, accountId: job.requesterAccountId, randomBytes, nativeResult, dataKey, preparationExecution,
-                        });
-                    } finally {
-                        dataKey?.fill(0);
-                    }
-                    if (!prepared) throw new ManagedMachineError('invalid_request');
-                    await reportManagedAcquire({ ...correlation, presetContent: prepared.content,
-                        result: projectManagedOpaquePresetAcquireResultV1(nativeResult),
-                        // A computer the provider just made is on, and somebody has to stop it.
-                        ...(nativeResult.kind === 'bound' ? { observation: { observedAt: Date.now(), availability: 'present' as const, power: 'running' as const } } : {}),
-                    }, { expectedPresetContentDigest });
-                    if (nativeResult.kind === 'bound') {
-                        await inTx(async tx => {
-                            const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: managed.id } });
-                            if (lease && lease.status === 'reserved' && lease.providerResourceId === null) {
-                                await recordHostedSandboxResourceInTx(tx, {
-                                    leaseId: lease.id,
-                                    fenceToken: lease.fenceToken,
-                                    providerResourceId: extractHostedSandboxProviderResourceId(nativeResult.resource.value, managed.id),
-                                    resource: nativeResult.resource.value as Prisma.InputJsonValue,
-                                });
-                            }
-                        });
-                    }
-                    expectedPresetContentDigest = digestManagedControllerPresetContentV1(prepared.content);
-                },
-                bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, { resourceId, resourceRevision }),
-            });
-            const { installation, ...enrollment } = provisioned;
-            return { ...enrollment, hostedInstallation: installation };
+        const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
+            const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
+            const pinned = row && row.intentRevision === managed.intentRevision
+                ? await openHostedPresetSandboxEscrowInTx(tx, job, row) : null;
+            if (!pinned) throw new ManagedMachineError('automation_rearm_required');
+            return pinned;
+        }) : null;
+        const snapshot = escrow?.presetContent ?? presetContent;
+        const content = ManagedMachinePresetStoredContentV1Schema.safeParse(snapshot?.content);
+        const opened = escrow?.opened ?? (content.data?.t === 'plain' ? content.data.v : undefined);
+        const launch = opened?.launch;
+        const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
+        const credentialRef: HostedCredentialRef | undefined = opened?.funding?.kind === 'home' ? { kind: 'home' }
+            : ref?.resourceRevision === undefined ? undefined
+                : { kind: 'saved_secret', resourceId: ref.resourceId, resourceRevision: ref.resourceRevision };
+        if (!isManagedOpaquePresetMachineV1(managed) || !snapshot || !content.success
+            || !opened || !launch || !isJsonObject(launch.choices) || !credentialRef) {
+            throw new ManagedMachineError('provider_unavailable');
         }
-        const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
-        const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
-            method: 'POST', signal,
-            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-            body: JSON.stringify({ homeId: job.homeId, requestId: job.requestId, presetId: job.presetId,
-                managedId: managed.id }),
+        const { target, provider, policy, credential, account } = await openHostedProvider({
+            managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
+            pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef,
         });
-        if (!response.ok) throw new ManagedMachineError('provider_unavailable');
-        let body: unknown;
-        try { body = await response.json(); } catch { throw new ManagedMachineError('provider_unavailable'); }
-        if (!body || typeof body !== 'object' || Array.isArray(body)
-            || !('nativeResource' in body)
-            || ('metadata' in body && (body.metadata === null || typeof body.metadata !== 'object' || Array.isArray(body.metadata)))) {
-            throw new ManagedMachineError('provider_unavailable');
+        // An encrypted Account's own device makes these servers; the Home has no way to finish one for it.
+        if (target.transport === 'ssh' && escrow) throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
+        const readHome = async () => {
+            const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
+            const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+            const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
+            if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
+            return { descriptor, applicationUrl };
+        };
+        const { PLUGIN: plugin } = provider;
+        // Legacy hosted aliases resolve through the bundled target. Retain its
+        // canonical identity with the provider's qualified native result.
+        // A rented server gets the same user and protections as one a person's device makes.
+        const normalized = { ...opened, ...(target.transport === 'ssh' ? { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } : {}), launch: { ...launch, provider: {
+            pluginId: plugin.manifest.id, localId: target.localId,
+        } } };
+        const normalizedContent = content.data.t === 'plain'
+            ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalized }) : content.data;
+        const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
+            expectedIntentRevision: managed.intentRevision };
+        // Before anything is rented: a Home without an address or a secret of its own could not finish the server.
+        const home = target.transport === 'ssh' ? await readHome() : undefined;
+        // A provider reached over SSH signs in with the person's own saved key.
+        if (home && !ref) throw new ManagedMachineError('provider_unavailable');
+        const server = home && ref && { keys: deriveHostedServerSshKeys(env, managed.id), credentialRef: ref, correlation,
+            ...(managed.enrolledMachineId ? { enrolledMachineId: managed.enrolledMachineId } : {}),
+            homeTarget: { ...resolveHomeTargetFromDescriptor({ descriptor: home.descriptor, authority: 'trusted_enrollment' as const }),
+                applicationUrl: home.applicationUrl } };
+        signal.throwIfAborted();
+        if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
+            throw new ManagedMachineError('intent_changed');
         }
-        if ('metadata' in body && Object.getPrototypeOf(body.metadata) !== Object.prototype) {
-            throw new ManagedMachineError('provider_unavailable');
-        }
-        const nativeResource = StrictJsonValueSchema.safeParse(body.nativeResource);
-        if (!nativeResource.success || !isJsonObject(nativeResource.data)) {
-            throw new ManagedMachineError('provider_unavailable');
-        }
-        const encodedKey = 'installationPublicKey' in body ? body.installationPublicKey : undefined;
-        if (typeof encodedKey !== 'string' || !encodedKey) throw new ManagedMachineError('provider_unavailable');
-        const variant = /^[A-Za-z0-9+/]+={0,2}$/.test(encodedKey) && encodedKey.length % 4 === 0
-            ? 'base64' : 'base64url';
-        if (variant === 'base64url' && !/^[A-Za-z0-9_-]+={0,2}$/.test(encodedKey)) {
-            throw new ManagedMachineError('provider_unavailable');
-        }
-        let installationPublicKey: Uint8Array;
-        try { installationPublicKey = decodeBase64(encodedKey, variant); }
-        catch { throw new ManagedMachineError('provider_unavailable'); }
-        if (installationPublicKey.length !== tweetnacl.sign.publicKeyLength
-            || encodeBase64(installationPublicKey, variant) !== (variant === 'base64url' ? encodedKey.replace(/=+$/, '') : encodedKey)) {
-            throw new ManagedMachineError('provider_unavailable');
-        }
-        return { nativeResource: nativeResource.data, installationPublicKey,
-            ...('metadata' in body ? { metadata: body.metadata as Record<string, unknown> } : {}) };
+        let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
+        const provisioned = await runManagedMachineProviderSandboxProvision({
+            plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
+            choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
+            ...policy,
+            retainedResult: opened.nativeResult,
+            recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
+            guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => (await readHome()).applicationUrl,
+                ...(server ? { server } : {}) },
+            async reportResult(nativeResult, preparationExecution) {
+                const dataKey = escrow ? decodeBase64(escrow.copyDataKey) : undefined;
+                let prepared: ReturnType<typeof prepareManagedOpaquePresetReportV1>;
+                try {
+                    prepared = prepareManagedOpaquePresetReportV1({
+                        machine: managed, content: normalizedContent, recipients: snapshot.recipients,
+                        opened: normalized, accountId: job.requesterAccountId, randomBytes, nativeResult, dataKey, preparationExecution,
+                    });
+                } finally {
+                    dataKey?.fill(0);
+                }
+                if (!prepared) throw new ManagedMachineError('invalid_request');
+                await reportManagedAcquire({ ...correlation, presetContent: prepared.content,
+                    result: projectManagedOpaquePresetAcquireResultV1(nativeResult),
+                    // A computer the provider just made is on, and somebody has to stop it.
+                    ...(nativeResult.kind === 'bound' ? { observation: { observedAt: Date.now(), availability: 'present' as const, power: 'running' as const } } : {}),
+                }, { expectedPresetContentDigest });
+                if (nativeResult.kind === 'bound') {
+                    await inTx(async tx => {
+                        const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: managed.id } });
+                        if (lease && lease.status === 'reserved' && lease.providerResourceId === null) {
+                            await recordHostedSandboxResourceInTx(tx, {
+                                leaseId: lease.id,
+                                fenceToken: lease.fenceToken,
+                                providerResourceId: extractHostedSandboxProviderResourceId(nativeResult.resource.value, managed.id),
+                                resource: nativeResult.resource.value as Prisma.InputJsonValue,
+                            });
+                        }
+                    });
+                }
+                expectedPresetContentDigest = digestManagedControllerPresetContentV1(prepared.content);
+            },
+            bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
+        });
+        const { installation, ...enrollment } = provisioned;
+        return { ...enrollment, hostedInstallation: installation };
     };
 }
 
@@ -1524,7 +1163,7 @@ async function provisionPrivateHostedPreset(
             leaseId: lease.id, fenceToken: lease.fenceToken,
             providerResourceId: extractHostedSandboxProviderResourceId(nativeResource, managedId), resource: nativeResource, startedAt,
         });
-        await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', archiveAt: null, deleteAt: null });
+        await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null });
     });
 }
 
@@ -1542,41 +1181,15 @@ export function startHostedPresetWorker(options: Readonly<{
     wakeStoppedMachine?: HostedMachinePower;
     /** Optional host hook to stop a hosted Machine at retention stop (defaults to provider `power: stop`). */
     stopHostedMachine?: HostedMachinePower;
-    /** Optional host hook to archive a stopped hosted Machine (creates durable recovery checkpoint before VM release). */
-    archiveHostedMachine?: (input: Readonly<{
-        homeId: string;
-        managedId: string;
-        enrolledMachineId: string;
-        signal: AbortSignal;
-    }>) => Promise<Readonly<{ recoveryRef: string; releaseVm?: () => Promise<void> }>>;
-    /** Optional host hook to retry releasing a provider VM after durable archive checkpoint is already persisted. */
-    releaseArchivedMachineVm?: (input: Readonly<{
-        homeId: string;
-        managedId: string;
-        enrolledMachineId: string;
-        recoveryRef?: string;
-        signal: AbortSignal;
-    }>) => Promise<void>;
-    /** Optional host hook to delete a durable archive snapshot before terminal Machine deletion. */
-    deleteHostedArchive?: HostedArchiveDeleter;
-    /** Optional host hook to restore an archived hosted Machine from its durable recovery reference. */
-    restoreHostedMachine?: (input: Readonly<{
-        homeId: string;
-        managedId: string;
-        enrolledMachineId: string;
-        recoveryRef?: string;
-        signal: AbortSignal;
-    }>) => Promise<Readonly<{ nativeResource?: unknown }> | void>;
     /** Optional host hook to destroy a hosted Machine at delete/orphan-reap (defaults to `destroyHostedPresetMachine`). */
-    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
-    /** Optional hosted compute pool metering overrides (defaults to fail-closed env policy). */
-    sandboxPool?: HostedSandboxPoolOptions;
+    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>) => Promise<boolean>;
+    now?: () => Date;
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
     const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
-    const clockNow = options.sandboxPool?.now ?? (() => new Date());
+    const clockNow = options.now ?? (() => new Date());
     let active: Promise<void> | null = null;
     let dirty = false;
     let redisAvailable = false;
@@ -1616,7 +1229,7 @@ export function startHostedPresetWorker(options: Readonly<{
         if (!(error instanceof HostedMachineGoneError)) return false;
         try {
             const { settled, waitingRunId } = await settleGoneHostedMachine(error.managedId, { signal: controller.signal, fetch: options.fetch ?? fetch,
-                deleteHostedArchive: options.deleteHostedArchive, destroyHostedMachine: options.destroyHostedMachine, now: clockNow });
+                destroyHostedMachine: options.destroyHostedMachine, now: clockNow });
             if (waitingRunId) wake({ kind: 'run', runId: waitingRunId });
             return settled;
         } catch (settlementError) {
@@ -1833,7 +1446,6 @@ export function startHostedPresetWorker(options: Readonly<{
         homeId: string;
         managedId: string;
         enrolledMachineId: string;
-        overrideResource?: unknown;
     }>): Promise<void> {
         if (options.stopHostedMachine) {
             await options.stopHostedMachine({
@@ -1852,28 +1464,30 @@ export function startHostedPresetWorker(options: Readonly<{
                 effect: 'stop',
                 signal: controller.signal,
                 fetch: options.fetch ?? fetch,
-                ...(input.overrideResource !== undefined ? { overrideResource: input.overrideResource } : {}),
             }).catch(onError);
         }
     }
 
-    function startBestEffortHostedArchiveDelete(input: Parameters<HostedArchiveDeleter>[0]): Promise<void> | undefined {
-        if (!options.deleteHostedArchive) return undefined;
+    type MakeHostedComputerInput = Parameters<typeof makeHostedComputerOnce>[0];
+    /** Only a provider that certainly made nothing hands over to the next one in the operator's order. */
+    async function makeHostedComputer(input: MakeHostedComputerInput): Promise<void> {
         try {
-            return Promise.resolve(options.deleteHostedArchive(input)).then(
-                () => undefined,
-                error => {
-                    try { onError(error); } catch { /* Cleanup failure never overwrites restore/bind result. */ }
-                },
-            );
+            await makeHostedComputerOnce(input);
         } catch (error) {
-            try { onError(error); } catch { /* Cleanup failure never overwrites restore/bind result. */ }
-            return undefined;
+            if (!(error instanceof ManagedMachineNativeRefusal) || input.signal.aborted) throw error;
+            const home = await loadHomeCompute();
+            const next = await inTx(async tx => {
+                await input.assertCurrentInTx(tx);
+                return await moveToNextHomeProviderInTx(tx, home, { managedMachineId: input.managed.id, now: clockNow() });
+            }, sandboxReserveTx);
+            if (!next) throw error;
+            onError(error);
+            await makeHostedComputer({ ...input, managed: projectManagedMachine(next), presetContent: readManagedOpaquePresetContent(next) });
         }
     }
 
     /** Makes and signs in one computer. Whoever asked says whether that is still wanted before each lasting step. */
-    async function makeHostedComputer(input: Readonly<{
+    async function makeHostedComputerOnce(input: Readonly<{
         job: HostedPresetControllerJobCapability;
         managed: ManagedMachineV1;
         presetContent?: Parameters<HostedPresetSandboxProvisioner>[0]['presetContent'];
@@ -1884,33 +1498,7 @@ export function startHostedPresetWorker(options: Readonly<{
     }>): Promise<void> {
         const { job, managed, presetContent, resume, assertCurrentInTx, signal } = input;
         const { homeId } = job;
-        let reservedLease: Readonly<{ id: string; fenceToken: string }> | undefined;
-        if (!resume && presetContent) {
-            const parsedPreset = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content);
-            const presetValue = parsedPreset.success && parsedPreset.data.t === 'plain' ? parsedPreset.data.v : undefined;
-            if (presetValue?.funding?.kind === 'happierCredits') {
-                const existingLease = await readPendingHostedSandboxReservation(managed.id, clockNow);
-                if (existingLease) {
-                    reservedLease = existingLease;
-                } else {
-                    const launch = presetValue.launch;
-                    if (!launch || !isJsonObject(launch.choices)) throw new SandboxCreditError('lease_unavailable');
-                    const poolPolicy = resolveHostedSandboxPoolPolicy(options.sandboxPool, process.env);
-                    const lease = await reserveHostedSandboxLease({
-                        funding: presetValue.funding,
-                        accountId: job.requesterAccountId,
-                        managedMachineId: managed.id,
-                        provider: resolveHostedSandboxProviderId(launch.provider.pluginId),
-                        resourceTier: resolveSandboxResourceTier(launch.choices.resourceTier ?? launch.choices.size),
-                        now: clockNow(),
-                        maxLeaseSeconds: poolPolicy.maxLeaseSeconds,
-                        globalDailyLimitUsd: poolPolicy.globalDailyLimitUsd,
-                        providerRates: poolPolicy.providerRates,
-                    });
-                    reservedLease = { id: lease.id, fenceToken: lease.fenceToken };
-                }
-            }
-        }
+        const reservedLease = resume ? null : await readPendingHostedSandboxReservation(managed.id, clockNow);
         if (!managed.enrolledMachineId) {
             await inReadSnapshot(tx => assertHostedPlainGuestAccessInTx(tx, { job, managedId: managed.id }));
         }
@@ -1938,7 +1526,6 @@ export function startHostedPresetWorker(options: Readonly<{
                     if (enrolledRow && enrolledRow.archivedAt === null) {
                         await updateManagedHostedLifecycleInTx(tx, enrolledRow, {
                             state: 'running',
-                            archiveAt: null,
                             deleteAt: null,
                         });
                     }
@@ -1978,7 +1565,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         now: clockNow(),
                     });
                 // Once claimed, the computer belongs to this Run: admission below replays onto it.
-                const claim = reusable && reusable.fundingSource !== 'happier_compute_pool'
+                const claim = reusable && reusable.fundingSource !== 'home_provider'
                     ? await findAndClaimStoppedHostedPresetMachineInTx(tx, {
                         homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
                         runId: candidate.runId, selection: reusable.selection,
@@ -1989,29 +1576,9 @@ export function startHostedPresetWorker(options: Readonly<{
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
             if (reusableCandidate) {
-                if (reusableCandidate.fundingSource === 'happier_compute_pool') {
-                    // Never claim an archived Machine when no restore path exists; settle the Run cleanly without infinite retries.
-                    if (reusableCandidate.lifecycleState === 'archived' && (!reusableCandidate.recoveryRef || !options.restoreHostedMachine)) {
-                        await settleUnassignedRunRefusal(candidate, 'provider_unavailable');
-                        return;
-                    }
-                    const launch = reusableCandidate.launch;
-                    if (reusableCandidate.funding?.kind !== 'happierCredits' || !launch || !isJsonObject(launch.choices)) {
-                        throw new SandboxCreditError('lease_unavailable');
-                    }
-                    const poolPolicy = resolveHostedSandboxPoolPolicy(options.sandboxPool, process.env);
-                    const lease = await reserveHostedSandboxLease({
-                        funding: reusableCandidate.funding,
-                        accountId: job.requesterAccountId,
-                        managedMachineId: reusableCandidate.managedId,
-                        provider: resolveHostedSandboxProviderId(launch.provider.pluginId),
-                        resourceTier: resolveSandboxResourceTier(launch.choices.resourceTier ?? launch.choices.size),
-                        now: clockNow(),
-                        maxLeaseSeconds: poolPolicy.maxLeaseSeconds,
-                        globalDailyLimitUsd: poolPolicy.globalDailyLimitUsd,
-                        providerRates: poolPolicy.providerRates,
-                        allowReopenHibernated: true,
-                    });
+                if (reusableCandidate.fundingSource === 'home_provider') {
+                    const lease = await inTx(tx => reopenHomeComputerInTx(tx, { accountId: job.requesterAccountId,
+                        managedMachineId: reusableCandidate.managedId, now: clockNow() }), sandboxReserveTx);
                     if (signal.aborted) {
                         await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
                             leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
@@ -2033,32 +1600,14 @@ export function startHostedPresetWorker(options: Readonly<{
                         }));
                     } else {
                         managedId = reused.managedId;
-                        let vmWoken = false;
                         let leaseBegun = false;
-                        let lastRestoredResource: unknown;
                         try {
-                            let restoredResource: unknown;
-                            if (reusableCandidate.lifecycleState === 'archived') {
-                                const restored = await options.restoreHostedMachine!({
-                                    homeId,
-                                    managedId: reused.managedId,
-                                    enrolledMachineId: reused.enrolledMachineId,
-                                    recoveryRef: reusableCandidate.recoveryRef,
-                                    signal,
-                                });
-                                if (restored && typeof restored === 'object' && 'nativeResource' in restored) {
-                                    restoredResource = restored.nativeResource;
-                                    lastRestoredResource = restoredResource;
-                                }
-                            } else {
-                                await wakeStoppedHostedMachine({
-                                    homeId,
-                                    managedId: reused.managedId,
-                                    enrolledMachineId: reused.enrolledMachineId,
-                                    signal,
-                                });
-                            }
-                            vmWoken = true;
+                            await wakeStoppedHostedMachine({
+                                homeId,
+                                managedId: reused.managedId,
+                                enrolledMachineId: reused.enrolledMachineId,
+                                signal,
+                            });
                             // Attempt billing even if the signal aborted mid-wake. If the lease has expired,
                             // the failed-start path stops the resource and releases the hold.
                             const startedAt = clockNow();
@@ -2067,36 +1616,24 @@ export function startHostedPresetWorker(options: Readonly<{
                                 if (!currentLease || currentLease.status !== 'reserved' || currentLease.fenceToken !== lease.fenceToken) {
                                     throw new SandboxCreditError('lease_unavailable');
                                 }
-                                const parsedRestoredResource = restoredResource !== undefined
-                                    ? StrictJsonValueSchema.parse(restoredResource)
-                                    : undefined;
-                                const nextResource = parsedRestoredResource ?? (currentLease.resource ?? { sandboxId: reused.managedId });
-                                const nextProviderResourceId = parsedRestoredResource !== undefined
-                                    ? extractHostedSandboxProviderResourceId(parsedRestoredResource, reused.managedId)
-                                    : (currentLease.providerResourceId ?? reused.managedId);
                                 await beginHostedSandboxLeaseInTx(tx, {
                                     leaseId: lease.id,
                                     fenceToken: lease.fenceToken,
-                                    providerResourceId: nextProviderResourceId,
-                                    resource: nextResource,
+                                    providerResourceId: currentLease.providerResourceId ?? reused.managedId,
+                                    resource: currentLease.resource ?? { sandboxId: reused.managedId },
                                     startedAt,
                                 });
-                                await commitRestoredHostedMachineInTx(tx, {
-                                    managedId: reused.managedId,
-                                    startedAt,
-                                    ...(parsedRestoredResource !== undefined ? { restoredResource: parsedRestoredResource } : {}),
-                                });
+                                await commitRestoredHostedMachineInTx(tx, { managedId: reused.managedId, startedAt });
                             });
                             leaseBegun = true;
                         } catch (wakeError) {
                             if (!leaseBegun) {
-                                if (vmWoken) {
-                                    // Best-effort stop (injected OR native) if provider wake/restore succeeded but beginHostedSandboxLeaseInTx failed.
+                                // Only a refusal says that it is still off; after a lost answer it may be on.
+                                if (!(wakeError instanceof ManagedMachineNativeRefusal)) {
                                     await stopWokenHostedMachineBestEffort({
                                         homeId,
                                         managedId: reused.managedId,
                                         enrolledMachineId: reused.enrolledMachineId,
-                                        ...(lastRestoredResource !== undefined ? { overrideResource: lastRestoredResource } : {}),
                                     });
                                 }
                                 await inTx(async tx => {
@@ -2106,7 +1643,7 @@ export function startHostedPresetWorker(options: Readonly<{
                                             leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
                                         });
                                     }
-                                    // Revert desired back to 'stop' while preserving intact hostedLifecycle (including recoveryRef).
+                                    // Revert desired back to 'stop' while preserving intact hostedLifecycle.
                                     await tx.managedMachine.updateMany({
                                         where: { id: reused.managedId, admittedActionRequestId: candidate.runId, archivedAt: null },
                                         data: {
@@ -2120,32 +1657,17 @@ export function startHostedPresetWorker(options: Readonly<{
                             }
                             throw wakeError;
                         }
-                        // Best-effort cleanup of the consumed archive snapshot after restore succeeds;
-                        // start off the wake/bind critical path and settle before job completion so
-                        // cleanup neither blocks binding nor escapes worker lifecycle.
-                        const archiveCleanupPromise = reusableCandidate.lifecycleState === 'archived' && reusableCandidate.recoveryRef
-                            ? startBestEffortHostedArchiveDelete({
-                                homeId,
-                                managedId: reused.managedId,
-                                recoveryRef: reusableCandidate.recoveryRef,
-                                signal,
-                            })
-                            : undefined;
-                        try {
-                            if (signal.aborted) return;
-                            if (await tryEmitReadyPlacementAndBind({
-                                homeId,
-                                managedId: reused.managedId,
-                                runId: candidate.runId,
-                                requesterAccountId: candidate.requesterAccountId,
-                                presetId: candidate.presetId,
-                                job,
-                                signal,
-                            }) === 'bound') {
-                                wake();
-                            }
-                        } finally {
-                            await archiveCleanupPromise;
+                        if (signal.aborted) return;
+                        if (await tryEmitReadyPlacementAndBind({
+                            homeId,
+                            managedId: reused.managedId,
+                            runId: candidate.runId,
+                            requesterAccountId: candidate.requesterAccountId,
+                            presetId: candidate.presetId,
+                            job,
+                            signal,
+                        }) === 'bound') {
+                            wake();
                         }
                         return;
                     }
@@ -2165,14 +1687,11 @@ export function startHostedPresetWorker(options: Readonly<{
                     const terms = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                         request, PrivateProvisionBrokerFundingTermsV1Schema, signal);
                     if ('ok' in terms) throwPrivateProvisionRefusal(terms);
-                    const pool = resolveHostedSandboxPoolPolicy(options.sandboxPool, process.env);
                     lease = await reserveHostedSandboxLease({
-                        ...pool,
-                        funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
                         accountId: job.requesterAccountId, managedMachineId: managedId,
                         provider: resolveHostedSandboxProviderId(PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId),
                         resourceTier: resolveSandboxResourceTier(terms.resourceTier),
-                        maxLeaseSeconds: Math.min(terms.maxLeaseSeconds, pool.maxLeaseSeconds), now: clockNow(),
+                        maxSeconds: terms.maxLeaseSeconds, now: clockNow(),
                     });
                 }
                 // Until creation begins the hold and records the hosted lifecycle, this Run owns its creation, retries and a
@@ -2196,7 +1715,7 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             // The Run that claimed a stopped computer starts it, and hands over the sign-in below if that never happened.
             if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
-                && admitted.machine.observation?.power === 'stopped' && admitted.machine.hostedLifecycle?.state !== 'archived') {
+                && admitted.machine.observation?.power === 'stopped') {
                 if (await tryEmitReadyPlacementAndBind({
                     homeId,
                     managedId: admitted.machine.id,
@@ -2230,12 +1749,11 @@ export function startHostedPresetWorker(options: Readonly<{
                     if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine);
                     throw error;
                 });
-                await inTx(tx => commitRestoredHostedMachineInTx(tx, { managedId: admitted.machine.id, startedAt: clockNow() }));
             }
             // A crash can separate enrollment from the guest's sign-in. A plain guest whose daemon already reported once keeps
             // its sign-in, so only the ordinary wake below applies to it.
             const enrolledMachineId = admitted.machine.enrolledMachineId;
-            const mayResumeNativeEnrollment = enrolledMachineId && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state !== 'archived'
+            const mayResumeNativeEnrollment = enrolledMachineId && admitted.machine.desired === 'start'
                 && (job.hostedEscrowArmingGrantId || await db.machine.count({ where: { id: enrolledMachineId, daemonStateVersion: 0,
                     signInId: { not: null }, accessClass: 'full' } }) === 1);
             const readyPlacement = mayResumeNativeEnrollment
@@ -2243,118 +1761,25 @@ export function startHostedPresetWorker(options: Readonly<{
                     homeId, managedId: admitted.machine.id, runId: candidate.runId,
                 })) : null;
             const resumeNativeEnrollment = Boolean(mayResumeNativeEnrollment) && !readyPlacement;
-            let replayArchiveCleanupPromise: Promise<void> | undefined;
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 await makeHostedComputer({ job, managed: admitted.machine, resume: resumeNativeEnrollment,
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}), signal,
                     assertCurrentInTx: tx => assertHostedPresetRunStillQueuedInTx(tx, { homeId, runId: candidate.runId,
                         requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId }) });
                 if (signal.aborted) return;
-            } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state === 'archived') {
-                // Replayed archived Run (e.g. worker restart mid-restore): NEVER power-start a destroyed VM.
-                const archivedLifecycle = admitted.machine.hostedLifecycle;
-                const existingLease = await db.hostedSandboxLease.findUnique({
-                    where: { managedMachineId: admitted.machine.id },
-                    select: { id: true, status: true, expiresAt: true, fenceToken: true, providerResourceId: true, resource: true },
-                });
-                const revertArchivedReplay = async () => {
-                    await inTx(async tx => {
-                        if (existingLease && existingLease.status === 'reserved') {
-                            const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: existingLease.id } });
-                            if (currentLease && currentLease.status === 'reserved' && currentLease.fenceToken === existingLease.fenceToken) {
-                                await settleHostedSandboxLeaseInTx(tx, {
-                                    leaseId: existingLease.id, fenceToken: existingLease.fenceToken, endedAt: clockNow(), status: 'failed',
-                                });
-                            }
-                        }
-                        await tx.managedMachine.updateMany({
-                            where: { id: admitted.machine.id, desired: 'start', archivedAt: null },
-                            data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
-                        });
-                    }).catch(() => undefined);
-                };
-                if (!archivedLifecycle.recoveryRef || !options.restoreHostedMachine) {
-                    await revertArchivedReplay();
-                    await settleUnassignedRunRefusal(candidate, 'provider_unavailable');
-                    return;
-                }
-                if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
-                    await revertArchivedReplay();
-                    throw new SandboxCreditError('lease_unavailable');
-                }
-                let restoredResource: unknown;
-                let vmRestored = false;
-                let leaseBegun = false;
-                try {
-                    const restored = await options.restoreHostedMachine({
-                        homeId,
-                        managedId: admitted.machine.id,
-                        enrolledMachineId: admitted.machine.enrolledMachineId,
-                        recoveryRef: archivedLifecycle.recoveryRef,
-                        signal,
-                    });
-                    if (restored && typeof restored === 'object' && 'nativeResource' in restored) {
-                        restoredResource = restored.nativeResource;
-                    }
-                    vmRestored = true;
-                    const startedAt = clockNow();
-                    await inTx(async tx => {
-                        const nextResource = restoredResource !== undefined ? StrictJsonValueSchema.parse(restoredResource) : undefined;
-                        if (existingLease && existingLease.status === 'reserved') {
-                            await beginHostedSandboxLeaseInTx(tx, {
-                                leaseId: existingLease.id,
-                                fenceToken: existingLease.fenceToken,
-                                providerResourceId: nextResource !== undefined
-                                    ? extractHostedSandboxProviderResourceId(nextResource, admitted.machine.id)
-                                    : (existingLease.providerResourceId ?? admitted.machine.id),
-                                resource: nextResource ?? existingLease.resource ?? { sandboxId: admitted.machine.id },
-                                startedAt,
-                            });
-                        }
-                        await commitRestoredHostedMachineInTx(tx, {
-                            managedId: admitted.machine.id,
-                            startedAt,
-                            ...(nextResource !== undefined ? { restoredResource: nextResource } : {}),
-                        });
-                    });
-                    leaseBegun = true;
-                } catch (replayRestoreError) {
-                    if (!leaseBegun) {
-                        if (vmRestored) {
-                            await stopWokenHostedMachineBestEffort({
-                                homeId,
-                                managedId: admitted.machine.id,
-                                enrolledMachineId: admitted.machine.enrolledMachineId,
-                                ...(restoredResource !== undefined ? { overrideResource: restoredResource } : {}),
-                            });
-                        }
-                        await revertArchivedReplay();
-                    }
-                    throw replayRestoreError;
-                }
-                replayArchiveCleanupPromise = startBestEffortHostedArchiveDelete({
-                    homeId,
-                    managedId: admitted.machine.id,
-                    recoveryRef: archivedLifecycle.recoveryRef,
-                    signal,
-                });
             }
-            try {
-                if (signal.aborted) return;
-                if (await tryEmitReadyPlacementAndBind({
-                    homeId,
-                    managedId: admitted.machine.id,
-                    runId: candidate.runId,
-                    requesterAccountId: candidate.requesterAccountId,
-                    presetId: candidate.presetId,
-                    job,
-                    ...(readyPlacement ? { readyPlacement } : {}),
-                    signal,
-                }) === 'bound') {
-                    wake();
-                }
-            } finally {
-                await replayArchiveCleanupPromise;
+            if (signal.aborted) return;
+            if (await tryEmitReadyPlacementAndBind({
+                homeId,
+                managedId: admitted.machine.id,
+                runId: candidate.runId,
+                requesterAccountId: candidate.requesterAccountId,
+                presetId: candidate.presetId,
+                job,
+                ...(readyPlacement ? { readyPlacement } : {}),
+                signal,
+            }) === 'bound') {
+                wake();
             }
         } catch (error) {
             if (signal.aborted) return;
@@ -2391,6 +1816,10 @@ export function startHostedPresetWorker(options: Readonly<{
         const { id: managedId, custodianAccountId: requesterAccountId, admittedActionRequestId: requestId } = row;
         try {
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId, requestId, presetId: row.presetId! }));
+            // It was stopped before its setup was done.
+            if (isHomeProvidedMachine(row) && row.enrolledMachineId && isManagedMachineObservedAsleep(row)) {
+                await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+            }
             await makeHostedComputer({ job, managed: projectManagedMachine(row), presetContent: readManagedOpaquePresetContent(row),
                 resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
         } catch (error) {
@@ -2461,17 +1890,12 @@ export function startHostedPresetWorker(options: Readonly<{
             if (jobs.has(row.runId)) return;
             await tryEmitReadyPlacementAndBind({ homeId, ...row });
         };
-        const canArchiveHostedMachine = Boolean(options.archiveHostedMachine && options.restoreHostedMachine && options.deleteHostedArchive);
         const sweep = (machineIds?: readonly string[]) => runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
             ...(machineIds ? { machineIds } : {}),
             activeRunIds: new Set(jobs.keys()),
             fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
-            now: clockNow, sandboxPool: options.sandboxPool, stopHostedMachine: options.stopHostedMachine,
+            now: clockNow, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
-            archiveHostedMachine: options.archiveHostedMachine,
-            canArchiveHostedMachine,
-            releaseArchivedMachineVm: options.releaseArchivedMachineVm,
-            deleteHostedArchive: options.deleteHostedArchive,
             destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onMachineReady, onError });
         const considerLifecycleAt = (nextAt: number | undefined) => {
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;

@@ -3,7 +3,7 @@ import { ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS, readAccountPlanMonthlyQuotaLimit
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
-import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
+import { readCloudComputerAllowanceInTx, readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
@@ -96,7 +96,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const connectedMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now);
     const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, entitlement.runPool);
     const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, entitlement.runPool);
-    const wallet = await readSandboxWalletInTx(tx, input.accountId, now);
+    const wallet = await readSandboxWalletInTx(tx, input.accountId,
+        await readCloudComputerAllowanceInTx(tx, input.accountId, input.env, now), now);
     const vault = await tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
         select: { dayKey: true, vaultBytes: true, measuredMask: true } });
     const vaultGenerationStart = input.vaultGenerationStart === undefined
@@ -113,7 +114,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }] : []),
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
-            sandboxAvailableMillicredits: Math.max(0, wallet.availableIncluded + wallet.availablePurchased),
+            sandboxAvailableMillicredits: Number.isFinite(wallet.availableIncluded)
+                ? Math.max(0, wallet.availableIncluded + wallet.availablePurchased) : null,
             // Daily estimates have no generation. The retirement day can include the prior repository.
             ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))
                 && (vault.measuredMask & measuredVaultBytes) !== 0

@@ -29,7 +29,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
-import { isHomeRunManagedMachine } from "./managedMachineProjection";
+import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -93,14 +93,20 @@ class ManagedPairingApprovalError extends Error {
     constructor(readonly outcome: TerminalApprovalFailure) { super(outcome.status); }
 }
 
+/** The Home alone acts at its own provider, so nobody else says which computer this is or what happened to it. */
+function refuseEffectOfHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'>): void {
+    if (isHomeProvidedMachine(row)) throw new ManagedMachineError('permission_denied');
+}
+
 /** Intent admission uses Account roles; native execution keeps row-bound proof or present-user custody. */
 async function requireManagedOperationRequest(request: FastifyRequest, input: Readonly<{
     homeId: string; managedId: string; requestId?: string; controller?: { machineId: string; installationId: string };
 }>, allowedEffects: readonly string[], options: Readonly<{ admission?: z.infer<typeof ManagedControlAdmissionInputV1Schema>; submittedReport?: boolean;
     controllerDestination?: { machineId: string; installationId: string } | null; creationMutation?: boolean;
-    retainedContext?: boolean; snapshot?: Tx }> = {}) {
+    retainedContext?: boolean; reads?: true; snapshot?: Tx }> = {}) {
     const verify = async (tx: Tx) => {
         const row = await readManagedMachineInTx(tx, input);
+        if (!options.admission && !options.creationMutation && !options.retainedContext && !options.reads) refuseEffectOfHomeProvidedMachine(row);
         if (request.externalActionExecutionAuthorized === true) {
             const stopAdmission = options.admission?.action === MANAGED_POWER_SET_ACTION_ID_V1
                 && options.admission.input.when === 'now' && options.admission.input.intent === 'stop';
@@ -205,6 +211,7 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
     }
     const verify = async (tx: Tx) => {
         const row = await readManagedMachineInTx(tx, input);
+        if (phase === 'submit' || phase === 'report' || phase === 'reconcile' || phase === 'observe-stop') refuseEffectOfHomeProvidedMachine(row);
         const binding = carrier.payload.managedPolicy!;
         const machine = projectManagedMachine(row);
         const nativeTarget = machine.resource ?? (carrier.purpose.kind === 'creation-cleanup' && machine.allocation === 'may-exist'
@@ -780,7 +787,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         return await inReadSnapshot(async tx => {
             const proof = request.headers[MANAGED_POLICY_PROOF_HEADER] !== undefined
                 ? await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/current', request.body, 'current', tx)
-                : await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controllerWithCredentialInstall, { snapshot: tx });
+                : await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controllerWithCredentialInstall, { reads: true, snapshot: tx });
             const requestAuthority = 'requestAuthority' in proof ? proof.requestAuthority : managedRequestAuthority(request);
             const row = await requireCurrentManagedMachineRowInTx(tx, proof.row, request.body,
                 { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });

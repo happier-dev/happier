@@ -2,7 +2,7 @@
   "name": "@happier-dev/plugins-machine-e2b",
   "version": "0.0.0",
   "private": true,
-  "happier": {"hostedMachineProvisioners":{"e2b":{"aliases":["sandbox"],"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token"}}}},
+  "happier": {"hostedMachineProvisioners":{"e2b":{"aliases":["sandbox"],"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token"},"sizes":{"small":{"templateId":"base","size":"small"},"standard":{"templateId":"base","size":"standard"},"large":{"templateId":"base","size":"large"},"xlarge":{"templateId":"base","size":"xlarge"}}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

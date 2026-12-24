@@ -95,6 +95,7 @@ export async function migrateAccountEncryptionMode(
       }
       if (err.error === 'invalid-params' && err.reason) {
         const message = err.reason === 'workflow_admission_approval_pending' ? t('workflows.review.prAdmissionMigrationBlocked')
+          : err.reason === 'home_computers_present' ? t('settingsAccount.encryptionCloudComputersBlock')
           : err.reason === 'migration_inventory_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed');
         throw new HappyError(message, false, {
           status: response.status,

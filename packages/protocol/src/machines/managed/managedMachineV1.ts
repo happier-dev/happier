@@ -137,19 +137,14 @@ export function createRetainedManagedLaunchSnapshotV1Schema<T extends z.core.$Zo
     credentials: z.optional(RetainedManagedCredentialSelectionsV1Schema) });
 }
 export const RetainedManagedLaunchSnapshotV1Schema = lazyDefinition(() => createRetainedManagedLaunchSnapshotV1Schema(PluginJsonValueV2Schema));
-export const HOSTED_SANDBOX_ARCHIVE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 export const HOSTED_SANDBOX_DELETE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Persisted hosted Cloud sandbox lifecycle dates and durable recovery pointer (distinct from terminal ManagedMachine.archivedAt). */
+/** Persisted hosted Cloud sandbox lifecycle dates (distinct from terminal ManagedMachine.archivedAt). */
 export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.strictObject({
-  state: z.enum(['running', 'stopped', 'archived']),
+  state: z.enum(['running', 'stopped']),
   stoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-  archivedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-  archiveAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   deleteAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
-  recoveryRef: z.optional(id()),
   lapsedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-  vmReleased: z.optional(z.boolean()),
 }));
 export type ManagedHostedLifecycleV1 = z.infer<typeof ManagedHostedLifecycleV1Schema>;
 

@@ -14400,14 +14400,13 @@ its existing Resource pages and open frames. The 0.3 host and SDK need to
 match for the read to be skipped.
 
 Unreleased 0.3 hosted Machine Preset content may declare private `funding` as
-`customerProviderAccount`, `operatorProviderAccount`, or `happierCredits` with
-`awakeSeconds` metering. Omission keeps the existing Saved Secret path. The
-Happier compute pool remains disabled while lease-backed provisioning is being
-completed; setting `HAPPIER_CLOUD_SANDBOX_POOL_ENABLED=true` alone cannot start
-an unfunded sandbox. A hosted plugin capability does not select funding.
-Matching 0.3 Protocol and Home builds are required for the new
-closed funding arm. The additive sandbox credit and lease tables do not change
-existing hosted monthly admission counters.
+`customerProviderAccount`, or as `home` with a `size` (`small`, `standard`,
+`large`, `xlarge`). Omission keeps the existing Saved Secret path. With `home`
+the Home provides the computer: it picks a provider from its operator's ordered
+`HAPPIER_COMPUTE_PROVIDERS` when the computer is made, so the content names no
+launch of its own. The lease keeps the id of the chosen entry, and the computer
+stays with it. Matching 0.3 Protocol and Home builds are required for this
+closed funding arm.
 
 In unreleased 0.3, a Machine Preset can carry optional `stopWhenQuiet` in its
 structural metadata, alongside the encrypted or plaintext content envelope.

@@ -64,7 +64,6 @@ describe("W65-SERVER-P7 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
         vi.stubEnv("HAPPIER_SQL_TELEMETRY", "1");
         vi.stubEnv("HAPPIER_SQL_TELEMETRY_FINGERPRINTS", "1");
         vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
-        vi.stubEnv("HAPPIER_CLOUD_SANDBOX_POOL_ENABLED", "true");
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-w65-srv-p7-",
             initAuth: true,
@@ -82,7 +81,6 @@ describe("W65-SERVER-P7 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
                 HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_SERVER_IDENTITY_ID: homeId,
-                HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: "true",
             },
         });
     }, 180_000);

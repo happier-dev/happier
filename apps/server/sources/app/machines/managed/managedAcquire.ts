@@ -8,7 +8,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { canHomeStartManagedMachine, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { assertHostedPoolFundingAdmitted } from '@/app/sandboxes/sandboxLedger';
+import { homeComputerContent, loadHomeCompute, reserveHomeComputerInTx, selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
@@ -239,6 +239,7 @@ Promise<ManagedAcquireAdmissionResult> {
         // Serialize capacity and cursor publication without excluding ordinary
         // KEY SHARE content admission (including provider-usage record work).
         // Account authority changes still take the conflicting exclusive intent.
+        const homeCompute = params.hostedPreset || params.homeCreation ? await loadHomeCompute() : undefined;
         const execute = () => inTx(async (tx) => {
             const declarationInput = isPresetAcquire(request.input) ? undefined
                 : { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller,
@@ -324,10 +325,16 @@ Promise<ManagedAcquireAdmissionResult> {
                         maximum: selected.preset.simultaneousLimit?.maximum ?? null })) throw new ManagedMachineError('preset_limit_reached');
                 }
                 const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
-                const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
-                if (!privateAllocationId) {
-                    assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, params.authentication?.env ?? process.env);
+                // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
+                if (!hostedContent && presetContent.content.t === 'plain'
+                    && ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content).data?.v?.funding?.kind === 'home') {
+                    throw new ManagedMachineError('acquisition_disabled');
                 }
+                const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
+                const homeProvided = !privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined;
+                if (homeProvided && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
+                const homeProvider = homeProvided ? await selectHomeComputeProviderInTx(tx, homeCompute!, {
+                    name: hostedPresetFacts!.name, size: homeProvided.size, now: new Date() }) : undefined;
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,
@@ -344,6 +351,11 @@ Promise<ManagedAcquireAdmissionResult> {
                         throw new ManagedMachineError('invalid_request');
                     }
                     presetContent = { ...presetContent, content: named };
+                }
+                if (homeProvider) {
+                    const chosen = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
+                    if (chosen.t !== 'plain') throw new ManagedMachineError('account_mode_mismatch');
+                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeProvider.launch) };
                 }
                 const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
@@ -432,6 +444,8 @@ Promise<ManagedAcquireAdmissionResult> {
                         ...(currentKey ? { resourceRevision: currentKey.revision } : {}) } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
+                if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
+                    provider: homeProvider.id, size: homeProvided!.size, now: new Date() });
                 if (escrowCopy) {
                     const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
                     try {

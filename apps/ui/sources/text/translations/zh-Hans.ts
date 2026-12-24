@@ -16869,6 +16869,7 @@ settingsSession: {
     encryptionUpdateFailed: "更新加密设置失败",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,
     encryptionPluginDataBlocks: "此账户包含尚无法在加密模式之间迁移的插件数据。未进行任何更改。请继续使用当前加密模式，直到支持插件数据转换。",
+    encryptionCloudComputersBlock: "更改账户加密之前，请先删除由此 Home 付费的云电脑。Home 无法管理已加密的云电脑。",
     encryptionPluginDataBlocksTitle: "暂时无法切换加密方式",
     encryptionInventoryChanged: "账户数据与此次转换不再匹配。请刷新后重试。",
     encryptionRequiredByHome: "此 Home 要求使用端到端加密。",

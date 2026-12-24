@@ -14373,6 +14373,7 @@ settingsSession: {
         encryptionUpdateFailed: '無法更新加密設定',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 無法開啟 ${name} 的加密金鑰。請重新配對此機器，或將它從機器清單移除，然後再試一次。`,
         encryptionPluginDataBlocks: "此帳戶包含尚無法在加密模式之間移轉的外掛資料。未進行任何變更。請繼續使用目前的加密模式，直到支援外掛資料轉換。",
+        encryptionCloudComputersBlock: "變更帳戶加密之前，請先刪除由此 Home 付費的雲端電腦。Home 無法管理已加密的雲端電腦。",
         encryptionPluginDataBlocksTitle: "暫時無法切換加密方式",
         encryptionInventoryChanged: "帳戶資料與此次轉換已不相符。請重新整理後再試。",
         encryptionRequiredByHome: "此 Home 要求使用端對端加密。",

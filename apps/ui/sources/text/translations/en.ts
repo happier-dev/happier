@@ -19586,6 +19586,7 @@ const enSettingsAccount = {
   encryptionUpdateFailed: 'Failed to update encryption setting',
   encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier couldn’t open the encryption key for ${name}. Pair this Machine again or remove it from Machines, then try again.`,
   encryptionPluginDataBlocks: "This Account has plugin data that cannot move between encryption modes yet. Nothing was changed. Keep using the current encryption mode until plugin data conversion is supported.",
+  encryptionCloudComputersBlock: "Delete the cloud computers this Home pays for before you change the encryption of your Account. A Home can’t look after an encrypted one.",
   encryptionPluginDataBlocksTitle: "Can’t switch encryption yet",
   encryptionInventoryChanged: "Account data no longer matches this conversion. Refresh and try again.",
   encryptionRequiredByHome: "This Home requires end-to-end encryption.",

@@ -173,6 +173,8 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   concurrentInteractiveRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceMinutesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceConcurrentSessions: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** Standard hours (4 vCPU, 8 GB) of cloud computers the Home pays for. */
+  cloudComputerHoursPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedManagedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedServerMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   /** Effective Always-On quotas after verified monthly purchases. */
@@ -201,6 +203,7 @@ export const SPEND_BEARING_HOSTED_LIMIT_KEYS_V1 = [
   'concurrentInteractiveRuns',
   'voiceMinutesPerMonth',
   'voiceConcurrentSessions',
+  'cloudComputerHoursPerMonth',
   'includedManagedServers',
   'includedServerMonitors',
   'serverMonitorProbesPerMonth',
@@ -480,7 +483,8 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     workflowRuns: z.int().check(z.minimum(0)),
     activeVoiceSessions: z.int().check(z.minimum(0)),
     extraAlwaysOnServers: z.optional(z.int().check(z.minimum(0))),
-    sandboxAvailableMillicredits: z.int().check(z.minimum(0)),
+    /** Time left for cloud computers the Home pays for; null where it isn't metered. */
+    sandboxAvailableMillicredits: z.nullable(z.int().check(z.minimum(0))),
     /** Last measured B2 snapshot; display as an estimate, never as a live balance. */
     backupVaultBytesEstimate: z.optional(z.int().check(z.minimum(0))),
     backupVaultMeasuredDay: z.optional(z.string()),

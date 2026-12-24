@@ -139,7 +139,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
     const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }] },
-        funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        funding: { kind: 'home', size: 'small' },
         launch: { provider: PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, schemaVersion: 1, name: 'Scoped preset', choices: {} } };
     const sealed = await sealManagedMachinePresetContentV1({
         homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,

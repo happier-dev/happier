@@ -49,7 +49,7 @@ import {
     type PresetContext,
     type PresetCreation,
 } from './machinePresetSave';
-import { readAdmittedOpaquePresetLaunch, readManagedController, readStoredPresetLaunch } from './managedMachineProjection';
+import { isHomeProvidedMachine, readAdmittedOpaquePresetLaunch, readManagedController, readStoredPresetLaunch } from './managedMachineProjection';
 import { readOwedMachinePresetIdsInTx } from './machinePresetOwedQuery';
 import { readOwedPresetCustodyInTx, readPresetRecipientCustodianAccountIdInTx } from './machinePresetRecipientRepair';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
@@ -705,7 +705,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
 }
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{
-    status: 'applied' | 'migration_incomplete' | 'invalid_content';
+    status: 'applied' | 'migration_incomplete' | 'invalid_content' | 'home_computers_present';
 }>;
 
 type AccountManagedMachinePresetMigrationRows = Readonly<{
@@ -854,6 +854,10 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
     }>,
 ): Promise<AccountManagedMachinePresetEncryptionMigrationResult> {
     const rows = await readAccountManagedMachinePresetMigrationRowsInTx(tx, input.accountId);
+    // The Home reads what it provides, to turn it off and delete it. Sealed by its owner, it could do neither.
+    if (input.toMode === 'e2ee' && rows.snapshots.some(row => row.archivedAt === null && isHomeProvidedMachine(row))) {
+        return { status: 'home_computers_present' };
+    }
     const directive = input.directive ?? { presets: [], snapshots: [] };
     const presetDirectives = new Map(directive.presets.map((item) => [item.presetId, item]));
     const snapshotDirectives = new Map(directive.snapshots.map((item) => [item.managedId, item]));

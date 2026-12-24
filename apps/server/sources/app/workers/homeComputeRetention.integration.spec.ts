@@ -1,0 +1,146 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
+import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { startHostedPresetWorker } from './hostedPresetWorker';
+import { db } from '@/storage/db';
+import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const homeId = `srv_${'h'.repeat(32)}`;
+const initialEnv = snapshotEnv();
+let harness: LightSqliteHarness | undefined;
+let worker: ReturnType<typeof startHostedPresetWorker>;
+
+beforeEach(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-', initAuth: true, initEncrypt: true,
+        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+}, 120_000);
+afterEach(async () => { try { await worker.stop(); await harness?.close(); } finally { restoreEnv(initialEnv); } });
+
+const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+const entry = (id: string, more: Partial<HomeComputeProviderV1> = {}): HomeComputeProviderV1 => ({ id, provider, state: 'active', ...more });
+
+/** What the operator set, and a person with no provider account who presses for a computer. Only the provider's web address is a stand-in. */
+async function openHome(entries: readonly HomeComputeProviderV1[], access?: object) {
+    return await openHomeWith(entries, () => createE2bWeb(homeId), access);
+}
+async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(entries: readonly HomeComputeProviderV1[],
+    openWeb: (now: () => number) => Web, access?: object) {
+    const configure = (next: readonly HomeComputeProviderV1[]) => { process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(next); };
+    configure(entries);
+    process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(entries.map(({ id }) => [id, `key-of-${id}`])));
+    if (access) process.env.HAPPIER_COMPUTE_ACCESS = JSON.stringify(access);
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    const post = async (url: string, payload: object) => {
+        let answer: { status: number; body: any } | undefined;
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url, payload,
+                headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' } });
+            answer = { status: response.statusCode, body: response.json() };
+        }, { authentication: 'real' });
+        return answer!;
+    };
+    const presetId = randomUUID();
+    const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+        contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+    const onError = vi.fn();
+    const clock = { ahead: 0 };
+    const web = openWeb(() => Date.now() + clock.ahead);
+    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError, now: () => new Date(Date.now() + clock.ahead) });
+    const press = async () => {
+        const requestId = randomUUID();
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const originalActionEnvelope = { v: 1 as const, requestId, input };
+        return await post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+    };
+    const lease = (managedMachineId: string) => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId } });
+    const row = (id: string) => db.managedMachine.findUniqueOrThrow({ where: { id } });
+    const signedIn = async (id: string) => { await vi.waitFor(async () => {
+        expect((await row(id)).enrolledMachineId, onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n')).toBeTruthy();
+        expect((await lease(id)).status).toBe('running');
+    }, { timeout: 20_000 }); };
+    const control = async (managedId: string, action: 'power.set' | 'delete', input: object) => await post('/v1/machines/managed/controller/admit-control',
+        { action: `machines.managed.${action}`, requestId: randomUUID(), input: { homeId, managedId, when: 'now', expectedRevision: (await row(managedId)).intentRevision, ...input } });
+    const power = async (managedId: string, intent: 'stop' | 'start') => await control(managedId, 'power.set', { intent });
+    const look = async (managedId: string) => {
+        emitHostedPresetWake({ kind: 'machine', machineId: (await row(managedId)).enrolledMachineId! });
+        await worker.settled();
+    };
+    return { account, configure, web, clock, press, post, row, lease, signedIn, power, control, look, onError };
+}
+
+const day = 24 * 60 * 60_000;
+
+it('keeps the files of a stopped computer for 30 days, says so from the start, and then deletes it', async () => {
+    const { web, press, lease, signedIn, clock, look, power, post, row } = await openHome([entry('first')]);
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    const shown = async () => (await post(managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId: id })).body.machine;
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+    // The App reminds the person of this day.
+    const { stoppedAt, deleteAt } = (await shown()).hostedLifecycle;
+    expect(Math.round((deleteAt - stoppedAt) / day)).toBe(30);
+
+    clock.ahead = 29 * day;
+    await look(id);
+    expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+    expect((await shown()).hostedLifecycle).toMatchObject({ state: 'stopped', deleteAt });
+
+    clock.ahead = 30 * day + 60_000;
+    await look(id);
+    await vi.waitFor(async () => { expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' }); }, { timeout: 20_000 });
+    expect(web.sandboxes.size).toBe(0);
+    expect(await shown()).toMatchObject({ allocation: 'confirmed-absent' });
+}, 60_000);
+
+it('keeps them as long at a provider that deletes a stopped computer earlier, at no cost to the person', async () => {
+    const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    const { web, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith([entry('first', { provider: boat })],
+        now => createBoatWeb(homeId, now));
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+    const held = await lease(id);
+    const charged = await db.sandboxCreditEntry.count();
+    const { deleteAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+    const resumes = () => web.calls.filter(call => call.endsWith('/resume')).length;
+
+    // The first try fails: somebody hears of it, and the next look tries again.
+    onError.mockClear();
+    web.state.refusesResume = { status: 503, code: 'unavailable' };
+    clock.ahead = 11 * day;
+    await look(id);
+    expect(onError).toHaveBeenCalled();
+    web.state.refusesResume = undefined;
+    for (const days of [11, 22, 29]) {
+        clock.ahead = days * day;
+        await look(id);
+        expect([...web.sandboxes.values()].map(({ state }) => state), `day ${days}`).toEqual(['archived']);
+        expect(await row(id)).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+    }
+    expect(resumes()).toBe(3);
+    expect(await lease(id)).toEqual(held);
+    expect(await db.sandboxCreditEntry.count()).toBe(charged);
+    expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toMatchObject({ deleteAt });
+
+    clock.ahead = 30 * day + 60_000;
+    await vi.waitFor(async () => { await look(id); expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' }); }, { timeout: 20_000 });
+    expect(web.sandboxes.size).toBe(0);
+}, 90_000);

@@ -6,10 +6,10 @@ import type { ManagedMachinePresetContentV1 } from './managedMachinePresetConten
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
 
-/** The Home makes a computer by itself only from a Preset it can read and pay for: its owner allowed cloud runs, or credits fund it. */
+/** The Home makes a computer by itself only from a Preset it can read and pay for: its owner allowed cloud runs, or the Home provides it. */
 export function canHomeCreateFromPresetContentV1(content: Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>): boolean {
-  return content.launch !== undefined
-    && (content.hostedProviderSecretRef !== undefined || content.funding?.kind === 'happierCredits');
+  return content.funding?.kind === 'home'
+    || content.launch !== undefined && content.hostedProviderSecretRef !== undefined;
 }
 
 /** The computer's own question after it signed in: what does the press that made it still owe? */

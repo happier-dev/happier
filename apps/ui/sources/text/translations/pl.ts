@@ -17180,6 +17180,7 @@ settingsSession: {
     encryptionUpdateFailed: "Nie udało się zaktualizować ustawienia szyfrowania",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,
     encryptionPluginDataBlocks: "To konto zawiera dane wtyczek, których nie można jeszcze przenosić między trybami szyfrowania. Nic nie zostało zmienione. Korzystaj z obecnego trybu szyfrowania, dopóki konwersja danych wtyczek nie będzie obsługiwana.",
+    encryptionCloudComputersBlock: "Zanim zmienisz szyfrowanie konta, usuń komputery w chmurze opłacane przez ten Home. Home nie może zajmować się zaszyfrowanym komputerem.",
     encryptionPluginDataBlocksTitle: "Nie można jeszcze zmienić szyfrowania",
     encryptionInventoryChanged: "Dane konta nie odpowiadają już tej konwersji. Odśwież i spróbuj ponownie.",
     encryptionRequiredByHome: "Ten Home wymaga szyfrowania end-to-end.",

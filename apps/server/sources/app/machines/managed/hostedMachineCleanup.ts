@@ -14,18 +14,18 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { AccountErasureUnconfirmedMachineV1 } from '@happier-dev/protocol/home/governance';
 import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, SharedSavedSecretRefV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
-import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
+import { readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
@@ -36,19 +36,11 @@ import { readPrivateProvisionLifecycleRequest, submitPrivateProvisionLifecycle }
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
     type StoredManagedMachine } from './managedRows';
 
-export type HostedArchiveDeleter = (input: Readonly<{
-    homeId: string;
-    managedId: string;
-    recoveryRef: string;
-    signal: AbortSignal;
-}>) => Promise<boolean>;
-
 const HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES = 32;
 
 type CleanupIO = Readonly<{
     signal: AbortSignal;
     fetch: typeof fetch;
-    deleteHostedArchive?: HostedArchiveDeleter;
     /** Optional delete-only per-copy DEK when not already held server-sealed on `admittedInput`. */
     copyDataKey?: Uint8Array;
     /** In-memory reconciled bound resource for an encrypted `may-exist` row (never persisted in plaintext). */
@@ -148,7 +140,13 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
     }>,
 ): Promise<void> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
-    if (!lease || (lease.status !== 'reserved' && lease.status !== 'running')) return;
+    if (!lease) return;
+    if (lease.status === 'hibernated' && input.activeStatus === 'settled') {
+        // A stopped computer that is deleted leaves its provider; its use was booked when it stopped.
+        await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, fenceToken: lease.fenceToken, status: 'hibernated' }, data: { status: 'settled' } });
+        return;
+    }
+    if (lease.status !== 'reserved' && lease.status !== 'running') return;
     let providerResourceId = lease.providerResourceId;
     if (lease.status === 'reserved' && providerResourceId === null && isJsonObject(input.confirmedProviderResource)) {
         providerResourceId = extractHostedSandboxProviderResourceId(input.confirmedProviderResource, input.managedMachineId);
@@ -211,11 +209,10 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const admitted = readManagedAdmissionState(row.admittedInput);
     if (row.archivedAt !== null) return false;
     if (admitted.privateProvisionBroker) return await destroyPrivateHostedPresetMachine(row, io);
-    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-    if (!ref.data?.resourceRevision) return false;
-    const hostedLifecycle = admitted.hostedLifecycle;
+    const credentialRef = readHostedCredentialRef(row);
+    if (!credentialRef) return false;
     const nowMs = endedAt().getTime();
-    const deleteDeadlineMs = hostedLifecycle?.deleteAt
+    const deleteDeadlineMs = admitted.hostedLifecycle?.deleteAt
         ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
     const cleanupTerminalDue = !io.accountErasure && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
     const retireUnreachableCleanup = async (expectedIntentRevision: number): Promise<boolean> => {
@@ -253,24 +250,6 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const launch = opened.launch;
     if (!launch || opened.nativeResult?.kind !== 'bound' || opened.nativeResult.resource.origin !== 'created') return false;
 
-    if (hostedLifecycle?.recoveryRef) {
-        if (io.deleteHostedArchive) {
-            const snapshotDeleted = await io.deleteHostedArchive({
-                homeId: row.homeId,
-                managedId: row.id,
-                recoveryRef: hostedLifecycle.recoveryRef,
-                signal: io.signal,
-            });
-            if (!snapshotDeleted) return false;
-        } else {
-            // Never wedge +30d delete, explicit Delete, or Account erasure when no external snapshot deleter is wired.
-            warn(
-                { module: 'hosted-machine-cleanup', managedId: row.id, recoveryRef: hostedLifecycle.recoveryRef },
-                'No archive snapshot deleter configured; proceeding to terminal hosted Machine deletion',
-            );
-        }
-    }
-
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const cancel = !alreadyDeleting && row.enrolledMachineId === null;
     const requestId = alreadyDeleting || cancel ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
@@ -294,20 +273,19 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
 
     let reported: Awaited<ReturnType<typeof reportManagedIntent>>;
     try {
-        const { provider, policy, target: providerTarget, credential, savedSecret } = await openHostedProvider({
+        const { provider, policy, target: providerTarget, credential, account, isKeyUnchangedSince } = await openHostedProvider({
             managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-            pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId: ref.data.resourceId,
-            resourceRevision: ref.data.resourceRevision, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+            pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
         });
         const native = openManagedMachineProviderEffectHost({ plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id,
             localId: providerTarget.localId, ...policy, fetch: io.fetch, signal: io.signal,
-            bindMaterializer: context => createHostedMachineMaterializer(providerTarget, provider, credential, context, savedSecret),
+            bindMaterializer: context => createHostedMachineMaterializer(providerTarget, provider, credential, context, account),
         });
         const { inspect } = native.provisioner.actions;
         // To another team's key every computer is absent, and Delete would say so of one that still runs.
         // After a Delete was sent, absent is its result.
         if (machine.submittedNativeEffect?.intent !== 'delete'
-            && !await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: row.createdAt }))
+            && !await isKeyUnchangedSince(row.createdAt)
             && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
             const reason = 'resource_absent_under_current_key';
             const said = row.cleanup as { reason?: unknown } | null;
@@ -389,9 +367,9 @@ export async function reconcileMayExistHostedPresetOrphan(
     row: StoredManagedMachine,
     io: CleanupIO,
 ): Promise<boolean> {
-    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+    const credentialRef = readHostedCredentialRef(row);
     const machine = projectManagedMachine(row);
-    if (!ref.success || ref.data.resourceRevision === undefined || !isManagedOpaquePresetMachineV1(machine)) return false;
+    if (!credentialRef || !isManagedOpaquePresetMachineV1(machine)) return false;
     const snapshot = await openHostedPresetSnapshotForTeardown(row);
     if (!snapshot) return false;
     const { parsed, recipients, opened } = snapshot;
@@ -400,16 +378,16 @@ export async function reconcileMayExistHostedPresetOrphan(
     const openedProvider = await openHostedProvider({
         managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
         pluginId: launch.provider.pluginId, localId: launch.provider.localId,
-        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
+        credentialRef,
         ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
         ifSupported: provisioner => provisioner.reconciliation?.action,
     });
     if (!openedProvider) return false;
-    const { target, provider, policy, credential, savedSecret } = openedProvider;
+    const { target, provider, policy, credential, account, isKeyUnchangedSince } = openedProvider;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
         signal: io.signal, fetch: io.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
     });
     if (!provisioner.reconciliation?.action) return false;
     const lookup = opened.nativeResult?.kind === 'pending'
@@ -418,7 +396,7 @@ export async function reconcileMayExistHostedPresetOrphan(
     const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
     if (result.kind === 'unknown') return false;
     // Another team's key doesn't find what an unanswered creation left behind.
-    if (result.kind === 'rejected' && !await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: row.createdAt }))) return false;
+    if (result.kind === 'rejected' && !await isKeyUnchangedSince(row.createdAt)) return false;
     // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
     // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
     if (parsed.t === 'encrypted' && result.kind === 'bound') {
@@ -470,6 +448,7 @@ function hostedManagedMachineWhere(accountId: string, homeId: string) {
         allocation: { not: 'confirmed-absent' },
         OR: [
             { bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource') },
+            { launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
             { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
         ],
     };
@@ -513,9 +492,9 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
         where: hostedManagedMachineWhere(accountId, homeId),
     });
     const ordinary = rows.filter(row => !readManagedAdmissionState(row.admittedInput).privateProvisionBroker).map(row => ({
-        row, ref: SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef).data,
+        row, ref: readHostedCredentialRef(row),
     }));
-    const resourceIds = [...new Set(ordinary.flatMap(({ ref }) => ref ? [ref.resourceId] : []))];
+    const resourceIds = [...new Set(ordinary.flatMap(({ ref }) => ref?.kind === 'saved_secret' ? [ref.resourceId] : []))];
     const owned = new Set<string>();
     for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 })) {
         const resources = await db.savedSecretResource.findMany({
@@ -526,7 +505,7 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
     }
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch, accountErasure: true } as const;
     const unconfirmed = await Promise.all(ordinary.map(async ({ row, ref }) => {
-        const ownSignIn = ref !== undefined && owned.has(ref.resourceId);
+        const ownSignIn = ref !== undefined && (ref.kind === 'home' || owned.has(ref.resourceId));
         if (attempt && (ownSignIn || row.allocation === 'unsubmitted')) {
             try {
                 const cleaned = row.allocation === 'may-exist'

@@ -859,10 +859,8 @@ describe("plugin Account data erasure", () => {
             key: managedMachineId, accountId, kind: "included", credits: 500,
         }));
         const lease = await reserveHostedSandboxLease({
-            funding: { kind: "happierCredits", meter: "awakeSeconds" },
             accountId, managedMachineId, provider: "fly", resourceTier: "standard_2vcpu_4gb",
-            now: new Date(), maxLeaseSeconds: 3600, globalDailyLimitUsd: 1,
-            providerRates: { fly: 0.1, daytona: 0.35, e2b: 0.4 },
+            now: new Date(),
         });
         await inTx(tx => beginHostedSandboxLeaseInTx(tx, {
             leaseId: lease.id, fenceToken: lease.fenceToken, providerResourceId: "native-sandbox",

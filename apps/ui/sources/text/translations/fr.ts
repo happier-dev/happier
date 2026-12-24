@@ -17205,6 +17205,7 @@ settingsSession: {
     encryptionUpdateFailed: "Échec de la mise à jour du réglage de chiffrement",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier n’a pas pu ouvrir la clé de chiffrement de ${name}. Associez de nouveau cette machine ou retirez-la de la liste des machines, puis réessayez.`,
     encryptionPluginDataBlocks: "Ce compte contient des données de plugins qui ne peuvent pas encore être transférées entre les modes de chiffrement. Rien n’a été modifié. Continuez à utiliser le mode de chiffrement actuel jusqu’à ce que la conversion des données de plugins soit prise en charge.",
+    encryptionCloudComputersBlock: "Supprimez les ordinateurs cloud payés par ce Home avant de changer le chiffrement de votre compte. Un Home ne peut pas gérer un ordinateur chiffré.",
     encryptionPluginDataBlocksTitle: "Impossible de changer le chiffrement pour l’instant",
     encryptionInventoryChanged: "Les données du compte ne correspondent plus à cette conversion. Actualisez et réessayez.",
     encryptionRequiredByHome: "Ce Home exige le chiffrement de bout en bout.",

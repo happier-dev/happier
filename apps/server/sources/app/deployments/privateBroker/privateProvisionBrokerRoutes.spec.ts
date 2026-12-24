@@ -135,7 +135,7 @@ async function createSignedArm(input: Readonly<{
                 scopedPreset: { homeId: input.homeId, id: scope.presetId, revision: 1, setupRevision: 1,
                     copyDataKey: encodeBase64(randomBytes(32)),
                     content: { v: 1, name: 'Funded preset', setup: { scripts: [] },
-                        funding: { kind: 'happierCredits', meter: 'awakeSeconds' }, launch } },
+                        funding: { kind: 'home', size: 'small' }, launch } },
             };
             const parsedMaterial = ArmedWorkflowRunMaterialV1Schema.safeParse(material);
             if (!parsedMaterial.success) throw new Error(`Invalid signed-arm material fixture: ${parsedMaterial.error.message}`);
@@ -544,7 +544,7 @@ describe('private provision broker arm route', () => {
         try {
             if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || oldBroker || uncertainHomeCreate) {
                 home = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-worker-', initAuth: true, initEncrypt: true,
-                    env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: 'true' } });
+                    env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
                 // The fixture rotates the recovery seed by twelve before publishing its current key.
                 recoverySecret.fill(94);
             }
@@ -653,7 +653,7 @@ describe('private provision broker arm route', () => {
                 }
                 return;
             }
-            const fundedPresetContent = { v: 1, name: 'Funded sandbox', funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            const fundedPresetContent = { v: 1, name: 'Funded sandbox', funding: { kind: 'home', size: 'small' },
                 launch: { provider: arm.provider, schemaVersion: 1, name: 'Sandbox', choices: {} } } as const;
             if (owner) {
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
@@ -746,7 +746,6 @@ describe('private provision broker arm route', () => {
                     const errors: unknown[] = [];
                     const drainWorker = async () => {
                         const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error),
-                            sandboxPool: { globalDailyLimitUsd: 50, providerRates: { e2b: 0.4 }, maxLeaseSeconds: 180 },
                         });
                         try { await worker.settled(); } finally { await worker.stop(); }
                     };
@@ -803,8 +802,7 @@ describe('private provision broker arm route', () => {
                         expect(guestCommands.slice(enrolledAt + 1).map(argv => argv.slice(1))).toContainEqual(['daemon', 'start', '--json']);
                         const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } });
                         expect(machine).toMatchObject({ allocation: 'bound', desired: 'start', controllerMachineId: null });
-                        const startWorker = () => startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error),
-                            sandboxPool: { globalDailyLimitUsd: 50, providerRates: { e2b: 0.4 }, maxLeaseSeconds: 180 } });
+                        const startWorker = () => startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error), });
                         const worker = startWorker();
                         const homeApp = createAuthenticatedTestApp({ authentication: 'real' });
                         registerManagedMachineRoutes(homeApp);

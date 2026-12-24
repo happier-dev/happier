@@ -38,7 +38,7 @@ describe('Private hosted preset enrollment', () => {
     it.each(['new', 'stopped', 'refused'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
         const homeId = `srv_${'r'.repeat(32)}`;
         const harness = await createLightSqliteHarness({ tempDirPrefix: 'private-hosted-enrollment-',
-            initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: 'true' } });
+            initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
         const recoverySecret = new Uint8Array(32).fill(93);
         const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
         const delegateSigningSeed = randomBytes(32);
@@ -50,7 +50,7 @@ describe('Private hosted preset enrollment', () => {
             const automationId = randomUUID();
             const armingGrantId = randomUUID();
             const provider = PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1;
-            const funding = { kind: 'happierCredits', meter: 'awakeSeconds' } as const;
+            const funding = { kind: 'home', size: 'small' } as const;
             const launch = { provider, schemaVersion: 1, name: 'Sandbox', choices: {} };
             const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                 ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
@@ -148,8 +148,8 @@ describe('Private hosted preset enrollment', () => {
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
             if (guestState === 'stopped') {
                 // The replay began before enrollment and already owns its credit hold.
-                await reserveHostedSandboxLease({ ...pool, now: pool.now(), accountId, managedMachineId: managedId,
-                    provider: 'e2b', resourceTier, funding });
+                await reserveHostedSandboxLease({ now: pool.now(), accountId, managedMachineId: managedId,
+                    provider: 'e2b', resourceTier, maxSeconds: maxLeaseSeconds });
                 await enroll();
                 await db.managedMachine.update({ where: { id: managedId }, data: {
                     observation: { availability: 'present', power: 'stopped', observedAt: Date.now() },
@@ -184,7 +184,7 @@ describe('Private hosted preset enrollment', () => {
             vi.stubGlobal('fetch', brokerCalls);
             const workerErrors: unknown[] = [];
             const worker = startHostedPresetWorker({
-                serverRole: 'all', onError: error => workerErrors.push(error), sandboxPool: pool,
+                serverRole: 'all', onError: error => workerErrors.push(error), now: pool.now,
                 provisionSandbox: async () => { throw new Error('Public provider must not handle this allocation'); },
             });
             try {
@@ -256,7 +256,7 @@ describe('Private hosted preset enrollment', () => {
             } });
             const expiryWorker = startHostedPresetWorker({
                 serverRole: 'all', onError: error => workerErrors.push(error),
-                sandboxPool: { now: () => new Date(expiresAt) },
+                now: () => new Date(expiresAt),
             });
             try {
                 await expiryWorker.settled();

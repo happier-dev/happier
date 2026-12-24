@@ -119,9 +119,8 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
     unsubmitted?: true;
     secretOwnerAccountId?: string;
     hostedLifecycle?: Readonly<{
-        state: 'running' | 'stopped' | 'archived';
+        state: 'running' | 'stopped';
         stoppedAt?: number;
-        archiveAt: number | null;
         deleteAt: number | null;
     }>;
 }>) {
@@ -396,7 +395,7 @@ it('purges an Account after its own cloud provider still refuses on the retentio
     const deleteAt = Date.now() - 1;
     const { account, row } = await createEncryptedHostedCleanupFixture({
         sandboxId,
-        hostedLifecycle: { state: 'stopped', stoppedAt: deleteAt - HOSTED_SANDBOX_DELETE_AFTER_MS, archiveAt: null, deleteAt },
+        hostedLifecycle: { state: 'stopped', stoppedAt: deleteAt - HOSTED_SANDBOX_DELETE_AFTER_MS, deleteAt },
     });
     const failedDestroyPath = `/sandboxes/${sandboxId}`;
     const child = startAccountErasureTestProcess(`
@@ -663,7 +662,7 @@ it('leaves the retiring Account Machine to the erasure sweep while the hosted wo
     const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
     const retiring = await createEncryptedHostedCleanupFixture({
         sandboxId: 'erasing-owner-sandbox',
-        hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
+        hostedLifecycle: { state: 'stopped', stoppedAt, deleteAt },
     });
     const stillActive = await createEncryptedHostedCleanupFixture({ sandboxId: 'active-owner-sandbox' });
     for (const fixture of [retiring, stillActive]) {
@@ -710,7 +709,7 @@ it('leaves the retiring Account Machine to the erasure sweep while the hosted wo
         expect(attempts).toEqual(['/sandboxes/erasing-owner-sandbox']);
 
         const worker = startHostedPresetWorker({
-            serverRole: 'all', fetch: providerFetch, sandboxPool: { now: () => new Date(deleteAt + 1) },
+            serverRole: 'all', fetch: providerFetch, now: () => new Date(deleteAt + 1),
         });
         try {
             await worker.settled();
@@ -763,7 +762,7 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
     const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
     const fixtureB = await createEncryptedHostedCleanupFixture({
         sandboxId: sandboxB,
-        hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
+        hostedLifecycle: { state: 'stopped', stoppedAt, deleteAt },
     });
     const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: fixtureB.account.id, kind: 'terminal', method: 'hosted_managed_enrollment' }));
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: fixtureB.account.id, metadata: 'opaque', signInId } });
@@ -838,7 +837,7 @@ it('F4: undecryptable hostedTeardownCopyDataKeySealed still retires and erases a
     const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
     const fixture = await createEncryptedHostedCleanupFixture({
         sandboxId,
-        hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
+        hostedLifecycle: { state: 'stopped', stoppedAt, deleteAt },
     });
     const corrupted = await db.managedMachine.update({
         where: { id: fixture.row.id },

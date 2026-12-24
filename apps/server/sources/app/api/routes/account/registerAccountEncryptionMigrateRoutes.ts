@@ -347,6 +347,7 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "migration_incomplete"
             | "invalid_content"
             | "migration_too_large"
+            | "home_computers_present"
             | "unsupported_machine_kind",
     ) {
         super(`Account encryption migration rejected by ${domain}: ${status}`);
@@ -2363,6 +2364,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }
                 if (error.status === "migration_too_large") {
                     return reply.code(400).send({ error: "migration_too_large" });
+                }
+                if (error.status === "home_computers_present") {
+                    return reply.code(400).send({ error: "invalid-params", reason: error.status });
                 }
                 if (error.status === "invalid_content") {
                     return reply.code(400).send({

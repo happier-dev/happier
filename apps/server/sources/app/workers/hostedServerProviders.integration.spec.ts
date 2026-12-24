@@ -41,7 +41,6 @@ beforeEach(async () => {
         env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
-    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
 }, 120_000);
 afterEach(async () => { try { await harness?.close(); } finally { restoreEnv(initialEnv); } });
 
@@ -702,11 +701,10 @@ it('gives a Run started by hand the preset\'s own free computer, and shares the 
         await worker.stop();
 
         // Paid by credits: its own archived computer can't be woken by hand, and an ended plan says so.
-        vi.stubEnv('HAPPIER_CLOUD_SANDBOX_POOL_ENABLED', 'true');
         const { launch } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.presetId } });
         const paid = JSON.parse(JSON.stringify(launch));
         delete paid.content.v.hostedProviderSecretRef;
-        paid.content.v.funding = { kind: 'happierCredits', meter: 'awakeSeconds' };
+        paid.content.v.funding = { kind: 'home', size: 'small' };
         await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { launch: paid, simultaneousMaximum: 2 } });
         await db.managedMachine.updateMany({ where: { presetId: preset.presetId }, data: { desired: 'stop', desiredWhen: 'now', bootstrapCredentialRef: Prisma.DbNull } });
         expect(await byHand()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });

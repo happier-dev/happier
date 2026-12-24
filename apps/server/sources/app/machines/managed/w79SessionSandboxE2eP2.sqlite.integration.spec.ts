@@ -25,13 +25,12 @@ const authentication = createPresentUserSessionAccessAuthentication({ env: {} })
 describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contracts (SQLite)", () => {
     let harness: LightSqliteHarness;
     const homeId = `srv_${"w".repeat(32)}`;
-    const providerRates = { fly: 0.1, daytona: 0.35, e2b: 0.4 };
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-w79-session-sandbox-",
             initAuth: false,
-            env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: "true" },
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
         });
     }, 120_000);
 
@@ -149,7 +148,7 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
                     schemaVersion: 1,
                     choices: { region: "iad" },
                 },
-                funding: { kind: "happierCredits" as const, meter: "awakeSeconds" as const },
+                funding: { kind: "home" as const, size: "standard" as const },
             },
         };
         await db.managedMachinePreset.create({
@@ -216,15 +215,11 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
         // Reserve billed lease for the 5th (last) candidate so the loop walks all 5 stopped candidates.
         const targetManagedId = managedIds[4]!;
         const lease = await reserveHostedSandboxLease({
-            funding: { kind: "happierCredits", meter: "awakeSeconds" },
             accountId: account.id,
             managedMachineId: targetManagedId,
             provider: "fly",
             resourceTier: "large_4vcpu_8gb",
             now,
-            maxLeaseSeconds: 3600,
-            globalDailyLimitUsd: 10,
-            providerRates,
         });
 
         const leaseFinds: string[] = [];

@@ -162,7 +162,7 @@ describe('managed Machine deletion reminder Account preference', () => {
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'native' } },
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            hostedLifecycle: { state: 'stopped', stoppedAt: now, archiveAt: null, deleteAt: now + 30 * day },
+            hostedLifecycle: { state: 'stopped', stoppedAt: now, deleteAt: now + 30 * day },
             observation: { observedAt: now, availability: 'present', power: 'stopped', storage: 'retained',
                 deletionNotices: [{ kind: 'stopped-storage', at: now + 14 * day,
                     rule: { kind: 'after-stop', afterMs: 14 * day }, consequence: 'disk-deleted' }] },

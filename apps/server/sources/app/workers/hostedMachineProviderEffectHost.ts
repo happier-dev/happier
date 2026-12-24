@@ -4,7 +4,10 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHomeComputerKeyInTx } from '@/app/sandboxes/homeComputeProviders';
+import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
@@ -150,7 +153,7 @@ type HostedProviderTarget = (typeof hostedMachineProvisionerTargets)[string];
 
 export type HostedProviderOpenInput = Readonly<{
     managedId: string; requesterAccountId: string; requestId: string;
-    pluginId: string; localId: string; resourceId: string; resourceRevision: number;
+    pluginId: string; localId: string; credentialRef: HostedCredentialRef;
     orphanCleanup?: true;
 }>;
 
@@ -159,7 +162,9 @@ export type OpenedHostedProvider = Readonly<{
     provider: Awaited<ReturnType<HostedProviderTarget['load']>>;
     policy: ReturnType<typeof readHostedMachineNetworkPolicy>;
     credential: string;
-    savedSecret: Readonly<{ resourceId: string; resourceRevision: number }>;
+    account: Readonly<{ resourceId: string; resourceRevision: number }>;
+    /** Still the key this computer was made with? To another account's key every computer is absent. */
+    isKeyUnchangedSince(since: Date): Promise<boolean>;
 }>;
 
 export async function openHostedProvider(
@@ -180,10 +185,20 @@ export async function openHostedProvider(
         return null;
     }
     const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
+    const { credentialRef } = input;
+    if (credentialRef.kind === 'home') {
+        const own = await inReadSnapshot(tx => readHomeComputerKeyInTx(tx, input.managedId));
+        // The operator took the provider or its key away; the computer itself is still there.
+        if (!own) throw new ManagedMachineNativeRefusal('credential_unavailable');
+        // The console only takes a new key that knows the computers made with the old one.
+        return { target, provider, policy, credential: own.key, account: { resourceId: own.provider, resourceRevision: 1 },
+            isKeyUnchangedSince: async () => true };
+    }
+    const { resourceId, resourceRevision } = credentialRef;
     const credential = await inTx(async tx => {
         const minted = await mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId, expectedRevision: input.resourceRevision,
+            resourceId, expectedRevision: resourceRevision,
             jobId: input.requestId, workerIdentity: 'runtime_worker',
             hostedPreset: input.orphanCleanup ? 'orphan-cleanup' : true,
             expiresAt: new Date(Date.now() + 60_000),
@@ -207,7 +222,8 @@ export async function openHostedProvider(
     if (credential === null) throw new ManagedMachineError('provider_unavailable');
     // The revision the computer was made with: a later one may hold another team's key.
     return { target, provider, policy, credential,
-        savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
+        account: { resourceId, resourceRevision },
+        isKeyUnchangedSince: since => inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { resourceId, resourceRevision, since })) };
 }
 
 /** What the Home knows when it makes a computer from a preset by itself. */

@@ -17636,6 +17636,7 @@ settingsSession: {
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,
     encryptionPluginDataBlocks: "このアカウントには、暗号化モード間でまだ移行できないプラグインデータがあります。変更は行われていません。プラグインデータの変換がサポートされるまで、現在の暗号化モードを使い続けてください。",
+    encryptionCloudComputersBlock: "アカウントの暗号化を変更する前に、このHomeが支払っているクラウドコンピューターを削除してください。暗号化されたものはHomeで管理できません。",
     encryptionPluginDataBlocksTitle: "まだ暗号化を切り替えられません",
     encryptionInventoryChanged: "アカウントのデータがこの変換の内容と一致しなくなりました。更新して再試行してください。",
     encryptionRequiredByHome: "このHomeではエンドツーエンド暗号化が必要です。",

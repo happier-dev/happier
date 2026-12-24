@@ -41,7 +41,7 @@ import {
 import { ManagedMachinePresetStoredContentV1Schema, openManagedMachinePresetRecipientProjectionWithDataKeyV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
-import { assertHostedPoolFundingAdmitted, SandboxCreditError, type SandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
+import { sandboxCredentialSource, SandboxCreditError, type SandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
@@ -1025,8 +1025,6 @@ export type HostedReusableMachineCandidate = Readonly<{
     fundingSource: SandboxCredentialSource;
     funding?: ManagedMachinePresetContentV1['funding'];
     launch?: ManagedMachinePresetContentV1['launch'];
-    lifecycleState: 'stopped' | 'archived';
-    recoveryRef?: string;
 }>;
 
 /**
@@ -1061,8 +1059,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
     const hostedContent = selected.presetContent.content.t === 'plain'
         ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
     const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
-    const fundingSource = assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, process.env);
-    if (fundingSource === 'happier_compute_pool' && input.checkPlanLapse) {
+    const fundingSource = sandboxCredentialSource(hostedPresetFacts?.funding);
+    if (fundingSource === 'home_provider' && input.checkPlanLapse) {
         const lapse = await readAccountPlanLapseStateInTx(tx, input.requesterAccountId, process.env, input.now ?? new Date());
         if (lapse.lapsed) throw new SandboxCreditError('plan_lapsed');
     }
@@ -1086,7 +1084,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             allocation: 'bound',
             // A computer that is on is free when its daemon says nothing is going on there, the same word idle Stop goes by.
             // One paid by Happier is only taken once it has stopped, because its hold ends there.
-            ...(fundingSource === 'happier_compute_pool' ? { desired: 'stop' } : { OR: [{ desired: 'stop' },
+            ...(fundingSource === 'home_provider' ? { desired: 'stop' } : { OR: [{ desired: 'stop' },
                 { desired: 'start', enrolledMachine: { is: { active: true, managedActivityKind: 'idle' } } }] }),
             enrolledMachineId: { not: null },
             enrolledMachine: {
@@ -1140,9 +1138,9 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
 }
 
 /**
- * Pure read lookup for a stopped, archived or idle hosted `ManagedMachine` eligible
+ * Pure read lookup for a stopped or idle hosted `ManagedMachine` eligible
  * for reuse on the same `(homeId, requesterAccountId, presetId)` and current
- * preset revision. For `happierCredits` presets, enforces active non-lapsed
+ * preset revision. For Home-provided presets, enforces active non-lapsed
  * entitlement once before returning a candidate for billed lease re-wake.
  */
 export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input: Readonly<{
@@ -1160,7 +1158,6 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
     if (!selection || !candidate || !candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) {
         return null;
     }
-    const hostedLifecycle = readManagedAdmissionState(candidate.admittedInput).hostedLifecycle;
     return {
         selection,
         managedId: candidate.id,
@@ -1169,18 +1166,16 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
         fundingSource: selection.fundingSource,
         ...(selection.hostedPresetFacts?.funding ? { funding: selection.hostedPresetFacts.funding } : {}),
         ...(selection.hostedPresetFacts?.launch ? { launch: selection.hostedPresetFacts.launch } : {}),
-        lifecycleState: hostedLifecycle?.state === 'archived' ? 'archived' : 'stopped',
-        ...(hostedLifecycle?.recoveryRef ? { recoveryRef: hostedLifecycle.recoveryRef } : {}),
     };
 }
 
 /**
- * Atomically claims an existing stopped, archived or idle hosted `ManagedMachine`
+ * Atomically claims an existing stopped or idle hosted `ManagedMachine`
  * for a new queued Automation Run on the same `(homeId, requesterAccountId, presetId)`
  * and current preset revision, reusing the enrolled sandbox without provisioning
- * a second machine. Funded `happierCredits` sandboxes require a verified reserved
- * billed lease (`fundedLease`) and retain `hostedLifecycle` (including `recoveryRef`)
- * intact until wake/restore actually succeeds.
+ * a second machine. Funded Home-provided sandboxes require a verified reserved
+ * billed lease (`fundedLease`) and retain `hostedLifecycle`
+ * intact until the wake actually succeeds.
  */
 export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: Readonly<{
     homeId: string;
@@ -1204,7 +1199,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     });
     if (!selection || selection.eligible.length === 0) return null;
     let verifiedLeaseManagedMachineId: string | null = null;
-    if (selection.fundingSource === 'happier_compute_pool') {
+    if (selection.fundingSource === 'home_provider') {
         if (!input.fundedLease) {
             // Pool-billed sandboxes MUST carry a verified reserved billed lease; never reuse unbilled.
             return null;
@@ -1249,8 +1244,8 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             submittedEffect: _clearedEffect,
             ...retainedAdmitted
         } = readManagedAdmissionState(candidate.admittedInput);
-        // Preserve `retainedAdmitted.hostedLifecycle` (including `recoveryRef`, `archiveAt`, `deleteAt`)
-        // until wake/restore actually succeeds so a failed restore can never lose the snapshot pointer.
+        // Preserve `retainedAdmitted.hostedLifecycle` (including `deleteAt`) until the wake
+        // actually succeeds, so a failed wake never restarts the time its files are kept.
         const nextAdmittedInput = {
             ...retainedAdmitted,
             computeInput,

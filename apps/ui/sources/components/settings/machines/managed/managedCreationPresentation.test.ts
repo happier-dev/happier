@@ -296,13 +296,13 @@ describe('managed creation presentation', () => {
       // The Home starts it before the provider would delete it, so the provider's own date never comes.
       observation: { observedAt: 3, availability: 'present', power: 'stopped', ...(storage ? { storage } : {}),
         deletionNotices: [{ kind: 'stopped-storage', at: 6_000_000, rule: { kind: 'after-stop', afterMs: 5_999_997 }, consequence: 'disk-deleted' }] },
-      hostedLifecycle: { state: 'stopped', stoppedAt: 3, archiveAt: 5_000_000, deleteAt } };
+      hostedLifecycle: { state: 'stopped', stoppedAt: 3, deleteAt } };
     const state = managedCreationState(stopped);
     expect(state).toEqual({ kind: 'stoppedStorage', deleteAt });
     expect(isManagedCreationStateRowVisible(stopped, state)).toBe(true);
     expect(describeManagedCreation(stopped).line).toContain(t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(deleteAt) }));
     const running: ManagedMachineV1 = { ...stopped, desired: 'start', observation: { observedAt: 4, availability: 'present', power: 'running' },
-      hostedLifecycle: { state: 'running', archiveAt: 5_000_000, deleteAt: null } };
+      hostedLifecycle: { state: 'running', deleteAt: null } };
     expect(managedCreationState(running)).toEqual({ kind: 'resourceReady' });
   });
   it('offers manual removal while canceled creation cleanup cannot be confirmed', () => {

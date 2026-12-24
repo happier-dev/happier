@@ -342,7 +342,7 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
         ...(imageRevision === undefined ? {} : { imageRevision }),
         ...(content?.projectFiles ? { projectFiles: content.projectFiles } : {}),
         // The Home runs only included-hours Machines itself; for any other, the sealed funding says who pays.
-        ...(machine.homeStop === true || content?.funding?.kind === 'happierCredits' ? { includedHours: true } : {}),
+        ...(machine.homeStop === true || content?.funding?.kind === 'home' ? { includedHours: true } : {}),
     });
 }
 

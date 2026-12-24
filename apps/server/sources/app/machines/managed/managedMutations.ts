@@ -48,7 +48,7 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
-import { canHomeStartManagedMachine, hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, hasManagedHomeLifecycle, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -254,6 +254,8 @@ export async function admitManagedControl(params: Readonly<{
     admittedCreationRecovery?: true;
     /** A start its own admission already allowed: an exec root's reviewed wake child, or a new Session on a sleeping computer. */
     admittedWake?: true;
+    /** The operator stops a computer the Home pays for; whoever it belongs to starts it again. */
+    admittedHomeOperator?: true;
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
@@ -270,6 +272,9 @@ export async function admitManagedControl(params: Readonly<{
                 || (request.input.intent !== 'start' && request.input.intent !== 'resume')) {
                 throw new ManagedMachineError('permission_denied');
             }
+        } else if (params.admittedHomeOperator) {
+            if (!isHomeProvidedMachine(row) || request.action !== MANAGED_POWER_SET_ACTION_ID_V1
+                || request.input.when !== 'now' || request.input.intent !== 'stop') throw new ManagedMachineError('permission_denied');
         } else if (request.action === 'machines.managed.delete') {
             if (!params.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
         } else {
@@ -300,6 +305,11 @@ export async function admitManagedControl(params: Readonly<{
         if (admitted.workspaceAttachment && (request.action === 'machines.managed.delete'
             || request.action === 'machines.managed.rebuild' || request.action === 'machines.managed.retention.update')) {
             throw new ManagedMachineError('native_intent_unsupported');
+        }
+        // The Home pays for this one, so it stays the one that turns it off and deletes it.
+        if (isHomeProvidedMachine(row) && !params.admittedCreationRecovery && request.action !== 'machines.managed.retention.update'
+            && !((request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.delete') && request.input.when === 'now')) {
+            throw new ManagedMachineError('permission_denied');
         }
         const currentAdmission = { kind: 'control' as const, request, actorAccountId: params.actorAccountId };
         const opaqueResize = request.action === MANAGED_RESIZE_ACTION_ID_V1
@@ -494,7 +504,12 @@ export async function admitManagedControl(params: Readonly<{
                 || (homeLifecycle || homePower || admitted.homeCreation) && current.desired === 'delete')) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
-            afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));
+            // Stopped before its setup was done: the Start goes on with that.
+            const runId = admitted.homeCreation?.pending && current.desired === 'start' ? row.admittedActionRequestId : undefined;
+            afterTx(tx, () => {
+                if (runId) emitHostedPresetWake({ kind: 'run', runId });
+                emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' });
+            });
         }
         const retainedControl = readManagedAdmissionState(current.admittedInput).currentAdmission;
         return { ...await projectControl(current), replayed: false,
@@ -567,7 +582,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
 }
 
-/** Persists a hosted Cloud sandbox lifecycle transition (stopped/archived/running) and notifies subscribers. */
+/** Persists a hosted Cloud sandbox lifecycle transition (stopped/running) and notifies subscribers. */
 export async function updateManagedHostedLifecycleInTx(
     tx: Tx,
     row: StoredManagedMachine,

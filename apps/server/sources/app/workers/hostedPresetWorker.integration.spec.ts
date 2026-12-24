@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -28,7 +27,7 @@ import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachi
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -150,20 +149,10 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
     expect(await db.machine.count()).toBe(0);
     const requests: unknown[] = [];
     const sandboxKeys = tweetnacl.sign.keyPair();
-    const server = createServer(async (request, response) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) chunks.push(Buffer.from(chunk));
-        requests.push({ path: request.url, method: request.method, body: JSON.parse(Buffer.concat(chunks).toString()) });
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ nativeResource: { vmId: randomUUID() },
-            installationPublicKey: encodeBase64(sandboxKeys.publicKey, 'base64url') }));
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
-    const provisionSandbox = createHostedPresetSandboxProvisioner({ env: {
-        HAPPIER_HOSTED_PRESET_PROVISIONER_URL: `http://127.0.0.1:${address.port}`,
-    } });
+    const provisionSandbox: HostedPresetSandboxProvisioner = async ({ job, managed }) => {
+        requests.push({ homeId: job.homeId, presetId: job.presetId, requestId: job.requestId, managedId: managed.id });
+        return { nativeResource: { vmId: randomUUID() }, installationPublicKey: sandboxKeys.publicKey };
+    };
     const worker = startHostedPresetWorker({ redisEnabled: false, provisionSandbox });
     try {
         await worker.settled();
@@ -186,11 +175,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         worker.wake();
         await worker.settled();
         expect(requests).toHaveLength(1);
-        expect(requests[0]).toMatchObject({ method: 'POST', path: '/v1/hosted-presets/provision',
-            body: { homeId, presetId, requestId: admitted.run.id } });
-        expect(Object.keys((requests[0] as { body: Record<string, unknown> }).body)).toEqual([
-            'homeId', 'requestId', 'presetId', 'managedId',
-        ]);
+        expect(requests[0]).toMatchObject({ homeId, presetId, requestId: admitted.run.id });
         const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
         const payload = { version: 1 as const, machineId: enrolled.id,
             installationId: enrolled.installationId!, accountId: account.id,
@@ -252,7 +237,6 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         } finally { await bindFailureWorker.stop(); }
     } finally {
         await worker.stop();
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
 });
 
@@ -499,11 +483,8 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
-        delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
-        if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
-        else delete process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceId = randomUUID();
         const presetId = randomUUID();
@@ -528,13 +509,12 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                     contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: scenario === 'quiet-stop' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
-                        ...(scenario === 'missing-ref' || scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
+                        ...(scenario === 'missing-ref' || scenario === 'home-without-providers'
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
-                        ...(scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
-                            ? { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } } : {}),
+                        ...(scenario === 'home-without-providers'
+                            ? { funding: { kind: 'home', size: 'small' } } : {}),
                         ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
-                            schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300,
-                                ...(scenario === 'pool-enabled-without-lease' ? { size: 'small' } : {}) } },
+                            schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300 } },
                             { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
                         // Without a kept image, the first start waits for E2B to copy its base.
                         ...(scenario === 'stopped-before-create' ? { preparation: undefined, prepared: undefined } : {}),
@@ -976,20 +956,12 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             if (scenario !== 'consented' && scenario !== 'quiet-stop' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-                    code: scenario === 'pool-disabled' ? 'acquisition_disabled'
-                        : scenario === 'pool-enabled-without-lease' ? 'insufficient_credits'
+                    code: scenario === 'home-without-providers' ? 'acquisition_disabled'
                         : scenario === 'unconsented' ? 'automation_resource_consent_required' : 'provider_unavailable',
                 }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
-                if (scenario === 'pool-disabled') {
-                    expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
-                }
-                if (scenario === 'pool-enabled-without-lease') {
-                    expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
-                    const cancelled = await db.managedMachine.findMany({ where: { presetId } });
-                    expect(cancelled.every(row => row.allocation === 'confirmed-absent')).toBe(true);
-                }
+                if (scenario === 'home-without-providers') expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
                 return;
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
@@ -1220,7 +1192,6 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
 );
 
 it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel from the admitted %s account binding', async scenario => {
-    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID(), presetId = randomUUID();
     const token = 'vercel-hosted-token', teamId = `team-${scenario}`, projectId = 'project-admitted';
@@ -1375,26 +1346,6 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
     } finally { await worker.stop(); }
 });
 
-it.each([
-    ...[undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')].map(installationPublicKey => ({
-        reason: 'installation key',
-        body: JSON.stringify({ nativeResource: { vmId: 'sandbox' }, installationPublicKey }),
-    })),
-    {
-        reason: 'non-finite resource field',
-        body: JSON.stringify({ installationPublicKey: encodeBase64(new Uint8Array(32), 'base64') })
-            .replace(/}$/, ',"nativeResource":{"vmId":1e999}}'),
-    },
-])('fails closed for invalid sandbox provisioning response ($reason)', async ({ body }) => {
-    const provision = createHostedPresetSandboxProvisioner({ env: {
-        HAPPIER_HOSTED_PRESET_PROVISIONER_URL: 'https://sandbox.example',
-    }, fetch: async () => new Response(body, { status: 200 }) });
-    await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
-        requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
-        managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
-        signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' });
-});
-
 it('delivers remote Redis wakes once and ignores this process publisher', async () => {
     const connection = Object.assign(new EventEmitter(), {
         status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
@@ -1457,7 +1408,6 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
 });
 
 it('reaps a confirmed-absent may-exist orphan without acquiring again or looping', async () => {
-    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID();
     const presetId = randomUUID();

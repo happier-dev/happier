@@ -1,0 +1,17 @@
+import { HomeComputeAccessV1Schema, HomeComputeProviderKeysV1Schema, HomeComputeProvidersV1Schema,
+    type HomeComputeAccessV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+
+/** The compute providers this Home makes computers with, in the order they are tried. */
+export function readHomeComputeProviders(env: NodeJS.ProcessEnv): readonly HomeComputeProviderV1[] {
+    return HomeComputeProvidersV1Schema.parse(readServerConfig(env, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS));
+}
+
+export function readHomeComputeProviderKeys(env: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
+    return HomeComputeProviderKeysV1Schema.parse(readServerConfig(env, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS) ?? {});
+}
+
+export function readHomeComputeAccess(env: NodeJS.ProcessEnv): HomeComputeAccessV1 {
+    return HomeComputeAccessV1Schema.parse(readServerConfig(env, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS));
+}

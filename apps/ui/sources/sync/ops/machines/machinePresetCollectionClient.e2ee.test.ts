@@ -142,7 +142,7 @@ describe('machine preset content envelopes', () => {
         expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/'))).toEqual([]);
     });
     it.each([
-        ['the plan\'s hours', { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } }, {}, true],
+        ['the plan\'s hours', { funding: { kind: 'home', size: 'small' } }, {}, true],
         ['a Home-run machine', {}, { homeStop: true }, true],
         ['the person\'s own provider account', { funding: { kind: 'customerProviderAccount' } }, {}, false],
         ['no stated funding', {}, {}, false],

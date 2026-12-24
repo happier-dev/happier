@@ -13,6 +13,7 @@ import { MachinePoolIdV1Schema } from '../pools/v1.js';
 import { MachineSetupSourceFactsMapV1Schema } from '../setup/machineSetupSourceFactsV1.js';
 import { DevcontainerEffectReviewV1Schema } from './devcontainerV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema } from './enrollmentIdentityV1.js';
+import { HomeComputeSizeV1Schema } from './homeComputeV1.js';
 import { MachineSetupV1Schema } from './machineSetupV1.js';
 import { createManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
 import {
@@ -125,8 +126,8 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     /** Hosted funding is explicit; a provider capability never chooses who pays. */
     funding: z.optional(z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('customerProviderAccount') }),
-      z.strictObject({ kind: z.literal('operatorProviderAccount') }),
-      z.strictObject({ kind: z.literal('happierCredits'), meter: z.literal('awakeSeconds') }),
+      /** The Home provides it: its own providers, in the order its operator set. */
+      z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema }),
     ])),
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */
@@ -147,11 +148,11 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     nativeControlResult: z.optional(ManagedMachinePresetNativeControlResultV1Schema),
     /** One admitted private resize request; author seals cannot populate it. */
     resize: z.optional(MachineProvisionerSizeV1Schema),
-  }).check(z.refine(content => content.launch !== undefined || content.setup !== undefined,
-    { message: 'A Preset requires launch or setup content.' }))
+  }).check(z.refine(content => content.launch !== undefined || content.setup !== undefined || content.funding?.kind === 'home',
+    { message: 'A Preset requires launch, setup or Home-provided content.' }))
     .check(z.refine(content => content.hostedProviderSecretRef === undefined
       || content.funding === undefined || content.funding.kind === 'customerProviderAccount',
-    { message: 'A customer Saved Secret cannot fund an operator pool.' }))
+    { message: 'A person\'s own key cannot fund a computer the Home provides.' }))
     .check(z.refine(content => content.authorEffectReview === undefined || content.launch !== undefined,
       { message: 'Author effect review requires the sealed source launch.' }))
     .check(z.refine(content => {

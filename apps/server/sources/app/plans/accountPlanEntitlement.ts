@@ -64,6 +64,7 @@ export const TEAM_LIMIT_SCALING_DIMENSION: Readonly<Record<keyof AccountLimitsV1
     pinnedSessions: 'personal',
     voiceMinutesPerMonth: 'personal',
     voiceConcurrentSessions: 'personal',
+    cloudComputerHoursPerMonth: 'personal',
     hostedHomesMax: 'workspace_base',
     webhookDeliveriesPerMonth: 'workspace_base',
     serverMonitorProbesPerMonth: 'workspace_base',

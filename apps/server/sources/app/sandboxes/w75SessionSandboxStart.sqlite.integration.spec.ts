@@ -16,13 +16,12 @@ import { validateManagedCreationBirthInTx } from '@/app/machines/managed/managed
 describe('W75 Server session & cloud sandbox birth SQL cost contracts (SQLite)', () => {
     let harness: LightSqliteHarness;
     const homeId = `srv_${'w'.repeat(32)}`;
-    const providerRates = { fly: 0.1, daytona: 0.35, e2b: 0.4 };
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w75-session-sandbox-',
             initAuth: false,
-            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) },
         });
     }, 120_000);
 
@@ -56,15 +55,11 @@ describe('W75 Server session & cloud sandbox birth SQL cost contracts (SQLite)',
         });
         try {
             const lease = await reserveHostedSandboxLease({
-                funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
                 accountId: account.id,
                 managedMachineId: randomUUID(),
                 provider: 'fly',
                 resourceTier: 'large_4vcpu_8gb',
                 now: start,
-                maxLeaseSeconds: 3600,
-                globalDailyLimitUsd: 10,
-                providerRates,
             });
             expect(lease.status).toBe('reserved');
             expect(lease.reservedCredits).toBe(1000);
@@ -96,15 +91,11 @@ describe('W75 Server session & cloud sandbox birth SQL cost contracts (SQLite)',
         });
 
         const lease = await reserveHostedSandboxLease({
-            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
             accountId: account.id,
             managedMachineId: randomUUID(),
             provider: 'fly',
             resourceTier: 'large_4vcpu_8gb',
             now: start,
-            maxLeaseSeconds: 3600,
-            globalDailyLimitUsd: 10,
-            providerRates,
         });
         await inTx((tx) => beginHostedSandboxLeaseInTx(tx, {
             leaseId: lease.id,
@@ -137,7 +128,7 @@ describe('W75 Server session & cloud sandbox birth SQL cost contracts (SQLite)',
         }
         // Single batched createMany for measured spend + included debit + purchased debit.
         expect(entryInserts).toHaveLength(1);
-        const wallet = await inTx((tx) => readSandboxWalletInTx(tx, account.id, end));
+        const wallet = await inTx((tx) => readSandboxWalletInTx(tx, account.id, { kind: 'disabled' }, end));
         expect(wallet).toEqual({ availableIncluded: 0, availablePurchased: 1400 });
     });
 

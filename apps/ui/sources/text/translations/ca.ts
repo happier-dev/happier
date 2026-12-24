@@ -16432,6 +16432,7 @@ settingsSession: {
         encryptionUpdateFailed: 'No s\'ha pogut actualitzar la configuració de xifrat',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,
         encryptionPluginDataBlocks: "Aquest compte té dades de connectors que encara no es poden moure entre modes de xifrat. No s’ha canviat res. Continua fent servir el mode de xifrat actual fins que s’admeti la conversió de dades de connectors.",
+        encryptionCloudComputersBlock: "Elimina els ordinadors al núvol que paga aquest Home abans de canviar el xifratge del teu compte. El Home no es pot ocupar d’un de xifrat.",
         encryptionPluginDataBlocksTitle: "Encara no es pot canviar el xifratge",
         encryptionInventoryChanged: "Les dades del compte ja no coincideixen amb aquesta conversió. Actualitza i torna-ho a provar.",
         encryptionRequiredByHome: "Aquest Home requereix xifrat d’extrem a extrem.",

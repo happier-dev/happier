@@ -17574,6 +17574,7 @@ settingsSession: {
     encryptionUpdateFailed: "Impossibile aggiornare l’impostazione di crittografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,
     encryptionPluginDataBlocks: "Questo account contiene dati dei plugin che non possono ancora essere trasferiti tra modalità di crittografia. Non è stato modificato nulla. Continua a usare la modalità di crittografia attuale finché non sarà supportata la conversione dei dati dei plugin.",
+    encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di cambiare la crittografia del tuo account. L’Home non può gestirne uno crittografato.",
     encryptionPluginDataBlocksTitle: "Non è ancora possibile cambiare la crittografia",
     encryptionInventoryChanged: "I dati dell’account non corrispondono più a questa conversione. Aggiorna e riprova.",
     encryptionRequiredByHome: "Questo Home richiede la crittografia end-to-end.",

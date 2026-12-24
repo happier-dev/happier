@@ -21,13 +21,12 @@ const authentication = createPresentUserSessionAccessAuthentication({ env: {} })
 describe("W84-P3 Server cold/warm session create, ephemeral runner & cloud sandbox cost contracts (SQLite)", () => {
     let harness: LightSqliteHarness;
     const homeId = `srv_${"u".repeat(32)}`;
-    const providerRates = { fly: 0.1, daytona: 0.35, e2b: 0.4 };
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-w84-server-p3-",
             initAuth: false,
-            env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: "true" },
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
         });
     }, 120_000);
 
@@ -205,15 +204,11 @@ describe("W84-P3 Server cold/warm session create, ephemeral runner & cloud sandb
         let lease;
         try {
             lease = await reserveHostedSandboxLease({
-                funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
                 accountId: account.id,
                 managedMachineId: `mm_${randomUUID().slice(0, 12)}`,
                 provider: "e2b",
                 resourceTier: "standard_2vcpu_4gb",
                 now,
-                maxLeaseSeconds: 300,
-                globalDailyLimitUsd: 50,
-                providerRates,
             });
         } finally {
             stopReserve();

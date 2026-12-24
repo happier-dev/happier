@@ -2051,7 +2051,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
     });
 
-    it.each(['Session of a person it is shared with', 'Workflow of its owner', 'Workflow on its archived computer paid by credits'] as const)('starts a sleeping computer the Home runs for a new %s, and ends the wait when it cannot start', async started => {
+    it.each(['Session of a person it is shared with', 'Workflow of its owner'] as const)('starts a sleeping computer the Home runs for a new %s, and ends the wait when it cannot start', async started => {
         const test = await setup();
         const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud computer',
             launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } }, recipients: [] });
@@ -2061,10 +2061,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const guestUser = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.guest.id,
             principal: { kind: 'account', accountId: guestUser.id }, level: 'view' }));
-        const archived = started === 'Workflow on its archived computer paid by credits';
-        if (archived) await db.managedMachine.update({ where: { id: test.row.id }, data: { bootstrapCredentialRef: Prisma.DbNull,
-            admittedInput: { ...test.row.admittedInput as Prisma.JsonObject, hostedLifecycle: { state: 'archived', stoppedAt: 1, archivedAt: 2,
-                archiveAt: null, deleteAt: Date.now() + 86_400_000, recoveryRef: 'snapshot' } } } });
         const wakes: unknown[] = [];
         const unsubscribe = subscribeHostedPresetWake(wake => { wakes.push(wake); });
         const waits: boolean[] = [];
@@ -2093,12 +2089,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 } },
             });
         } finally { unsubscribe(); }
-        if (archived) {
-            // Only a scheduled Run holds the credits that bring it back: nothing is started and the person hears it is out of reach.
-            expect(wakes).toEqual([]);
-            expect(result).toMatchObject({ kind: 'placement_error', code: 'target_unavailable' });
-            return;
-        }
         expect(waits, JSON.stringify(result)).toEqual([true, false]);
         expect(wakes).toContainEqual({ kind: 'machine', machineId: test.guest.id });
     });

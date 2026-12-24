@@ -7,7 +7,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
-import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
+import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -26,7 +26,10 @@ beforeEach(async () => {
         initEncrypt: true,
         env: {
             HAPPIER_SERVER_IDENTITY_ID: homeId,
-            HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: 'true',
+            HAPPIER_COMPUTE_PROVIDERS: JSON.stringify([{ id: 'main', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active' }]),
+            HAPPIER_COMPUTE_PROVIDER_KEYS: JSON.stringify({ main: 'key' }),
+            // Every hour in these tests is a recorded one.
+            HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }),
         },
     });
 }, 120_000);
@@ -43,16 +46,7 @@ async function createCreditsHostedPreset(input: Readonly<{
     accountId: string;
     presetId: string;
     effect: 'stop' | 'delete';
-    timeoutSeconds?: number;
-    size?: unknown;
-    resourceTier?: unknown;
-    omitSize?: boolean;
 }>) {
-    const sizeChoices = input.omitSize
-        ? {}
-        : input.resourceTier !== undefined
-            ? { resourceTier: input.resourceTier }
-            : { size: input.size ?? 'small' };
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
@@ -73,13 +67,7 @@ async function createCreditsHostedPreset(input: Readonly<{
                     v: {
                         v: 1,
                         name: 'Credits E2B Sandbox',
-                        funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
-                        launch: {
-                            provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
-                            schemaVersion: 1,
-                            name: 'Credits E2B Sandbox',
-                            choices: { templateId: 'base', timeoutSeconds: input.timeoutSeconds ?? 3600, ...sizeChoices },
-                        },
+                        funding: { kind: 'home', size: 'small' },
                     },
                 },
                 recipients: [],
@@ -157,27 +145,17 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             homeId, requesterAccountId: account.id, requestId: run.id, presetId,
         }));
         const { machine } = await admitHostedPresetSandbox({ job });
-        const sandboxPool = { globalDailyLimitUsd: 5, providerRates: { e2b: 0.4 } };
-        const lease = await reserveHostedSandboxLease({
-            ...sandboxPool, accountId: account.id, managedMachineId: machine.id,
-            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
-            provider: 'e2b', resourceTier: 'standard_2vcpu_4gb', now: reservedAt, maxLeaseSeconds: 3600,
-        });
+        const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: machine.id } });
 
         let now = new Date(lease.expiresAt.getTime() - (expiredBeforeProvision ? 0 : 1));
-        process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL = 'https://sandbox.example';
-        const provision = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
-            expect(url).toBe('https://sandbox.example/v1/hosted-presets/provision');
+        const provision = vi.fn(async () => {
             if (expiredDuringProvision) now = lease.expiresAt;
-            return Response.json({
-                nativeResource: { sandboxId: `sbx-${machine.id}` },
-                installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64'),
-            });
+            return { nativeResource: { sandboxId: `sbx-${machine.id}` }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
         });
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: { ...sandboxPool, now: () => now },
-            fetch: provision,
+            now: () => now,
+            provisionSandbox: provision,
         });
 
         try {
@@ -209,10 +187,11 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }));
 
         const stopPresetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: account.id, presetId: stopPresetId, effect: 'stop', timeoutSeconds: 3600 });
+        await createCreditsHostedPreset({ accountId: account.id, presetId: stopPresetId, effect: 'stop' });
         const { run: stopRun } = await admitRunForPreset(account.id, stopPresetId);
 
-        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const startedMs = Date.now();
+        let clockMs = startedMs;
         let leaseSeenDuringProvision: { status: string; providerResourceId: string | null } | null = null;
         const stopSpy = vi.fn(async () => undefined);
         const destroySpy = vi.fn(async (row: { id: string }) => {
@@ -225,11 +204,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => {
                 const lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managed.id } });
                 leaseSeenDuringProvision = lease ? { status: lease.status, providerResourceId: lease.providerResourceId } : null;
@@ -251,13 +226,13 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             const runningLease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(runningLease).toMatchObject({
                 accountId: account.id,
-                provider: 'e2b',
+                provider: 'main',
                 resourceTier: 'standard_2vcpu_4gb',
                 status: 'running',
                 providerResourceId: `sbx-${managed.id}`,
                 resource: { sandboxId: `sbx-${managed.id}` },
                 reservedCredits: 500,
-                startedAt: new Date('2026-12-09T10:00:00Z'),
+                startedAt: new Date(startedMs),
             });
 
             // Advance clock by 10 minutes and mark enrolled machine idle past retention so sweep stops it.
@@ -293,7 +268,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             const hibernated = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(hibernated).toMatchObject({
                 status: 'hibernated',
-                endedAt: new Date('2026-12-09T10:10:00Z'),
+                endedAt: new Date(startedMs + 10 * 60_000),
             });
             expect(hibernated.settledCredits).toBeGreaterThan(0);
 
@@ -305,7 +280,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
             // Now test delete settlement on a second preset with retention effect: 'delete'.
             const deletePresetId = randomUUID();
-            await createCreditsHostedPreset({ accountId: account.id, presetId: deletePresetId, effect: 'delete', timeoutSeconds: 3600 });
+            await createCreditsHostedPreset({ accountId: account.id, presetId: deletePresetId, effect: 'delete' });
             const { run: deleteRun } = await admitRunForPreset(account.id, deletePresetId);
             worker.wake();
             await worker.settled();
@@ -335,7 +310,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             const settledLease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: deleteManaged.id } });
             expect(settledLease).toMatchObject({
                 status: 'settled',
-                endedAt: new Date('2026-12-09T10:16:00Z'),
+                endedAt: new Date(startedMs + 16 * 60_000),
             });
             expect(settledLease.settledCredits).toBeGreaterThan(0);
         } finally {
@@ -349,20 +324,16 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 1_000,
+            credits: 584,
         }));
         const presetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'delete', timeoutSeconds: 3600 });
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'delete' });
         const { run } = await admitRunForPreset(account.id, presetId);
 
         const { ManagedMachineNativeRefusal } = await import('@happier-dev/cli-common/machines/managed/controllerErrors');
         const onError = vi.fn();
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
             provisionSandbox: async () => {
                 throw new ManagedMachineNativeRefusal('provider_unavailable');
             },
@@ -384,33 +355,16 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('refuses provisioning cleanly without allocating when insufficient credits or daily spend breaker trips', async () => {
-        // Case 1: insufficient credits
+    it('refuses provisioning cleanly without allocating for a person without time left', async () => {
         const brokeAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const brokePresetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: brokeAccount.id, presetId: brokePresetId, effect: 'delete', timeoutSeconds: 3600 });
+        await createCreditsHostedPreset({ accountId: brokeAccount.id, presetId: brokePresetId, effect: 'delete' });
         const { run: brokeRun } = await admitRunForPreset(brokeAccount.id, brokePresetId);
-
-        // Case 2: sufficient credits, but $/day breaker refuses ($0.10 limit vs $0.40/hr * 1hr = $0.40)
-        const richAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
-            key: `grant:${richAccount.id}`,
-            accountId: richAccount.id,
-            kind: 'included',
-            credits: 5_000,
-        }));
-        const breakerPresetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: richAccount.id, presetId: breakerPresetId, effect: 'delete', timeoutSeconds: 3600 });
-        const { run: breakerRun } = await admitRunForPreset(richAccount.id, breakerPresetId);
 
         const provisionSpy = vi.fn();
         const onError = vi.fn();
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 0.1,
-                providerRates: { e2b: 0.4 },
-            },
             provisionSandbox: provisionSpy,
             onError,
         });
@@ -421,28 +375,26 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(await db.hostedSandboxLease.count()).toBe(0);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: brokeRun.id } }))
                 .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: breakerRun.id } }))
-                .toMatchObject({ state: 'failed', errorCode: 'spend_limit_reached' });
         } finally {
             await worker.stop();
         }
     });
 
-    it('H1: reuses a hibernated happierCredits Machine ONLY via billed lease re-wake; refuses cleanly when credits are insufficient', async () => {
+    it('H1: reuses a hibernated computer the Home provides ONLY via billed lease re-wake; refuses cleanly when credits are insufficient', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        // Enough for two small 1h holds (500 each = 1000), not three
+        // Ten minutes of a small computer, one full hold, and nothing after that.
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 1_000,
+            credits: 584,
         }));
 
         const presetId = randomUUID();
         await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
         const { run: firstRun } = await admitRunForPreset(account.id, presetId);
 
-        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let clockMs = Date.now();
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
             nativeResource: { sandboxId: `sbx-${managed.id}` },
             installationPublicKey: tweetnacl.sign.keyPair().publicKey,
@@ -460,11 +412,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             provisionSandbox: provisionSpy,
             wakeStoppedMachine: wakeStoppedSpy,
             stopHostedMachine: stopSpy,
@@ -521,26 +469,21 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('H2: ignores requester timeoutSeconds=1 for reservation and stops+settles running Machine when lease expires', async () => {
+    it('stops and settles a running computer when its person has no time left', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 2_000,
+            credits: 500,
         }));
 
         const presetId = randomUUID();
-        // Requester maliciously specifies timeoutSeconds: 1
-        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop', timeoutSeconds: 1 });
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
         const { run } = await admitRunForPreset(account.id, presetId);
 
-        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let clockMs = Date.now();
         const stopSpy = vi.fn(async () => undefined);
-        const archiveSpy = vi.fn(async ({ managedId }: { managedId: string }) => ({
-            recoveryRef: `snap-${managedId}`,
-            releaseVm: async () => undefined,
-        }));
         const destroySpy = vi.fn(async (row: { id: string }) => {
             await db.managedMachine.update({
                 where: { id: row.id },
@@ -551,20 +494,12 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                maxLeaseSeconds: 3600,
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
             }),
             stopHostedMachine: stopSpy,
-            archiveHostedMachine: archiveSpy,
-            restoreHostedMachine: async () => undefined,
-            deleteHostedArchive: async () => true,
             destroyHostedMachine: destroySpy,
             onError: error => { throw error; },
         });
@@ -574,9 +509,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
             const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
 
-            // Pool policy owns maxLeaseSeconds (3600s -> 500 millicredits for small), NOT requester timeoutSeconds=1
             expect(lease.reservedCredits).toBe(500);
-            expect(lease.expiresAt).toEqual(new Date('2026-12-09T11:00:00Z'));
 
             // Keep machine active & busy so idle retention would NOT stop it
             await db.machine.update({
@@ -585,18 +518,17 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             });
 
             // Advance clock past lease.expiresAt (1 hour + 1 second)
-            clockMs = Date.parse('2026-12-09T11:00:01Z');
+            clockMs = lease.expiresAt.getTime() + 1000;
             worker.wake();
             await worker.settled();
 
-            // Decision 1D: expired running lease triggers stop + archive (never delete), settles compute immediately
+            // Decision 1D: expired running lease triggers a stop (never delete), settles compute immediately
             expect(stopSpy).toHaveBeenCalledTimes(1);
-            expect(archiveSpy).toHaveBeenCalledTimes(1);
             expect(destroySpy).not.toHaveBeenCalled();
             const settled = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(settled).toMatchObject({
                 status: 'hibernated',
-                endedAt: new Date('2026-12-09T11:00:01Z'),
+                endedAt: new Date(clockMs),
             });
             expect(settled.settledCredits).toBeGreaterThanOrEqual(500);
             const debits = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' } });
@@ -606,48 +538,6 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             // W19B-L-02: queued unassigned Run is settled cleanly as lease_unavailable
             const failedRun = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
             expect(failedRun).toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
-        } finally {
-            await worker.stop();
-        }
-    });
-
-    it('M1: fails closed with lease_unavailable and zero provider allocations for unrecognized or missing size class', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
-            key: `grant:${account.id}`,
-            accountId: account.id,
-            kind: 'included',
-            credits: 5_000,
-        }));
-
-        const unknownSizePresetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: account.id, presetId: unknownSizePresetId, effect: 'delete', size: 'mega_99x' });
-        const { run: unknownRun } = await admitRunForPreset(account.id, unknownSizePresetId);
-
-        const missingSizePresetId = randomUUID();
-        await createCreditsHostedPreset({ accountId: account.id, presetId: missingSizePresetId, effect: 'delete', omitSize: true });
-        const { run: missingRun } = await admitRunForPreset(account.id, missingSizePresetId);
-
-        const provisionSpy = vi.fn();
-        const onError = vi.fn();
-        const worker = startHostedPresetWorker({
-            redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
-            provisionSandbox: provisionSpy,
-            onError,
-        });
-
-        try {
-            await worker.settled();
-            expect(provisionSpy).not.toHaveBeenCalled();
-            expect(await db.hostedSandboxLease.count()).toBe(0);
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: unknownRun.id } }))
-                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: missingRun.id } }))
-                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
         } finally {
             await worker.stop();
         }
@@ -670,10 +560,6 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         const destroySpy = vi.fn(async () => true);
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
             provisionSandbox: async ({ managed }) => {
                 // Simulate concurrent lease settlement/failure before enrollment TX runs
                 await db.hostedSandboxLease.update({
@@ -713,7 +599,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
         const { run } = await admitRunForPreset(account.id, presetId);
 
-        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let clockMs = Date.now();
         const destroySpy = vi.fn(async (row: { id: string }) => {
             await db.managedMachine.update({
                 where: { id: row.id },
@@ -724,11 +610,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
@@ -769,13 +651,13 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 2_000,
+            credits: 500,
         }));
         const presetId = randomUUID();
         await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
         const { run } = await admitRunForPreset(account.id, presetId);
 
-        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let clockMs = Date.now();
         const wakeStoppedSpy = vi.fn(async () => undefined);
         const destroySpy = vi.fn(async (row: { id: string }) => {
             await db.managedMachine.update({
@@ -787,11 +669,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const firstWorker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
@@ -810,16 +688,12 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             where: { id: managed.id },
             data: { observation: { observedAt: clockMs, availability: 'present', power: 'stopped' } },
         });
-        clockMs = Date.parse('2026-12-09T12:00:00Z'); // past 11:00:00Z expiresAt
+        clockMs += 2 * 60 * 60_000; // past 11:00:00Z expiresAt
 
         const onError = vi.fn();
         const replayWorker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-                now: () => new Date(clockMs),
-            },
+            now: () => new Date(clockMs),
             wakeStoppedMachine: wakeStoppedSpy,
             destroyHostedMachine: destroySpy,
             onError,
@@ -858,10 +732,6 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         const { emitHostedPresetWake } = await import('@/app/automations/automationScheduleWake');
         const worker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
@@ -886,10 +756,6 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const raceWorker = startHostedPresetWorker({
             redisEnabled: false,
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
             onReadyPlacement,
             onError: error => { throw error; },
         });
@@ -940,10 +806,6 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 installationId: `inst_${randomUUID()}`,
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
             }),
-            sandboxPool: {
-                globalDailyLimitUsd: 5,
-                providerRates: { e2b: 0.4 },
-            },
             onError: error => { throw error; },
         });
         try {

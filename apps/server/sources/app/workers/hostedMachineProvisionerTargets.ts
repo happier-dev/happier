@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { hostedMachineProviderImports, type HostedMachineProviderModule } from './hostedMachineProviderImports';
@@ -67,9 +68,6 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
 
 export const hostedMachineProvisionerTargets = readBundledTargets();
 export const hostedMachineProviderPackageNames: readonly string[] = hostedMachineProviderImports.map(({ metadata }) => metadata.name);
-export function isHostedSandboxProvider(id: string): boolean {
-    return Object.values(hostedMachineProvisionerTargets).some(target => target.transport === 'native' && target.pluginId === `happier.machine.${id}`);
-}
 export type HostedMachineProvisionerTargetKey = keyof typeof hostedMachineProvisionerTargets;
 
 export function readHostedMachineProvisionerTargetKey(pluginId: string, localId: string): HostedMachineProvisionerTargetKey | null {
@@ -97,14 +95,14 @@ export function readHostedMachineNetworkPolicy(target: HostedMachineProvisionerT
     };
 }
 
-/** Adapts the admitted credential to the provider's ordinary account materializer. */
-export function createHostedMachineMaterializer(
+/** The provider's own account code reads a key the Home holds as it reads one a person connected. */
+export function createHostedMachineAccountContext(
     target: HostedMachineProvisionerTarget,
     provider: HostedMachineProviderModule,
     secret: string,
     context: PluginInvocationContext,
     selectedCredential: Readonly<{ resourceId: string; resourceRevision: number | string }>,
-): PluginInvocationContext['services']['connectedAccounts']['materialize'] {
+): ConnectedAccountPortableReadContext {
     let capture: Record<string, unknown> = { token: secret };
     if (target.credential.kind === 'json') {
         const parsed = StrictJsonValueSchema.safeParse(readJson(secret));
@@ -118,18 +116,24 @@ export function createHostedMachineMaterializer(
     }
     const account = { service: { pluginId: provider.PLUGIN.manifest.id, localId: provider.ACCOUNT_ID },
         accountId: selectedCredential.resourceId };
+    return { ...context, account,
+        configuration: { target: { kind: 'account', account, modeId: 'token' },
+            revision: String(selectedCredential.resourceRevision), values, async getSecret() { return null; } },
+        credentials: { async get(key, options) {
+            context.signal.throwIfAborted();
+            options?.signal?.throwIfAborted();
+            return key === 'token' && typeof capture.token === 'string' ? capture.token : null;
+        } } };
+}
+
+/** Adapts the admitted credential to the provider's ordinary account materializer. */
+export function createHostedMachineMaterializer(
+    ...[target, provider, secret, context, selectedCredential]: Parameters<typeof createHostedMachineAccountContext>
+): PluginInvocationContext['services']['connectedAccounts']['materialize'] {
+    const account = createHostedMachineAccountContext(target, provider, secret, context, selectedCredential);
     return async (purpose, request, options) => {
         if (purpose !== target.purpose) unavailable();
-        return await provider.connectedAccountRuntime.materialize(request, {
-            ...context, account,
-            configuration: { target: { kind: 'account', account, modeId: 'token' },
-                revision: String(selectedCredential.resourceRevision), values, async getSecret() { return null; } },
-            credentials: { async get(key, options) {
-                context.signal.throwIfAborted();
-                options?.signal?.throwIfAborted();
-                return key === 'token' && typeof capture.token === 'string' ? capture.token : null;
-            } },
-        }, options);
+        return await provider.connectedAccountRuntime.materialize(request, account, options);
     };
 }
 

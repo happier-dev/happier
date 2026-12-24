@@ -17350,6 +17350,7 @@ settingsSession: {
     encryptionUpdateFailed: "No se pudo actualizar la configuración de cifrado.",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier no pudo abrir la clave de cifrado de ${name}. Vuelve a vincular esta máquina o elimínala de la lista de máquinas y vuelve a intentarlo.`,
     encryptionPluginDataBlocks: "Esta cuenta tiene datos de plugins que aún no se pueden trasladar entre modos de cifrado. No se ha cambiado nada. Sigue usando el modo de cifrado actual hasta que se admita la conversión de datos de plugins.",
+    encryptionCloudComputersBlock: "Elimina los ordenadores en la nube que paga este Home antes de cambiar el cifrado de tu cuenta. El Home no puede ocuparse de uno cifrado.",
     encryptionPluginDataBlocksTitle: "Aún no se puede cambiar el cifrado",
     encryptionInventoryChanged: "Los datos de la cuenta ya no coinciden con esta conversión. Actualiza y vuelve a intentarlo.",
     encryptionRequiredByHome: "Este Home requiere cifrado de extremo a extremo.",

@@ -17445,6 +17445,7 @@ settingsSession: {
         encryptionUpdateFailed: 'Die Verschlüsselungseinstellung ließ sich nicht ändern',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,
         encryptionPluginDataBlocks: "Dieses Konto enthält Plugin-Daten, die noch nicht zwischen Verschlüsselungsmodi übertragen werden können. Es wurde nichts geändert. Verwende den aktuellen Verschlüsselungsmodus weiter, bis die Konvertierung von Plugin-Daten unterstützt wird.",
+        encryptionCloudComputersBlock: "Lösche zuerst die Cloud-Computer, die dieses Home bezahlt, bevor du die Verschlüsselung deines Kontos änderst. Um einen verschlüsselten kann sich das Home nicht kümmern.",
         encryptionPluginDataBlocksTitle: "Verschlüsselung kann noch nicht gewechselt werden",
         encryptionInventoryChanged: "Die Kontodaten passen nicht mehr zu dieser Umstellung. Aktualisiere die Ansicht und versuche es erneut.",
         encryptionRequiredByHome: "Dieses Home erfordert Ende-zu-Ende-Verschlüsselung.",

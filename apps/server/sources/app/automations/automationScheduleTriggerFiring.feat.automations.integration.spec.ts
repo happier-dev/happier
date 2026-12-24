@@ -334,7 +334,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Funded sandbox',
             launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Funded sandbox',
-                funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                funding: { kind: 'home', size: 'small' },
                 launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1,
                     name: 'Sandbox', choices: {} } } }, recipients: [] } } });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());

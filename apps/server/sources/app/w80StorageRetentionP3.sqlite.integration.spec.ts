@@ -31,7 +31,7 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-w80-storage-p3-",
             initAuth: false,
-            env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: "true" },
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
         });
     }, 120_000);
 

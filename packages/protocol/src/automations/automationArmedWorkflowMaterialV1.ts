@@ -279,7 +279,7 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       }
       if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== accountId
         || enrollment.data.accountSigningPublicKey !== requesterBinding.binding.mlDsa65Pk
-        || presetContent?.funding?.kind !== 'happierCredits' || !launch
+        || presetContent?.funding?.kind !== 'home' || !launch
         || launch.provider.pluginId !== provider.pluginId || launch.provider.localId !== provider.localId
         || presetContent.hostedProviderSecretRef || material.hostedWakeCredential || broker.trigger.schedule.kind !== 'once'
         || !broker.trigger.enabled) return null;
