@@ -100,7 +100,9 @@ export function readInboxSessionNeed(
   candidate: InboxSessionAttentionEntry['candidate'],
 ): string | null {
   const { state, word } = candidate.workStatus;
-  if (state !== 'finished_unseen' && state !== 'mentioned' && state !== 'unread' && state !== 'pending_input') return null;
+  // Somebody else's message that waits for a resume is no failure, and nothing else on a narrow row says it.
+  const messageWaits = state === 'action_required' && candidate.awareness.othersMessageWaiting;
+  if (state !== 'finished_unseen' && state !== 'mentioned' && state !== 'unread' && state !== 'pending_input' && !messageWaits) return null;
   const words = word;
   return words.charAt(0).toLocaleUpperCase() + words.slice(1);
 }

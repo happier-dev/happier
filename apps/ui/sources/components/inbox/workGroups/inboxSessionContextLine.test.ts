@@ -124,10 +124,13 @@ describe('Inbox session row line', () => {
     const build = (candidate: typeof closed) => buildSessionActivityAttention({ session: candidate, nowMs: 1000 });
     expect(build(closed)).toMatchObject({ hasAttention: true, workStatus: { bucket: 'needs_you', word: t('inbox.messageWaitingResume') } });
     expect(buildInboxSessionReasonLine(build(closed))).toBe(t('inbox.messageWaitingResume'));
+    // A phone's row has no state column: its line is the only place that says it.
+    expect(buildInboxSessionContextLine(build(closed), { showHome: true })?.startsWith(t('inbox.messageWaitingResume'))).toBe(true);
     const failed = { ...closed, pendingBlockedCount: 1, viewer: createSessionViewerFixture({ attention: {
       needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }) };
     expect(buildInboxSessionReasonLine(build(failed))).toBe(t('session.pendingMessages.deliveryBlockedReasons.unknown'));
     expect(build(failed).workStatus.word).not.toBe(t('inbox.messageWaitingResume'));
+    expect(buildInboxSessionContextLine(build(failed), { showHome: true }) ?? '').not.toContain(t('inbox.messageWaitingResume'));
   });
 
   it('never states a failure on the line: the row says its one status through the work-status owner', () => {
