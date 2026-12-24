@@ -1111,7 +1111,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     const harness = createHarness();
 
     for (const [localId, modelSelectionV1] of [
-      ['local-invalid-model', { v: 1, updatedAt: 42, ref: { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_1', modelId: 'invalid model' } }],
+      ['local-invalid-model', { v: 1, updatedAt: 42, ref: { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_1', modelId: 'invalid\nmodel' } }],
       ['local-wrong-target', { v: 1, updatedAt: 43, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_1', modelId: 'provider-model' } }],
     ] as const) {
       harness.emit({
