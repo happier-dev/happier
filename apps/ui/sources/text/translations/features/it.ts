@@ -19205,6 +19205,7 @@ const providerConnectionChangedTranslations = { it: { title: 'La connessione del
 const providerModelSectionTranslations = { it: { available: 'Disponibili', manual: 'Manuale' } } as const;
 
 const providerCompletenessTranslations = { it: {
+        modelNotFoundTitle: 'Questo provider non ha questo modello',
         searchEmptyTitle: 'Nessun provider corrisponde alla ricerca',
         searchEmptyDescription: 'Prova un altro nome di provider o connessione.',
         compatibilityReasons: {

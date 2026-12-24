@@ -19218,6 +19218,7 @@ const providerConnectionChangedTranslations = { ca: { title: 'La connexió del p
 const providerModelSectionTranslations = { ca: { available: 'Disponibles', manual: 'Manual' } } as const;
 
 const providerCompletenessTranslations = { ca: {
+        modelNotFoundTitle: 'Aquest proveïdor no té aquest model',
         searchEmptyTitle: 'Cap proveïdor coincideix amb aquesta cerca',
         searchEmptyDescription: 'Prova un altre nom de proveïdor o de connexió.',
         compatibilityReasons: {

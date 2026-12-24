@@ -19141,6 +19141,7 @@ const providerConnectionChangedTranslations = { ja: { title: 'プロバイダー
 const providerModelSectionTranslations = { ja: { available: '利用可能', manual: '手動' } } as const;
 
 const providerCompletenessTranslations = { ja: {
+        modelNotFoundTitle: 'このプロバイダーにこのモデルはありません',
         searchEmptyTitle: 'この検索に一致するプロバイダーはありません',
         searchEmptyDescription: '別のプロバイダー名または接続名をお試しください。',
         compatibilityReasons: {

@@ -1,6 +1,8 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { presentModelNotInProviderList } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { join } from 'node:path';
 
 import { createExecutionRunProviderRefusal } from '../errors';
@@ -315,11 +317,14 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     if (!direct.ok) {
         const snapshot = input.readAccountSettingsSnapshot?.() ?? input.accountSettingsSnapshot;
         const catalog = snapshot?.providerConnectionsCatalog;
-        throw createExecutionRunProviderRefusal(direct.error, input.selection && presentModelNotInProviderList(direct.error, {
-            modelId: input.selection.modelId,
-            providerName: catalog?.status === 'ready'
-                ? catalog.catalog.connections.find(({ id }) => id === direct.error.connectionId)?.displayName : undefined,
-        }));
+        const ref = input.selection && 'source' in input.selection && input.selection.source === 'connected_account' ? input.selection : null;
+        const providerName = ref
+            ? resolveProviderContributionRegistryView(lease.registry.contributes, undefined)
+                .providersByContributionKey.get(buildQualifiedPluginContributionKey(ref.purpose.consumer))?.definition.name
+            : catalog?.status === 'ready'
+                ? catalog.catalog.connections.find(({ id }) => id === direct.error.connectionId)?.displayName : undefined;
+        throw createExecutionRunProviderRefusal(direct.error, input.selection
+            && presentModelNotInProviderList(direct.error, { modelId: input.selection.modelId, providerName }));
     }
     if (direct.kind === 'native') return nativeLaunch;
     if (direct.kind === 'backgroundTask') return Object.freeze({ ...nativeLaunch,

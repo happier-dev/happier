@@ -19213,6 +19213,7 @@ const providerConnectionChangedTranslations = { fr: { title: 'La connexion au pr
 const providerModelSectionTranslations = { fr: { available: 'Disponible', manual: 'Manuel' } } as const;
 
 const providerCompletenessTranslations = { fr: {
+        modelNotFoundTitle: 'Ce provider n’a pas ce modèle',
         searchEmptyTitle: 'Aucun provider ne correspond à cette recherche',
         searchEmptyDescription: 'Essaie un autre nom de provider ou de connexion.',
         compatibilityReasons: {

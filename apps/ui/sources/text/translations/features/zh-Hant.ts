@@ -19101,6 +19101,7 @@ const providerConnectionChangedTranslations = { zhHant: { title: '供應商連�
 const providerModelSectionTranslations = { zhHant: { available: '可用', manual: '手動' } } as const;
 
 const providerCompletenessTranslations = { zhHant: {
+        modelNotFoundTitle: '此供應商沒有這個模型',
         searchEmptyTitle: '沒有符合此搜尋條件的供應商',
         searchEmptyDescription: '請嘗試其他供應商或連線名稱。',
         compatibilityReasons: {

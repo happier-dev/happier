@@ -211,7 +211,8 @@ function resolveSessionStartupFailureCause(
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
         // The cause first (its title), then what to do: a one-line reader shows the cause.
-        const presented = presentProviderError(provider.data);
+        const presented = presentProviderError(createProviderErrorV1(provider.data,
+            failureCause?.actionCause ? { failureCause: failureCause.actionCause } : {}));
         return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
     }
     const startup = readAgentStartupFailureCode(code);

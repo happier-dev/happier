@@ -14,9 +14,12 @@ export const MODEL_NOT_IN_PROVIDER_LIST_CAUSE = Object.freeze({
 
 /** The full sentence, where the names are known; undefined when no loaded list proves it. */
 export function presentModelNotInProviderList(error: ProviderErrorV1, names: Readonly<{ modelId: string; providerName: string | undefined }>): string | undefined {
-  if (error.failureCause?.phase !== MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase || !error.connectionId) return undefined;
-  return `The Provider ${JSON.stringify(names.providerName ?? error.connectionId)} has no model ${JSON.stringify(names.modelId)} in its model list. `
-    + `See its models in Settings > Providers, with "happier providers models ${error.connectionId}", or with the Action providers.models.list.`;
+  const providerName = names.providerName ?? error.connectionId;
+  if (error.failureCause?.phase !== MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase || !providerName) return undefined;
+  return `The Provider ${JSON.stringify(providerName)} has no model ${JSON.stringify(names.modelId)} in its model list. `
+    + (error.connectionId
+      ? `See its models in Settings > Providers, with "happier providers models ${error.connectionId}", or with the Action providers.models.list.`
+      : 'Choose one of its listed models.');
 }
 
 const ERROR_SUMMARIES = {

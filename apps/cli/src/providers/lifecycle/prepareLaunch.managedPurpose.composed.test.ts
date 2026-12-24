@@ -19,6 +19,8 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from './presentProviderCliRefusal';
+import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { projectConnectedAccountCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { getProviderContribution } from '@/providers/registry/lookup';
@@ -552,6 +554,25 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await fixture.cleanup(); }
     });
   });
+  it.each([
+    { list: 'lacks it', connectedAccountModels: [{ id: 'example', name: 'Example' }], message: /^The Provider "[^"]+" has no model "missing" in its model list\. Choose/u },
+    { list: 'does not exist', connectedAccountModels: undefined, message: /^provider_model_not_found$/u },
+  ])('tells a Run on a connected account about its missing model when the list $list', async ({ connectedAccountModels, message }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-missing-' }, async ({ homeDir }) => {
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, ...(connectedAccountModels ? { connectedAccountModels } : {}) });
+      try {
+        await expect(prepareExecutionRunProviderLaunch({
+          selection: selectSource(fixture.agentTargetKey, 'missing').ref,
+          backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+          machineId: fixture.machineId, agentId: fixture.agentId, runId: 'run-missing', connectedServices: retainedServices,
+          featureEnabled: true, happyHomeDir: homeDir, runtimeRegistryLease: fixture.lease,
+          accountSettingsSnapshot: fixture.snapshot,
+          resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        })).rejects.toMatchObject({ code: 'provider_model_not_found', message: expect.stringMatching(message) });
+      } finally { await fixture.cleanup(); }
+    });
+  });
   it.each(['session', 'execution_run'] as const)('admits %s through managed custody, refuses a missing model, and recovers on a fresh launch', async kind => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-launch-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
@@ -580,7 +601,8 @@ describe('Provider-managed Connected Account purpose launch', () => {
         expect(selections).toBe(0);
         expect(await launch('example', true, false)).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
         expect(selections).toBe(0);
-        expect(await launch('missing')).toMatchObject({ ok: false, error: { code: 'provider_model_not_found' } });
+        expect(await launch('missing')).toMatchObject({ ok: false, error: { code: 'provider_model_not_found',
+          failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } });
         const admitted = await launch('example');
         expect(admitted).toMatchObject({ ok: true, kind: 'managedPurpose',
           model: { id: 'example' },

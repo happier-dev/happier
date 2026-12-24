@@ -7716,7 +7716,7 @@ const enSettingsProviders = {
     connectionInvalidTitle: 'Provider settings are invalid',
     connectionInvalidDescription:
       'Review the endpoint and model-list settings, then test the connection again.',
-    modelNotFoundTitle: 'Model is no longer available',
+    modelNotFoundTitle: "This Provider doesn't have this model",
     modelNotFoundDescription:
       'Choose another model or add its exact model ID manually when the provider supports it.',
     effortUnsupportedTitle: "Reasoning effort not supported",

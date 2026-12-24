@@ -126,7 +126,7 @@ const PRESENTATIONS = Object.freeze({
     },
     provider_compatibility_unverified: {
         titleKey: 'settingsProviders.errors.unverifiedTitle',
-        descriptionKey: 'settingsProviders.errors.unverifiedDescription',
+        descriptionKey: 'settingsProvidersCollection.confirmModelAgain',
     },
     provider_credential_transport_unavailable: {
         titleKey: 'settingsProviders.errors.credentialUnsupportedTitle',
@@ -353,6 +353,7 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
             titleKey: 'settingsProviders.errors.pluginRuntimeUnavailableTitle' as const,
             descriptionKey: 'settingsProviders.errors.pluginRuntimeUnavailableDescription' as const,
         } : {}),
+        ...(error.failureCause?.errorCode === 'provider_model_not_found' ? PRESENTATIONS.provider_model_not_found : {}),
         // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
         ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
         ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),

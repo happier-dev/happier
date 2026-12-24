@@ -19190,6 +19190,7 @@ const providerConnectionChangedTranslations = { pt: { title: 'A ligação do for
 const providerModelSectionTranslations = { pt: { available: 'Disponíveis', manual: 'Manual' } } as const;
 
 const providerCompletenessTranslations = { pt: {
+        modelNotFoundTitle: 'Este fornecedor não tem este modelo',
         searchEmptyTitle: 'Nenhum fornecedor corresponde a esta pesquisa',
         searchEmptyDescription: 'Experimente outro nome de fornecedor ou ligação.',
         compatibilityReasons: {

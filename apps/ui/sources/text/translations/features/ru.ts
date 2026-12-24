@@ -19244,6 +19244,7 @@ const providerConnectionChangedTranslations = { ru: { title: 'Подключен
 const providerModelSectionTranslations = { ru: { available: 'Доступные', manual: 'Добавленные вручную' } } as const;
 
 const providerCompletenessTranslations = { ru: {
+        modelNotFoundTitle: 'У этого провайдера нет этой модели',
         searchEmptyTitle: 'По этому запросу провайдеры не найдены',
         searchEmptyDescription: 'Попробуйте другое название провайдера или подключения.',
         compatibilityReasons: {

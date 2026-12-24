@@ -19233,6 +19233,7 @@ const providerConnectionChangedTranslations = { pl: { title: 'Połączenie z dos
 const providerModelSectionTranslations = { pl: { available: 'Dostępne', manual: 'Ręczne' } } as const;
 
 const providerCompletenessTranslations = { pl: {
+        modelNotFoundTitle: 'Ten dostawca nie ma tego modelu',
         searchEmptyTitle: 'Żaden dostawca nie pasuje do wyszukiwania',
         searchEmptyDescription: 'Spróbuj użyć innej nazwy dostawcy lub połączenia.',
         compatibilityReasons: {

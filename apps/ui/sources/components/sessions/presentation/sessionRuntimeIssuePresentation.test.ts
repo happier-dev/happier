@@ -176,6 +176,19 @@ describe('model recovery', () => {
         }
         await useLanguage('en');
     });
+    it('says in every locale that the Provider lacks the model when a refused start proves it', async () => {
+        const code = 'provider_compatibility_unverified';
+        const failureCause = { phase: 'client_start', failureReason: 'unknown', actionCause: {
+            phase: 'providers.model_list', errorCode: 'provider_model_not_found', errorClass: 'Error', httpStatus: null } } as const;
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            expect(presentSessionStartupFailureCause(code, undefined, failureCause))
+                .toBe(`${t('settingsProviders.errors.modelNotFoundTitle')}\n${t('settingsProviders.errors.modelNotFoundDescription')}`);
+            expect(t('settingsProviders.errors.modelNotFoundTitle')).not.toBe(t('settingsProviders.errors.notFoundTitle'));
+            expect(presentSessionStartupFailureCause(code)).toContain(t('settingsProviders.errors.unverifiedTitle'));
+        }
+        await useLanguage('en');
+    });
     it('retains a distinct cause code but omits one already shown as Error', () => {
         const same = presentSessionRuntimeIssue(issue({ failureCause: { code: KNOWN_CODE, phase: 'turn' } }));
         expect(same.technicalLines.filter(line => line.value === KNOWN_CODE)).toHaveLength(1);

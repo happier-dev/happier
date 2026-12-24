@@ -24,7 +24,7 @@ declare const providerConnectedServiceSuppressedTranslations: Record<"ca" | "es"
 declare const providerMachineCleanupPendingTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", string>;
 declare const providerConnectionChangedTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", { title: string; description: string }>;
 declare const providerModelSectionTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", { available: string; manual: string }>;
-declare const providerCompletenessTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", { searchEmptyTitle: string; searchEmptyDescription: string; compatibilityReasons: { noCompatibleProtocol: string; noAuthUnsupported: string; credentialTransportUnavailable: string; optionalCredentialNoAuthUnsupported: string; capabilityUnsupported: string; capabilityUnknown: string; modelEvidenceRequired: string; modelCapabilityUnsupported: string; modelCapabilityUnknown: string; overrideIncompatible: string; overrideExperimental: string; evidenceMissing: string; agentUnsupported: string; adapterInvalid: string; unknown: string }; unsavedDescription: string; recoveryActions: { reviewFeatures: string; chooseConnection: string; restorePlugin: string; enableConnection: string; reviewAccountGrant: string; enableOnMachine: string; reviewMachineGrant: string; reviewCompatibility: string; addSecret: string; reviewCredentialTransport: string; reviewConnection: string; retry: string; replaceSecret: string; chooseModel: string; loadModel: string; reviewAndRestart: string; restartProbe: string; reduceProviderSettings: string; reviewProfileMigration: string; reviewCurrentState: string }; hiddenForAllAgents: string }>;
+declare const providerCompletenessTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", { modelNotFoundTitle: string; searchEmptyTitle: string; searchEmptyDescription: string; compatibilityReasons: { noCompatibleProtocol: string; noAuthUnsupported: string; credentialTransportUnavailable: string; optionalCredentialNoAuthUnsupported: string; capabilityUnsupported: string; capabilityUnknown: string; modelEvidenceRequired: string; modelCapabilityUnsupported: string; modelCapabilityUnknown: string; overrideIncompatible: string; overrideExperimental: string; evidenceMissing: string; agentUnsupported: string; adapterInvalid: string; unknown: string }; unsavedDescription: string; recoveryActions: { reviewFeatures: string; chooseConnection: string; restorePlugin: string; enableConnection: string; reviewAccountGrant: string; enableOnMachine: string; reviewMachineGrant: string; reviewCompatibility: string; addSecret: string; reviewCredentialTransport: string; reviewConnection: string; retry: string; replaceSecret: string; chooseModel: string; loadModel: string; reviewAndRestart: string; restartProbe: string; reduceProviderSettings: string; reviewProfileMigration: string; reviewCurrentState: string }; hiddenForAllAgents: string }>;
 declare const providerAvailabilityTranslations: Record<"ca" | "es" | "fr" | "it" | "ja" | "pl" | "pt" | "ru" | "zhHans" | "zhHant", { availabilityChecking: string; availabilityCheckingDescription: string; availabilityProblem: string; availabilityProblemDescription: string; availabilityUnsupported: string; availabilityUnsupportedDescription: string; availabilityContextUnsupported: string; availabilityContextUnsupportedDescription: string; availabilityPolicyDisabled: string; availabilityPolicyDisabledDescription: string; accountAccessStale: string }>;
 
 
@@ -97,7 +97,6 @@ export function withProviderSharedFields<T extends {
             incompatibleTitle: parts.providerCompatibilityTranslations.incompatible,
             incompatibleDescription: parts.providerCompatibilityTranslations.incompatibleDescription,
             unverifiedTitle: parts.providerCompatibilityTranslations.experimental,
-            unverifiedDescription: parts.providerCompatibilityTranslations.experimentalDescription,
             credentialUnsupportedTitle: parts.providerCompatibilityTranslations.incompatible,
             credentialUnsupportedDescription: parts.providerCompatibilityTranslations.incompatibleDescription,
             machineUnavailableTitle: translation.errors.genericTitle,
@@ -106,8 +105,8 @@ export function withProviderSharedFields<T extends {
             managedRequiresDaemonDescription: translation.errors.genericDescription,
             connectionInvalidTitle: translation.errors.genericTitle,
             connectionInvalidDescription: translation.errors.genericDescription,
-            modelNotFoundTitle: translation.errors.notFoundTitle,
-            modelNotFoundDescription: translation.errors.notFoundDescription,
+            modelNotFoundTitle: parts.providerCompletenessTranslations.modelNotFoundTitle,
+            modelNotFoundDescription: parts.providerCompletenessTranslations.recoveryActions.chooseModel,
             modelUnloadedTitle: translation.errors.genericTitle,
             modelUnloadedDescription: translation.errors.genericDescription,
             restartRequiredTitle: translation.errors.genericTitle,

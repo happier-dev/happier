@@ -39,6 +39,15 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.genericTitle');
     });
 
+    it('says the model is missing when the Provider list lacks it, and asks for a confirmation otherwise', () => {
+        const failureCause = { phase: 'providers.model_list', errorCode: 'provider_model_not_found', errorClass: 'Error', httpStatus: null } as const;
+        const missing = presentProviderError(createProviderErrorV1('provider_model_not_found'));
+        expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified', { failureCause })))
+            .toMatchObject({ titleKey: missing.titleKey, descriptionKey: missing.descriptionKey, context: { failureCause } });
+        expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified')).titleKey)
+            .toBe('settingsProviders.errors.unverifiedTitle');
+    });
+
     it('names an unresolvable host from the typed probe cause, and keeps the generic sentence otherwise', () => {
         const cause = (errorCode: string) => ({ phase: 'providers.probe.resolve_host', errorCode, errorClass: 'Error', httpStatus: null });
         const unreachable = createProviderErrorV1('provider_endpoint_unreachable');

@@ -19081,6 +19081,7 @@ const providerConnectionChangedTranslations = { zhHans: { title: '供应商连�
 const providerModelSectionTranslations = { zhHans: { available: '可用', manual: '手动' } } as const;
 
 const providerCompletenessTranslations = { zhHans: {
+        modelNotFoundTitle: '此提供商没有这个模型',
         searchEmptyTitle: '没有与此搜索匹配的提供商',
         searchEmptyDescription: '请尝试其他提供商或连接名称。',
         compatibilityReasons: {

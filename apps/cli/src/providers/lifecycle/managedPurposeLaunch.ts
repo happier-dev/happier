@@ -20,6 +20,7 @@ import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestP
 import type { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { readLeasedAgentProviderBindingAdapter, prepareLeasedAgentProviderBinding, materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from './presentProviderCliRefusal';
 import { readConnectedAccountModelCatalog, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { resolveManagedProviderPurposeBindingSnapshot } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -151,6 +152,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     : undefined;
   const admitted = [];
   let unconfirmed = false;
+  // The model is known to be missing only when every usable source has a list and none names it.
+  let everySourceListed: boolean | undefined;
+  let modelListed = false;
   let catalogError: ProviderErrorV1 | undefined;
   for (const candidate of candidates) {
     const { provider, binding } = candidate;
@@ -166,8 +170,11 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     for (const group of catalog.groups) {
       const { selection } = group.source;
       if (selection === null) continue;
-      if (!adapter.support.acceptsProtocols.includes(group.application.protocol)) continue;
       const row = group.rows.find(row => row.descriptor.id === modelId || row.descriptor.aliases?.includes(modelId));
+      if (row) modelListed = true;
+      if (!adapter.support.acceptsProtocols.includes(group.application.protocol)) continue;
+      everySourceListed = everySourceListed !== false
+        && (group.catalogObserved === true || group.source.family.staticModels !== undefined);
       if (!row?.sourceFacts) continue;
       const brokerCredential = resolveProviderBrokerLocalCredential(group.application.protocol, adapter.support);
       if (!brokerCredential.ok) { catalogError ??= refuse(brokerCredential.error.code).error; continue; }
@@ -192,7 +199,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   }
   const chosen = admitted[0];
   if (!chosen) return catalogError ? { ok: false, error: catalogError }
-    : refuse(unconfirmed ? 'provider_compatibility_unverified' : 'provider_model_not_found');
+    : unconfirmed ? refuse('provider_compatibility_unverified')
+      : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
+        ...(everySourceListed && !modelListed ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
   const { candidate, provider, group, row, selection, catalog, transport, compatibility } = chosen;
   if (input.restartCredentialAdmission) {
     const { purposeBindings } = input;
