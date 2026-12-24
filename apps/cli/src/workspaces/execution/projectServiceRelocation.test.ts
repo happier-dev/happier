@@ -42,7 +42,8 @@ async function harness(stopStatus: 'stopped' | 'accepted' | 'unsupported' | 'ter
   const handle = await supervisor.supervise({ id: 'old-native', mode: { kind: 'native',
     instance: { adapter: { pluginId: 'fixture.plugin', localId: 'compose' }, nativeResourceId: 'exact-compose' },
     lifecycle: { inspect: async () => ({ phase: 'running', readiness: 'not_reported', endpoint: null }),
-      stop: async () => { effects.push('stop'); if (stopGate) await stopGate; return { status: nativeStopStatus }; } } },
+      stop: async () => { effects.push('stop'); if (stopGate) await stopGate;
+        return nativeStopStatus === 'unsupported' ? { kind: 'unsupported', code: 'compose_stop_unsupported' } : { status: nativeStopStatus }; } } },
     launch: { executable: { kind: 'systemTool', id: 'fixture.native' } }, startupTimeoutMs: 30_000,
     watchdog: { intervalMs: 5_000, missedIntervals: 2 } });
   retire.push(async () => { nativeStopStatus = 'stopped'; await handle.dispose(); });
@@ -107,8 +108,8 @@ describe('confirmed service relocation', () => {
   });
   it('keeps the incumbent running when the destination refuses admission before Stop', async () => {
     const h = await harness();
-    h.ports.resolveDestination = async () => ({ status: 'refused', reasonCode: 'target_unavailable' });
-    await expect(createProjectServiceRelocation(h.ports)(h.request)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    h.ports.resolveDestination = async () => ({ status: 'refused', reasonCode: 'target_unavailable', error: 'The computer is away' });
+    await expect(createProjectServiceRelocation(h.ports)(h.request)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable', error: 'The computer is away' });
     expect(h.handle.snapshot().state).toBe('running');
     expect(h.effects).toEqual([]);
   });
@@ -281,7 +282,7 @@ describe('confirmed service relocation', () => {
     const { effects, ports, handle, request } = await harness(status);
     expect(handle.snapshot().state).not.toBe('stopped'); // The starter already exited successfully.
     const result = await createProjectServiceRelocation(ports)(request);
-    expect(result).toMatchObject({ ok: false, errorCode: status === 'unsupported' ? 'service_control_unsupported' : 'stop_unconfirmed' });
+    expect(result).toMatchObject({ ok: false, errorCode: status === 'unsupported' ? 'compose_stop_unsupported' : 'stop_unconfirmed' });
     expect(effects).toEqual(['stop']);
   });
   it('prepares the source ref through the routed controller only after confirmed stop, then starts exactly once', async () => {
