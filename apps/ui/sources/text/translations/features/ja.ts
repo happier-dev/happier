@@ -11053,6 +11053,7 @@ const homeSetupTranslations = { ja: {
         deviceJoined: ({ device, home }) => `${device} が ${home} に参加しました`,
         codeFailed: 'この Home のコードを作成できませんでした。',
         codeFailedUnreachable: ({ home }) => `${home} がこのデバイスに応答しませんでした。`,
+        codeFailedNoAddress: ({ home }) => `${home} には他のデバイスから使えるアドレスがありません。先に運用者が公開アドレスを設定する必要があります。`,
         codeFailedIdentity: ({ home }) => `このデバイスの ${home} の記録が応答と一致しません。Homes で再接続してください。`,
         codeFailedSignedOut: ({ home }) => `このデバイスは ${home} にサインインしていません。`,
         codeFailedTooLarge: 'アドレスが多すぎてコードに収まりません。',

@@ -11096,6 +11096,7 @@ const homeSetupTranslations = { ca: {
         deviceJoined: ({ device, home }) => `${device} s’ha unit a ${home}`,
         codeFailed: 'No s’ha pogut crear un codi per a aquest Home.',
         codeFailedUnreachable: ({ home }) => `${home} no ha respost a aquest dispositiu.`,
+        codeFailedNoAddress: ({ home }) => `${home} no té cap adreça que altres dispositius puguin fer servir. Qui l’administra n’ha de definir primer l’adreça pública.`,
         codeFailedIdentity: ({ home }) => `El que aquest dispositiu sap de ${home} no coincideix amb la seva resposta; torna’l a connectar a Homes.`,
         codeFailedSignedOut: ({ home }) => `Aquest dispositiu no ha iniciat sessió a ${home}.`,
         codeFailedTooLarge: 'Té massa adreces per cabre en un codi.',

@@ -10993,6 +10993,7 @@ const homeSetupTranslations = { 'zh-Hans': {
         deviceJoined: ({ device, home }) => `${device} 已加入 ${home}`,
         codeFailed: '无法为此 Home 生成二维码。',
         codeFailedUnreachable: ({ home }) => `${home} 没有响应此设备。`,
+        codeFailedNoAddress: ({ home }) => `${home} 没有其他设备可用的地址。需要先由其管理者设置公开地址。`,
         codeFailedIdentity: ({ home }) => `此设备记录的 ${home} 与其回应不一致；请在 Homes 中重新连接。`,
         codeFailedSignedOut: ({ home }) => `此设备未登录 ${home}。`,
         codeFailedTooLarge: '地址太多，无法放入二维码。',

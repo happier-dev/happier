@@ -11129,6 +11129,7 @@ const homeSetupTranslations = { fr: {
         deviceJoined: ({ device, home }) => `${device} a rejoint ${home}`,
         codeFailed: 'Impossible de créer un code pour ce Home.',
         codeFailedUnreachable: ({ home }) => `${home} n’a pas répondu à cet appareil.`,
+        codeFailedNoAddress: ({ home }) => `${home} n’a aucune adresse utilisable par d’autres appareils. La personne qui l’administre doit d’abord définir son adresse publique.`,
         codeFailedIdentity: ({ home }) => `Ce que cet appareil sait de ${home} ne correspond pas à sa réponse ; reconnecte-le dans Homes.`,
         codeFailedSignedOut: ({ home }) => `Cet appareil n’est pas connecté à ${home}.`,
         codeFailedTooLarge: 'Il a trop d’adresses pour tenir dans un code.',

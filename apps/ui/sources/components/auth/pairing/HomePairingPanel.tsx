@@ -432,6 +432,7 @@ function describePairingFailure(cause: PairingFailureCause, home: string): strin
     }
     switch (cause) {
         case 'home_unreachable': return t('homeSetup.codeFailedUnreachable', { home });
+        case 'home_address_missing': return t('homeSetup.codeFailedNoAddress', { home });
         case 'home_identity_unverified': return t('homeSetup.codeFailedIdentity', { home });
         case 'signed_out': return t('homeSetup.codeFailedSignedOut', { home });
         case 'invite_too_large': return t('homeSetup.codeFailedTooLarge');

@@ -11013,6 +11013,7 @@ const homeSetupTranslations = { 'zh-Hant': {
         deviceJoined: ({ device, home }) => `${device} 已加入 ${home}`,
         codeFailed: '無法為此 Home 產生 QR 碼。',
         codeFailedUnreachable: ({ home }) => `${home} 沒有回應此裝置。`,
+        codeFailedNoAddress: ({ home }) => `${home} 沒有其他裝置可用的位址。需要先由其管理者設定公開位址。`,
         codeFailedIdentity: ({ home }) => `此裝置記錄的 ${home} 與其回應不一致；請在 Homes 中重新連線。`,
         codeFailedSignedOut: ({ home }) => `此裝置未登入 ${home}。`,
         codeFailedTooLarge: '位址太多，無法放入 QR 碼。',

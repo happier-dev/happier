@@ -23,6 +23,7 @@ export type PairingPresentation =
  * Why a code could not be made, in the person's terms. Every exit of the start path names one, so the
  * panel never shows a bare "couldn't" and a report carries the cause.
  * - `home_unreachable`: the Home (or its published address) did not answer from this device.
+ * - `home_address_missing`: the Home names no address other devices could use.
  * - `home_identity_unverified`: this device's record of the Home and the Home's own answer disagree.
  * - `signed_out`: this device holds no sign-in for the Home.
  * - `invite_too_large`: the invite cannot fit a code (too many addresses to carry).

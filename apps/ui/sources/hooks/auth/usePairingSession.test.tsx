@@ -310,7 +310,8 @@ describe('usePairingSession through real Home enrollment owners', () => {
             expect(http.start).not.toHaveBeenCalled();
             expect(hook.getCurrent().deepLink).toBeNull();
             expect(hook.getCurrent().presentation).toEqual({ phase: 'invalid_request',
-                cause: kind === 'unavailable' ? 'home_unreachable' : 'home_identity_unverified' });
+                cause: kind === 'unavailable' ? 'home_unreachable'
+                    : kind === 'public descriptor only' ? 'home_address_missing' : 'home_identity_unverified' });
         },
     );
 

@@ -11,7 +11,7 @@ import { getServerFeaturesSnapshot, observeAuthenticatedServerFeaturesFresh } fr
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildHomeConnectionDescriptorForProfile, getServerProfileById, reconcileServerProfileHomeConnectionDescriptor } from '@/sync/domains/server/serverProfiles';
 
-export type HomePairingFailureCause = 'home_unreachable' | 'home_identity_unverified' | 'signed_out' | 'invite_too_large' | 'home_refused' | 'unexpected';
+export type HomePairingFailureCause = 'home_unreachable' | 'home_address_missing' | 'home_identity_unverified' | 'signed_out' | 'invite_too_large' | 'home_refused' | 'unexpected';
 export type StartedHomePairing = Extract<DirectHomeQrStartResult, { kind: 'started' }> & Readonly<{ target: PairingCallTarget }>;
 export type StartPairingForHomeResult = StartedHomePairing
     | Readonly<{ kind: 'failed'; cause: HomePairingFailureCause; status: number; reason?: 'invalid_invite' }>
@@ -58,6 +58,8 @@ export async function startPairingForHome(params: Readonly<{
         if (authenticatedSnapshot.status !== 'ready') return failed('home_unreachable');
         const authenticatedIdentity = String(authenticatedSnapshot.serverIdentityId ?? '').trim();
         const descriptor = authenticatedSnapshot.features.homeConnectionDescriptor;
+        // The Home itself names no address of its own, so there is nothing a code could carry.
+        if (!descriptor && authenticatedIdentity === retainedDescriptor.homeServerIdentityId) return failed('home_address_missing');
         if (!descriptor || authenticatedIdentity !== retainedDescriptor.homeServerIdentityId || descriptor.homeServerIdentityId !== retainedDescriptor.homeServerIdentityId) return failed('home_identity_unverified');
         const reconciliation = await reconcileServerProfileHomeConnectionDescriptor({ serverUrl: retainedDescriptor.canonicalServerUrl, observedServerIdentityId: authenticatedIdentity, descriptor, observation: 'exact' });
         if (reconciliation.kind !== 'applied' && reconciliation.kind !== 'unchanged') return failed('home_identity_unverified');

@@ -46,6 +46,7 @@ export type HomeSetupTranslation = Readonly<{
     deviceJoined: (params: Readonly<{ device: string; home: string }>) => string;
     codeFailed: string;
     codeFailedUnreachable: (params: Readonly<{ home: string }>) => string;
+    codeFailedNoAddress: (params: Readonly<{ home: string }>) => string;
     codeFailedIdentity: (params: Readonly<{ home: string }>) => string;
     codeFailedSignedOut: (params: Readonly<{ home: string }>) => string;
     codeFailedTooLarge: string;
@@ -114,6 +115,7 @@ export const homeSetupTranslationsEnglish = { en: {
         deviceJoined: ({ device, home }) => `${device} joined ${home}`,
         codeFailed: 'Couldn’t make a code for this Home.',
         codeFailedUnreachable: ({ home }) => `${home} didn’t answer from this device.`,
+        codeFailedNoAddress: ({ home }) => `${home} has no address other devices can use. Whoever runs it needs to set its public address first.`,
         codeFailedIdentity: ({ home }) => `This device’s record of ${home} doesn’t match its answer; open Homes to reconnect it.`,
         codeFailedSignedOut: ({ home }) => `This device isn’t signed in to ${home}.`,
         codeFailedTooLarge: 'It has too many addresses to fit in a code.',

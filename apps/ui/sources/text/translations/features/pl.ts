@@ -11126,6 +11126,7 @@ const homeSetupTranslations = { pl: {
         deviceJoined: ({ device, home }) => `${device} dołączył do ${home}`,
         codeFailed: 'Nie udało się utworzyć kodu dla tego Home.',
         codeFailedUnreachable: ({ home }) => `${home} nie odpowiedział temu urządzeniu.`,
+        codeFailedNoAddress: ({ home }) => `${home} nie ma adresu, którego mogą używać inne urządzenia. Osoba, która nim zarządza, musi najpierw ustawić jego adres publiczny.`,
         codeFailedIdentity: ({ home }) => `Zapis ${home} na tym urządzeniu nie zgadza się z jego odpowiedzią; połącz go ponownie w Homes.`,
         codeFailedSignedOut: ({ home }) => `To urządzenie nie jest zalogowane do ${home}.`,
         codeFailedTooLarge: 'Ma zbyt wiele adresów, by zmieścić się w kodzie.',
