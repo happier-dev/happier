@@ -59,11 +59,11 @@ export const OPENCODE_AGENT_SETTINGS_CONTRIBUTION: PluginSettingsContribution = 
         options: OPENCODE_CLI_GENERATION_VALUES.map((value) => ({
           value,
           title: {
-            key: `settingsAgents.plugins.opencode.fields.opencodeCliGeneration.options.${value}.title`,
+            key: `bundledPlugins.opencode.settings.fields.opencodeCliGeneration.options.${value}.title`,
             fallback: OPENCODE_CLI_GENERATION_PRESENTATION[value].title,
           },
           description: {
-            key: `settingsAgents.plugins.opencode.fields.opencodeCliGeneration.options.${value}.subtitle`,
+            key: `bundledPlugins.opencode.settings.fields.opencodeCliGeneration.options.${value}.subtitle`,
             fallback: OPENCODE_CLI_GENERATION_PRESENTATION[value].description,
           },
         })),
