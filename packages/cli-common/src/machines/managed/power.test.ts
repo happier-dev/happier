@@ -1,14 +1,14 @@
 import type { JsonValue } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { executeManagedMachinePowerIntent } from './power.js';
-import { startManagedNativeGuestDaemon } from './nativeBootstrap.js';
+import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 
 const machine = ManagedMachineFullV1Schema.parse({
@@ -85,7 +85,7 @@ describe('shared admitted native power', () => {
         let powerApplied = false;
         const value = await executeManagedMachinePowerIntent({
             machine: { ...machine, desired, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role, body): Promise<JsonValue> => {
                 calls.push({ role, body });
                 if (role === 'power') { powerApplied = true; return { kind: 'confirmed' }; }
@@ -114,7 +114,7 @@ describe('shared admitted native power', () => {
             : new SystemTaskExecutionError('provider_unavailable', privateText, { cause: native, details });
         const value = await executeManagedMachinePowerIntent({
             machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role): Promise<JsonValue> => {
                 if (role === 'power') return { kind: 'confirmed' };
                 if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
@@ -142,7 +142,7 @@ describe('shared admitted native power', () => {
         let running = false;
         await executeManagedMachinePowerIntent({
             machine: { ...machine, ...source, enrolledMachineId: 'same-machine' },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role, body): Promise<JsonValue> => {
                 if (role === 'power') {
                     running = true;
@@ -163,7 +163,7 @@ describe('shared admitted native power', () => {
         let startedService = false;
         const value = await executeManagedMachinePowerIntent({
             machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'existingUser', role: 'personal' } },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role, body): Promise<JsonValue> => {
                 if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
                 if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 } };
@@ -195,7 +195,7 @@ describe('shared admitted native power', () => {
     ])('leaves unenrolled, stopped and service-managed guests with their existing owner ($desired)', async fields => {
         const roles: string[] = [];
         await executeManagedMachinePowerIntent({ machine: { ...machine, ...fields },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role): Promise<JsonValue> => {
                 roles.push(role);
                 return role === 'power' ? { kind: 'confirmed' } : { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
@@ -267,74 +267,58 @@ describe('shared admitted native power', () => {
         expect(waits).toBe(1);
     });
 
-    it('restarts a retained prepared guest with its install home and prefers an in-place user-home update once installed', async () => {
+    // The guest is a private directory: its commands run in a real shell with /opt/happier moved below it.
+    it.each([
+        { install: 'home', channel: 'publicdev', providerStartsHappier: false },
+        { install: 'home', channel: 'publicdev', preparedToo: true, providerStartsHappier: false },
+        { install: 'home', channel: 'alpha', providerStartsHappier: false },
+        { install: 'prepared', channel: 'publicdev', providerStartsHappier: false },
+        { install: 'prepared', channel: 'publicdev', providerStartsHappier: true },
+    ] as const)('starts the Happier installed in the guest %o', async ({ install, channel, providerStartsHappier, ...guest }) => {
         if (process.platform === 'win32') return;
-        const root = await mkdtemp(join(tmpdir(), 'happier-prepared-guest-restart-'));
-        const userHome = join(root, 'user-home');
-        const preparedInstallHome = join(root, 'opt-happier');
-        const preparedBinary = join(preparedInstallHome, 'cli-dev', 'current', 'happier');
-        const updatedBinary = join(userHome, '.happier', 'cli-dev', 'current', 'happier');
-        const observed: string[] = [];
+        const root = await mkdtemp(join(tmpdir(), 'happier-guest-start-'));
         try {
-            await mkdir(join(preparedInstallHome, 'cli-dev', 'current'), { recursive: true });
-            await mkdir(userHome, { recursive: true });
-            await writeFile(preparedBinary, '#!/bin/sh\nprintf "prepared|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS"\n');
-            await chmod(preparedBinary, 0o755);
-
-            const native = {
-                putFile: async () => {},
-                exec: async ({ command }: Readonly<{ command: string }>) => {
-                    const { stdout, stderr } = await promisify(execFile)('/bin/sh', ['-c', command], {
-                        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: userHome },
-                    });
-                    observed.push(stdout.trim());
-                    return { status: 0, stdout, stderr };
-                },
+            const homeDir = join(root, 'home');
+            const happyHomeDir = join(homeDir, '.happier');
+            const installHome = install === 'home' ? happyHomeDir : join(root, 'opt', 'happier');
+            await mkdir(homeDir, { recursive: true });
+            const binary = '#!/bin/sh\nprintf "%s|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS" "$*"\n';
+            // An update in place leaves the image's own copy where it was.
+            for (const target of ['preparedToo' in guest ? join(root, 'opt', 'happier') : undefined, installHome]) {
+                if (!target) continue;
+                const payloadRoot = await mkdtemp(join(root, 'payload-'));
+                await writeFile(join(payloadRoot, 'happier'), binary, { mode: 0o755 });
+                await installVersionedPayload({ componentId: 'happier-cli', channel, payloadRoot, payloadRootAlreadyFiltered: true,
+                    versionId: '1.2.3', processEnv: { PATH: process.env.PATH, HOME: homeDir, HAPPIER_FIRST_PARTY_INSTALL_HOME: target }, selectAsDefaultReleaseChannel: true });
+            }
+            const ran: string[] = [];
+            const run = async (argv: readonly string[]) => {
+                const [file, ...args] = argv.map(value => value.replaceAll('/opt/happier', join(root, 'opt', 'happier')));
+                const { stdout, stderr } = await promisify(execFile)(file!, args, { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: homeDir } });
+                ran.push(stdout.trim());
+                return { stdout, stderr };
             };
-
-            // Before any in-place CLI update, restart uses the prepared binary with its install home.
-            await startManagedNativeGuestDaemon({
-                native,
-                binaryPath: '$HOME/.happier/cli-dev/current/happier',
-                fallbackBinaryPath: preparedBinary,
-                channel: 'dev',
+            const value = await executeManagedMachinePowerIntent({
+                machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } },
+                guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+                invoke: async (role, body): Promise<JsonValue> => {
+                    if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
+                    if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 },
+                        ...(providerStartsHappier ? { guestHome: { homeDir, happyHomeDir, daemonStartup: 'native-process' } } : {}) };
+                    const request = body as { argv: string[]; processConfig?: { detachedDaemonStartArgv: string[] } };
+                    const { stdout } = await run(request.argv);
+                    if (request.processConfig) {
+                        await run(request.processConfig.detachedDaemonStartArgv);
+                        return { kind: 'process-configured' };
+                    }
+                    return { stdoutBase64: encodeBase64(new TextEncoder().encode(stdout)), stderrBase64: '', stdoutTruncated: false, stderrTruncated: false,
+                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } };
+                },
             });
-            expect(observed[0]).toBe(`prepared|${preparedInstallHome}|1`);
-
-            // After an in-place CLI update installs into $HOME/.happier, restart prefers the updated binary without /opt/happier.
-            await mkdir(join(userHome, '.happier', 'cli-dev', 'current'), { recursive: true });
-            await writeFile(updatedBinary, '#!/bin/sh\nprintf "updated|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS"\n');
-            await chmod(updatedBinary, 0o755);
-
-            await startManagedNativeGuestDaemon({
-                native,
-                binaryPath: '$HOME/.happier/cli-dev/current/happier',
-                fallbackBinaryPath: preparedBinary,
-                channel: 'dev',
-            });
-            expect(observed[1]).toBe('updated||1');
+            expect(value.guestStartupError).toBeUndefined();
+            expect(ran).toEqual([...(providerStartsHappier ? [`${installHome}|1|daemon start-sync`] : []), `${installHome}|1|daemon start --json`]);
         } finally {
             await rm(root, { recursive: true, force: true });
         }
-    });
-
-    it('falls back to /opt/happier during retained native guest power start when $HOME/.happier is absent', async () => {
-        let command = '';
-        await executeManagedMachinePowerIntent({
-            machine: { ...machine, enrolledMachineId: 'same-machine', preset: { id: 'prepared', revision: 1, contentEncryptionMode: 'e2ee' } },
-            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
-            invoke: async (role, body): Promise<JsonValue> => {
-                if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
-                if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 } };
-                if (role === 'exec') {
-                    command = String((body as { argv?: string[] }).argv?.[2] ?? '');
-                    return { stdoutBase64: '', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false,
-                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } };
-                }
-                throw new Error(`Unexpected role: ${role}`);
-            },
-        });
-        expect(command).toContain("HAPPIER_FIRST_PARTY_INSTALL_HOME='/opt/happier'");
-        expect(command).toContain("'/opt/happier/cli-dev/current/happier'");
     });
 });

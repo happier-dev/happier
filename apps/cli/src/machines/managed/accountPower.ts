@@ -10,7 +10,6 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import type { StoredCredentials } from '@/persistence';
 import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner } from './accountNative';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
@@ -60,8 +59,7 @@ export async function executeCliManagedAccountPower(input: Readonly<{
         context: input.context, signal: input.signal, requestId });
     const power = await settleManagedNativeIntent({
         invoke: () => executeManagedMachinePowerIntent({ machine, invoke, io: { signal: input.signal },
-            guestStartup: { transport: provisioner.bootstrapTransport,
-                channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label },
+            guestStartup: { transport: provisioner.bootstrapTransport },
             waitForObservation: createManagedNativeObservationWait(input.signal) }),
         report: async outcome => await input.post('report-intent',
             await hydrator.prepareControllerReport('report-intent', { ...correlation, ...outcome }, input.signal),

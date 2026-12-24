@@ -1,5 +1,4 @@
 import { createManagedNativeBootstrapIO, readManagedGuestDiagnostics, ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { StoredCredentials } from '@/persistence';
@@ -17,7 +16,6 @@ export async function readCliManagedAccountGuestDiagnostics(input: Readonly<{
         requesterAccountId: input.context.runtimeAccountId ?? readAccountIdFromToken(input.credentials.token) ?? undefined,
         requestId: input.context.actionRequestId ?? undefined,
         transport: input.machine.controller ? undefined : provisioner?.bootstrapTransport,
-        channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label,
         signal: input.signal,
         native: { exec: async request => {
             const requestId = input.context.actionRequestId;

@@ -19,7 +19,6 @@ import { createUiManagedAccountNative, readUiManagedAccountAdmission } from './m
 import { createUiManagedAccountCredential } from './managedMachineAccountCredential';
 import { hydrateUiManagedOpaquePreset, isUiManagedOpaquePresetCarrier,
     type UiManagedOpaquePresetHydration } from './managedMachineAccountAcquire';
-import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import { log } from '@/log';
 
 type Control = Readonly<{ action: 'machines.managed.resize'; input: ManagedMachineActionInputV1<'machines.managed.resize'> }>
@@ -90,7 +89,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
                 const native = createUiManagedAccountNative({ ...params, requestId }, admitted, () => machine, () => undefined, credential);
                 const result = await settleManagedMachineResize({ machine, size, provisioner, invoke: native.invoke, requestId,
                     io: { signal: params.signal },
-                    guestStartup: { channel: resolvePreferredPublicReleaseRingLabelForCurrentApp(), transport: provisioner.bootstrapTransport },
+                    guestStartup: { transport: provisioner.bootstrapTransport },
                     waitForObservation: createManagedNativeObservationWait(params.signal),
                     onReportFailure: error => log.log(JSON.stringify(projectActionFailureCauseV1(error, control.action))),
                     report: async body => {
@@ -142,7 +141,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             }
             const power = await settleManagedNativeIntent({
                 invoke: () => executeManagedMachinePowerIntent({ machine, invoke: native.invoke,
-                    guestStartup: { channel: resolvePreferredPublicReleaseRingLabelForCurrentApp(), transport: admitted.provisioner.bootstrapTransport },
+                    guestStartup: { transport: admitted.provisioner.bootstrapTransport },
                     io: { signal: params.signal }, waitForObservation: createManagedNativeObservationWait(params.signal) }),
                 report: async outcome => { machine = await client.home.row('report-intent', { ...correlation, ...outcome }, null); },
                 onReportFailure: error => log.log(JSON.stringify(projectActionFailureCauseV1(error, control.action))),

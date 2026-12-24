@@ -16,7 +16,6 @@ import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubm
 import { assertManagedDeleteNativeResult, canObserveAcceptedManagedDelete, observeAcceptedManagedDelete } from './deleteObservation';
 import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import type { MachineProvisionerRenewResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
@@ -576,8 +575,7 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                                 if (warning) params.onDeleteWarning?.(warning);
                             } } })
                             : await executeManagedMachinePowerIntent({ machine, invoke: native().invoke, io,
-                                guestStartup: params.nativeExecWake ? undefined : { transport: native().contribution.definition.bootstrapTransport,
-                                    channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label },
+                                guestStartup: params.nativeExecWake ? undefined : { transport: native().contribution.definition.bootstrapTransport },
                                 waitForObservation: createManagedNativeObservationWait(options.signal) });
                         if (effect.result.kind === 'refused') releaseDrain = true;
                         return effect;

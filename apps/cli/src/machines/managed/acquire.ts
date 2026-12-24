@@ -1486,8 +1486,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             native ??= createManagedNativeInvocation({ input, options, client, machine, action }, () => machine);
                             return native.invoke(role, body, io);
                         }, io: { signal: options.signal },
-                        guestStartup: { transport: provisioner.bootstrapTransport,
-                            channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label },
+                        guestStartup: { transport: provisioner.bootstrapTransport },
                         waitForObservation: createManagedNativeObservationWait(options.signal),
                         onReportFailure: () => { logger.warn('[managed] Could not report the native resize result'); },
                         report: async body => {
@@ -2001,7 +2000,6 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         requesterAccountId: requester ?? readAccountIdFromToken(input.credentials.token) ?? undefined,
                         requestId: retained.requestId,
                         transport: provisioner?.bootstrapTransport,
-                        channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label,
                         signal: options.signal,
                         native: { exec: request => {
                             const native = createManagedNativeInvocation({ input, options: recoveryOptions, client: recoveryClient,

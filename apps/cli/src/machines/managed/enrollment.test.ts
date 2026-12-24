@@ -928,10 +928,10 @@ describe('runManagedMachineEnrollment', () => {
     await expect(runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target, carrier: bootCarrier }, dependencies)).rejects.toMatchObject({ code: 'native_boot_unconfirmed' });
     expect(await runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target, carrier: bootCarrier }, dependencies)).toEqual({ machineId: 'ordinary-machine' });
     expect(requests).toEqual([expect.objectContaining({
-      argv: ['sh', '-c', expect.stringContaining("'/persistent/home/.happier/cli/current/happier' 'daemon' 'start-sync'")],
+      argv: ['sh', '-c', expect.stringContaining(`"$HOME"/'.happier/bin/happier' 'daemon' 'start-sync'`)],
       processConfig: {
         environment: { HOME: '/persistent/home', HAPPIER_HOME_DIR: '/persistent/home/.happier' },
-        detachedDaemonStartArgv: ['sh', '-c', expect.stringContaining("'/persistent/home/.happier/cli/current/happier' 'daemon' 'start' '--json'")],
+        detachedDaemonStartArgv: ['sh', '-c', expect.stringContaining(`"$HOME"/'.happier/bin/happier' 'daemon' 'start' '--json'`)],
       } }), expect.anything()]);
     expect(requests[1]).toEqual(requests[0]);
   });
@@ -958,7 +958,7 @@ describe('runManagedMachineEnrollment', () => {
       }, putFile: async () => { throw new Error('Must reuse the installed native guest'); } },
     })).resolves.toEqual({ machineId: 'ordinary-machine' });
     expect(commands.filter(command => command.includes('uname -s'))).toHaveLength(1);
-    expect(commands.at(-1)).toContain("'/native/home/.happier/cli/current/happier' 'daemon' 'start-sync'");
+    expect(commands.at(-1)).toContain(`"$HOME"/'.happier/bin/happier' 'daemon' 'start-sync'`);
   });
   it('refuses retired enrollment without sending a private payload to the guest', async () => {
     let nativeCalls = 0;

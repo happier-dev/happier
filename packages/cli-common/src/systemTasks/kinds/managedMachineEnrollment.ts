@@ -24,7 +24,7 @@ import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/
 import { ManagedMachineBootstrapPromptV1Schema, type ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { parseSshTrustPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { buildRemoteHappierInvocationCommand, buildDedicatedDaemonInvocationCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
-import { resolveRemoteInstalledFirstPartyBinaryPath, type RemoteFirstPartyPromotionMetadata } from '../ssh/remoteFirstPartyInstallPath.js';
+import type { RemoteFirstPartyPromotionMetadata } from '../ssh/remoteFirstPartyInstallPath.js';
 import { installRemoteCli as installSharedRemoteCli } from '../ssh/installRemoteCli.js';
 import { prepareDedicatedDaemonBootstrap } from '../ssh/dedicatedDaemonBootstrap.js';
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
@@ -255,17 +255,16 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   };
   const payloadExec: ManagedNativeBootstrapIO['exec'] = request => exec({ ...request,
     command: dedicatedIdentity ? buildDedicatedDaemonInvocationCommand(request.command) : request.command });
-  const configureNativeBoot = async (installedBinaryPath: string, options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => {
+  const configureNativeBoot = async (installedBinaryPath?: string, options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => {
     if (!nativeGuestHome) return;
-    await startManagedNativeGuestDaemon({ native, binaryPath: installedBinaryPath, channel: configuration.channel,
+    await startManagedNativeGuestDaemon({ native,
+      ...(installedBinaryPath ? { installed: { binaryPath: installedBinaryPath, channel: configuration.channel } } : {}),
       guestHome: nativeGuestHome, signal: options?.signal ?? input.signal, timeoutMs: options?.timeoutMs });
   };
   // Registration may commit before the native config update is confirmed.
   // Retry the retained installation's boot config, not installation/pairing.
   if (row.enrolledMachineId && nativeGuestHome && !input.replacePayload) {
-    await configureNativeBoot(resolveRemoteInstalledFirstPartyBinaryPath({
-      componentId: 'happier-cli', channel: configuration.channel, remoteHomeDir: nativeGuestHome.happyHomeDir,
-    }));
+    await configureNativeBoot();
     return { machineId: row.enrolledMachineId };
   }
   const observation = correlation.resource.devcontainerObservation;

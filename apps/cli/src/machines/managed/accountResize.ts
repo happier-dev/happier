@@ -4,7 +4,6 @@ import { ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, M
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner } from './accountNative';
 import type { executeCliManagedAccountPower } from './accountPower';
@@ -48,8 +47,7 @@ export async function executeCliManagedAccountResize(input: Omit<Parameters<type
         return native(role, body, io);
     };
     return await settleManagedMachineResize({ machine, provisioner, size, invoke, requestId,
-        io: { signal: input.signal }, guestStartup: { transport: provisioner.bootstrapTransport,
-            channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label },
+        io: { signal: input.signal }, guestStartup: { transport: provisioner.bootstrapTransport },
         waitForObservation: createManagedNativeObservationWait(input.signal),
         onReportFailure: reportError => logger.warn('[MANAGED MACHINE] Native outcome report failed',
             projectActionFailureCauseV1(reportError, MANAGED_RESIZE_ACTION_ID_V1)),

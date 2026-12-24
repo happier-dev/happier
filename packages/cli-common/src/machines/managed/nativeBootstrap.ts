@@ -11,9 +11,9 @@ import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import { AcquireResultV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedBootstrapCarrierV1, type ManagedGuestPlatformV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
+import { safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
-import { buildRemoteHappierInvocationCommand } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
+import { buildInstalledHappierInvocationCommand, buildRemoteHappierInvocationCommand } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
 import { normalizeRemoteReleaseArch, normalizeRemoteReleaseOs } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 
 type NativeCarrier = Extract<ManagedBootstrapCarrierV1, { kind: 'native' }>;
@@ -45,25 +45,18 @@ function readNativeDaemonStartFailure(stdout: string): string | undefined {
 
 /** Reuse the installed identity; starting a retained guest never installs or pairs. */
 export async function startManagedNativeGuestDaemon(input: Readonly<{
-    native: ManagedNativeBootstrapIO; binaryPath: string; fallbackBinaryPath?: string; channel: PublicReleaseRingLabel;
+    native: ManagedNativeBootstrapIO;
+    /** Setup just placed this one. Without it, the guest's installed Happier starts. */
+    installed?: Readonly<{ binaryPath: string; channel: PublicReleaseRingLabel }>;
     guestHome?: NativeGuestHome; signal?: AbortSignal; timeoutMs?: number;
 }>): Promise<void> {
     input.signal?.throwIfAborted();
-    const selectBinaryCommand = (build: (binaryPath: string) => string): string => {
-        if (input.guestHome || !input.fallbackBinaryPath || input.fallbackBinaryPath === input.binaryPath) {
-            return build(input.binaryPath);
-        }
-        const primary = quoteRemotePathWithHomeExpansion(input.binaryPath);
-        const fallback = quoteRemotePathWithHomeExpansion(input.fallbackBinaryPath);
-        return `if [ -x ${primary} ] || [ ! -x ${fallback} ]; then ${build(input.binaryPath)}; else ${build(input.fallbackBinaryPath)}; fi`;
-    };
-    const detachedCommand = selectBinaryCommand(binaryPath => buildManagedNativeGuestDaemonCommand({
-        binaryPath, args: ['daemon', 'start', '--json'], channel: input.channel,
-    }));
+    const daemonCommand = (args: readonly string[]) => input.installed ? buildManagedNativeGuestDaemonCommand({ ...input.installed, args })
+        : buildInstalledHappierInvocationCommand({ args, envAssignments: [`${MANAGED_GUEST_PROCESS_ENV}=1`] });
+    const detachedCommand = daemonCommand(['daemon', 'start', '--json']);
     const configured = await input.native.exec({
         command: buildManagedNativeGuestCommand(input.guestHome
-            ? buildManagedNativeGuestDaemonCommand({ binaryPath: input.binaryPath,
-                args: ['daemon', 'start-sync'], channel: input.channel }) : detachedCommand, input.guestHome),
+            ? daemonCommand(['daemon', 'start-sync']) : detachedCommand, input.guestHome),
         signal: input.signal, timeoutMs: input.timeoutMs,
         ...(input.guestHome ? { processConfig: {
             environment: { HOME: input.guestHome.homeDir, HAPPIER_HOME_DIR: input.guestHome.happyHomeDir },
@@ -77,7 +70,7 @@ export async function startManagedNativeGuestDaemon(input: Readonly<{
         // The guest CLI identified its installed owner. Start that service without changing its definition.
         const args = ['daemon', 'service', 'start', '--json'];
         const service = await input.native.exec({
-            command: selectBinaryCommand(binaryPath => buildRemoteHappierInvocationCommand({ binaryPath, args, channel: input.channel })),
+            command: input.installed ? buildRemoteHappierInvocationCommand({ ...input.installed, args }) : buildInstalledHappierInvocationCommand({ args }),
             signal: input.signal, timeoutMs: input.timeoutMs ?? null,
         });
         input.signal?.throwIfAborted();

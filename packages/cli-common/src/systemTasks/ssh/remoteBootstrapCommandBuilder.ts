@@ -1,6 +1,7 @@
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL } from '../../happierCloud.js';
 import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '../../firstPartyRuntime/installLayoutContract.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
+import { resolveFirstPartyComponentPublicReleaseVariant } from '../../firstPartyRuntime/componentCatalog.js';
 import { resolveRemoteFirstPartyInstallHomeFromBinaryPath, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
 import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -96,6 +97,19 @@ export function buildRemoteHappierInvocationCommand(params: Readonly<{
     );
   }
   return envAssignments.length > 0 ? `${envAssignments.join(' ')} ${argvCommand}` : argvCommand;
+}
+
+/** Every install leaves this command in its home; it runs the release the machine really has. Alpha keeps its own name. */
+const INSTALLED_CLI_COMMANDS = (['stable', 'alpha'] as const)
+  .flatMap(channel => resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel }).installShims);
+
+/** Run the Happier a guest already has: its own install, else the one its prepared image came with. */
+export function buildInstalledHappierInvocationCommand(params: Readonly<{ args: readonly string[]; envAssignments?: readonly string[] }>): string {
+  const candidates = ['$HOME/.happier', DEDICATED_DAEMON_INSTALL_HOME].flatMap(home => INSTALLED_CLI_COMMANDS.map(name => ({ home, path: `${home}/bin/${name}` })));
+  const run = ({ home, path }: (typeof candidates)[number]) => ['exec env', ...params.envAssignments ?? [],
+    `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(home)}`, quoteRemotePathWithHomeExpansion(path), ...params.args.map(safeBashSingleQuote)].join(' ');
+  return `if ${candidates.map(candidate => `[ -x ${quoteRemotePathWithHomeExpansion(candidate.path)} ]; then ${run(candidate)}`).join('; elif ')}; `
+    + "else printf '%s\\n' 'Happier was not found in this guest.' >&2; exit 127; fi";
 }
 
 /** The private interpreter may load CLI startup code while running as root.

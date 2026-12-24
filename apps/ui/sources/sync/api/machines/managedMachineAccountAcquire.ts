@@ -426,7 +426,7 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         if (!('includeGuestDiagnostics' in params.input) || !params.input.includeGuestDiagnostics) return { machine: structural };
         const guestDiagnostics = await readManagedGuestDiagnostics({ machine, requesterAccountId: params.account.accountId,
             requestId: retained.requestId,
-            transport: admitted.provisioner.bootstrapTransport, channel: resolvePreferredPublicReleaseRingLabelForCurrentApp(), signal: params.signal,
+            transport: admitted.provisioner.bootstrapTransport, signal: params.signal,
             native: { exec: request => {
                 const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
                 const native = createUiManagedAccountNative(recipe, admitted, () => machine, () => undefined, credential);

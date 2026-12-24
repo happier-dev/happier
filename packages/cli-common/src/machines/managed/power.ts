@@ -4,10 +4,7 @@ import { ManagedBootstrapCarrierV1Schema, ProviderObservationV1Schema, type Prov
 import type { ManagedNativeInvocation, ManagedNativeInvocationIO } from './reconcile.js';
 import { ManagedMachineControllerError } from './controllerErrors.js';
 import { createManagedNativeBootstrapIO, resolveManagedNativeGuestStartup, startManagedNativeGuestDaemon } from './nativeBootstrap.js';
-import { DEDICATED_DAEMON_INSTALL_HOME } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
-import { resolveRemoteInstalledFirstPartyBinaryPath } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 
@@ -25,7 +22,7 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
     machine: ManagedMachineFullV1;
     invoke: ManagedNativeInvocation;
     io?: ManagedNativeInvocationIO;
-    guestStartup?: Readonly<{ channel: PublicReleaseRingLabel; transport: MachineProvisionerContributionV1['bootstrapTransport'] }>;
+    guestStartup?: Readonly<{ transport: MachineProvisionerContributionV1['bootstrapTransport'] }>;
     waitForObservation?(): Promise<unknown>;
 }>): Promise<Readonly<{ result: ReturnType<typeof MachineProvisionerPowerResultV1Schema.parse>; observation?: ProviderObservationV1;
     guestStartupError?: ManagedMachineControllerError }>> {
@@ -64,14 +61,7 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
             const { home: guestHome } = await resolveManagedNativeGuestStartup(carrier, request => native.exec(request), io?.signal);
             // Enrollment can fall back to the installed CLI's process when the
             // native guest has no service manager. The daemon owns start idempotency.
-            const defaultBinaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli',
-                channel: input.guestStartup.channel, remoteHomeDir: guestHome?.happyHomeDir });
-            const fallbackBinaryPath = guestHome ? undefined : resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli',
-                channel: input.guestStartup.channel, remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME });
-            await startManagedNativeGuestDaemon({ native,
-                channel: input.guestStartup.channel, guestHome, signal: io?.signal,
-                binaryPath: defaultBinaryPath,
-                ...(fallbackBinaryPath ? { fallbackBinaryPath } : {}) });
+            await startManagedNativeGuestDaemon({ native, guestHome, signal: io?.signal });
             return power;
         } catch (error) {
             return { ...power, guestStartupError: error instanceof ManagedMachineControllerError ? error

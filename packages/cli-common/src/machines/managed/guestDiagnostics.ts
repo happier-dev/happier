@@ -3,17 +3,15 @@ import type { ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/m
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { BugReportMachineDiagnosticsSnapshotSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
-import { buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
-import { resolveRemoteInstalledFirstPartyBinaryPath } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
+import { buildDedicatedDaemonInvocationCommand, buildInstalledHappierInvocationCommand } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DoctorSnapshotSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 /** Explicit finite read: the installed collector owns selection, redaction and tail budgets. */
 export async function readManagedGuestDiagnostics(input: Readonly<{
     machine: ManagedMachineFullV1; requesterAccountId: string | undefined; requestId?: string;
     transport: MachineProvisionerContributionV1['bootstrapTransport'];
-    channel: PublicReleaseRingLabel; native?: Pick<ManagedNativeBootstrapIO, 'exec'>; signal?: AbortSignal;
+    native?: Pick<ManagedNativeBootstrapIO, 'exec'>; signal?: AbortSignal;
 }>): Promise<ManagedGuestDiagnosticsV1> {
     const unavailable = (code: string, phase: string, exitCode?: number): ManagedGuestDiagnosticsV1 => ({
         status: 'unavailable', code, phase,
@@ -24,11 +22,7 @@ export async function readManagedGuestDiagnostics(input: Readonly<{
     if (!input.machine.enrolledMachineId) return unavailable('guest_not_enrolled', 'guest_identity');
     if (!input.machine.resource || input.transport?.kind !== 'native' || !input.native) return unavailable('provider_unavailable', 'guest_transport');
     const dedicated = input.machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
-    const command = buildRemoteHappierInvocationCommand({
-        binaryPath: resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: input.channel,
-            ...(dedicated ? { remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME } : {}) }),
-        args: ['doctor', '--json', '--include-daemon-log'], channel: input.channel,
-    });
+    const command = buildInstalledHappierInvocationCommand({ args: ['doctor', '--json', '--include-daemon-log'] });
     try {
         input.signal?.throwIfAborted();
         const result = await input.native.exec({ command: dedicated ? buildDedicatedDaemonInvocationCommand(command) : command,
