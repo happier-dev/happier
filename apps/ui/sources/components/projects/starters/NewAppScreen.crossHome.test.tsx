@@ -107,6 +107,7 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
       defaultRef: 'main',
       audience: [],
       createdByAccountId: 'alice-active',
+      owner: { kind: 'account', accountId: 'alice-active' },
     };
     const secondarySource = {
       id: 'source-secondary',
@@ -116,6 +117,7 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
       defaultRef: 'main',
       audience: [],
       createdByAccountId: 'alice-secondary',
+      owner: { kind: 'account', accountId: 'alice-secondary' },
     };
 
     homes.answer(activeServerId, 'GET /v1/projects/sources', {

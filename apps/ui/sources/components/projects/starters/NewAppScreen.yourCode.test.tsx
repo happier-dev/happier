@@ -66,7 +66,7 @@ it("Deploy an app: your code continues to Where it runs inside the dialog, with 
       handleRequest: async (path) =>
         path === '/v1/projects/sources/source-invoices' ? Response.json({
           ok: true, canManage: true, source: { id: 'source-invoices', revision: 2, name: 'invoices',
-            repository, defaultRef: 'main', audience: [], createdByAccountId: 'alice' },
+            repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' },
         }) :
         path.startsWith('/v1/projects/sources')
           ? Response.json({
@@ -79,14 +79,14 @@ it("Deploy an app: your code continues to Where it runs inside the dialog, with 
                   repository,
                   defaultRef: 'main',
                   audience: [],
-                  createdByAccountId: 'alice',
+                  owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice',
                 },
                 {
                   id: 'source-stored',
                   revision: 1,
                   name: 'status page',
                   audience: [],
-                  createdByAccountId: 'alice',
+                  owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice',
                 },
               ],
               coverage: { complete: true, nextCursor: null },
@@ -134,7 +134,7 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
     'updated',
     { handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
-      sources: [{ id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], createdByAccountId: 'alice' }],
+      sources: [{ id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }],
       coverage: { complete: true, nextCursor: null } }) : null },
   );
   try {
@@ -186,8 +186,8 @@ it("a Project's Deploy an app opens with that Project's code already chosen (jou
     'updated',
     { handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
       sources: [
-        { id: 'source-billing', revision: 1, name: 'billing-api', repository, defaultRef: 'main', audience: [], createdByAccountId: 'alice' },
-        { id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], createdByAccountId: 'alice' },
+        { id: 'source-billing', revision: 1, name: 'billing-api', repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' },
+        { id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' },
       ],
       coverage: { complete: true, nextCursor: null } }) : null },
   );

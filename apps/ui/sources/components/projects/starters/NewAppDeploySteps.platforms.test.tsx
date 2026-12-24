@@ -96,7 +96,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         await waitForHomeGovernance(() => expect(readsFor('/v1/projects/sources')).toBe(1));
         await flushHookEffects({ cycles: 8 });
         expect(selectorReads(), 'Setup selector requests before Owner opens').toEqual([1, 0]);
-        await screen.pressByTestIdAsync('project-deployments.draft.project.owner');
+        await screen.pressByTestIdAsync('project-deployments.draft.project.owner.trigger');
         await waitForHomeGovernance(() => expect(selectorReads()).toEqual([1, 1]));
       } finally { await screen.unmount(); }
     } finally { account.dispose(); storage.setState(previous); }

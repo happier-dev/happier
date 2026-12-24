@@ -97,7 +97,7 @@ it.each(['general', 'machine'] as const)(
                   defaultRef: 'main',
                   repository: { provider: github, repository: { nameWithOwner: 'acme/ops-tools', defaultBranch: 'main' }, protocol: 'https' },
                   audience: [],
-                  createdByAccountId: 'artifact-account',
+                  owner: { kind: 'account', accountId: 'artifact-account' }, createdByAccountId: 'artifact-account',
                 },
               });
             }

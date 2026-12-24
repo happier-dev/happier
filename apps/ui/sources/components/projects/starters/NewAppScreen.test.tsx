@@ -45,12 +45,16 @@ const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testk
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { NewAppScreen } = await import('./NewAppScreen');
 const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
+const { HappierNodeOutletView } = await import('@happier-dev/plugin-ui/presentation');
 
-/** The dialog footer's actions; the deploy ask's reveal is drawn beside them (UI-FIDELITY-R5 D1). */
+/** The dialog footer's actions, drawn beside the log's place (d4d43dd9338); the deploy ask's reveal follows them. */
 function footerActions(footer: unknown) {
-  return React.Children.toArray((footer as React.ReactElement<{ children?: React.ReactNode }>).props.children)
-    .find((child): child is React.ReactElement<React.ComponentProps<typeof ModalCardFooterActions>> =>
-      React.isValidElement(child) && child.type === ModalCardFooterActions)!;
+  const outlet = React.Children.toArray((footer as React.ReactElement<{ children?: React.ReactNode }>).props.children)
+    .find((child): child is React.ReactElement<React.ComponentProps<typeof HappierNodeOutletView>> =>
+      React.isValidElement(child) && child.type === HappierNodeOutletView)!;
+  const actions = outlet.props.render!(null) as React.ReactElement<React.ComponentProps<typeof ModalCardFooterActions>>;
+  expect(actions.type).toBe(ModalCardFooterActions);
+  return actions;
 }
 
 describe('New app registry gallery', () => {
@@ -625,6 +629,7 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
                     name: 'storefront',
                     repository: repositoryFor('fathom/storefront'),
                     defaultRef: 'main',
+                    owner: { kind: 'account', accountId: 'alice' },
                     audience: [],
                     createdByAccountId: 'alice',
                   },
@@ -634,6 +639,7 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
                     name: 'billing-api',
                     repository: repositoryFor('fathom/billing-api'),
                     defaultRef: 'main',
+                    owner: { kind: 'account', accountId: 'alice' },
                     audience: [],
                     createdByAccountId: 'alice',
                   },
@@ -681,6 +687,7 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
                   name,
                   repository: repositoryFor(`fathom/${name}`),
                   defaultRef: 'main',
+                  owner: { kind: 'account', accountId: 'alice' },
                   audience: [],
                   createdByAccountId: 'alice',
                 })),

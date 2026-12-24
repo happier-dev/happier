@@ -87,7 +87,7 @@ it.each([
           name: 'invoices',
           defaultRef: 'main',
           audience: [],
-          createdByAccountId: 'account-owner',
+          owner: { kind: 'account', accountId: 'account-owner' }, createdByAccountId: 'account-owner',
           repository: {
             ...selectorFor('acme/invoices'),
             repository: {
@@ -202,7 +202,7 @@ it('narrows Your code to the repositories a search names, without asking any Mac
         name,
         defaultRef: 'main',
         audience: [],
-        createdByAccountId: 'account-owner',
+        owner: { kind: 'account', accountId: 'account-owner' }, createdByAccountId: 'account-owner',
         repository: {
           ...selectorFor(`acme/${name}`),
           repository: {
@@ -306,41 +306,17 @@ it('reads a pasted link as it lands, without Enter, and never asks a Machine abo
   }
 });
 
-// P30-R21: NewAppCodeSources only carries the pasted repository as a draft operand; final reviewed creation persists it
-// through the canonical Sources writer, never on Continue before Where.
-it('persists a pasted repository as a Source through the Sources writer at final review', async () => {
-  const { serverId } = await homeWithAddressReader('https://deploy-your-code-save.test', 'h');
-  const created: unknown[] = [];
-  homes.answer(serverId, 'POST /v1/projects/sources', { select: (input) => {
-    created.push(input);
-    return { body: { ok: true, canManage: true, source: { id: 'source-ops-tools', revision: 1, name: 'ops-tools',
-      repository: selectorFor('acme/ops-tools'), audience: [], createdByAccountId: 'account-owner' } } };
-  } });
-  const account = await captureLazyActionAccountContext(serverId);
-  try {
-    expect(created).toEqual([]);
-    const persisted = await persistPastedRepositorySource({
-      lifetime: account.accountLifetime,
-      selector: selectorFor('acme/ops-tools'),
-    });
-    expect(persisted).toEqual({ ok: true, source: expect.objectContaining({ id: 'source-ops-tools' }) });
-    expect(created).toEqual([expect.objectContaining({ serverId: account.accountLifetime.scope.serverId, name: 'ops-tools',
-      repository: expect.objectContaining({ repository: { nameWithOwner: 'acme/ops-tools' } }) })]);
-  } finally {
-    account.dispose();
-  }
-});
-
-it('attaches a pasted repository to the empty Project that opened Deploy an app at final review', async () => {
+// P30-R21: NewAppCodeSources only carries the pasted repository; the reviewed Project takes it at the final Create,
+// through the canonical Sources writer (4cdfdc113a5).
+it('attaches a pasted repository to the reviewed Project revision, creating no other Project', async () => {
   const { serverId } = await homeWithAddressReader('https://deploy-your-code-in-project.test', 'i');
   await homes.setActionPolicy(serverId, 'projects.sources.update', 'ui', 'allowed');
   const source = { id: 'existing-project', revision: 4, name: 'Field Notes',
-    audience: [], createdByAccountId: 'account-owner' };
+    audience: [], owner: { kind: 'account', accountId: 'account-owner' }, createdByAccountId: 'account-owner' };
   homes.answer(serverId, 'GET /v1/projects/sources', {
     body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } },
   });
-  const reads = vi.fn(() => ({ body: { ok: true as const, canManage: true, source } }));
-  homes.answer(serverId, 'GET /v1/projects/sources/existing-project', { select: reads });
+  homes.answer(serverId, 'GET /v1/projects/sources/existing-project', { body: { ok: true, canManage: true, source } });
   const repository = selectorFor('acme/ops-tools');
   const writes = vi.fn((_input: unknown) => ({ body: { ok: true as const, canManage: true, source: { ...source, revision: 5, repository } } }));
   homes.answer(serverId, 'PATCH /v1/projects/sources/existing-project', {
@@ -351,9 +327,8 @@ it('attaches a pasted repository to the empty Project that opened Deploy an app 
     const persisted = await persistPastedRepositorySource({
       lifetime: account.accountLifetime,
       selector: repository,
-      attachProjectSourceId: source.id,
+      project: source,
     });
-    expect(reads).toHaveBeenCalledOnce();
     expect(persisted).toEqual({ ok: true, source: expect.objectContaining({ id: source.id, name: source.name, repository }) });
     expect(writes.mock.calls.map(([input]) => input)).toEqual([expect.objectContaining({ expectedRevision: source.revision,
       patch: { repository },
