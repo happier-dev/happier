@@ -36,12 +36,17 @@ describe('retained regression Actions', () => {
             await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, deploymentId: 'fixed', comparison: 'clean', changePercent: -45 });
             await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, measure: { ...check.measure, statistic: 'errorRate' },
                 deploymentId: 'fixed', comparison: 'clean', changePercent: 0 });
+            await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, measure: { ...check.measure, statistic: 'errorRate' },
+                deploymentId: 'live', comparison: 'regression', changePercent: null, change: 0.2 });
         } finally { await host.dispose(); }
-        const [opened, ended, other] = published as { checkId: string }[];
+        const [opened, ended, other, fromZero] = published as { checkId: string }[];
         expect(opened).toMatchObject({ serverId: 'home', environmentId: 'env', deploymentId: 'live',
             label: 'checkout POST /checkout p95', outcome: 'regression', changePercent: 80 });
         expect(ended).toMatchObject({ checkId: opened!.checkId, deploymentId: 'fixed', outcome: 'clean' });
         expect(other!.checkId).not.toBe(opened!.checkId);
+        // The window before had no errors, so the alert names the rate itself instead of a relative change.
+        expect(fromZero).toMatchObject({ checkId: other!.checkId, outcome: 'regression', percentFromZero: 20 });
+        expect(fromZero).not.toHaveProperty('changePercent');
     });
 
     it.each(['matched', 'other deployment', 'version conflict'] as const)('reports incident settlement for %s', async outcome => {

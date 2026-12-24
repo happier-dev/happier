@@ -14607,7 +14607,10 @@ alongside the absolute change and retained evidence. It also carries
 worse, which the regression Workflow compares with its threshold. Earlier strict readers
 need matching 0.3 Home, daemon, bundled Action declarations and App on this
 direct cut. Older stored comparison results still parse without the optional
-reason, but not without `worsePercent`; run the comparison again. An already admitted Run follows its frozen Action contract.
+reason, but not without `worsePercent`; run the comparison again. The optional
+`fromZero` (`regression` or `clean`) is the verdict on an error or conversion
+rate that started at zero; a result without it is judged by `worsePercent`
+alone. An already admitted Run follows its frozen Action contract.
 
 Unreleased 0.3 Services Resources support `source.trend: true` on keyed fields,
 optional `trendFacts` in the grouped read input and an optional `trend` on each

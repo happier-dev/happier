@@ -23,7 +23,9 @@ const comparable = { status: defineProtocolLiteral('comparable'), change: define
     changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
     /** How much worse the live release is, whichever way that measure hurts; negative when it got better. */
     worsePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
-    changePercentUnavailableReason: defineProtocolLiteral('zero_baseline').optional() };
+    changePercentUnavailableReason: defineProtocolLiteral('zero_baseline').optional(),
+    /** The verdict on an error or conversion rate that started at zero, where no percentage can decide. */
+    fromZero: defineProtocolUnion([defineProtocolLiteral('regression'), defineProtocolLiteral('clean')]).optional() };
 const inconclusive = { status: defineProtocolLiteral('inconclusive'), reasons: defineProtocolArray(text) };
 const funnelConversion = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),
@@ -88,6 +90,8 @@ export const publishComparisonInputSchema = defineProtocolObject({ serverId: tex
         kind: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
     }, { policy: 'closed' })]),
     deploymentId: text, comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]),
-    changePercent: defineProtocolNumber(),
+    changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
+    /** The absolute change; it is the rate itself when the window before was zero. */
+    change: defineProtocolNumber().optional(),
 }, { policy: 'closed' });
 export const publishComparisonResultSchema = defineProtocolObject({ published: defineProtocolLiteral(true) }, { policy: 'closed' });

@@ -70,9 +70,11 @@ export async function publishDeploymentComparisonNoticeForHost(
     signal: AbortSignal,
 ): Promise<void> {
     const { environment } = detail;
-    const { deploymentId, checkId, label, outcome, changePercent } = comparison;
+    const { deploymentId, checkId, label, outcome, changePercent, percentFromZero } = comparison;
     const recovered = outcome === 'clean';
-    const change = changePercent === undefined ? '' : ` The measured change is ${changePercent > 0 ? '+' : ''}${Math.round(changePercent)}%.`;
+    const change = percentFromZero !== undefined
+        ? percentFromZero === 0 ? ' The measured rate stayed at 0%.' : ` The measured rate went from 0% to ${Number(percentFromZero.toPrecision(2))}%.`
+        : changePercent === undefined ? '' : ` The measured change is ${changePercent > 0 ? '+' : ''}${Math.round(changePercent)}%.`;
     await createCheckNoticeWriter(host)({
         source: { kind: 'host', topic: 'service_health', subject: { kind: 'healthCheck',
             subject: { kind: 'environment', environmentId: environment.id }, checkId } },

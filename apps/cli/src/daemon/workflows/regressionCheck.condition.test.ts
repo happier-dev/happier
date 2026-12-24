@@ -24,10 +24,10 @@ async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', b
   });
 }
 
-function compareLatency(before: number, after: number) {
+function compareRoute(before: number, after: number, statistic: 'p95' | 'errorRate' | 'requests' = 'p95') {
   return compareWindows(basis, windows.map((window, index) => {
     const value = [before, after][index]!;
-    const measurements = { measure: 'p95', unit: 'ms', basis: 'server_requests' as const, value, producers: [],
+    const measurements = { measure: statistic, unit: { p95: 'ms', errorRate: '1', requests: '{request}' }[statistic], basis: 'server_requests' as const, value, producers: [],
       window, completeness: 'complete' as const, reasons: [] };
     return { measurements, evidence: { status: 'up' as const, observedAt: 2000, measurements, evidence: { v: 1 as const, items: [] } } };
   }));
@@ -61,10 +61,22 @@ it.each([
   ['a lower funnel conversion', () => compareProduct('funnelConversion', 100, 60), -40, regression],
   ['a higher funnel conversion', () => compareProduct('funnelConversion', 100, 140), 40, clean],
   ['less product use', () => compareProduct('product', 100, 60), -40, regression],
-  ['a slower route', async () => compareLatency(100, 140), 40, regression],
-  ['a faster route', async () => compareLatency(100, 60), -40, clean],
+  ['a slower route', async () => compareRoute(100, 140), 40, regression],
+  ['a faster route', async () => compareRoute(100, 60), -40, clean],
 ] as const)('judges %s after a deployment in the direction that hurts', async (_name, compare, changePercent, expected) => {
   const result = await compare();
   expect(result).toMatchObject({ status: 'comparable', changePercent: expect.closeTo(changePercent) });
+  expect(await blocksRunFor(result)).toEqual(expected);
+});
+
+it.each([
+  ['first errors after none', async () => compareRoute(0, 0.2, 'errorRate'), regression],
+  ['no errors before or after', async () => compareRoute(0, 0, 'errorRate'), clean],
+  ['a first conversion after none', () => compareProduct('funnelConversion', 0, 100), clean],
+  ['no conversion before or after', () => compareProduct('funnelConversion', 0, 0), clean],
+  ['first requests after none', async () => compareRoute(0, 5, 'requests'), ['compare']],
+] as const)('judges %s although no percentage exists', async (_name, compare, expected) => {
+  const result = await compare();
+  expect(result).toMatchObject({ status: 'comparable', changePercent: null, worsePercent: null });
   expect(await blocksRunFor(result)).toEqual(expected);
 });

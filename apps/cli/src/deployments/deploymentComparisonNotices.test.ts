@@ -65,11 +65,13 @@ async function comparisonHost(alertsEnabled: boolean) {
     }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
         readHost: async () => ({ ...stored.host, credentials: account.credentials }),
         createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
-    const publish = (deploymentId: string, outcome: 'regression' | 'clean', checkId = 'checkout-p95') =>
+    const publish = (deploymentId: string, outcome: 'regression' | 'clean', checkId = 'checkout-p95',
+        measured: { changePercent?: number; percentFromZero?: number } = outcome === 'regression' ? { changePercent: 52.4 } : {}) =>
         service.publishDeploymentComparison({ serverId: 'home', environmentId: environment.id, deploymentId, checkId,
-            label: 'checkout', outcome, ...(outcome === 'regression' ? { changePercent: 52.4 } : {}) });
+            label: 'checkout', outcome, ...measured });
     const notices = () => [...account.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
-    return { push, publish, notices, environment, dispose: () => owners.dispose() };
+    const bodies = () => JSON.stringify([...account.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.body))));
+    return { push, publish, notices, bodies, environment, dispose: () => owners.dispose() };
 }
 
 it('tells the Environment\'s chosen channel about a regression once, reopens it after recovery, and says when it is over', async () => {
@@ -100,6 +102,16 @@ it('tells the Environment\'s chosen channel about a regression once, reopens it 
         await host.publish('fifth', 'regression');
         expect(host.notices()).toEqual([expect.objectContaining({ healthPhase: 'open' })]);
         expect(host.push).toHaveBeenCalledTimes(3);
+    } finally { await host.dispose(); }
+});
+
+it('names the measured rate when the release before had none, instead of inventing a relative change', async () => {
+    const host = await comparisonHost(true);
+    try {
+        await host.publish('second', 'regression', 'checkout-errors', { percentFromZero: 0.25 });
+        expect(host.bodies()).toContain('from 0% to 0.25%');
+        await host.publish('third', 'clean', 'checkout-errors', { percentFromZero: 0 });
+        expect(host.bodies()).toContain('stayed at 0%');
     } finally { await host.dispose(); }
 });
 

@@ -111,12 +111,17 @@ export function compareWindows(
     const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements, retainedExposure);
     const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
     // Product events and conversion hurt when they fall; duration, errors, use and spend hurt when they rise.
-    const fallIsWorse = after!.measurements.basis === 'product_events';
+    const { basis: measuredBasis, measure } = after!.measurements;
+    const fallIsWorse = measuredBasis === 'product_events';
+    const errorRate = measuredBasis !== 'product_events' && measure === 'errorRate' && after!.measurements.unit === '1';
     return comparison.status === 'comparable'
         ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent,
             worsePercent: comparison.changePercent !== null && fallIsWorse ? 0 - comparison.changePercent : comparison.changePercent,
             ...(comparison.changePercentUnavailableReason === undefined ? {}
-                : { changePercentUnavailableReason: comparison.changePercentUnavailableReason }) }
+                : { changePercentUnavailableReason: comparison.changePercentUnavailableReason }),
+            // Any error after none is worse; a conversion rate cannot fall below zero.
+            ...(comparison.changePercent !== null || !errorRate && measure !== 'funnelConversion' ? {}
+                : { fromZero: errorRate && comparison.change > 0 ? 'regression' as const : 'clean' as const }) }
         : { ...evidence, ...comparison };
 }
 

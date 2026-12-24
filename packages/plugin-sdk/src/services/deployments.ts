@@ -103,6 +103,8 @@ export interface DeploymentDatabasesServiceV1 {
         label: string;
         outcome: 'clean' | 'regression';
         changePercent?: number;
+        /** The measured rate itself, in percent, when the window before was zero and no relative change exists. */
+        percentFromZero?: number;
     }>): Promise<void>;
     listTargets(input: DatabaseTargetsListInputV1): Promise<DatabaseTargetsListResultV1>;
     resolve(input: DatabaseOperationInputV1, access: DatabaseOperationClassV1): Promise<DeploymentDatabaseResolutionV1>;

@@ -15,6 +15,7 @@ const publishComparison = (comparison: 'clean' | 'regression', comparisonScope: 
     kind: 'action' as const, id: `publish-${comparison}`, name: 'Report the result', actionId: PUBLISH_COMPARISON_ACTION_ID,
     input: { ...Object.fromEntries(['serverId', 'environmentId', 'serviceName', 'measure'].map(field => [field, configured(field)])),
         deploymentId: result(['liveDeploymentId'], comparisonScope), changePercent: result(['changePercent'], comparisonScope),
+        change: result(['change'], comparisonScope),
         comparison: { kind: 'literal' as const, value: comparison } },
 });
 const settleIncidents = (comparison: 'clean' | 'regression', comparisonScope: number) => ({
@@ -53,10 +54,22 @@ export const TELEMETRY_REGRESSION_WORKFLOW_V1: Omit<PluginWorkflowContributionV1
             { kind: 'if', id: 'comparable', name: 'When both observation windows can be compared',
                 when: { kind: 'all', conditions: [
                     { kind: 'compare', operator: 'eq', left: result(['status']), right: { kind: 'literal', value: 'comparable' } },
-                    { kind: 'compare', operator: 'neq', left: result(['worsePercent']), right: { kind: 'literal', value: null } },
+                    { kind: 'any', conditions: [
+                        { kind: 'compare', operator: 'neq', left: result(['worsePercent']), right: { kind: 'literal', value: null } },
+                        { kind: 'exists', value: result(['fromZero']) },
+                    ] },
                 ] },
                 then: [{ kind: 'if', id: 'regression', name: 'When the authored regression condition matches',
-                    when: { kind: 'compare', operator: 'gt', left: result(['worsePercent'], 1), right: configured('changePercent') },
+                    when: { kind: 'any', conditions: [
+                        { kind: 'all', conditions: [
+                            { kind: 'exists', value: result(['fromZero'], 1) },
+                            { kind: 'compare', operator: 'eq', left: result(['fromZero'], 1), right: { kind: 'literal', value: 'regression' } },
+                        ] },
+                        { kind: 'all', conditions: [
+                            { kind: 'compare', operator: 'neq', left: result(['worsePercent'], 1), right: { kind: 'literal', value: null } },
+                            { kind: 'compare', operator: 'gt', left: result(['worsePercent'], 1), right: configured('changePercent') },
+                        ] },
+                    ] },
                     then: [{ kind: 'group', id: 'handle-regression', name: 'Report, reopen matching incidents and diagnose',
                         body: [publishComparison('regression', 3), settleIncidents('regression', 3)],
                         always: [{ kind: 'step', id: 'diagnose', name: 'Diagnose and verify the regression',

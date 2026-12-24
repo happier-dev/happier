@@ -89,8 +89,11 @@ In unreleased 0.3 development builds, the comparison uses the release serving
 the Environment when the comparison starts. A stopped Environment may still
 have successful deploys in its history and will show an inconclusive comparison.
 A measured zero baseline leaves the before and after measurements available. The comparison explains why a
-percentage change is unavailable. The scheduled Run keeps that result and
-skips the percentage-based diagnosis condition.
+percentage change is unavailable. An error rate that rises from zero always
+counts as a regression, so on low traffic a single error is enough. An error
+rate that stays at zero, or a funnel conversion that starts at zero, counts as
+clean. For every other measure, the scheduled Run keeps the result and takes no
+further step.
 Check the selected service, reported version and retained window before
 relying on a comparison.
 
