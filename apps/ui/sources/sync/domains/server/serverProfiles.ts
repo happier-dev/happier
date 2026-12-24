@@ -154,7 +154,9 @@ let activeServerGeneration = 0;
 // from the native publication generation, whose narrower lease target excludes
 // shareable/presentation facts from its release fencing.
 let activeRuntimeTargetGeneration = 0;
-const activeServerListeners = new Set<(snapshot: ActiveServerSnapshot) => void>();
+/** Another tab chose the Home this one now follows: nobody asked for it here. */
+type ActiveServerChange = Readonly<{ followsOtherTab: boolean }>;
+const activeServerListeners = new Set<(snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void>();
 let activeServerSnapshotCache: ActiveServerSnapshot | null = null;
 /**
  * The one focused-Home transport publication. It is either URL-addressed (an
@@ -252,7 +254,7 @@ function ensureWebPersistedStateObserver(): void {
             || previousState.activeServerId !== nextState.activeServerId
             || previousState.activeServerIdIsExplicit !== nextState.activeServerIdIsExplicit
         ) {
-            emitActiveServerChanged(previousSnapshot);
+            emitActiveServerChanged(previousSnapshot, { fromOtherTab: true });
         }
     });
 }
@@ -1941,7 +1943,7 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
 
 function emitActiveServerChanged(
     previous: ActiveServerSnapshot | null,
-    options: Readonly<{ force?: boolean }> = {},
+    options: Readonly<{ force?: boolean; fromOtherTab?: boolean }> = {},
 ): void {
     let next = getActiveServerSnapshot();
     const revisionChanged = previous !== null
@@ -1984,7 +1986,9 @@ function emitActiveServerChanged(
     }
     activeServerGeneration += 1;
     const emitted: ActiveServerSnapshot = getStableActiveServerSnapshot({ ...next, generation: activeServerGeneration });
-    notifyIndependentListeners(activeServerListeners, [emitted], 'active_server_changed');
+    const followsOtherTab = options.fromOtherTab === true && previous !== null
+        && !areServerProfileIdentifiersEquivalent(previous.serverId, emitted.serverId);
+    notifyIndependentListeners(activeServerListeners, [emitted, { followsOtherTab }], 'active_server_changed');
 }
 
 export function listServerProfiles(): ServerProfile[] {
@@ -3136,7 +3140,7 @@ export function getActiveServerSnapshot(): ActiveServerSnapshot {
     return snapshot;
 }
 
-export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot) => void): () => void {
+export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void): () => void {
     // Establish the comparison basis before the web storage observer can receive
     // its first cross-tab write. Subscription itself does not publish.
     getActiveServerSnapshot();

@@ -18,6 +18,7 @@ import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUr
 import { subscribeAuthCredentialsInvalidation } from '@/sync/runtime/orchestration/authCredentialsInvalidation';
 import { captureHomeCredentialReadSuccessor, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { log } from '@/log';
+import { Modal } from '@/modal/ModalManager';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type {
     AccountEncryptionFirstKeyCredentialPersistenceOptions,
@@ -666,10 +667,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     }, [refreshFromActiveServer]);
 
     useEffect(() => {
-        const unsubscribe = subscribeActiveServer((snapshot) => {
+        const unsubscribe = subscribeActiveServer((snapshot, change) => {
             const serverKey = resolveActiveServerKey(snapshot);
             if (activeServerKeyRef.current === serverKey) return;
             activeServerKeyRef.current = serverKey;
+            // Another tab switched Homes: open dialogs still show the Account that leaves. A switch asked for
+            // here keeps them, because the dialog in front is the one that asked.
+            if (change?.followsOtherTab) Modal.hideAll();
             fireAndForget(refreshFromActiveServer(), { tag: 'AuthContext.refreshFromActiveServer' });
         });
         // Cold restore can learn a newer Home descriptor before the listener mounts.

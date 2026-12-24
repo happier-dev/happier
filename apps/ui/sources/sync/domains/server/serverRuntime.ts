@@ -35,7 +35,7 @@ export function getActiveServerSnapshot(): ActiveServerSnapshot {
     return getSnapshotFromProfiles();
 }
 
-export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot) => void): () => void {
+export function subscribeActiveServer(listener: Parameters<typeof subscribeFromProfiles>[0]): () => void {
     return subscribeFromProfiles(listener);
 }
 

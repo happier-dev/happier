@@ -405,6 +405,80 @@ describe('AuthContext with the production connection manager', () => {
     });
 
     it.each([
+        { name: 'closes the dialogs of the Home it leaves when another tab switches', from: 'another-tab', open: [] },
+        { name: 'keeps the dialog that switches the Home itself', from: 'this-tab', open: ['add-home'] },
+    ] as const)('$name', async ({ from, open }) => {
+        restoreStorage = installLocalStorageMock().restore;
+        restoreLocks = installWebLockManagerMock().restore;
+        const windowEvents = new EventTarget();
+        vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' }, localStorage: globalThis.localStorage,
+            addEventListener: windowEvents.addEventListener.bind(windowEvents), removeEventListener: windowEvents.removeEventListener.bind(windowEvents) });
+        vi.stubGlobal('document', {});
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (!['https://a.example.test', 'https://b.example.test'].includes(url.origin)) {
+                throw new Error(`Unexpected Home request origin: ${url.origin}`);
+            }
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+            if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
+            if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
+                encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
+            } }));
+            return new Response('{}', { status: 404 });
+        });
+
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const homeA = await profiles.upsertServerProfile({ serverUrl: 'https://a.example.test', name: 'Home A' });
+        const homeB = await profiles.upsertServerProfile({ serverUrl: 'https://b.example.test', name: 'Home B' });
+        await profiles.setActiveServerId(homeA.id, { scope: 'device' });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const homeACredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' };
+        const homeBCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWIifQ.signature' };
+        expect(await TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id }, homeACredentials)).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, homeBCredentials)).toBe(true);
+        const connection = await import('@/sync/runtime/orchestration/connectionManager');
+        await connection.switchConnectionToActiveServer();
+        const { Modal } = await import('@/modal/ModalManager');
+        // Only the presentation is external; the manager and the switch owners are real.
+        const dialogs = new Set<string>();
+        const releasePresentation = Modal.registerProvider({ isRoot: true, showModal: () => { dialogs.add('add-home'); return 'add-home'; },
+            hideModal: id => { dialogs.delete(id); }, hideAllModals: () => { dialogs.clear(); }, updateCustomModalProps: () => {} });
+        const { AuthProvider, getCurrentAuth } = await import('./AuthContext');
+        const screen = await renderScreen(React.createElement(AuthProvider, {
+            initialCredentials: homeACredentials, children: React.createElement(React.Fragment, null),
+        }));
+        try {
+            await act(async () => { await connection.switchConnectionToActiveServer(); });
+            Modal.show({ component: () => null, props: {} });
+            const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
+            await act(async () => {
+                if (from === 'this-tab') {
+                    await setActiveServerAndSwitch({ serverId: homeB.id, scope: 'device' });
+                    return;
+                }
+                const { MMKV } = await import('react-native-mmkv');
+                const { readStorageScopeFromEnv, scopedStorageId } = await import('@/utils/system/storageScope');
+                const id = scopedStorageId('server-profiles', readStorageScopeFromEnv());
+                const profilesStorage = new MMKV({ id });
+                profilesStorage.set('server-state-v1', JSON.stringify({ ...JSON.parse(profilesStorage.getString('server-state-v1')!), activeServerId: homeB.id }));
+                const key = `${id}:server-state-v1`;
+                windowEvents.dispatchEvent(Object.assign(new Event('storage'), { key }));
+                await vi.waitFor(() => expect(connection.getAppliedActiveServerId()).toBe(homeB.id));
+            });
+            expect(getCurrentAuth()?.credentials).toMatchObject(homeBCredentials);
+            expect([...dialogs]).toEqual(open);
+        } finally {
+            releasePresentation();
+            await screen.unmount();
+        }
+    });
+
+    it.each([
         { name: 'approved focused sign-out', entrypoint: 'approval' },
         { name: 'reverse-dispatched focused sign-out', entrypoint: 'reverse' },
         { name: 'unrelated reverse-dispatch scope loss', entrypoint: 'reverse-loss' },
