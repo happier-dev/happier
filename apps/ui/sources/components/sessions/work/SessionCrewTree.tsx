@@ -71,6 +71,8 @@ type CrewTreeControls = Readonly<{
     sessionId: string;
     /** The Agent of the Session these rows belong to, for work that names no Agent of its own. */
     leadAgentId?: string | null;
+    /** Whether every report of this Session is read, so a Session row without a start is known to have none. */
+    reportsRead: boolean;
     onOpenItem: (item: WorkItem) => void;
     readRun: (item: WorkItem) => CrewTreeRun | null;
     renderArchivedAction: (item: WorkItem) => React.ReactNode;
@@ -124,12 +126,12 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
 }
 
 /**
- * Who has not started. Sessions are known by their relation; whether a Subagent ran is known only from its
- * Session's Run list, so until that answers nothing is claimed about it.
+ * Who has not started. Sessions are known by their relation, once every report is read; whether a Subagent ran is
+ * known only from its Session's Run list. Until each answers nothing is claimed about it.
  */
-function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ sessionId: string; serverId: string; enabled?: boolean }>) {
+function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ sessionId: string; serverId: string; reportsRead: boolean; enabled?: boolean }>) {
     const listAnswered = useSessionRunListAnswered({ sessionId: address.sessionId, serverId: address.serverId, enabled: address.enabled ?? true });
-    return listAnswered ? rows : rows.filter(({ row }) => row.as === 'session');
+    return rows.filter(({ row }) => row.as === 'session' ? address.reportsRead : listAnswered);
 }
 
 /** "Writer and Scout haven't started": one sentence at the tree's edge, opening to their rows. */
@@ -230,7 +232,7 @@ function CrewStart(props: CrewTreeControls & Readonly<{
             {expanded ? <>
                 {started.map((branch, index) => <CrewBranch key={branch.row.rowId} {...props} branch={branch} parentKey={item.key}
                     place={childPlace(props.place, index, started.length + (props.presented ? 1 : 0))} />)}
-                {props.presented ? <CrewBranchActivity sessionId={sessionId} agentId={item.agentId} serverId={props.serverId} pending={pending}
+                {props.presented ? <CrewBranchActivity sessionId={sessionId} agentId={item.agentId} serverId={props.serverId} reportsRead={props.reportsRead} pending={pending}
                     place={props.place} before={started.length} /> : null}
             </> : null}
         </ExpandableItem>
@@ -252,7 +254,7 @@ function CrewRunRow({ run, sessionId, serverId, ...header }: Readonly<{ run: Cre
 
 /** Only an opened branch mounts the narrow owner. The Work pane already owns the lead's activity. */
 function CrewBranchActivity(props: Readonly<{
-    sessionId: string; agentId: string | null; serverId: string; pending: readonly SessionCrewTreeRow[];
+    sessionId: string; agentId: string | null; serverId: string; reportsRead: boolean; pending: readonly SessionCrewTreeRow[];
     /** The opened row's place, and how many of its children were drawn above these. */
     place: TreePlace; before: number;
 }>) {
@@ -267,7 +269,7 @@ function CrewBranchActivity(props: Readonly<{
         if (node?.row.as === 'subagent') started.add(node.row.rowId);
     }
     const unstarted = useNotStarted(pending.filter(node => !started.has(node.row.rowId)),
-        { sessionId, serverId, enabled: session !== null && session.metadataProjection !== 'displayOnly' });
+        { sessionId, serverId, reportsRead: props.reportsRead, enabled: session !== null && session.metadataProjection !== 'displayOnly' });
     const count = props.before + activity.entries.length + (unstarted.length > 0 ? 1 : 0);
     const rows = activity.entries.map((entry: AgentActivityEntry, index) => {
         const node = entry.crewRowId === undefined ? undefined : pendingById.get(entry.crewRowId);

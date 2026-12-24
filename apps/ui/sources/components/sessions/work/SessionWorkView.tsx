@@ -54,7 +54,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useStorage } from '@/sync/domains/state/storage';
 import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
-import { useSessionTranscriptLoaded } from '@/sync/store/hooks';
+import { useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -478,6 +478,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
         const report = selectSessionViewShellSessionForRouteState(state, id, sessionServerId);
         return report ? readSessionOwnerMetadataView(report) : null;
     })), { sessions: crewReportIds });
+    // The Home counts this Session's reports before the App has read them; each then says which row it is.
+    const liveReportCount = useSessionSelector(props.sessionId, sessionServerId, lead =>
+        (lead?.managedSessions?.total ?? 0) - (lead?.managedSessions?.archived ?? 0));
+    const crewReportsRead = !archivedReports.loading && crewReportMetadata.every(metadata => metadata !== null)
+        && (projection?.sessions ?? EMPTY_ITEMS).filter(item => item.parentKey === null).length >= liveReportCount;
     const rowIdByItemKey = React.useMemo(() => {
         const ids = new Map<string, string>();
         if (!hasCrew) return ids;
@@ -761,6 +766,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             sessionId={props.sessionId}
                             serverId={sessionServerId}
                             presented={presented}
+                            reportsRead={crewReportsRead}
                             onOpenItem={openItem}
                             readRun={readCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}

@@ -264,6 +264,20 @@ describe('phone Work List → Map', () => {
             expect(row()).not.toBeNull();
             expect(screen.findHostByTestId('session-work-state-working')).toBeNull();
             expect(activity()).toBeNull();
+            // The Home counts a report the App has not read yet, then the App knows it but not what it is: nobody is
+            // called not started until every report is read.
+            const pending = () => screen.findHostByTestId('session-crew-pending');
+            const show = (sessions: Record<string, typeof lead>) => act(async () => storage.setState({ sessions }));
+            const managed = (total: number, archived = 0) => ({ ...lead, managedSessions: {
+                total, working: 0, needsYou: 0, stalled: 0, archived, finished: 0, attentionPrimary: null,
+            } });
+            await show({ lead: managed(1) });
+            expect(pending()).toBeNull();
+            await show({ lead: managed(1), builder: { ...child, metadata: null } });
+            expect(pending()).toBeNull();
+            await show({ lead: managed(1, 1) });
+            expect(pending()).not.toBeNull();
+            await show({ lead, builder: child });
             await pressTestInstanceAsync(row()!);
             expect(activity()).not.toBeNull();
             await pressTestInstanceAsync(row()!);
