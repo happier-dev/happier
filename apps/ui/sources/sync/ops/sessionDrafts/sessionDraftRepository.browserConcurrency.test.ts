@@ -127,7 +127,7 @@ describe('Sessions sharing browser draft storage', () => {
         const atHome: string[] = [];
         const home: SessionDraftRepositoryTransport = {
             read: async () => ({ status: 'absent' }),
-            list: async () => ({ records: [], nextCursor: null }),
+            list: async () => ({ items: [] }),
             mutate: async ({ address, content }) => {
                 atHome.push(address.kind === 'session' ? address.sessionId : address.kind);
                 return { status: 'updated', record: { address, content, createdAt: 1, updatedAt: 1, revision: 1 } };
@@ -163,7 +163,7 @@ describe('Sessions sharing browser draft storage', () => {
         let held: SessionDraftRecordV2 | null = null;
         const home: SessionDraftRepositoryTransport = {
             read: async () => held ? { status: 'present', record: held } : { status: 'absent' },
-            list: async () => ({ records: held ? [held] : [], nextCursor: null }),
+            list: async () => ({ items: held ? [held] : [] }),
             mutate: async ({ address, content, expectedRevision }) => {
                 if (expectedRevision !== (held?.revision ?? 'absent')) return { status: 'conflict', current: held ?? { status: 'absent' } };
                 held = { address, content, createdAt: 1, updatedAt: 1, revision: (held?.revision ?? 0) + 1 };
