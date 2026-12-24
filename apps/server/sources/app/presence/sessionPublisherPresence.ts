@@ -1,5 +1,5 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
-import { readInheritedUndispatchedPendingInTx } from '@/app/session/pending/retainedPendingContext';
+import { blockUnprovenPendingClaimsInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -65,7 +65,7 @@ import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterComm
 import { scheduleHomePublisherRetirement, schedulePresenceDeadline } from './timeout';
 import { publishPresenceDeadline } from './presenceRedisQueue';
 import { publishSessionPublisherClose } from './publishSessionPublisherClose';
-import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import {
     mapPendingActivationAuthorization,
@@ -918,54 +918,8 @@ export function createSessionPublisherPresence(options: Readonly<{
         // context, or a message it still prepares. Keep that custody in place. Without the host's exact local evidence,
         // a claim may already have been represented in a provider invocation.
         const retainedLocalIds = await readInheritedUndispatchedPendingInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
-        let inheritedCount = 0;
-        if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
-            const updated = await tx.sessionPendingMessage.updateMany({
-                where: {
-                    sessionId: binding.sessionId,
-                    status: "queued",
-                    deliveryState: "delivering",
-                    ...(retainedLocalIds.length ? { localId: { notIn: retainedLocalIds } } : {}),
-                },
-                data: {
-                    deliveryState: "blocked",
-                    deliveryBlockedReason: "delivery_outcome_uncertain",
-                    ...("kind" in binding && binding.uncertainInputIssueV1
-                        ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(binding.uncertainInputIssueV1) }
-                        : {}),
-                },
-            });
-            inheritedCount = updated.count;
-        } else {
-            const retainedSet = new Set(retainedLocalIds);
-            const deliveringRows = await tx.sessionPendingMessage.findMany({
-                where: {
-                    sessionId: binding.sessionId,
-                    status: "queued",
-                    deliveryState: "delivering",
-                },
-                select: { id: true, localId: true },
-            });
-            const toBlockIds = deliveringRows
-                .filter((row) => row.localId === null || !retainedSet.has(row.localId))
-                .map((row) => row.id);
-            for (const idChunk of portableQueryChunks({ values: toBlockIds, bindingsPerValue: 1, fixedBindings: 5 })) {
-                const updated = await tx.sessionPendingMessage.updateMany({
-                    where: {
-                        id: { in: [...idChunk] },
-                        sessionId: binding.sessionId,
-                        status: "queued",
-                        deliveryState: "delivering",
-                    },
-                    data: {
-                        deliveryState: "blocked",
-                        deliveryBlockedReason: "delivery_outcome_uncertain",
-                    },
-                });
-                inheritedCount += updated.count;
-            }
-        }
-        const inherited = { count: inheritedCount };
+        const inheritedCount = await blockUnprovenPendingClaimsInTx(tx, binding.sessionId, retainedLocalIds,
+            "kind" in binding && binding.uncertainInputIssueV1 ? projectSessionRuntimeIssueMetadataV1(binding.uncertainInputIssueV1) : undefined);
         // Only the retiring host's exact pre-dispatch proof permits reuse of
         // this input. A frozen claim or historical disposal reason is not proof.
         const undispatched = await tx.sessionPendingMessage.updateMany({
@@ -983,7 +937,7 @@ export function createSessionPublisherPresence(options: Readonly<{
             pendingBlockedCount: number;
             pendingVersion: number;
         }> | undefined;
-        if (inherited.count > 0 || undispatched.count > 0) {
+        if (inheritedCount > 0 || undispatched.count > 0) {
             const pendingCounts = await tx.sessionPendingMessage.groupBy({
                 by: ["deliveryState"],
                 where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued" },
@@ -1354,7 +1308,12 @@ export function createSessionPublisherPresence(options: Readonly<{
     });
 
     const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding; ownedStopBound?: boolean }>) => captureMachineStop(params);
-    const captureMachineSessionTerminal = captureMachineStop;
+    /** The computer asks only after the runner's process ended. */
+    const captureMachineSessionTerminal: typeof captureMachineStop = async params => {
+        const captured = await captureMachineStop(params);
+        if (captured.status === "already_inactive") await settleEndedRunnerPendingClaims(params.binding);
+        return captured;
+    };
 
     const finalizeExplicitMachineStop = async (params: Readonly<{
         target: ExplicitMachineStopTarget;
@@ -1369,15 +1328,19 @@ export function createSessionPublisherPresence(options: Readonly<{
     const finalizeMachineSessionTerminal = async (params: Readonly<{
         target: MachineSessionTerminalTarget;
         installedMachineCustody?: InstalledMachineTerminalCustody;
-    }>): Promise<CloseSessionPublisherResult> => await closeBinding({
-        binding: params.target.binding,
-        authority: params.target.authority,
-        mutationId: params.target.authority.kind === "generation"
-            ? `machine-session-terminal:generation:${params.target.authority.publisherGeneration}`
-            : `machine-session-terminal:legacy-heartbeat:${params.target.authority.committedFence.getTime()}`,
-        settleLatestTurn: false,
-        installedMachineCustody: params.installedMachineCustody,
-    });
+    }>): Promise<CloseSessionPublisherResult> => {
+        const closed = await closeBinding({
+            binding: params.target.binding,
+            authority: params.target.authority,
+            mutationId: params.target.authority.kind === "generation"
+                ? `machine-session-terminal:generation:${params.target.authority.publisherGeneration}`
+                : `machine-session-terminal:legacy-heartbeat:${params.target.authority.committedFence.getTime()}`,
+            settleLatestTurn: false,
+            installedMachineCustody: params.installedMachineCustody,
+        });
+        if (closed.status === "closed" || closed.status === "already_inactive") await settleEndedRunnerPendingClaims(params.target.binding);
+        return closed;
+    };
 
     const closePublisher = (params: Readonly<{ socket: object }>): Promise<CloseSessionPublisherResult> => {
         const existing = closeResults.get(params.socket);

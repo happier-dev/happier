@@ -18,7 +18,7 @@ import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingClaimCustodySchema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, PendingDeliveryRecoveryV1Schema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingResetStartSetInputV1Schema, SessionPendingActionSetResultV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type SessionPendingActionSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1106,6 +1106,8 @@ export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     requestedAction?: PendingRequestedActionV1;
     /** When Home accepted the message, on Home's clock. */
     createdAt?: number;
+    /** Home permits a copy of this uncertain message under a new identity. */
+    canSendAsNew?: true;
 }>;
 
 type ResolvePendingQueueAuthorizationHeaders = (request: Readonly<{
@@ -1184,7 +1186,8 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
         const requestedAction = PendingRequestedActionV1Schema.safeParse(record.requestedAction);
         entries.push({ localId, status: deliveryStatus.status, deliveryStatus,
             ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
-            ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}) });
+            ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}),
+            ...(PendingDeliveryRecoveryV1Schema.safeParse(record.recovery).data?.canSendAsNew ? { canSendAsNew: true as const } : {}) });
     }
     return entries;
 }

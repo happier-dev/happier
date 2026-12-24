@@ -247,6 +247,11 @@ close-time write supplies no replay proof, so replacement keeps the uncertainty
 guard. This development correction requires the composed CLI/daemon replay on
 the loaded runtime; source tests alone do not certify it.
 
+When the computer reports that a runner ended and no other runner has the
+Session, Home settles that runner's unproven claims in the same way, so the
+person can choose at once and not only after another runner registers. A Session
+that moved to another computer keeps its claims there.
+
 ## Explicit actions during live settlement (0.3 development)
 
 On an ordinary Machine-hosted Session claim, the current publisher can include
@@ -958,6 +963,10 @@ The host claims the replacement through the ordinary Pending wake. Home uses
 the replacement's predecessor to validate any original wait still present in
 the copied envelope. The failed reply stays on the original, and the replacement
 can start its own Turn under the retained requester receipt.
+When the Session is stopped, Send as new by its owner also asks Home to start it,
+as Deliver and resume does; another participant's choice only queues the
+replacement. `session history` and `session.transcript.get` name each uncertain
+message after the newest one, with the commands for the choices it permits.
 Dismiss and Send-as-new support exact Execution Run targets; Mark handled has
 no target-run operation. Withdrawal still reports delivered/unknown custody
 instead of substituting for these explicit recovery decisions. Local outbox

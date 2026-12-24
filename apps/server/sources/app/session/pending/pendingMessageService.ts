@@ -5137,6 +5137,7 @@ export type SendPendingDeliveryAsNewResult =
         recipientCursors: RecipientCursor[];
         badgeAttentionChanged: boolean;
         didWrite: boolean;
+        activationTarget?: PendingActivationTarget;
         newLocalId: string;
       }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "delivery-settlement-conflict" | "identity-conflict" | "internal" };
@@ -5257,13 +5258,21 @@ export async function sendPendingDeliveryAsNew(params: {
                 },
             });
 
+            // Sending it again is the person's own request: a stopped Session starts for it, as for Deliver and resume.
+            const session = await tx.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } });
+            const activationTarget = targetExecutionRunId === null && !session.active ? await armPendingActivationAuthorizationInTx({
+                tx, sessionId, requestId: newLocalId, currentAccess: accessDecision.access, resumeWhenAvailable: true,
+                askedByOwner: accessDecision.access.level === "owner" && !params.authentication.sentByEmbedVisitor,
+            }) : undefined;
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
+                activationTarget,
                 pendingBlockedCountDelta: targetExecutionRunId === null ? -1 : 0,
                 pendingQueueSeq: position,
             });
-            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId };
+            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId,
+                ...(activationTarget ? { activationTarget } : {}) };
         }));
     } catch {
         return { ok: false, error: "internal" };

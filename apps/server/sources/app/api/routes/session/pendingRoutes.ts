@@ -1347,6 +1347,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 pendingVersion: res.pendingVersion,
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
+                ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
             });
             scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,

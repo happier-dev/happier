@@ -2,8 +2,14 @@ import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPub
 import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import type { SessionPublisherBinding } from '@/app/presence/sessionPublisherPresence';
+import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
+import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import type { Prisma } from '@prisma/client';
+import { applyPendingSessionStateChange } from './applyPendingSessionStateChange';
+import { emitPendingChanged } from './publishPendingMutation';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 
 export function readPendingFollowWakeCoalescingSource(inputAdmissionReceipt: unknown): string | undefined {
@@ -36,6 +42,55 @@ export async function readInheritedUndispatchedPendingInTx(
         for (const row of claimed) matched.push(row.localId);
     }
     return matched;
+}
+
+/**
+ * A claim whose runner is gone may already have reached the Agent, so it needs the person's decision.
+ * Only the inputs a surviving runner itself reports as undispatched keep their claim.
+ */
+export async function blockUnprovenPendingClaimsInTx(
+    tx: Tx,
+    sessionId: string,
+    retainedLocalIds: readonly string[] = [],
+    deliveryFailure?: Prisma.InputJsonValue,
+): Promise<number> {
+    const claimed = { sessionId, status: 'queued', deliveryState: 'delivering' } as const;
+    const data = { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
+        ...(deliveryFailure === undefined ? {} : { deliveryFailure }) } as const;
+    if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
+        return (await tx.sessionPendingMessage.updateMany({
+            where: { ...claimed, ...(retainedLocalIds.length ? { localId: { notIn: [...retainedLocalIds] } } : {}) }, data })).count;
+    }
+    const retained = new Set(retainedLocalIds);
+    const ids = (await tx.sessionPendingMessage.findMany({ where: claimed, select: { id: true, localId: true } }))
+        .filter(row => row.localId === null || !retained.has(row.localId)).map(row => row.id);
+    let count = 0;
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 5 })) {
+        count += (await tx.sessionPendingMessage.updateMany({ where: { ...claimed, id: { in: [...chunk] } }, data })).count;
+    }
+    return count;
+}
+
+/**
+ * The computer saw this Session's runner end. When no other runner takes over, nobody else would ever
+ * settle what the dead one had claimed, and the person would keep reading that it is being delivered.
+ */
+export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBinding): Promise<void> {
+    const { sessionId } = binding;
+    const settled = await inTx(async tx => {
+        await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+        const session = await tx.session.findUnique({ where: { id: sessionId },
+            select: { active: true, archivedAt: true, accountId: true, runtimeMachineTarget: true } });
+        if (!session || session.active) return null;
+        // A Session that moved on has its claims with the runner on its new computer.
+        const placed = readRetainedSessionMachineBinding({ ...session, id: sessionId });
+        if (placed && placed.machineId !== binding.machineId) return null;
+        const blocked = await tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId: null,
+            status: 'queued', deliveryState: 'delivering' } });
+        if (await blockUnprovenPendingClaimsInTx(tx, sessionId) === 0) return null;
+        return await applyPendingSessionStateChange({ tx, sessionId, pendingBlockedCountDelta: blocked });
+    });
+    if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
 }
 
 /** Claimed information may stay queued while a natural input omits it from context. */

@@ -9171,6 +9171,37 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await read()).toMatchObject({ active: false, pendingActivationRequestId: 'before-the-reboot', pendingActivationStatus: 'waiting' });
     });
 
+    it.each([
+        { session: 'stopped', chooser: 'owner', starts: true },
+        { session: 'running', chooser: 'owner', starts: false },
+        { session: 'stopped', chooser: 'participant', starts: false },
+    ] as const)('starts a $session Session for a message the $chooser sends as new after a crash: $starts', async ({ session: state, chooser, starts }) => {
+        const owner = await createAccount('crash-owner');
+        const session = await createSession(owner.id);
+        const { machineId, presence } = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await db.machine.update({ where: { id: machineId }, data: { installationId: `install-${machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const person = chooser === 'owner' ? owner : await createAccount('crash-participant');
+        if (person !== owner) await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: person.id, accessLevel: 'edit' });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            const sent = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`, headers, payload: { localId: 'cut-off',
+                targetMachineId: machineId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input' } });
+            expect(sent.statusCode, sent.body).toBe(200);
+            await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id }, data: { deliveryState: 'delivering', providerAction: 'send' } });
+            const captured = await presence.captureMachineSessionTerminal({ binding: { accountId: owner.id, machineId, sessionId: session.id } });
+            if (captured.status !== 'captured') throw new Error(`capture ${captured.status}`);
+            await presence.finalizeMachineSessionTerminal({ target: captured.target });
+            if (state === 'running') await db.session.update({ where: { id: session.id }, data: { active: true } });
+
+            const chosen = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/cut-off/delivery/send-as-new`,
+                headers: { 'x-test-user-id': person.id }, payload: {} });
+            expect(chosen.statusCode, chosen.body).toBe(200);
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingBlockedCount: 0, pendingCount: 1,
+                pendingActivationRequestId: starts ? chosen.json().newLocalId : null, pendingActivationStatus: starts ? 'waiting' : null });
+        });
+    });
+
     it('acknowledges only the exact managed activation owned by Home on Pending enqueue and replay', async () => {
         const { owner, session, controller, guest } = await createManagedPendingFixture();
         const localId = 'accepted-managed-input';

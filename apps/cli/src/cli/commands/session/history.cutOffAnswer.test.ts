@@ -21,12 +21,14 @@ function row(seq: number, role: 'user' | 'agent', text: string) {
 
 /** HTTP is the only substituted boundary. */
 async function readHistory(messages: readonly unknown[], args: readonly string[] = [], options: Readonly<{
-  readTurns?: () => unknown; signal?: AbortSignal;
+  readTurns?: () => unknown; signal?: AbortSignal; waiting?: readonly unknown[];
 }> = {}): Promise<string[]> {
   vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' });
+    const session = { ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' }),
+      ...(options.waiting ? { pendingCount: options.waiting.length, pendingBlockedCount: 1 } : {}) };
+    if (path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: options.waiting ?? [] } };
     if (path === '/v2/sessions') return { status: 200, data: createSessionListResponseFixture([session]) };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
     if (path === `/v1/sessions/${sessionId}/messages`) {
@@ -67,6 +69,20 @@ describe('happier session history after the Session process died mid-answer', ()
       'user: Go on',
       'agent: time there was a fox.',
     ]);
+  });
+
+  it('names the message that may have reached the Agent and what the person can choose', async () => {
+    const uncertain = (localId: string, canSendAsNew: boolean) => ({ localId, status: 'queued', createdAt: 50, recovery: { canSendAsNew },
+      deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } });
+    const lines = await readHistory([row(1, 'user', 'Tell me a story'), row(2, 'agent', 'Once upon a')], [], {
+      waiting: [uncertain('unsure', true), uncertain('awaited', false), { localId: 'behind', status: 'queued', createdAt: 60 }] });
+
+    const [unsure, awaited, ...others] = lines.filter(line => line.includes('--local-id'));
+    expect(others).toEqual([]);
+    const command = (name: string, localId: string) => `happier session pending ${name} --session-id ${sessionId} --local-id ${localId}`;
+    for (const name of ['mark-handled', 'dismiss', 'send-as-new']) expect(unsure).toContain(command(name, 'unsure'));
+    for (const name of ['mark-handled', 'dismiss']) expect(awaited).toContain(command(name, 'awaited'));
+    expect(awaited).not.toContain('send-as-new');
   });
 
   it('gives scripts the reason beside the words', async () => {

@@ -7,7 +7,9 @@ import type { SessionTranscriptGetExternalShareableResultV1, SessionTranscriptGe
 
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
 import { insertCutOffAnswerItems } from './transcript/cutOffAnswerItems';
+import { projectUncertainInputItems } from './transcript/uncertainInputItems';
 import { fetchTranscriptSemanticPage } from './transcript/fetchTranscriptSemanticPage';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import type { TranscriptDirection, TranscriptScope } from './transcript/semanticTranscriptItem';
@@ -288,7 +290,7 @@ export async function getSessionTranscript(
 /** One logical paged read retains its admitted Session and crypto context. */
 export async function getSessionTranscriptWithContext(
   params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot' | 'exactSessionMaterial'>,
-  sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string; ownerMetadata?: unknown }>,
+  sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string; ownerMetadata?: unknown; rawSession?: RawSessionRecord }>,
   historyBudget?: { rowsRemaining: number; payloadBytesSeen: { value: number } },
 ): Promise<GetSessionTranscriptResult> {
   const rollbackRanges = readSessionRollbackRangesV1FromMetadata(sessionTarget.ownerMetadata)?.ranges;
@@ -353,8 +355,21 @@ export async function getSessionTranscriptWithContext(
     if (historyBudget) historyBudget.rowsRemaining -= page.diagnostics.rawRowsScanned;
     // Forward reads follow new rows as they arrive; only a read back through history joins the Turns.
     const readsHistory = params.includeEvents === true && params.messageId === undefined
-      && normalizeDirection(params.direction) === 'before' && page.items.length > 0;
-    const turns = readsHistory
+      && normalizeDirection(params.direction) === 'before';
+    const uncertainInputs = readsHistory && !params.cursor && (sessionTarget.rawSession?.pendingBlockedCount ?? 0) > 0
+      ? await listPendingQueueV2DeliveryStatusesFromServer({
+        token: params.credentials.token,
+        sessionId: sessionTarget.sessionId,
+        ...(params.resolveAuthorizationHeaders
+          ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      }).catch(() => {
+        params.signal?.throwIfAborted();
+        return [];
+      })
+      : [];
+    const turns = readsHistory && page.items.length > 0
       ? (await fetchSessionTurnsProjection({
         token: params.credentials.token,
         sessionId: sessionTarget.sessionId,
@@ -372,10 +387,10 @@ export async function getSessionTranscriptWithContext(
       ok: true,
       sessionId: sessionTarget.sessionId,
       ...page,
-      items: insertCutOffAnswerItems({
+      items: [...insertCutOffAnswerItems({
         items: page.items, turns, includeRaw,
         ...(params.cursor ? { pageEndSeqExclusive: Number(params.cursor) } : {}),
-      }),
+      }), ...projectUncertainInputItems({ sessionId: sessionTarget.sessionId, pending: uncertainInputs, includeRaw })],
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error ?? '');

@@ -1778,6 +1778,67 @@ describe("session publisher presence on SQLite", () => {
         })).resolves.toEqual({ active: false, publisherGenerationLastActiveAt: null });
     });
 
+    it.each([
+        ['its connection still open', 'captured'],
+        ['its connection already closed', 'already_inactive'],
+    ] as const)('lets the person decide about a message whose runner died and is not started again (%s)', async (_order, expected) => {
+        const { binding } = await seed();
+        const presence = createSessionPublisherPresence();
+        const socket = {};
+        expect(await presence.registerPublisher({ socket, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } }))
+            .toMatchObject({ status: 'registered' });
+        const row = (localId: string, position: number, deliveryState: 'delivering' | null) => ({ sessionId: binding.sessionId,
+            authorAccountId: binding.accountId, localId, content: { t: 'encrypted' as const, c: localId }, requestedAction: { v: 1 as const, kind: 'enqueue' as const },
+            status: 'queued' as const, deliveryState, providerAction: deliveryState ? 'send' as const : null, position });
+        await db.sessionPendingMessage.createMany({ data: [row('taken', 1, 'delivering'), row('waiting', 2, null)] });
+        await db.session.update({ where: { id: binding.sessionId }, data: { pendingCount: 2 } });
+        const read = async () => ({
+            rows: await db.sessionPendingMessage.findMany({ where: { sessionId: binding.sessionId }, orderBy: { position: 'asc' },
+                select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true } }),
+            ...await db.session.findUniqueOrThrow({ where: { id: binding.sessionId }, select: { active: true, pendingCount: true, pendingBlockedCount: true } }),
+        });
+        if (expected === 'already_inactive') {
+            await presence.closePublisher({ socket });
+            // A lost connection alone proves nothing: the same runner may come back with the message.
+            expect(await read()).toMatchObject({ active: false, pendingBlockedCount: 0, rows: [{ deliveryState: 'delivering' }, { deliveryState: null }] });
+        }
+        const updates = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            const captured = await presence.captureMachineSessionTerminal({ binding });
+            expect(captured.status).toBe(expected);
+            if (captured.status === 'captured') await presence.finalizeMachineSessionTerminal({ target: captured.target });
+            expect(await read()).toEqual({ active: false, pendingCount: 2, pendingBlockedCount: 1, rows: [
+                { localId: 'taken', status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' },
+                { localId: 'waiting', status: 'queued', deliveryState: null, deliveryBlockedReason: null },
+            ] });
+            await vi.waitFor(() => expect(updates.mock.calls.map(([event]) => event.payload.body)).toContainEqual(
+                expect.objectContaining({ t: 'pending-changed', sessionId: binding.sessionId, pendingCount: 2, pendingBlockedCount: 1 })));
+        } finally { updates.mockRestore(); }
+    });
+
+    it('leaves the message of a new runner alone when the end of the old one is reported after the hand-over', async () => {
+        const { binding, fence } = await seed();
+        let now = new Date(fence.getTime() + 10);
+        const presence = createSessionPublisherPresence({ now: () => now });
+        const register = async () => expect(await presence.registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+        await register();
+        const old = await presence.captureMachineSessionTerminal({ binding });
+        if (old.status !== 'captured') throw new Error(`capture ${old.status}`);
+        now = new Date(now.getTime() + 10);
+        await register();
+        await db.sessionPendingMessage.create({ data: { sessionId: binding.sessionId, authorAccountId: binding.accountId, localId: 'taken-by-new',
+            content: { t: 'encrypted', c: 'taken-by-new' }, requestedAction: { v: 1, kind: 'enqueue' }, status: 'queued', deliveryState: 'delivering',
+            providerAction: 'send', position: 1 } });
+        await db.session.update({ where: { id: binding.sessionId }, data: { pendingCount: 1 } });
+
+        expect(await presence.finalizeMachineSessionTerminal({ target: old.target })).toEqual({ status: 'superseded' });
+
+        expect(await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId: binding.sessionId } }))
+            .toMatchObject({ localId: 'taken-by-new', deliveryState: 'delivering', deliveryBlockedReason: null });
+        expect(await db.session.findUniqueOrThrow({ where: { id: binding.sessionId } })).toMatchObject({ active: true, pendingBlockedCount: 0 });
+    });
+
     it("keeps an exact-heartbeat fallback for a publisher registered by an older server", async () => {
         const seeded = await seed();
         const presence = createSessionPublisherPresence();
