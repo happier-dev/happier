@@ -138,8 +138,11 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     }
     if (String(url).endsWith('/project-rows/list') || String(url).endsWith('/project-rows/read')) {
       // Account topology is read with the admitted requester's bearer. A signed
-      // execution root alone does not authorize this Account-private endpoint.
-      if (requestOptions?.headers?.Authorization !== `Bearer ${f.bootstrap.credentials.token}`
+      // execution root alone does not authorize this Account-private endpoint; a
+      // Review step of a signed Run names its own effect for its one Project read.
+      const reviewStepRead = requestOptions?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === 'review.start'
+        && String(url).endsWith('/project-rows/list') && Object.keys(body as object).join() === 'kinds';
+      if (!reviewStepRead && requestOptions?.headers?.Authorization !== `Bearer ${f.bootstrap.credentials.token}`
         && (!accountActionCredentials || requestOptions?.headers?.Authorization !== `Bearer ${accountActionCredentials.token}`)
         && !options.additionalAccountCredentials?.some(credentials => requestOptions?.headers?.Authorization === `Bearer ${credentials.token}`)) {
         return { status: 403, data: { error: 'forbidden' } };

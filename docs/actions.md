@@ -2096,6 +2096,11 @@ owner reads that declaration and retains the root credential ceiling; the child
 route still decides access to the concrete resource. `review.start` declares
 `review.reviewers.set` for its admitted round's requested people. This does not
 grant Review Edit access or admit verdict submission.
+`workflow.run.start` declares `review.start` for a detached Review step. Home then
+admits only the step's Project source rows and its Review record, for the person
+who signed the Run and only through the computer that Start was bound to. It
+starts no Review there and names no computer: the computer that opened the signed
+Start reads the step's Project and computer from the definition.
 `reports.board.digest` declares `artifact.get`, which Home admits only for reading
 a Data View Artifact, so a Data View on the Board reads the same in a direct
 digest as in a scheduled one. The Artifact route still decides whether the

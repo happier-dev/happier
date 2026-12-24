@@ -2847,7 +2847,7 @@ export type ActionExecutorDeps = Readonly<{
    * The Account's opened checkouts as complete refs, for the typed Checkout input's choices. It reads the same
    * private Project rows and admission as `projectsList`, and answers a failure envelope when they are not admitted.
    */
-  projectWorkspaceRefs?: (args: Readonly<{ serverId?: string; includeUsageProjects?: boolean }>, context?: ActionExecutorContext) => Promise<
+  projectWorkspaceRefs?: (args: Readonly<{ serverId?: string; includeUsageProjects?: boolean; actionId?: 'review.start' }>, context?: ActionExecutorContext) => Promise<
     Readonly<{ workspaceRefs: readonly unknown[]; usageProjects?: import('../../usage/usageFilterOptions.js').UsageProjectOptionFacts }>
     | Readonly<{ ok: false; errorCode: string; error: string }>>;
   /**

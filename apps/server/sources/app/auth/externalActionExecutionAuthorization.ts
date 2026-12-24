@@ -5444,6 +5444,33 @@ function isInvokedTriageTaskCreateHttpPurpose(verified: VerifiedSignedChildReque
         && index!.key === 'todo.index' && index!.value !== null && Number.isInteger(index!.version) && index!.version >= -1;
 }
 
+/** An initial Review resolves its Project across source namespaces; no other row kind or namespace choice crosses. */
+function isReviewSourceRowsHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+    return proof.method.toUpperCase() === 'POST' && rows.success && rows.data.serverId === undefined
+        && rows.data.includeAuthoringSession === undefined && rows.data.kinds?.length === 2
+        && rows.data.kinds.includes('workspace-ref') && rows.data.kinds.includes('project-organization')
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data));
+}
+
+/** The stored record a path names is a Review. An update may change a kind, so the request's own kind doesn't decide. */
+async function isStoredReviewHttpPath(path: string): Promise<boolean> {
+    const record = await db.artifact.findUnique({ where: { id: decodeURIComponent(path.split('/')[3]!), deletedAt: null }, select: { kind: true } });
+    return record !== null && decodeArtifactKindV1(record.kind).kindHint === REVIEW_ARTIFACT_KIND_V1;
+}
+
+/** One Review record write; the Artifact route retains requester access, mode and revision CAS. */
+async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
+        ? proof.body as Readonly<Record<string, unknown>> : null;
+    if (body?.reviewMetadata === undefined || decodeArtifactKindV1(body.kind).kindHint !== REVIEW_ARTIFACT_KIND_V1) return false;
+    if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts') {
+        const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+        return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
+    }
+    return isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path);
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
     if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
@@ -5864,8 +5891,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             const { kinds, serverId, includeAuthoringSession } = rows.data;
             const attachedStatus = root === REVIEW_START_ACTION_ID_V1
                 && kinds?.length === 1 && kinds[0] === 'workspace-ref' && serverId === verified.binding.serverIdentityId;
-            const initialSource = kinds?.length === 2 && kinds.includes('workspace-ref')
-                && kinds.includes('project-organization') && serverId === undefined;
+            const initialSource = isReviewSourceRowsHttpPurpose(proof);
             if (includeAuthoringSession !== undefined || !attachedStatus && !initialSource) return false;
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
@@ -5895,15 +5921,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
-        const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
-            ? proof.body as Readonly<Record<string, unknown>> : null;
-        if (body?.reviewMetadata !== undefined && decodeArtifactKindV1(body.kind).kindHint === REVIEW_ARTIFACT_KIND_V1) {
-            if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts') {
-                const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-                return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
-            }
-            if (isArtifactJsonUpdateHttpPurpose(proof)) return true;
-        }
+        if (await isReviewRecordWriteHttpPurpose(proof)) return true;
     }
     if (root === 'review.start' && verified.effectActionId === root && !isRestrictedDetachedReviewStart(verified.binding)
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {
@@ -6240,6 +6258,24 @@ async function isApprovedRepositoryWorkflowTrustMutation(verified: VerifiedSigne
         approvalState: 'executing', deletedAt: null }, select: { kind: true } });
     const { kindHint } = decodeArtifactKindV1(artifact?.kind);
     return kindHint !== null && (kindHint === APPROVAL_ARTIFACT_KINDS_V1.builtIn || isApprovalArtifactSubjectIndexedKindV1(kindHint));
+}
+
+/**
+ * A detached Review step of a signed Run resolves its Project from the requester's own rows and keeps its Review
+ * record. Nothing here starts a Review or names a Machine: the computer that opened the signed Start does both.
+ */
+async function isWorkflowReviewStepHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    if (!verified.boundMachineSigned || proof.sessionRouteTarget) return false;
+    if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    if (!('authentication' in verified.binding)) {
+        const admission = evaluateApiTokenGrantV1({ grant: verified.binding.grant, actionId: REVIEW_START_ACTION_ID_V1 });
+        if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
+    }
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return isReviewSourceRowsHttpPurpose(proof);
+    if (readArtifactGetHttpPurpose(proof) !== null || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return await isStoredReviewHttpPath(proof.path);
+    return await isReviewRecordWriteHttpPurpose(proof);
 }
 
 /** The Run Action owner spends its storage phases without acquiring a worker claim. */
@@ -6757,6 +6793,11 @@ export async function verifyExternalActionDomainExecutionRequest(
         if ('grant' in verified.principal && !evaluateApiTokenGrantV1({ grant: verified.principal.grant,
             actionId: verified.binding.actionId, automationId, target: verified.target,
             targetMachineId: verified.binding.machineId }).ok) return refuse('automation_run_now_grant');
+    } else if (verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && verified.effectActionId === REVIEW_START_ACTION_ID_V1) {
+        if (!await isWorkflowReviewStepHttpPurpose(verified, { ...proof,
+            onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } })) {
+            return refuse(accountHttpRefusal ?? 'workflow_run_purpose', accountHttpFailure);
+        }
     } else if ((isWorkflowRunActionIdV1(verified.binding.actionId) || verified.signedChildPurpose.sibling.reviewWorkflowAction)
         && !admittedReadRootRequesterGet) {
         if (!isWorkflowRunActionHttpPurpose(verified, proof)) return refuse('workflow_run_purpose');

@@ -44,7 +44,7 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
   } else if (!sessionId && deps.projectWorkspaceRefs) {
     const project = ctx.workflowStartProject ?? (ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project : undefined);
     const machineId = project?.machineId ?? resolveDetachedRunTargetMachineId(ctx) ?? ctx.agentStartContext?.baseline.machineId;
-    const rows = await deps.projectWorkspaceRefs({ serverId, includeUsageProjects: true }, ctx);
+    const rows = await deps.projectWorkspaceRefs({ serverId, includeUsageProjects: true, actionId: 'review.start' }, ctx);
     if ('ok' in rows && rows.ok === false) throw createActionExecuteFailureError(rows);
     if (!('workspaceRefs' in rows)) throw new RpcError('invalid_action_output', 'invalid_action_output');
     const refs = rows.workspaceRefs.map(ref => WorkspaceRefV1Schema.parse(ref));

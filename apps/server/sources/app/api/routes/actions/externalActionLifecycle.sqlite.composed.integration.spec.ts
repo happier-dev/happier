@@ -301,7 +301,15 @@ describe('installed Session signed lifecycle scope', () => {
             header: 'sealed-header', body: 'sealed-body', expectedHeaderVersion: 0, expectedBodyVersion: 0 });
         expect.soft(await f.verifyRequest('GET', path)).not.toBeNull();
         expect.soft(await f.verifyRequest('POST', '/v1/artifacts', create)).not.toBeNull();
+        // The stored kind decides: an update may not turn another document into a Review.
+        const store = async (artifactId: string, storedKind: string) => await db.artifact.create({ data: { id: artifactId, accountId: f.account.id,
+            kind: storedKind, header: Buffer.from('{}'), headerVersion: 0, body: Buffer.from('{}'), bodyVersion: 0,
+            dataEncryptionKey: Buffer.from('key'), seq: 0 } });
+        await store(id, kind);
+        const otherId = crypto.randomUUID();
+        await store(otherId, encodeArtifactKindV1({ kind: 'other', kindHint: 'prompt_doc.v2' }));
         expect.soft(await f.verifyRequest('POST', path, update)).not.toBeNull();
+        expect.soft(await f.verifyRequest('POST', `/v1/artifacts/${otherId}`, update), 'other document as a Review').toBeNull();
         const envelopes = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse({ artifactId: id,
             expectedDataEncryptionKey: Buffer.alloc(SESSION_DATA_KEY_ENVELOPE_BYTES_V1).toString('base64'),
             recipientKeyEnvelopes: [] });

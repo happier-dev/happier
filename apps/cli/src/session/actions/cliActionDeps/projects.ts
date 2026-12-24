@@ -474,7 +474,7 @@ export function createCliProjectActionDeps(
       const rows = await readAdmittedProjectRows({
         kinds: ['workspace-ref', 'project-organization'],
         ...(args.includeUsageProjects ? {} : { serverId: await resolveProjectHomeIdentity() }),
-      }, context?.signal, context, 'action.options.resolve');
+      }, context?.signal, context, args.actionId ?? 'action.options.resolve');
       if (!rows) return { ok: false, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' };
       const projected = projectProjectListV1({ serverId: widgetHomeId, workspaceRefs: rows.workspaceRefs, organizations: rows.organizations,
         includeHidden: args.includeUsageProjects });

@@ -67,7 +67,7 @@ import { createCliPromptsActionDeps } from './cliActionDeps/prompts';
 import { createCliUsageLimitRecoveryActionDeps } from '@/session/usageLimitRecoveryControls/cliActionDeps';
 import { createCliRolesActionDeps } from './cliActionDeps/roles';
 import { RoleActionRefusalV1, type RawRoleSettingsMutationV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
-import { createCliAdmittedProjectRowsReader } from './cliActionDeps/projectAdmission';
+import { createCliAdmittedProjectRowsReader, resolveSignedChildEffectActionId } from './cliActionDeps/projectAdmission';
 import { createCliWidgetActionDeps } from './cliActionDeps/widgets';
 import { createCliWidgetDefinitionActionDepsV1 } from './widgetDefinitionActionDeps';
 import { createCliExecutionRunActionDeps } from './cliActionDeps/executionRuns';
@@ -2297,7 +2297,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       // Contributed Review records use the native effect so the transport can select requester Account custody.
       const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding
         ? REVIEW_START_ACTION_ID_V1
-        : binding?.actionId ?? REVIEW_START_ACTION_ID_V1;
+        : resolveSignedChildEffectActionId(context, REVIEW_START_ACTION_ID_V1);
       const authorizationHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
         requireAccountStorageHeaders(context, effectActionId, request);
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl

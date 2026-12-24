@@ -11,6 +11,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { logger } from '@/ui/logger';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 export type CliProjectAdmissionFailure = Readonly<{ ok: false; errorCode: string; error: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
 type CliProjectRowsAdmission = CliProjectAdmissionFailure | Readonly<{ ok: true; input: ProjectAccountRowsInput; assertCurrent: () => Promise<void> }>;
 type RequesterArtifactReadOptions = Omit<NonNullable<Parameters<NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']>['readArtifact']>[1]>, 'authorization'>;
@@ -140,6 +141,12 @@ export function createCliProjectAdmission(
   return { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, assertProjectRequesterCustodyCurrent, readProjectRows, readProjectRequesterArtifact };
 }
 
+/** A child effect the signed root declares keeps its own name; every other request spends the root itself. */
+export function resolveSignedChildEffectActionId(context: ActionExecutorContext | undefined, actionId: string): string {
+  const root = context?.externalActionExecutionAuthorization?.binding.actionId;
+  return root === undefined || findActionSpec(root)?.executionChildEffects?.some(effect => effect === actionId) ? actionId : root;
+}
+
 export type CliAdmittedProjectRowsReader = (selection: ProjectAccountRowsSelection, signal: AbortSignal | undefined, context: ActionExecutorContext | undefined, fallbackActionId: string) => Promise<Awaited<ReturnType<typeof readProjectAccountRows>> | null>;
 export function createCliAdmittedProjectRowsReader(
   { widgetHomeId, admitProjectRows, withProjectHome }: Readonly<{
@@ -151,7 +158,7 @@ export function createCliAdmittedProjectRowsReader(
 
   // Admit the finite row read once; the row owner retains HTTP and custody checks.
   const readAdmittedProjectRows = async (selection: ProjectAccountRowsSelection, signal: AbortSignal | undefined, context: ActionExecutorContext | undefined, fallbackActionId: string) => {
-    const admitted = await admitProjectRows(widgetHomeId, context, context?.externalActionExecutionAuthorization?.binding.actionId ?? fallbackActionId, signal);
+    const admitted = await admitProjectRows(widgetHomeId, context, resolveSignedChildEffectActionId(context, fallbackActionId), signal);
     if (!admitted.ok) return null;
     const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
     const rows = await withProjectHome(() => readProjectAccountRows({ ...admitted.input, selection }));
