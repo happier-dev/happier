@@ -16,6 +16,7 @@ import {
 import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { logger } from '@/ui/logger';
 import { ensureGeminiAcpSession } from '../runtime/ensureGeminiAcpSession';
 
 import { createGeminiBackend } from './backend';
@@ -27,11 +28,19 @@ import { findGeminiChatSessionFile } from '../connectedServices/geminiChatSessio
 const filesystem = vi.hoisted(() => ({
   checkpointWithRemovalError: null as string | null,
   failCheckpointPublication: false,
+  directoryWithSyncError: null as string | null,
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const file = await fs.open(...args);
+      if (args[0] === filesystem.directoryWithSyncError) {
+        vi.spyOn(file, 'sync').mockRejectedValue(Object.assign(new Error('Directory sync failed'), { code: 'EIO' }));
+      }
+      return file;
+    },
     async rm(...args: Parameters<typeof fs.rm>) {
       if (args[0] === filesystem.checkpointWithRemovalError) {
         throw Object.assign(new Error('Checkpoint unlink failed'), { code: 'EIO' });
@@ -79,6 +88,7 @@ describe('createGeminiBackend auth method', () => {
   afterEach(() => {
     filesystem.checkpointWithRemovalError = null;
     filesystem.failCheckpointPublication = false;
+    filesystem.directoryWithSyncError = null;
     envScope.restore();
     reloadConfiguration();
     envScope = createEnvKeyScope(envKeys);
@@ -976,7 +986,34 @@ main().catch((error) => {
     });
   }, 20_000);
 
-  it('disposes the outgoing backend even when its checkpoint cannot be saved', async () => {
+  it.skipIf(process.platform === 'win32')('resumes when only the checkpoint directory sync fails after unlink', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const original = createGeminiBackend(options);
+          const { sessionId } = await original.backend.startSession().finally(() => original.backend.dispose());
+          const checkpoints = join(configuration.activeServerDir, 'gemini-journals');
+          const [checkpointDir] = readdirSync(checkpoints);
+          if (!checkpointDir) throw new Error('Missing the saved Gemini checkpoint');
+          const directory = join(checkpoints, checkpointDir);
+          const { backend } = createGeminiBackend(options);
+          try {
+            filesystem.directoryWithSyncError = directory;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+            expect(existsSync(join(directory, 'session-happier.jsonl'))).toBe(false);
+          } finally {
+            filesystem.directoryWithSyncError = null;
+            await backend.dispose();
+          }
+        });
+      });
+    });
+  }, 20_000);
+
+  it.each(['save fails', 'session is being replaced'] as const)('removes the private launch when %s', async (scenario) => {
     await withTempDir('happier-gemini-home-', async (homeDir) => {
       await withTempDir('happier-gemini-project-', async (cwd) => {
         await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
@@ -987,9 +1024,23 @@ main().catch((error) => {
           const cliHomeDir = (backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
           if (!cliHomeDir) throw new Error('Missing private Gemini launch home');
           await backend.startSession();
-          filesystem.failCheckpointPublication = true;
-          await expect(backend.dispose()).resolves.toBeUndefined();
-          expect(existsSync(cliHomeDir)).toBe(false);
+          const warn = vi.spyOn(logger, 'warnFile');
+          try {
+            if (scenario === 'save fails') {
+              filesystem.failCheckpointPublication = true;
+              await expect(backend.dispose()).resolves.toBeUndefined();
+              expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining('Could not save the native conversation checkpoint'),
+                expect.objectContaining({ code: 'ENOSPC' }),
+              );
+            } else {
+              await backend.dispose({ preserveProviderSession: false, saveNativeJournal: false });
+              expect(existsSync(join(configuration.activeServerDir, 'gemini-journals'))).toBe(false);
+            }
+            expect(existsSync(cliHomeDir)).toBe(false);
+          } finally {
+            warn.mockRestore();
+          }
         });
       });
     });

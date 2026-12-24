@@ -8,7 +8,7 @@
  * the --acp flag for ACP mode.
  */
 
-import type { AcpBackend, AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
+import type { AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
 import type { AgentBackend, McpServerConfig, AgentFactoryOptions } from '@/agent/core';
 import { geminiTransport } from '@/backends/gemini/acp/transport';
@@ -130,7 +130,7 @@ export interface GeminiBackendOptions extends AgentFactoryOptions {
  */
 export interface GeminiBackendResult {
   /** The concrete ACP backend; Gemini prompt delivery requires typed submission evidence. */
-  backend: AcpBackend;
+  backend: GeminiAcpBackend;
   /** The concrete model when Gemini is not left to auto-route. */
   model?: string;
   /** Source of the model selection for logging */

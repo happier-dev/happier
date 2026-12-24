@@ -514,12 +514,12 @@ export async function runGemini(opts: {
   let shouldExit = false;
   let geminiBackend: GeminiBackendResult['backend'] | null = null;
   const providerTurnEventSubscription: { unsubscribe: (() => void) | null } = { unsubscribe: null };
-  const disposeGeminiBackend = async (): Promise<void> => {
+  const disposeGeminiBackend = async (options?: Parameters<GeminiBackendResult['backend']['dispose']>[0]): Promise<void> => {
     const backend = geminiBackend;
     if (!backend) return;
     providerTurnEventSubscription.unsubscribe?.();
     providerTurnEventSubscription.unsubscribe = null;
-    await backend.dispose();
+    await backend.dispose(options);
     if (geminiBackend === backend) geminiBackend = null;
   };
   let providerInputConsumer: SessionProviderInputConsumer<GeminiMode, string> | null = null;
@@ -901,7 +901,7 @@ export async function runGemini(opts: {
         permissionHandler.reset();
         
         // Dispose old backend and create new one with new model
-        await disposeGeminiBackend();
+        await disposeGeminiBackend({ preserveProviderSession: false, saveNativeJournal: false });
 
         // Create new backend with new model
         const modelToUse = message.mode?.model === undefined ? undefined : (message.mode.model || null);

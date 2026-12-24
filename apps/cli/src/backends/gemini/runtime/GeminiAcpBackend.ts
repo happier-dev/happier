@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { AcpBackend, type AcpBackendOptions } from '@/agent/acp/AcpBackend';
@@ -20,6 +20,7 @@ import {
 type GeminiResumeSource =
   | Readonly<{ kind: 'local'; happierSessionId: string; configHome: string }>
   | Readonly<{ kind: 'connected'; materializedEnv: Readonly<Record<string, string | undefined>> }>;
+type GeminiDisposeOptions = NonNullable<Parameters<AcpBackend['dispose']>[0]> & Readonly<{ saveNativeJournal?: boolean }>;
 
 export class GeminiAcpBackend extends AcpBackend {
   private readonly cwd: string;
@@ -67,14 +68,14 @@ export class GeminiAcpBackend extends AcpBackend {
       this.liveSessionId = loadedId;
       // The live journal now owns the conversation. A crash must not revive the older copy.
       if (restoredCheckpoint && checkpoint) {
-        const retirement = removeProtectedLocalStateFile(checkpoint);
+        const retirement = this.retireCheckpoint(checkpoint);
         this.journalWork = retirement;
         await retirement;
       }
     });
   }
 
-  override dispose(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
+  override dispose(options?: GeminiDisposeOptions): Promise<void> {
     this.disposal ??= this.saveJournalAndDisposeLaunch(options);
     return this.disposal;
   }
@@ -113,13 +114,24 @@ export class GeminiAcpBackend extends AcpBackend {
     return true;
   }
 
-  private async saveJournalAndDisposeLaunch(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
+  private async retireCheckpoint(checkpoint: string): Promise<void> {
+    try {
+      await removeProtectedLocalStateFile(checkpoint);
+    } catch (error) {
+      // The unlink can succeed before directory sync fails. If the file is gone, the loaded session is still usable.
+      const removed = await lstat(checkpoint).then(() => false, (failure: NodeJS.ErrnoException) => failure.code === 'ENOENT');
+      if (!removed) throw error;
+      logger.warnFile('[Gemini] Could not sync removal of the native conversation checkpoint.', error);
+    }
+  }
+
+  private async saveJournalAndDisposeLaunch(options?: GeminiDisposeOptions): Promise<void> {
     try {
       await super.dispose(options).finally(async () => {
         // Resume reports its own errors. Teardown only needs the journal writes to settle.
         await this.journalWork?.catch(() => undefined);
       });
-      if (!this.checkpointFile || !this.liveSessionId) return;
+      if (options?.saveNativeJournal === false || !this.checkpointFile || !this.liveSessionId) return;
       try {
         const chat = await findGeminiChatSessionFile({
           cwd: this.cwd,
