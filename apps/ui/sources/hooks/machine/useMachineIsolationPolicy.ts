@@ -1,20 +1,20 @@
 import * as React from 'react';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { MachineIsolationMutationResultV1Schema, type MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import { MachineIsolationMutationResultV1Schema } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { proposeMachineIsolationOutcome, readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
+import { proposeMachineIsolationOutcome, readPresentedMachineIsolationPolicy, type MachineIsolationPresentationV1 } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 /** Reuses the authoring owner's opened snapshot; no Action, metadata read or authorization. */
-export function useMachineIsolationProposedOutcome(snapshot: MachineIsolationGetResultV1,
+export function useMachineIsolationProposedOutcome(snapshot: MachineIsolationPresentationV1,
     workKind: keyof MachineIsolationPolicyV1['workKinds'], override?: 'directly') {
     return React.useMemo(() => proposeMachineIsolationOutcome(snapshot, workKind, override), [snapshot, workKind, override]);
 }
 
 /** Security's data owner: synced policy reads and the existing metadata CAS Action. No acquisition. */
 export function useMachineIsolationPolicy(input: Readonly<{ serverId: string; machine: Machine | null }>) {
-    const snapshot = React.useMemo(() => readSyncedMachineIsolationPolicy(input.machine), [input.machine]);
+    const snapshot = React.useMemo(() => readPresentedMachineIsolationPolicy(input.machine), [input.machine]);
     const execution = useMountedActionExecution(input.serverId);
     const { executeForPresentation } = execution;
     const targetKey = JSON.stringify([execution.binding?.scope, input.machine?.id]);

@@ -44,7 +44,7 @@ import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { canCreateSessionWithInitialAccess, useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
+import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import React from 'react';
@@ -3250,7 +3250,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => readMachineIsolationV1(selectedMachine?.metadata),
         [selectedMachine?.metadata],
     );
-    const isolationSnapshot = React.useMemo(() => readSyncedMachineIsolationPolicy(selectedMachine ?? null), [selectedMachine]);
+    const isolationSnapshot = React.useMemo(() => readPresentedMachineIsolationPolicy(selectedMachine ?? null), [selectedMachine]);
     const {
         permissionMode,
         nativeSandbox,

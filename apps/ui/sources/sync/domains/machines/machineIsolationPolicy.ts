@@ -1,6 +1,7 @@
 import { readMachineIsolationSnapshotFromMetadataV1, selectMachineIsolationWorkChoiceV1,
     type MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 /** The synced fields the policy read needs; a picker's scoped Machine row carries them too. */
@@ -14,6 +15,16 @@ export function readSyncedMachineIsolationPolicy(machine: MachineIsolationPolicy
     if (machine.metadata === null || machine.availability?.kind === 'locked'
         || machine.access && machine.access.accessState !== 'ready') return { status: 'locked' };
     return readMachineIsolationSnapshotFromMetadataV1({ metadata: machine.metadata, metadataVersion: machine.metadataVersion });
+}
+
+/** What a surface may say about the policy: 'loading' while Account sync still opens the Machine's details. */
+export type MachineIsolationPresentationV1 = MachineIsolationGetResultV1 | Readonly<{ status: 'loading' }>;
+
+/** The policy as shown to a person. A Machine whose details are still being opened is not yet unreadable. */
+export function readPresentedMachineIsolationPolicy(machine: Machine | null): MachineIsolationPresentationV1 {
+    const snapshot = readSyncedMachineIsolationPolicy(machine);
+    return machine && snapshot.status === 'locked' && readMachineInventoryRowReadiness(machine) === 'pending'
+        ? { status: 'loading' } : snapshot;
 }
 
 /** Count each visible host once per configured preset, including its synced offline policy. */
@@ -36,7 +47,7 @@ export function projectSandboxPresetHostCounts(machines: readonly MachineIsolati
 }
 
 /** Description of a stored Machine policy, not admission, native readiness or other placement defaults. */
-export function proposeMachineIsolationOutcome(snapshot: MachineIsolationGetResultV1,
+export function proposeMachineIsolationOutcome(snapshot: MachineIsolationPresentationV1,
     workKind: keyof MachineIsolationPolicyV1['workKinds'], override?: 'directly') {
     if (snapshot.status !== 'ready' || snapshot.source !== 'stored') return null;
     const selection = selectMachineIsolationWorkChoiceV1(snapshot.policy, { workKind,

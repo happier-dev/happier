@@ -38,7 +38,7 @@ import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
-import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
+import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
@@ -245,7 +245,7 @@ export function SessionPlacementChips(
     projectFiles?: React.ComponentProps<typeof SessionIsolationOutcomeLine>['projectFiles'];
   }>,
 ): React.ReactElement {
-  const isolationSnapshot = React.useMemo(() => readSyncedMachineIsolationPolicy(props.machine ?? null), [props.machine]);
+  const isolationSnapshot = React.useMemo(() => readPresentedMachineIsolationPolicy(props.machine ?? null), [props.machine]);
   const isolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot, props.isolationWorkKind ?? 'sessions');
   // Use the same reachability verdict as New Session. The placement outcome describes it for this kind of work.
   const presence = useMachinePresenceSummary(props.serverId || null, props.isolationWorkKind ? props.machine?.id ?? null : null,

@@ -42,6 +42,17 @@ function machine(id: string, name: string): Machine {
 }
 
 describe('SessionPlacementChips', () => {
+  it('says a Machine cannot be read only once its details failed to open, not while they open', async () => {
+    const chips = (availability: Machine['availability']) => <SessionPlacementChips serverId="server-a" isolationWorkKind="sessions"
+      machine={{ ...machine('machine-1', 'Studio'), metadata: null, availability }} machines={[]} path="/repo" onSelectMachine={vi.fn()} onSelectPath={vi.fn()} />;
+    const cannotRead = (await import('@/text')).t('machineDetailPage.isolation.unreadable', { machine: 'Locked machine' });
+    const screen = await renderScreen(chips(undefined));
+    expect(screen.getTextContent()).not.toContain(cannotRead);
+    await screen.update(chips({ kind: 'locked', reason: 'decryption_failed' }));
+    expect(screen.getTextContent()).toContain(cannotRead);
+    await screen.unmount();
+  });
+
   it('settles the selected Machine without writing and closes the flow picker', async () => {
     await network.addHome('https://server-a', 'account-a');
     const { storage } = await import('@/sync/domains/state/storage');

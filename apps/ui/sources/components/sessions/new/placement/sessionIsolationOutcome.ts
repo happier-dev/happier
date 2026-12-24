@@ -3,7 +3,7 @@ import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines
 
 import { t } from '@/text';
 import type { RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
-import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
+import type { MachineIsolationPresentationV1, proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import type { ConfiguredSandboxSelection } from './configuredSandboxMachineChoices';
 import type { NewSessionLaunchApprovalNoticeState } from '../components/NewSessionLaunchApprovalNotice';
@@ -15,7 +15,7 @@ type UnavailableReason = Exclude<MachineIsolationGetResultV1['status'], 'ready'>
 
 export type SessionIsolationOutcomeInput = Readonly<{
     machineName: string | null;
-    snapshot: MachineIsolationGetResultV1;
+    snapshot: MachineIsolationPresentationV1;
     outcome?: PolicyProposal;
     offline?: boolean;
     /** Why the chosen, reachable Machine refuses a new Session, in the destination owner's words (the picker row's reason). */
@@ -74,6 +74,7 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     if (!machineName) return QUIET;
     // Send is off: say why before anything about how it would have run.
     if (input.startRefusal && !input.offline) return { speaks: true, kind: 'refused', text: input.startRefusal };
+    if (snapshot.status === 'loading') return QUIET;
     if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
     if (input.offline) return { speaks: true, kind: 'offline', text: t(offlineLabel, { machine: machineName }) };
     if (input.configuredSandbox) {

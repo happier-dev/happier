@@ -92,7 +92,7 @@ export type NewSessionScreenModel =
         spaceMembership?: SessionSpaceMembershipTargetV1 | null;
         setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;
         sessionIsolation?: Readonly<{
-            snapshot: import('@happier-dev/protocol/machines/machineIsolationPolicyV1').MachineIsolationGetResultV1;
+            snapshot: import('@/sync/domains/machines/machineIsolationPolicy').MachineIsolationPresentationV1;
             agentEnvironment?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['agentEnvironment'];
             hostedByHome?: boolean;
             /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
