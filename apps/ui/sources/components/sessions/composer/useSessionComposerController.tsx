@@ -7434,7 +7434,7 @@ export function useSessionComposerController({
                                 ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
                                 : t('session.inputPlaceholder')))}
                 submitAccessibilityLabel={externalSendUnavailableReason}
-                submitDisabledReason={externalSendUnavailableReason}
+                submitDisabledReason={isReadOnly ? t('session.sharing.viewOnlyMode') : externalSendUnavailableReason}
                 onChangeText={setVisibleComposerDraftValue}
                 onComposerFocusChange={onComposerFocusChange}
                 onComposerFocusRequestChange={onComposerFocusRequestChange}

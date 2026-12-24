@@ -3179,6 +3179,14 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
   });
 
+  it('says why Send is off when the person may only view, since kept text hides the placeholder that says so', async () => {
+    storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'view', access: createSessionAccessFixture('view') };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+
+    expect(findAgentInput(screen).props).toMatchObject({ isSendDisabled: true, submitDisabledReason: 'session.sharing.viewOnlyMode' });
+  });
+
   it('dismisses the stale-runner notice when restart reports already current', async () => {
     installStaleSessionRunnerStatus();
     restartStaleSessionRunnerSpy.mockResolvedValueOnce({ ok: true, status: 'already_current', sessionId: 's1' });
