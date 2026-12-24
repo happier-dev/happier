@@ -1,3 +1,4 @@
+import { partialNativeUsageWhere } from '@/app/usage/nativeUsageSourceCoverage';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
@@ -175,6 +176,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
             }
             const remainingLimit = Math.max(0, limit - candidates.length);
             const expiredProjectionWhere = {
+                NOT: partialNativeUsageWhere,
                 OR: [
                     { validUntilMs: { lte: cutoffMs } },
                     { validUntilMs: null, observedAtMs: { lt: cutoffMs } },

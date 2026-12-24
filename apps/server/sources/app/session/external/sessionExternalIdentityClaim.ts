@@ -114,6 +114,9 @@ async function claimInTx(
         where: { id: sessionId },
         select: { externalIdentityTag: true },
     });
+    if (keepExisting && reread?.externalIdentityTag && reread.externalIdentityTag !== externalIdentityTag) {
+        return { ok: true, externalIdentity: "kept", externalIdentityTag: reread.externalIdentityTag };
+    }
     return reread?.externalIdentityTag === externalIdentityTag
         ? { ok: true, externalIdentity: "already_claimed", externalIdentityTag }
         : { ok: false, error: "conflict", reason: "taken" };

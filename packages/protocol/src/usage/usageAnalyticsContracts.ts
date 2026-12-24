@@ -235,7 +235,8 @@ export const UsageNativeSourceCoverageSequenceSchema = lazyZodSchema(() =>
 export const UsageNativeSourceCoverageSchema = lazyZodSchema(() => z.strictObject({
   ...usageNativeSourceShape(),
   sequence: UsageNativeSourceCoverageSequenceSchema,
-  status: z.enum(['partial', 'complete']),
+  /** `stopped`: the person no longer allows this source, so a total no longer waits for the rest of it. */
+  status: z.enum(['partial', 'complete', 'stopped']),
 }));
 export type UsageNativeSourceCoverage = z.infer<typeof UsageNativeSourceCoverageSchema>;
 

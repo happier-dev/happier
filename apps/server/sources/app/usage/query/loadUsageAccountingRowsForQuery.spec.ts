@@ -84,6 +84,9 @@ it('retains exact imported accounting and later retention coverage in one read w
                     ), "UsageAccountingProjection" AS (
                         SELECT NULL::text AS "accountId", NULL::text AS "kind", NULL::text AS "recordKey",
                             NULL::text AS "payload" WHERE false
+                    ), "Machine" AS (
+                        SELECT NULL::text AS "accountId", NULL::text AS "id", NULL::timestamp AS "revokedAt",
+                            NULL::text AS "replacedByMachineId" WHERE false
                     )`;
                     return (await postgres.query(sql.text.replace(/^\s*WITH /, `WITH ${fixture}, `), sql.values)).rows;
                 },

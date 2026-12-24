@@ -4,6 +4,7 @@ import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageMod
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCost';
 import { resolveUsageContributionSourceContext, type ScopedUsageContribution } from './resolveScopedUsageContributions';
 import { isScopedUsageTurnDelta } from './scopedUsageEventRow';
+import type { PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
 
 export type UsageFilterRow = Pick<ScopedUsageContribution,
     'sessionId' | 'agentId' | 'modelId' | 'projectKey' | 'workspaceId' | 'machineId'
@@ -42,6 +43,17 @@ export function matchesUsageFilters(row: UsageFilterRow, filters: UsageAnalytics
         && matches(filters.backendModes, 'backendMode')
         && matches(filters.sources, 'source')
         && (filters.execution === undefined || usageFilterIndexValue(row, 'execution') === filters.execution);
+}
+
+/**
+ * Only the Machine and Agent of unread usage are known. It can still belong to any Project, model or workspace.
+ * A query for named Sessions or accounting ids makes no claim about it.
+ */
+export function canHoldUnreadUsage(filters: UsageAnalyticsQueryRequest['filters'], source: PartialNativeUsageSource): boolean {
+    const { machineIds, agentIds, sessionIds, sources } = filters ?? {};
+    return !sessionIds?.length && !sources?.length
+        && (!machineIds?.length || machineIds.includes(source.machineId))
+        && (!agentIds?.length || agentIds.some(id => normalizeBundledAgentRoutingId(id) === source.agentId));
 }
 
 /** Counter reconciliation may emit an unattributed residual from this observation. */

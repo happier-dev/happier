@@ -510,7 +510,7 @@ describe('captured usage query projection', () => {
         const completeKeys = new Set<string>();
         const coverageFolds = vi.spyOn(completeKeys, 'has');
         const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined,
-            nativeCoverage: { accountId: 'account', completeKeys } };
+            nativeCoverage: { accountId: 'account', completeKeys, partial: [] } };
         const inspector = new InspectorSession();
         inspector.connect();
         try {

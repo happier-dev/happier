@@ -1,4 +1,4 @@
-import { nativeUsageCoverageKey, nativeUsageCoverageSourceParts, readCompleteNativeUsageCoverageKeys } from '../nativeUsageSourceCoverage';
+import { nativeUsageCoverageKey, nativeUsageCoverageSourceParts, readCompleteNativeUsageCoverageKeys, readPartialNativeUsageSources, type PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext, type UsageAnalyticsSnapshot } from '../usageQueryService';
@@ -89,7 +89,7 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
         next = advance();
     }
     const population = next.value;
-    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange, snapshot.nativeCoverage), evidenceRows: [] };
+    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange, snapshot.nativeCoverage, query.filters), evidenceRows: [] };
 }
 
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
@@ -106,8 +106,10 @@ function assemblePostgresUsageBatch(accountId: string, captured: readonly Captur
     const rawEvidenceRows: NonNullable<UsageAnalyticsSnapshot['rawEvidenceRows']>[number][] = [];
     const legacyReports: UsageAnalyticsSnapshot['legacyReports'] = [];
     const completeKeys = new Set<string>();
+    const partial: PartialNativeUsageSource[] = [];
     for (const row of captured) {
         if (row.captureKind === 'native_coverage') completeKeys.add(row.id);
+        else if (row.captureKind === 'native_partial') partial.push(row.source);
         else if (row.captureKind === 'report') legacyReports.push({ id: row.id, sessionId: row.sessionId,
             key: row.reportKey, data: row.reportData, createdAt: row.createdAt, updatedAt: row.reportUpdatedAt });
         else {
@@ -117,7 +119,7 @@ function assemblePostgresUsageBatch(accountId: string, captured: readonly Captur
     }
     const snapshots = new Map<string, UsageAnalyticsSnapshot>();
     for (const query of queries) snapshots.set(getUsageAnalyticsQueryRequestKey(query), {
-        rows, rawEvidenceRows, legacyReports, nativeCoverage: { accountId, completeKeys }, priceCatalog: support.priceCatalog,
+        rows, rawEvidenceRows, legacyReports, nativeCoverage: { accountId, completeKeys, partial }, priceCatalog: support.priceCatalog,
         messageCountsBySession: hasUsageMessageCountDemand(query)
             ? support.counts.get(getUsageMessageCountRangeKey(query)) : undefined,
     });
@@ -244,6 +246,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
         if (!represented.has(identity)) represented.set(identity, nativeUsageCoverageKey(accountId, subject));
     }
     const completeKeys = await readCompleteNativeUsageCoverageKeys(tx, accountId, new Set(represented.values()));
+    const partial = await readPartialNativeUsageSources(tx, accountId);
 
     let rows: UsageAnalyticsSnapshot['rows'];
     if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, admittedBodyIds);
@@ -264,7 +267,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
             ...(prepared ?? { evidenceRows, legacyReports }),
             rows: prepared?.rows ?? rows,
             preparedQueryKey: prepared ? requestKey : undefined,
-            priceCatalog, messageCountsBySession, nativeCoverage: { accountId, completeKeys } });
+            priceCatalog, messageCountsBySession, nativeCoverage: { accountId, completeKeys, partial } });
     }
     return { snapshots, priceCatalog };
 }

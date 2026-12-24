@@ -562,7 +562,7 @@ describe('accounting fold compatibility', () => {
         const requests = [...queries(0, 1), ...queries(1, 2), ...queries(0, 2)];
         const bytes = createHash('sha256');
         const accountId = 'imported-history';
-        const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]) };
+        const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]), partial: [] };
         for (const rows of [sparse, explicit]) {
             const scalar = requests.map(query => projectUsageAnalytics(snapshot(rows, nativeCoverage), query, catalog));
             const rich = await batch(rows, requests, false, nativeCoverage);
@@ -595,7 +595,7 @@ describe('accounting fold compatibility', () => {
         for (const { seed, rows, truth } of cases) {
             const requests = truth.flatMap((_, day) => queries(day, day + 1));
             const accountId = 'imported-history';
-            const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]) };
+            const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]), partial: [] };
             const rich = await batch(rows, requests, false, nativeCoverage);
             const compact = await batch(rows, requests, true, nativeCoverage);
             for (const [index, request] of requests.entries()) {

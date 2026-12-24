@@ -163,7 +163,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 for (const source of next) {
                     if (!source.consented) continue;
                     const previous = sources.find(candidate => candidate.sourceId === source.sourceId);
-                    if (source.coverageSequence === undefined || !previous) advanceCoverageSequence(source);
+                    if (source.coverageSequence === undefined || !previous?.consented) advanceCoverageSequence(source);
                     else if (source.coverageSequence === previous.coverageSequence && source.sourceId !== confirmedDrainSourceId
                         && (coverageStatus(previous) !== coverageStatus(source)
                             || previous.coverage?.complete !== source.coverage?.complete
@@ -266,6 +266,25 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const fact = nativeCoverageFact(source, sequence, coverageStatus(source));
         const result = await input.publishNativeBatch([], life.controller.signal, undefined, 0, fact);
         if (result.coverageConfirmed) life.confirmedCoverageSequence = sequence;
+    }
+
+    /** The Home waits for the rest of an allowed source. Tell it about each one the person stopped, again on the next connection if it can't hear it now. */
+    async function publishStops(): Promise<void> {
+        for (const { sourceId, coverageSequence: sequence } of sources.filter(source => !source.consented && source.coverageSequence !== undefined)) {
+            const result = await input.publishNativeBatch([], lifetime.signal, undefined, 0,
+                nativeCoverageFact(requireSource(sourceId), sequence!, 'stopped'));
+            if (result.coverageConfirmed) await commit(next => {
+                const source = next.find(candidate => candidate.sourceId === sourceId)!;
+                if (source.consented || source.coverageSequence !== sequence) return false;
+                delete source.coverageSequence;
+                return true;
+            });
+        }
+    }
+    function queueStops(): Promise<void> {
+        const task = publishStops().catch(() => { logger.debug('[USAGE] The Home could not be told about a stopped source yet'); });
+        void task.finally(input.budgetRegistry.retainFiniteTask(task));
+        return task;
     }
 
     async function publish(life: Lifetime, mayFinishInBatch: boolean, heldSessionLinks: Set<string>): Promise<Publication> {
@@ -759,12 +778,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     }
     async function activate(sourceId: string, explicitImport = false) {
         const source = requireSource(sourceId);
-        if (lifetime.signal.aborted || !source.consented || (!source.supported && !source.pendingCount) || active.has(sourceId)) return;
+        if (lifetime.signal.aborted || !source.consented || active.has(sourceId)) return;
         const life: Lifetime = { sourceId, controller: new AbortController(), dirty: false, publish: false, refusedRows: new Map() };
         if (explicitImport) life.importRun = { startedAtMs: Date.now(), sessions: new Set() };
         active.set(sourceId, life);
         if (!source.supported) {
-            // Captured numeric facts do not depend on a still-installed reader.
+            // Captured numeric facts do not depend on a still-installed reader. Without any,
+            // the Home still hears that this allowed source is not read to its end.
             void queue(life, false);
             return;
         }
@@ -863,7 +883,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 return consented !== enabled || !isDeepStrictEqual(latestImport, source.latestImport);
             }, [sourceId]);
             if (enabled) await activate(sourceId, true);
-            else if (wasConsented) input.onSourceChanged?.();
+            else if (wasConsented) {
+                input.onSourceChanged?.();
+                void queueStops();
+            }
             return view(requireSource(sourceId));
         });
     }
@@ -898,7 +921,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     .map(source => source.sourceId);
                 // A refused start names no folder. Once discovery stops reporting it, it is not a source with custody.
                 const settledRefusals = new Set(sources.filter(source => source.error === 'plugin_activation_failed' && source.root === null
-                    && !source.consented && !source.pendingCount && !fileCounts.has(source.sourceId)).map(source => source.sourceId));
+                    && !source.consented && !source.pendingCount && source.coverageSequence === undefined && !fileCounts.has(source.sourceId)).map(source => source.sourceId));
                 if (updates.size || settledRefusals.size) await commit(next => {
                     const kept = next.filter(source => !settledRefusals.has(source.sourceId));
                     next.splice(0, next.length, ...kept);
@@ -953,6 +976,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }, replacementId === sourceId ? [sourceId] : [sourceId, replacementId]);
                 // Disabled roots have no capture task to publish their settled metadata.
                 if (!isDeepStrictEqual(previous, sources.map(view))) input.onSourceChanged?.();
+                void queueStops();
                 return view(requireSource(replacementId));
             });
         },
@@ -985,15 +1009,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         consent: 'disabled', discardedPendingCount: previous.pendingCount - current.pendingCount,
                     };
                     return { ok: false as const, errorCode, error: errorCode, effectAttempted: true, details };
-                }
+                } finally { void queueStops(); }
             });
         },
         async flushPending() {
             await initialize();
-            await Promise.all([...active.values()].map(life => life.task ?? queue(life, false)));
+            await Promise.all([queueStops(), ...[...active.values()].map(life => life.task ?? queue(life, false))]);
         },
         async retryPendingPublication({ replayCoverage = true }: Readonly<{ replayCoverage?: boolean }> = {}) {
             await initialize();
+            void queueStops();
             await Promise.all(sources.flatMap(source => {
                 const life = active.get(source.sourceId);
                 if (!life) return [];

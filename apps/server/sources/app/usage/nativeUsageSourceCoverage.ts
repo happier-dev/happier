@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -49,6 +51,50 @@ export function nativeUsageCoverageKeySql(accountId: string, source: Prisma.Sql)
         array_to_json(CAST(${nativeUsageCoveragePrefix(accountId)} AS text[]) || (${source}))::text, 'UTF8')), 'hex')`;
 }
 
+/** An allowed source that is not read to its end. Its fact names the Machine and Agent, because it may have no row that does. */
+export type PartialNativeUsageSource = Readonly<{ machineId: string; agentId: string }>;
+
+const partialPayloadPrefix = 'partial:';
+
+function coveragePayload(fact: UsageNativeSourceCoverage): string {
+    if (fact.status !== 'partial') return fact.status;
+    const agentId = resolveBundledAgentIdFromContributionIdentity(fact.agent) ?? buildQualifiedPluginContributionKey(fact.agent);
+    return partialPayloadPrefix + JSON.stringify({ machineId: fact.machineId, agentId } satisfies PartialNativeUsageSource);
+}
+
+/** Selects the facts below. They describe a current gap, so their age says nothing. */
+export const partialNativeUsageWhere = { kind: nativeUsageCoverageKind, payload: { startsWith: partialPayloadPrefix } } satisfies Prisma.UsageAccountingProjectionWhereInput;
+
+/** Reads what coveragePayload wrote. */
+export function decodePartialNativeUsageSource(payload: string): PartialNativeUsageSource {
+    return JSON.parse(payload.slice(partialPayloadPrefix.length)) as PartialNativeUsageSource;
+}
+
+/** The packed PostgreSQL capture reads the same facts as readPartialNativeUsageSources, inside its one statement. */
+export function partialNativeUsagePayloadsSql(accountId: string): Prisma.Sql {
+    const { sql } = prismaRuntime;
+    const isPartial = sql`starts_with(p."payload", ${partialPayloadPrefix}::text)`;
+    return sql`SELECT p."payload" FROM "UsageAccountingProjection" p
+        WHERE p."accountId" = ${accountId} AND p."kind" = ${nativeUsageCoverageKind} AND ${isPartial}
+            AND EXISTS (SELECT 1 FROM "Machine" m WHERE m."accountId" = p."accountId"
+                AND m."revokedAt" IS NULL AND m."replacedByMachineId" IS NULL
+                AND m."id" = CASE WHEN ${isPartial}
+                    THEN CAST(substr(p."payload", ${partialPayloadPrefix.length + 1}::int) AS jsonb) ->> 'machineId' END)`;
+}
+
+/** The Account's allowed sources on current Machines that still miss usage. */
+export async function readPartialNativeUsageSources(tx: Tx, accountId: string): Promise<PartialNativeUsageSource[]> {
+    const facts = await tx.usageAccountingProjection.findMany({
+        where: { accountId, ...partialNativeUsageWhere }, select: { payload: true },
+    });
+    if (!facts.length) return [];
+    const sources = facts.map(({ payload }) => decodePartialNativeUsageSource(payload));
+    const machines = await tx.machine.findMany({ select: { id: true },
+        where: { accountId, revokedAt: null, replacedByMachineId: null, id: { in: [...new Set(sources.map(source => source.machineId))] } } });
+    const current = new Set(machines.map(machine => machine.id));
+    return sources.filter(source => current.has(source.machineId));
+}
+
 export function isSameNativeUsageCoverageSource(left: NativeUsageCoverageSource, right: NativeUsageCoverageSource): boolean {
     return left.machineId === right.machineId && left.agent.pluginId === right.agent.pluginId
         && left.agent.localId === right.agent.localId && left.sourceRootKey === right.sourceRootKey;
@@ -69,19 +115,22 @@ export async function saveNativeUsageSourceCoverage(tx: Tx, accountId: string, f
     const recordKey = nativeUsageCoverageKey(accountId, fact);
     const previous = await tx.usageAccountingProjection.findUnique({ where: { recordKey }, select: { validFromMs: true, payload: true } });
     const sequence = BigInt(fact.sequence);
-    // A retry can finish the same frontier after a terminal batch refused a suffix.
+    const wasPartial = previous?.payload.startsWith(partialPayloadPrefix) === true;
+    // A retry can finish the same frontier after a terminal batch refused a suffix, and a stop ends it.
     if (previous && (previous.validFromMs > sequence
-        || previous.validFromMs === sequence && (previous.payload !== 'partial' || fact.status !== 'complete'))) return false;
+        || previous.validFromMs === sequence && (!wasPartial || fact.status === 'partial'))) return false;
     // Receipt time governs retention. The source's logical clock is the
     // point's effective version, independent of delivery or Activity time.
     const now = BigInt(Date.now());
+    // The stop stays as a fact, so a late batch cannot bring its warning back. Rows read to their end stay complete.
+    const payload = fact.status === 'stopped' && previous?.payload === 'complete' ? 'complete' : coveragePayload(fact);
     if (previous) {
         const updated = await tx.usageAccountingProjection.updateMany({
             where: { recordKey, validFromMs: previous.validFromMs, payload: previous.payload },
-            data: { validFromMs: sequence, payload: fact.status, observedAtMs: now },
+            data: { validFromMs: sequence, payload, observedAtMs: now },
         });
         if (!updated.count) throw new TransactionReplayRequiredError('native-coverage-overlap');
-        return previous.payload !== fact.status;
+        return previous.payload !== payload;
     }
     // A projection may have expired while old traffic was in flight. A newer
     // retained row still prevents old traffic from recreating it.
@@ -106,13 +155,13 @@ export async function saveNativeUsageSourceCoverage(tx: Tx, accountId: string, f
         await tx.usageAccountingProjection.create({ data: {
             recordKey, accountId, kind: nativeUsageCoverageKind,
             subjectHash: hash([fact.machineId]), itemKey: hash([fact.machineId, fact.sourceRootKey]),
-            validFromMs: sequence, payload: fact.status, observedAtMs: now,
+            validFromMs: sequence, payload, observedAtMs: now,
         } });
     } catch (error) {
         if (isPrismaUniqueConstraintError(error)) throw new TransactionReplayRequiredError('native-coverage-overlap');
         throw error;
     }
-    return fact.status === 'complete';
+    return true;
 }
 
 /** New rows from old collectors carry no sequence, so only a later fact can settle their history. */
@@ -121,7 +170,7 @@ export async function invalidateNativeUsageSourceCoverage(tx: Tx, accountId: str
     const keys = [...new Set(Array.from(sources, source => nativeUsageCoverageKey(accountId, source)))];
     for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 2 })) {
         await tx.usageAccountingProjection.updateMany({
-            where: { recordKey: { in: [...chunk] }, payload: { in: ['partial', 'complete'] } },
+            where: { recordKey: { in: [...chunk] }, payload: { not: 'invalidated' } },
             // An unsequenced legacy row is newer than the fact we are invalidating.
             // A retry of that fact cannot promote this marker at the same sequence.
             data: { payload: 'invalidated' },

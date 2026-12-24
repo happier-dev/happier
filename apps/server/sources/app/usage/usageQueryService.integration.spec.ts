@@ -1,7 +1,7 @@
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 import { bundledUsageModelPriceCatalog, estimateUsageModelCost, repriceUsageAnalyticsResponse,
     UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema } from "@happier-dev/protocol";
-import { getUsageAnalyticsQueryRequestKey } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageOldestAccountingObservation } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -873,6 +873,75 @@ describe("usageQueryService scoped aggregation", () => {
             expect(await deleteAccountForErasure({ accountId: owner.accountId })).toMatchObject({ status: 'deleted' });
         }
         expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(0);
+    });
+
+    it('counts an allowed source that is not read to its end as missing usage, only where its usage could be', async () => {
+        const owner = await createUsageOwner('unread-source');
+        const machineId = 'unread-source-machine';
+        await db.machine.create({ data: { id: machineId, accountId: owner.accountId, metadata: '{}' } });
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const fact = (sourceRootKey: string, sequence: number, status: 'partial' | 'complete' | 'stopped') =>
+            recordNativeUsageEventBatch(owner.accountId, [], () => false, 0, { machineId, agent, sourceRootKey, sequence, status });
+        const period = { dateRange: { startMs: 100, endMs: 200 } };
+        const read = async (filters?: UsageAnalyticsQueryRequest['filters']) => {
+            const { totals, coverage } = await queryUsageAnalytics(owner.accountId, UsageAnalyticsQueryRequestSchema.parse({ ...period, ...(filters ? { filters } : {}) }));
+            return [totals.tokens.total, coverage?.range.complete, coverage?.reasons.includes('incomplete_history')];
+        };
+        const [complete, incomplete] = [[7, true, false], [7, false, true]];
+        expect(await recordNativeUsageEventBatch(owner.accountId, [{
+            subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'read-root', nativeSessionKey: 'thread' },
+            accounting: { status: 'available', historyComplete: true, inferenceKey: '1'.repeat(64), inputIncludesCache: true, outputIncludesReasoning: true },
+            observedAt: 140, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', isCumulative: false, externalKey: 'one', modelId: 'gpt-5.4',
+            tokens: { input: 7, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 }, cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' },
+        }], () => false, 1, { machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'read-root', sequence: 1, status: 'complete' }))
+            .toMatchObject({ acknowledgedCount: 1 });
+        expect(await read()).toEqual(complete);
+
+        // Read to its end and empty: nothing is missing. Nor is it once a source that was read is stopped.
+        await fact('empty-root', 1, 'complete');
+        await fact('empty-root', 1, 'stopped');
+        expect(await read()).toEqual(complete);
+
+        // Allowed and never read: every total that could hold its usage is incomplete, and no other.
+        await fact('unread-root', 5, 'partial');
+        expect(await read()).toEqual(incomplete);
+        expect(await read({ machineIds: [machineId] })).toEqual(incomplete);
+        expect(await read({ agentIds: ['codex'] })).toEqual(complete);
+        expect(await read({ machineIds: [machineId], agentIds: ['codex'] })).toEqual(complete);
+        expect((await read({ agentIds: ['claude'] }))[2]).toBe(true);
+        expect((await read({ machineIds: ['another-machine'] }))[2]).toBe(false);
+        expect(await read({ sources: ['codex-native'] })).toEqual(complete);
+        expect((await read({ modelIds: ['gpt-5.4'] }))[2]).toBe(true);
+
+        // A late stop from before the source was allowed again changes nothing. The current one ends the warning.
+        await fact('unread-root', 4, 'stopped');
+        expect(await read()).toEqual(incomplete);
+        await fact('unread-root', 5, 'stopped');
+        expect(await read()).toEqual(complete);
+        // A batch that was still on its way when the person stopped does not bring it back.
+        await fact('unread-root', 5, 'partial');
+        expect(await read()).toEqual(complete);
+
+        // Its first complete read, deleting its history and removing its Machine each end the warning as well.
+        await fact('unread-root', 6, 'partial');
+        await fact('unread-root', 6, 'complete');
+        expect(await read()).toEqual(complete);
+        await fact('deleted-root', 1, 'partial');
+        expect(await read()).toEqual(incomplete);
+        expect(await deleteNativeUsageHistory(owner.accountId, { machineId, sourceRootKey: 'deleted-root' })).toMatchObject({ ok: true });
+        expect(await read()).toEqual(complete);
+        await fact('second-unread-root', 1, 'partial');
+        expect(await read()).toEqual(incomplete);
+        await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+        expect(await read()).toEqual(complete);
+
+        await db.machine.update({ where: { id: machineId }, data: { revokedAt: null } });
+        // Its age doesn't end it: a computer that is off for longer than usage is kept still misses usage.
+        const policy = readRetentionPolicyFromEnv({});
+        await createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date(Date.now() + 3 * 86_400_000), batchSize: 100, maxDeletesPerRulePerRun: 100, dryRun: false });
+        expect((await read({ agentIds: ['claude'] }))[2]).toBe(true);
     });
 
     it('keeps the aged baseline when the native writer replays or advances the same observation', async () => {

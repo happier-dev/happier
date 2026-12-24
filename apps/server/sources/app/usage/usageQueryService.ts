@@ -105,7 +105,7 @@ export async function captureUsageAnalytics(accountId: string, request: UsageAna
 
 export interface UsageAnalyticsSnapshot {
     rows: Array<Omit<UsageQueryEvent, 'agentId'> & Pick<ScopedUsageEvidenceRow, 'agentId'>>;
-    nativeCoverage?: { accountId: string; completeKeys: ReadonlySet<string> };
+    nativeCoverage?: import('./query/projectUsageCoverageEvidence').NativeUsageCoverageFacts;
     /** PostgreSQL capture leaves historical metadata opaque until the read completes. */
     rawEvidenceRows?: readonly import('./query/scopedUsageEventRow').ScopedUsageEvidenceDbRow[];
     evidenceRows?: readonly ScopedUsageEvidenceRow[];
@@ -272,7 +272,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         return ranked;
     };
     const { projectCoverage, ...projection } = buildUsageResultProjection({
-        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage), missingDimensions,
+        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage, request.filters), missingDimensions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
     });

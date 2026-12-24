@@ -1317,6 +1317,69 @@ describe('consented native accounting collector', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it('tells the Home once that a source was stopped, as soon as it can be told', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-unread-stop-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        let readable = false;
+        let supported = true;
+        let offline = false;
+        const facts: { status: string; sequence: number }[] = [];
+        const collector = createNativeUsageCollector({ authority, storage, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage }),
+            discoverSources: async () => [{ agent: { pluginId: 'qa.unread', localId: 'fixture' }, source: { kind: 'usage-author-fixture' },
+                sourceKey: directory, root: directory, supported }],
+            resolveRoot: async () => { throw new Error('Not used'); },
+            readAccounting: async () => ({ ok: true, value: readable
+                ? { outcome: 'advanced', nextCursor: 'read', observations: [], coverage: { complete: true } } : { outcome: 'source_unavailable' } }),
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                postJson: async request => {
+                    if (offline) throw new Error('HTTP transport unavailable');
+                    const { status, sequence } = UsageNativeEventIngestBatchRequestSchema.parse(request.body).sourceCoverage!;
+                    facts.push({ status, sequence });
+                    return { ok: true, data: { acknowledgedCount: 0 } };
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            const [{ sourceId }] = await collector.discover();
+            await collector.flushPending();
+            expect(facts).toEqual([]);
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect(facts.map(fact => fact.status)).toEqual(['partial']);
+
+            offline = true;
+            await collector.stop(sourceId);
+            await collector.flushPending();
+            offline = false;
+            await collector.flushPending();
+            await collector.flushPending();
+            expect(facts).toEqual([facts[0], { status: 'stopped', sequence: facts[0]!.sequence }]);
+
+            // Allowed again it reports again, after the stop.
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect(facts.at(-1)!.status).toBe('partial');
+            expect(facts.at(-1)!.sequence).toBeGreaterThan(facts[0]!.sequence);
+            await collector.stop(sourceId);
+            readable = true;
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect(facts.at(-1)!.status).toBe('complete');
+
+            // Still allowed, but its reader is gone: the Home no longer counts it as read to its end.
+            supported = false;
+            await collector.discover();
+            await collector.flushPending();
+            expect(facts.at(-1)!.status).toBe('partial');
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it.each(['settlement', 'stop_initial_backfill', 'invalidate_empty', 'invalidate_paid'] as const)('preserves exact accounting lifecycle during %s', async mode => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-settlement-'));
         try {

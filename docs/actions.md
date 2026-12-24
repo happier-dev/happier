@@ -5230,6 +5230,16 @@ installation identity. Mounted Sources and the existing Home reconnect path read
 the current status through `usage.sources.get`. Several transitions can be
 covered by one read when they arrive close together.
 
+While an allowed source is not read to its end, the Home keeps one fact with its
+Machine and Agent. Every total that could hold that source's usage reports
+`incomplete_history`, also when the source has delivered no row yet. That
+includes totals for a Project, model or workspace. A query for named Sessions or
+accounting ids makes no claim about it. Reading to the end, stopping the source
+(`status: 'stopped'`), deleting its history or removing the Machine ends this
+report. Rows that a stopped source delivered before it was read to its end stay
+incomplete themselves. The collector sends a stop again
+until the Home has it. PostgreSQL reads these facts in the accounting statement.
+
 In 0.3 development, enable a root with `usage.sources.consent.set` and
 `enabled: true`. The Sources Add control uses this Action. Read the root's
 latest import with `usage.sources.get` and its `sourceId`. Both Actions are

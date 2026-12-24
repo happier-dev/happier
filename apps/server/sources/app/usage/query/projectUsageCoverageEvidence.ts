@@ -1,5 +1,6 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { nativeUsageCoverageKey } from '../nativeUsageSourceCoverage';
+import { nativeUsageCoverageKey, type PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
+import { canHoldUnreadUsage } from './usageQueryFilters';
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
@@ -43,9 +44,13 @@ type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metad
     & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt' | 'createdAt' | 'id'>>
     & Partial<Pick<Extract<CapturedUsageAccountingRow, { captureKind: 'body' }>, 'captureKind'>>;
 
+/** Current native facts: the sources read to their end, and the allowed ones that are not. */
+export type NativeUsageCoverageFacts = Readonly<{ accountId: string; completeKeys: ReadonlySet<string>;
+    partial: readonly PartialNativeUsageSource[] }>;
+
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
 export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange'],
-    native?: { accountId: string; completeKeys: ReadonlySet<string> }): UsageCoverageEvidence {
+    native?: NativeUsageCoverageFacts, filters?: UsageAnalyticsQueryRequest['filters']): UsageCoverageEvidence {
     const completeBySource = new Map<string, boolean>();
     const bounded = dateRange?.startMs !== undefined;
     const boundedEnd = bounded ? dateRange.endMs : undefined;
@@ -127,6 +132,9 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], d
     } else {
         if (firstUnknownSource !== undefined) reasons.push('unknown_source');
         if (firstIncompleteHistory !== undefined) reasons.push('incomplete_history');
+    }
+    if (firstIncompleteHistory === undefined && native?.partial.some(source => canHoldUnreadUsage(filters, source))) {
+        reasons.push('incomplete_history');
     }
     return {
         sources: [...sources.values()].sort((left, right) => compareWitnesses(left.first, right.first)).map(({ identity, facts }) => publishCoverageSource(identity, facts)),

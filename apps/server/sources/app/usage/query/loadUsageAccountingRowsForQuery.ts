@@ -6,13 +6,15 @@ import { prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { usageEventSelect, usageReportSelect, type UsageQueryEvent } from './loadUsageEventsForQuery';
 import { legacyUsageReportAgentId, legacyUsageReportCanonicalOrder } from '../legacyUsageReportSchema';
-import { nativeUsageCoverageKeySql, nativeUsageCoverageKind, nativeUsageCoverageSourceSql } from '../nativeUsageSourceCoverage';
+import { decodePartialNativeUsageSource, nativeUsageCoverageKeySql, nativeUsageCoverageKind, nativeUsageCoverageSourceSql,
+    partialNativeUsagePayloadsSql, type PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export type CapturedUsageAccountingRow = ({ captureKind: 'body' } & UsageQueryEvent)
     | { captureKind: 'report'; id: string; sessionId: string | null; createdAt: Date;
         reportKey: string; reportData: unknown; reportUpdatedAt: Date }
-    | { captureKind: 'native_coverage'; id: string };
+    | { captureKind: 'native_coverage'; id: string }
+    | { captureKind: 'native_partial'; id?: undefined; source: PartialNativeUsageSource };
 
 type PackedUsageAccountingRow = { payload: string; observedAt: Date | null;
     createdAt: Date; reportUpdatedAt: Date | null };
@@ -110,7 +112,11 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         ) represented
         JOIN "UsageAccountingProjection" p
             ON p."recordKey" = ${nativeUsageCoverageKeySql(accountId, prismaRuntime.sql`represented."coverageSource"`)}
-        WHERE p."accountId" = ${accountId} AND p."kind" = ${nativeUsageCoverageKind} AND p."payload" = 'complete'`;
+        WHERE p."accountId" = ${accountId} AND p."kind" = ${nativeUsageCoverageKind} AND p."payload" = 'complete'
+        UNION ALL
+        SELECT json_build_array('native_partial', partial."payload")::text,
+            NULL::timestamp, NULL::timestamp, NULL::timestamp
+        FROM (${partialNativeUsagePayloadsSql(accountId)}) partial`;
     if (scopedSessionIds) {
         // Every query in this batch is scoped to named Sessions. Read those
         // Sessions directly through the sessionId index, plus only unkeyed
@@ -285,6 +291,9 @@ function createPackedUsageAccountingRowDecoder() {
         const kind = values[0];
         if (kind === 'native_coverage' && typeof values[1] === 'string') {
             return { captureKind: kind, id: values[1] } satisfies CapturedUsageAccountingRow;
+        }
+        if (kind === 'native_partial' && typeof values[1] === 'string') {
+            return { captureKind: kind, source: decodePartialNativeUsageSource(values[1]) } satisfies CapturedUsageAccountingRow;
         }
         const { fields, template } = kind === 'body' ? body : report;
         // The layout is constant for each role. Clone its shape and populate the

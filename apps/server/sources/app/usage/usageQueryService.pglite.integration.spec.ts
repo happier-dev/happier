@@ -25,6 +25,7 @@ import { loadUsageAccountingRowsForQuery } from './query/loadUsageAccountingRows
 import { prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
 import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
+import { recordNativeUsageEventBatch } from './usageWriteService';
 import { UsageQueryTiming } from './query/usageQueryTiming';
 
 type EventReadCount = { reads: number; ormRows: number; rowCounts?: number[]; metadataRows?: number; bodyRows?: number };
@@ -142,6 +143,28 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 expect(acquire).not.toHaveBeenCalled();
             });
         } finally { db.$transaction = transaction; }
+    });
+
+    it('counts an allowed source of a current Machine that is not read to its end as missing usage', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const missing = async (filters?: { machineIds?: string[]; agentIds?: string[]; sessionIds?: string[] }) => {
+            const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 }, ...(filters ? { filters } : {}) });
+            const { results } = await projectUsageAnalyticsBatch(await captureUsageAnalyticsBatch(account.id, [query]), [query], false);
+            const result = results[0]!;
+            if (!('value' in result)) throw new Error('Usage query failed');
+            return result.value.coverage?.reasons.includes('incomplete_history');
+        };
+        expect(await missing()).toBe(false);
+        await recordNativeUsageEventBatch(account.id, [], () => false, 0, { machineId, agent, sourceRootKey: 'root', sequence: 1, status: 'partial' });
+        expect(await missing()).toBe(true);
+        expect(await missing({ machineIds: [machineId], agentIds: ['claude'] })).toBe(true);
+        expect(await missing({ agentIds: ['codex'] })).toBe(false);
+        expect(await missing({ sessionIds: ['session'] })).toBe(false);
+        await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+        expect(await missing()).toBe(false);
     });
 
     it('checks the reader between packed Accounting decode slices and stops decoding after cancellation', async () => {
@@ -502,7 +525,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                     return async (...args: unknown[]) => {
                         const input = args[0] as { strings?: readonly string[]; raw?: readonly string[] } | undefined;
                         const statement = input?.strings ?? input?.raw ?? [];
-                        if (statement.some(part => part.includes('native_candidates AS MATERIALIZED'))) candidateSql = args[0] as Prisma.Sql;
+                        if (statement.some(part => part.includes('), candidates AS MATERIALIZED'))) candidateSql = args[0] as Prisma.Sql;
                         return Reflect.apply(target.$queryRaw, target, args);
                     };
                 },
@@ -541,7 +564,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
             const append = find(plan?.['QUERY PLAN']?.[0]?.Plan ?? {}, 'Append');
             expect(append?.['Actual Rows'], 'candidate branches must not re-emit admitted window rows').toBeLessThanOrEqual(17);
             const findHistory = (node: PlanNode): PlanNode | undefined =>
-                node['Subplan Name'] === 'CTE native_candidates' ? node : node.Plans?.map(findHistory).find(Boolean);
+                node['Subplan Name'] === 'CTE candidates' ? node : node.Plans?.map(findHistory).find(Boolean);
             for (const value of [plan, generic[0]]) {
                 const history = findHistory(value?.['QUERY PLAN']?.[0]?.Plan ?? {});
                 expect(history?.['Actual Rows'], 'admitted window rows bypass historical metadata materialization in both plan modes').toBe(1);
