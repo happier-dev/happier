@@ -15,7 +15,7 @@ import {
 } from "@/app/session/pending/resolveSessionPendingAccess";
 import type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 import { db } from "@/storage/db";
-import { inTx, isTransactionAcquisitionUnavailableError, type Tx } from "@/storage/inTx";
+import { isTransactionAcquisitionUnavailableError, type Tx } from "@/storage/inTx";
 import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
@@ -69,21 +69,20 @@ import {
 import type { PendingActivationFailureCodeV1 } from "@happier-dev/protocol";
 
 type ParticipantCursor = SessionParticipantCursor;
-type PendingServiceTx = Parameters<Parameters<typeof inTx>[0]>[0];
+type PendingServiceTx = Tx;
 
 function inPendingEditTx<T>(
     actorUserId: string,
     sessionId: string,
     localIds: readonly string[],
     write: (tx: PendingServiceTx, access: Extract<SessionPendingAccess, { ok: true }>) => Promise<T>,
-    postgresIsolationLevel?: "ReadCommitted",
 ): Promise<T | Extract<SessionPendingAccess, { ok: false }>> {
     return inSessionWriteTx(sessionId, async tx => {
         const access = await resolveSessionPendingEditAccess(actorUserId, sessionId, tx);
         if (!access.ok) return access;
         await lockPendingWriteTargetsInTx(tx, sessionId, { localIds });
         return await write(tx, access);
-    }, { postgresIsolationLevel, sharedWriterAccountId: actorUserId });
+    }, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId });
 }
 type PendingActivationTarget = Readonly<{
     accountId: string;
@@ -660,7 +659,7 @@ export async function enqueuePendingMessage(params: {
                 participantCursors,
                 ...(activationTarget ? { activationTarget } : {}),
             };
-        }, "ReadCommitted");
+        });
     } catch (error) {
         if (isTransactionAcquisitionUnavailableError(error)) {
             const underlyingError = error.cause;
@@ -1074,7 +1073,7 @@ export async function markPendingActivationFailed(params: Readonly<{
     const access = await resolveSessionPendingOwnerAccess(params.actorUserId, params.sessionId);
     if (!access.ok) return { ok: false, error: access.error };
     try {
-        return await inTx(async (tx) => {
+        return await inSessionWriteTx(params.sessionId, async (tx) => {
             const didFail = await markPendingActivationAuthorizationFailedInTx({
                 tx,
                 sessionId: params.sessionId,
@@ -1096,7 +1095,7 @@ export async function markPendingActivationFailed(params: Readonly<{
                 })
                 : [];
             return { ok: true, didFail, ...session, participantCursors } as const;
-        });
+        }, { postgresIsolationLevel: "ReadCommitted" });
     } catch {
         return { ok: false, error: "internal" };
     }
@@ -1449,7 +1448,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                 ...resolved,
                 didResolve: true,
             };
-        }));
+        }, { postgresIsolationLevel: "ReadCommitted", publisherMachine: params.trustedPublisherFence }));
     } catch (error) {
         if (isTransactionAcquisitionUnavailableError(error)) {
             const underlyingError = error.cause;
@@ -1603,7 +1602,7 @@ export async function blockPendingDelivery(params: {
                 pendingBlockedCountDelta: pendingBlockedCountDelta ?? 0,
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, participantCursors, badgeAttentionChanged, didUpdate: true };
-        });
+        }, { postgresIsolationLevel: "ReadCommitted" });
     } catch {
         return { ok: false, error: "internal" };
     }
