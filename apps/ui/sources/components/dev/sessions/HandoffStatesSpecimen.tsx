@@ -4,13 +4,13 @@ import { router } from 'expo-router';
 import { Modal } from '@/modal';
 import { openSessionHandoffPicker } from '@/components/sessions/handoff/openSessionHandoffPicker';
 import { SessionHandoffProgressModal } from '@/components/sessions/handoff/SessionHandoffProgressModal';
-import { SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
+import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { storage, useSessionListRenderable } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
-export type HandoffSpecimenFrame = 'sheet' | 'refused' | 'creating' | 'failed' | 'linkRefused';
+export type HandoffSpecimenFrame = 'sheet' | 'refused' | 'versionRefused' | 'creating' | 'failed' | 'linkRefused';
 
 const MACHINE_NAME = 'Boat · Node 22';
 const noop = () => {};
@@ -33,16 +33,18 @@ export function HandoffStatesSpecimen(props: Readonly<{ sessionId: string | null
         machine: MACHINE_NAME, newMachine: true,
     }) : null;
     // Only the progress frames wait for the names; the sheet resolves its own.
-    const progressRouteKey = frame === 'sheet' || frame === 'refused' ? null : routeKey;
+    const onSheet = frame === 'sheet' || frame === 'refused' || frame === 'versionRefused';
+    const progressRouteKey = onSheet ? null : routeKey;
     React.useEffect(() => {
         if (!sessionId || !serverId) return;
-        if (frame !== 'sheet' && frame !== 'refused' && !progressRouteKey) return;
+        if (!onSheet && !progressRouteKey) return;
         router.replace(`/session/${encodeURIComponent(sessionId)}` as never);
-        if (frame === 'sheet' || frame === 'refused') {
+        if (onSheet) {
             void openSessionHandoffPicker({
                 sessionId, serverId, retainOnSubmit: true, onSubmitAgain: noop,
                 onRetained: (_close, _pending, _isOpen, setInlineError) => {
                     if (frame === 'refused') setInlineError(SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED);
+                    if (frame === 'versionRefused') setInlineError(SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED);
                 },
             });
             return;
@@ -64,6 +66,6 @@ export function HandoffStatesSpecimen(props: Readonly<{ sessionId: string | null
                 },
             closeOnBackdrop: false,
         });
-    }, [frame, progressRouteKey, serverId, sessionId]);
+    }, [frame, onSheet, progressRouteKey, serverId, sessionId]);
     return null;
 }

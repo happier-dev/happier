@@ -1962,15 +1962,19 @@ describe('SessionHandoffPickerModal', () => {
     });
 
     // Last: opening the machine list loads the managed offers' modules, which later lazy-load checks must not see.
-    it('keeps the receiving Machine\'s sandbox refusal beside the machine row until another machine is chosen', async () => {
+    it.each([
+        ['handoff_target_requires_sandbox_preset', 'session-handoff-sandbox-preset-required'],
+        ['handoff_target_agent_version_unsupported', 'session-handoff-agent-version'],
+    ])('keeps the receiving Machine\'s refusal %s beside the machine row until another machine is chosen', async (code, testID) => {
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
-        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode="handoff_target_requires_sandbox_preset" />);
-        expect(screen.findByTestId('session-handoff-sandbox-preset-required')).not.toBeNull();
-        // Its one next step opens the same machine list, where the sandbox presets are.
-        await screen.pressByTestIdAsync('session-handoff-sandbox-preset-required:choose');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode={code} />);
+        expect(screen.findByTestId(testID)).not.toBeNull();
+        // Its one next step opens the same machine list, where the other targets are.
+        await screen.pressByTestIdAsync(`${testID}:choose`);
         await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
         await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[1]); });
-        expect(screen.findByTestId('session-handoff-sandbox-preset-required')).toBeNull();
+        expect(screen.findByTestId(testID)).toBeNull();
+        await screen.unmount();
     });
     it('publishes picker commands through its real modal opener', async () => {
         await applyFixtureState();

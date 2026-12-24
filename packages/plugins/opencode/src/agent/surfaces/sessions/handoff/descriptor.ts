@@ -17,6 +17,7 @@ import {
 } from '../../../identity/affinity.js';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../../identity/runtimeDescriptor.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
+import { resolveOpenCodeManagedServerDialect } from '../../../runtime/server/managedServerDialect.js';
 import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../systemTool.js';
 import { describeOpenedOpenCodeTranscriptSource, type OpenCodeExternalSessionSource } from '../external/client.js';
 import {
@@ -122,7 +123,37 @@ async function importOpenCodeSession(params: Readonly<{
   }
 }
 
+/** `null` when the installed OpenCode doesn't say what it is: the move itself then decides. */
+async function readInstalledGeneration(context: PluginInvocationContext): Promise<OpenCodeServerDialect | null> {
+  return await resolveOpenCodeManagedServerDialect({
+    exec: context.services.exec,
+    systemToolId: OPEN_CODE_SYSTEM_TOOL_ID,
+    requireKnownGeneration: true,
+    signal: context.signal,
+  }).then(({ dialect }) => dialect, () => null);
+}
+
+function describeGenerationMismatch(from: string, to: OpenCodeServerDialect): string {
+  const [source, target] = [from, to].map(dialect => dialect === 'v2' ? 'OpenCode 2' : 'OpenCode 1');
+  return `This conversation was made with ${source}. The other computer has ${target}, which can't open it.`;
+}
+
 export const openCodeHandoffSurface = {
+    evaluateAvailability: async ({ operation, metadata, bundleFormat }, context) => {
+      if (operation === 'exportBundle') {
+        // A server the person runs keeps the conversation: nothing is copied, so no version has to read it.
+        if (readOpenCodeSessionAffinityFromMetadata(metadata).serverBaseUrlExplicit) return { available: true };
+        const generation = await readInstalledGeneration(context);
+        return { available: true, ...(generation ? { bundleFormat: generation } : {}) };
+      }
+      if (!bundleFormat) return { available: true };
+      const generation = await readInstalledGeneration(context);
+      return generation === null || generation === bundleFormat ? { available: true } : {
+        available: false,
+        reasonCode: 'session_state_unsupported',
+        safeMessage: describeGenerationMismatch(bundleFormat, generation),
+      };
+    },
     extractMediaScannableRecords: ({ bundle }) =>
       extractOpenCodeSessionHandoffAgentBundleRecords(bundle),
     exportBundle: async (params, context) => {
@@ -216,11 +247,10 @@ export const openCodeHandoffSurface = {
           };
         }
         if (target.dialect !== incoming.dialect) {
-          const [from, to] = [incoming.dialect, target.dialect].map(dialect => dialect === 'v2' ? 'OpenCode 2' : 'OpenCode 1');
           return {
             ok: false,
             code: 'agent_version_unsupported',
-            message: `This conversation was made with ${from}. The other computer has ${to}, which can't open it.`,
+            message: describeGenerationMismatch(incoming.dialect, target.dialect),
           };
         }
         await importOpenCodeSession({ context, dialect: target.dialect, exportJson });

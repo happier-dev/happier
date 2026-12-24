@@ -13,7 +13,14 @@ export type HandoffAvailabilityRequestV1 = Readonly<{
   metadata?: HandoffExportSessionMetadataV1;
   /** Host-owned transcript custody supplied as an availability fact. */
   transcriptStorage?: 'direct' | 'persisted';
+  /** `importBundle`: the format the source computer's `exportBundle` availability named. */
+  bundleFormat?: string;
 }>;
+
+/** An Agent whose versions can't all read each other's bundles names the one this computer writes. */
+export type HandoffAvailabilityV1 =
+  | Extract<AgentSurfaceAvailabilityV1, Readonly<{ available: false }>>
+  | Readonly<{ available: true; bundleFormat?: string }>;
 
 export type HandoffRuntimeLocalExternalSessionSourceV1 = Readonly<{
   kind: string;
@@ -148,7 +155,7 @@ export type HandoffFailureCodeV1 =
   | 'handoff_failed';
 
 export type HandoffSurfaceV1 = Readonly<{
-  evaluateAvailability?: (request: HandoffAvailabilityRequestV1) => AgentSurfaceAvailabilityV1 | Promise<AgentSurfaceAvailabilityV1>;
+  evaluateAvailability?: (request: HandoffAvailabilityRequestV1) => HandoffAvailabilityV1 | Promise<HandoffAvailabilityV1>;
   exportBundle: (request: HandoffExportRequestV1) => AgentSurfaceResultV1<HandoffExportResultV1, HandoffFailureCodeV1> | Promise<AgentSurfaceResultV1<HandoffExportResultV1, HandoffFailureCodeV1>>;
   importBundle: (request: HandoffImportRequestV1) => AgentSurfaceResultV1<HandoffImportResultV1, HandoffFailureCodeV1> | Promise<AgentSurfaceResultV1<HandoffImportResultV1, HandoffFailureCodeV1>>;
   resolveExistingState?: (request: HandoffExistingStateRequestV1) => AgentSurfaceResultV1<HandoffImportResultV1, HandoffFailureCodeV1> | Promise<AgentSurfaceResultV1<HandoffImportResultV1, HandoffFailureCodeV1>>;

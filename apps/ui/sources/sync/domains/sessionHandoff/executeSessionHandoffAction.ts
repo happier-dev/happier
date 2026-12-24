@@ -8,6 +8,8 @@ import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openPro
 
 /** The receiving Machine's typed refusal of a bare handoff that its isolation policy would sandbox (CLI `sessionHandoff/handlers.ts`). */
 export const SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED = 'handoff_target_requires_sandbox_preset';
+/** The receiving Machine's Agent can't open what this Session would send. Decided before anything starts. */
+export const SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED = 'handoff_target_agent_version_unsupported';
 
 type ExecuteAction = (actionId: 'session.handoff', input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
 

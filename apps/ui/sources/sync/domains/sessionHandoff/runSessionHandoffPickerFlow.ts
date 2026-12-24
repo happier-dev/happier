@@ -24,6 +24,7 @@ import {
 
 import {
     executeSessionHandoffAction,
+    SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED,
     SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED,
     type ExecuteSessionHandoffActionResult,
 } from './executeSessionHandoffAction';
@@ -233,8 +234,9 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             return result;
         }
         // The receiving Machine refused before any effect: the choice is changed on the sheet, beside the
-        // machine row, so the person picks a sandbox preset there instead of reading it on a failure card.
-        if (!result.ok && result.errorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED && isPickerOpen()) {
+        // machine row, so the person picks another target there instead of reading it on a failure card.
+        if (!result.ok && isPickerOpen() && (result.errorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
+            || result.errorCode === SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED)) {
             currentProgress()?.close();
             setInlineError(result.errorCode);
             return result;

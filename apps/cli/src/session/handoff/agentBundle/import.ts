@@ -100,6 +100,19 @@ export async function importSessionHandoffAgentBundle(params: Readonly<{
     targetPath: params.targetPath, sessionStorageMode: params.sessionStorageMode });
 }
 
+/** Whether this computer can open what the source would send. It says nothing about any Session here. */
+export async function readSessionHandoffBundleRefusal(
+  bundle: Readonly<{ agentId: string; format: string }>,
+): Promise<Readonly<{ errorCode: string; error: string }> | null> {
+  const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(bundle.agentId);
+  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({
+    operation: 'importBundle', bundleFormat: bundle.format,
+  });
+  return availability?.available === false
+    ? { errorCode: 'handoff_target_agent_version_unsupported',
+      error: availability.safeMessage ?? 'The Agent on the other computer can\'t open this conversation' } : null;
+}
+
 /** The member import returns the Agent's native result; the host projects it once, as here. */
 export async function projectImportedSessionHandoffState(params: Readonly<{
   value: HandoffImportResultV1;

@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { HandoffStatesSpecimen, type HandoffSpecimenFrame } from '@/components/dev/sessions/HandoffStatesSpecimen';
 
-const FRAMES: readonly HandoffSpecimenFrame[] = ['sheet', 'refused', 'creating', 'failed', 'linkRefused'];
+const FRAMES: readonly HandoffSpecimenFrame[] = ['sheet', 'refused', 'versionRefused', 'creating', 'failed', 'linkRefused'];
 
 /** Dev-only: the handoff sheet and progress over a real Session. `?session=<id>&frame=sheet|refused|creating|failed|linkRefused`. */
 export default function HandoffStatesDevScreen() {

@@ -17,6 +17,8 @@ export type SessionHandoffEligibility =
       storageMode: SessionStorageMode;
       sourceMachineId: string;
       vendorHandoffId: string;
+      /** The Agent's name for the bundles this computer writes; absent when every version reads them. */
+      bundleFormat?: string;
     }>
   | Readonly<{
       eligible: false;
@@ -147,6 +149,7 @@ export async function resolveSessionHandoffEligibility(
       storageMode,
       sourceMachineId,
       vendorHandoffId,
+      ...(availability?.bundleFormat ? { bundleFormat: availability.bundleFormat } : {}),
     };
   } catch {
     // Runtime reloading and plugin failures are not handoff authorization. Do

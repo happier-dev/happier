@@ -232,6 +232,11 @@ export const SessionHandoffExistingStateCheckRequestV3Schema = lazyZodSchema(() 
   targetPath: z.string().check(z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
   sourceSessionStorageMode: SessionHandoffStorageModeSchema,
   targetSessionStorageMode: z.optional(SessionHandoffStorageModeSchema),
+  /** What the source would send: lets the target refuse a version it can't open before anything stops. */
+  agentBundle: z.optional(z.strictObject({
+    agentId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+    format: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+  })),
 }));
 export type SessionHandoffExistingStateCheckRequestV3 = z.infer<typeof SessionHandoffExistingStateCheckRequestV3Schema>;
 

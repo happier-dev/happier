@@ -80,7 +80,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
+import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -275,7 +275,12 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         setRefusalCode(inlineErrorCode);
         setChoiceChangedSinceRefusal(false);
     }
-    const sandboxPresetRequired = inlineErrorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED && !choiceChangedSinceRefusal;
+    const machineRefusal = choiceChangedSinceRefusal ? null
+        : inlineErrorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED ? { testID: 'session-handoff-sandbox-preset-required',
+            title: t('sessionHandoff.failure.targetRequiresSandboxPreset'), choose: t('sessionHandoff.failure.chooseSandboxPreset') }
+        : inlineErrorCode === SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED ? { testID: 'session-handoff-agent-version',
+            title: t('sessionHandoff.failure.targetAgentVersion'), choose: t('sessionHandoff.failure.chooseAnotherMachine') }
+        : null;
     const [targetPath, setTargetPath] = React.useState<string | null>(null);
     const { approvalId, openApproval, requestApproval } = useActionApprovalContinuation({
         scopeKey: JSON.stringify([serverId, scope?.accountId, sessionId]),
@@ -642,13 +647,13 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                 <ItemList presentation="grouped" keyboardAware style={{ paddingTop: 0 }} pointerEvents={awaitingAdmission ? 'none' : 'auto'} importantForAccessibility={awaitingAdmission ? 'no-hide-descendants' : 'auto'}>
                     <WorkspaceActivationDestinationFields
                         disabled={awaitingAdmission}
-                        machineNotice={sandboxPresetRequired ? (
+                        machineNotice={machineRefusal ? (
                             <SurfaceStateCard
-                                testID="session-handoff-sandbox-preset-required"
+                                testID={machineRefusal.testID}
                                 kind="warning"
                                 size="line"
-                                title={t('sessionHandoff.failure.targetRequiresSandboxPreset')}
-                                action={{ testID: 'session-handoff-sandbox-preset-required:choose', label: t('sessionHandoff.failure.chooseSandboxPreset'), onPress: requestMachineMenuOpen }}
+                                title={machineRefusal.title}
+                                action={{ testID: `${machineRefusal.testID}:choose`, label: machineRefusal.choose, onPress: requestMachineMenuOpen }}
                             />
                         ) : null}
                         machine={{

@@ -148,6 +148,7 @@ const DECLARATION_REFINED_EXPORTS = new Set([
   'ForkSessionMetadata',
   'ForkSurfaceV1',
   'HandoffAvailabilityRequestV1',
+  'HandoffAvailabilityV1',
   'HandoffExportRequestV1',
   'HandoffExportSessionMetadata',
   'HandoffImportResultV1',

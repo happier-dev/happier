@@ -1324,6 +1324,7 @@ const sessionHandoffTranslationExtensions = {
     failure: {
       title: 'Przekazanie sesji nie powiodło się',
       targetRequiresSandboxPreset: 'Ta maszyna uruchamia nowe sesje w piaskownicy. Przekaż sesję do ustawienia wstępnego piaskownicy.',
+      targetAgentVersion: 'Agent na tej maszynie ma inną wersję i nie może otworzyć tej rozmowy. Użyj tej samej wersji na obu maszynach.',
       nothingMoved: "Nic nie zostało przeniesione. Sesja nadal działa tam, gdzie była.",
       chooseAnotherMachine: "Wybierz inną maszynę",
       chooseSandboxPreset: "Wybierz ustawienie wstępne piaskownicy",

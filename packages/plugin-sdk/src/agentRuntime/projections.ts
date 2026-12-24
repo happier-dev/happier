@@ -801,7 +801,14 @@ export type HandoffAvailabilityRequestV1 = Readonly<{
   metadata?: HandoffExportSessionMetadata;
   /** Host-owned transcript custody supplied as an availability fact. */
   transcriptStorage?: 'direct' | 'persisted';
+  /** `importBundle`: the format the source computer's `exportBundle` availability named. */
+  bundleFormat?: string;
 }>;
+
+/** An Agent whose versions can't all read each other's bundles names the one this computer writes. */
+export type HandoffAvailabilityV1 =
+  | Extract<AgentSurfaceAvailabilityV1, Readonly<{ available: false }>>
+  | Readonly<{ available: true; bundleFormat?: string }>;
 
 export type HandoffExportRequestV1 = Readonly<{
   sessionId: string;
@@ -866,7 +873,7 @@ export type HandoffNativeTranscriptPathCandidateRequestV1 = Readonly<{
 export type HandoffSurfaceV1 = Readonly<{
   evaluateAvailability?: (
     request: HandoffAvailabilityRequestV1,
-  ) => AgentSurfaceAvailabilityV1 | Promise<AgentSurfaceAvailabilityV1>;
+  ) => HandoffAvailabilityV1 | Promise<HandoffAvailabilityV1>;
   exportBundle: (
     request: HandoffExportRequestV1,
   ) => AgentSurfaceResultV1<HandoffExportResultV1, HandoffFailureCodeV1>

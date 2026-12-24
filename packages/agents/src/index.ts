@@ -558,6 +558,7 @@ export type {
   ForkSessionMetadataV1,
   ForkSurfaceV1,
   HandoffAvailabilityRequestV1,
+  HandoffAvailabilityV1,
   HandoffExportRequestV1,
   HandoffExportResultV1,
   HandoffExportSessionMetadataV1,

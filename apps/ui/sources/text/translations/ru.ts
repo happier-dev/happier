@@ -1324,6 +1324,7 @@ const sessionHandoffTranslationExtensions = {
     },
     failure: {
       targetRequiresSandboxPreset: 'Эта машина запускает новые сессии в песочнице. Передайте сессию в песочницу, выбрав предустановку.',
+      targetAgentVersion: 'У агента на этой машине другая версия, и он не может открыть этот разговор. Используйте одну и ту же версию на обеих машинах.',
       nothingMoved: "Ничего не перенесено. Сессия по-прежнему работает там же.",
       chooseAnotherMachine: "Выбрать другую машину",
       chooseSandboxPreset: "Выбрать предустановку песочницы",

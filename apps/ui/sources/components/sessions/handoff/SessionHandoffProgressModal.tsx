@@ -31,7 +31,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationDetailControls } from '@/components/inbox/actionOperations/ActionOperationDetailControls';
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { readProjectOpenPrivateDestinationReview } from '@/components/projects/activation/projectOpenRefusalPresentation';
-import { SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED, type ExecuteSessionHandoffActionResult } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
+import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED, type ExecuteSessionHandoffActionResult } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { describeManagedCreationProgress } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { keepMachineNameTogether } from '@/utils/sessions/machineDisplayNames';
@@ -652,6 +652,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                 : isFailureState
                     ? resumeFailureMessage ?? (operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
                         ? t('sessionHandoff.failure.targetRequiresSandboxPreset')
+                        : operationFailureCode === SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED
+                        ? t('sessionHandoff.failure.targetAgentVersion')
                         : failurePresentation?.message ?? t('sessionHandoff.failure.message'))
                     : operationCancelled
                         ? t('sessionHandoff.cancelled.message')

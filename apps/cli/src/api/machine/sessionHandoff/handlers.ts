@@ -9,7 +9,7 @@ import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatu
 import {
   exportSessionHandoffState,
 } from '../../../session/handoff/exportSessionHandoffState';
-import { importSessionHandoffAgentBundle, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
+import { importSessionHandoffAgentBundle, readSessionHandoffBundleRefusal, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
@@ -549,6 +549,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       } catch {
         return unavailable;
       }
+      const refusal = request?.data?.agentBundle && await readSessionHandoffBundleRefusal(request.data.agentBundle);
+      if (refusal) return { ok: false, ...refusal };
     }
     return {
       protocolVersion: 3,

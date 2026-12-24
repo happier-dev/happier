@@ -24,6 +24,8 @@ import { readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActio
 import { prepareExternalActionHandoffContinuationAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
+import { readSessionHandoffBundleFormat } from '@/session/handoff/agentBundle/export';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { awaitSpawnedSessionId, type AwaitSpawnedSessionIdResult } from '@/session/services/awaitSpawnedSessionId';
 import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildMachineResumeRequest } from '@/session/services/requestInactiveSessionResume';
@@ -54,6 +56,7 @@ type SourceContext =
       sourceRootPath?: string;
       directoryKind?: 'path' | 'managed';
       sessionStorageMode: SessionHandoffStorageMode;
+      ownerMetadata?: Record<string, unknown> | null;
     }>
   | Readonly<{ ok: false; errorCode: string; error: string }>;
 
@@ -160,11 +163,14 @@ async function resolveSourceContext(
   if (!transport.ok) {
     return { ok: false, errorCode: transport.code, error: transport.code };
   }
-  return resolveSessionHandoffSourceAuthority({
+  let ownerMetadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView> = null;
+  const authority = resolveSessionHandoffSourceAuthority({
     credentials,
     rawSession: transport.rawSession,
     accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+    decryptOwnerMetadataView: input => ownerMetadata = tryDecryptSessionOwnerMetadataView(input),
   });
+  return authority.ok ? { ...authority, ownerMetadata } : authority;
 }
 
 async function waitForTargetCustody(input: Readonly<{
@@ -459,10 +465,13 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     if (stateTransfer !== 'existing' && source.sourceMachineId !== targetMachineId) {
       const preflightPath = targetSessionPath ?? source.sourceRootPath;
       if (!preflightPath) return { ok: false, errorCode: 'target_unavailable', error: 'The target session directory is unavailable.' };
+      const agentBundle = source.ownerMetadata ? await readSessionHandoffBundleFormat(source.ownerMetadata) : null;
+      hostInput.signal.throwIfAborted();
       const capability = await preflightMachineRpc({
         credentials, machineId: targetMachineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
         request: { sessionId, sourceMachineId: source.sourceMachineId, targetMachineId,
-          targetPath: preflightPath, sourceSessionStorageMode: source.sessionStorageMode },
+          targetPath: preflightPath, sourceSessionStorageMode: source.sessionStorageMode,
+          ...(agentBundle ? { agentBundle } : {}) },
         context: hostInput.context, signal: hostInput.signal,
       });
       hostInput.signal.throwIfAborted();

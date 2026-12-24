@@ -1324,6 +1324,7 @@ const sessionHandoffTranslationExtensions = {
       title: 'Trasferimento della sessione non riuscito',
       message: 'Non e stato possibile completare il trasferimento. Puoi riprovare.',
       targetRequiresSandboxPreset: 'Questa macchina esegue le nuove sessioni in una sandbox. Trasferisci la sessione a una configurazione predefinita della sandbox.',
+      targetAgentVersion: 'L’agente su questa macchina ha un’altra versione e non può aprire questa conversazione. Usa la stessa versione su entrambe le macchine.',
       nothingMoved: "Non è stato spostato nulla. La sessione è ancora in esecuzione dov’era.",
       chooseAnotherMachine: "Scegli un’altra macchina",
       chooseSandboxPreset: "Scegli una configurazione della sandbox",

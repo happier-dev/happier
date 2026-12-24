@@ -69,13 +69,16 @@ type ExportPreparation = Readonly<{
   requester?: Pick<RequesterWorkAttributionV1, 'accountId'>;
 }>;
 
-/** Resolve export eligibility before Stop; read the final native snapshot afterwards. */
-async function prepareAgentExportRequest(params: ExportPreparation) {
-  const metadata = asRecord(params.metadata);
-  if (!metadata) {
-    throw new Error('Session metadata is unavailable');
-  }
+/** What this computer would send for the Session, asked before anything starts. */
+export async function readSessionHandoffBundleFormat(
+  metadata: Record<string, unknown>,
+): Promise<Readonly<{ agentId: string; format: string }> | null> {
+  const { eligibility } = await resolveAgentExportEligibility(metadata);
+  return eligibility.eligible && eligibility.bundleFormat
+    ? { agentId: eligibility.agentId, format: eligibility.bundleFormat } : null;
+}
 
+async function resolveAgentExportEligibility(metadata: Record<string, unknown>) {
   const externalSessionLinkAuthority = resolveLinkedExternalSessionAuthorityV1(metadata);
   const linkedSession = externalSessionLinkAuthority.ok && externalSessionLinkAuthority.transcriptStorage === 'direct'
     ? externalSessionLinkAuthority.linkedSession : null;
@@ -90,14 +93,23 @@ async function prepareAgentExportRequest(params: ExportPreparation) {
 
   const agentMetadata = projectSessionMetadataForAgentHandoff(metadata);
   const sessionProviderSessionId = readProviderSessionIdSessionState(metadata).value;
-  const bridge = getSessionHostBridge();
-  const eligibility = await bridge.resolveSessionHandoffEligibility({
+  return { agentMetadata, eligibility: await getSessionHostBridge().resolveSessionHandoffEligibility({
     metadata: agentMetadata,
     sourceMachineId: metadata.machineId,
     externalSessionLinkAuthority,
     ...(sessionAgentId ? { sessionAgentId } : {}),
     ...(sessionProviderSessionId ? { sessionProviderSessionId } : {}),
-  });
+  }) };
+}
+
+/** Resolve export eligibility before Stop; read the final native snapshot afterwards. */
+async function prepareAgentExportRequest(params: ExportPreparation) {
+  const metadata = asRecord(params.metadata);
+  if (!metadata) {
+    throw new Error('Session metadata is unavailable');
+  }
+
+  const { agentMetadata, eligibility } = await resolveAgentExportEligibility(metadata);
   if (!eligibility.eligible) {
     throw new Error(`Session is not eligible for handoff: ${eligibility.reasonCode}`);
   }
@@ -107,7 +119,7 @@ async function prepareAgentExportRequest(params: ExportPreparation) {
     throw new Error('Session path is unavailable for handoff');
   }
 
-  const currentRuntime = await bridge.resolveCurrentExecutionSurfacesForCatalogAgent(
+  const currentRuntime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(
     eligibility.agentId,
   );
   const providerOps = currentRuntime

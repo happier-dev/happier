@@ -388,6 +388,7 @@ export type { ForkResultV1 } from '../../agentRuntime/projections.js';
 export type { ForkSessionMetadata } from '../../agentRuntime/projections.js';
 export type { ForkSurfaceV1 } from '../../agentRuntime/projections.js';
 export type { HandoffAvailabilityRequestV1 } from '../../agentRuntime/projections.js';
+export type { HandoffAvailabilityV1 } from '../../agentRuntime/projections.js';
 export type { HandoffExportRequestV1 } from '../../agentRuntime/projections.js';
 export type { HandoffExistingStateRequestV1 } from '../../agentRuntime/projections.js';
 export type { HandoffExportResultV1 } from '../../agentRuntime/projections.js';

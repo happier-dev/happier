@@ -328,6 +328,7 @@ import type {
   ForkSessionMetadata,
   ForkSurfaceV1,
   HandoffAvailabilityRequestV1,
+  HandoffAvailabilityV1,
   HandoffExportRequestV1,
   HandoffExportResultV1,
   HandoffExportSessionMetadata,

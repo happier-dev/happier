@@ -1330,6 +1330,7 @@ const sessionHandoffTranslationExtensions = {
       title: '会话移交失败',
       message: '无法完成移交。你可以重试这次传输。',
       targetRequiresSandboxPreset: '此机器在沙盒中运行新会话。请将会话移交到沙盒预设。',
+      targetAgentVersion: '此机器上的代理版本不同，无法打开此对话。请在两台机器上使用相同版本。',
       nothingMoved: "没有移动任何内容。你的会话仍在原处运行。",
       chooseAnotherMachine: "选择其他机器",
       chooseSandboxPreset: "选择沙盒预设",

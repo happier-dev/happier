@@ -173,13 +173,13 @@ describe('runSessionHandoffPickerFlow', () => {
         expect(runningOn).toBe(sourceMachineId);
     });
 
-    it('returns the receiving Machine\'s sandbox refusal to the sheet beside its machine row', async () => {
+    it.each(['handoff_target_requires_sandbox_preset', 'handoff_target_agent_version_unsupported'])('returns the receiving Machine\'s refusal %s to the sheet beside its machine row', async (code) => {
         const setInlineError = vi.fn();
         openSessionHandoffPickerMock.mockImplementationOnce(async (params: { onRetained: (close: () => void, setAwaiting: (awaiting: boolean) => void, isOpen: () => boolean, setInlineError: (code: string | null) => void) => void }) => {
             params.onRetained(vi.fn(), vi.fn(), () => true, setInlineError);
             return { targetMachineId: 'devbox', workspaceAction: { kind: 'none' } };
         });
-        const refusal = { ok: false as const, error: 'handoff_target_requires_sandbox_preset', errorCode: 'handoff_target_requires_sandbox_preset' };
+        const refusal = { ok: false as const, error: code, errorCode: code };
         executeSessionHandoffActionMock.mockResolvedValueOnce(refusal);
         const { runSessionHandoffPickerFlow } = await import('./runSessionHandoffPickerFlow');
 
@@ -187,7 +187,7 @@ describe('runSessionHandoffPickerFlow', () => {
             execute: vi.fn(), sessionId: 'sess_1', sourceMachineId: 'source', serverId: 'server', placement: 'session_info',
         })).resolves.toEqual(refusal);
 
-        expect(setInlineError).toHaveBeenLastCalledWith('handoff_target_requires_sandbox_preset');
+        expect(setInlineError).toHaveBeenLastCalledWith(code);
         expect(showRequestFailureMock).not.toHaveBeenCalled();
     });
 

@@ -1358,6 +1358,7 @@ const sessionHandoffTranslationExtensions = {
     },
     failure: {
       targetRequiresSandboxPreset: 'Esta máquina executa novas sessões em um ambiente isolado. Transfira a sessão para uma configuração predefinida desse ambiente.',
+      targetAgentVersion: 'O agente desta máquina tem outra versão e não consegue abrir esta conversa. Use a mesma versão nas duas máquinas.',
       nothingMoved: "Nada foi movido. Sua sessão continua em execução onde estava.",
       chooseAnotherMachine: "Escolher outra máquina",
       chooseSandboxPreset: "Escolher uma configuração de ambiente isolado",
