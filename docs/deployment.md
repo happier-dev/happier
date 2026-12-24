@@ -1477,17 +1477,18 @@ Workbench can list the linked database. Reads and writes both reach it at the
 service's Public Networking TCP proxy, over TLS with the server identity
 unverified. Reads use the limited login; writes use a separately reviewed login
 whose host and port must be that proxy. Only the login's user name and password
-are used, so options in its URL cannot turn TLS off. Removing an adopted Link defaults
-to unlinking. Explicit service deletion targets the selected Railway
-environment. In 0.3 development, this leaves the attached storage in Railway.
-The Delete review and receipt link to the identified volume and explain why it
-was kept. They show how many other environments use a shared volume. For an
-exclusive attachment, Happier keeps the storage when it cannot verify it
-created the volume. If Railway inventory is unavailable, the review and
-receipt explain that Happier is keeping storage without identifying a volume.
-The Account-opened
-`deployments.receipts.get` investigation includes this recorded outcome as
-`investigation.volumeRemoval` when the receipt captured it.
+are used, so options in its URL cannot turn TLS off.
+
+A Railway database can only be unlinked in Happier, including one created there:
+its Link is confirmed after creation and never records Happier as the creator.
+Only a Link with `providerResourceOrigin: created` or `createdBranch` can be
+deleted, as Neon and Supabase record for what Happier created. Unlinking, or
+deleting the Environment, leaves the Railway service and its volume running and
+billed. The Environment's delete review names the provider as left as is. Delete
+the service and its volume at Railway, or delete the whole Railway project with
+the `project-delete` Action, whose review lists its resources.
+An older receipt that recorded a volume outcome still shows it as
+`investigation.volumeRemoval` in `deployments.receipts.get`.
 [Railway database reference](https://docs.railway.com/databases/reference) ·
 [Railway TCP proxy](https://docs.railway.com/networking/tcp-proxy)
 
