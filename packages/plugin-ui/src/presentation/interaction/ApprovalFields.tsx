@@ -94,8 +94,8 @@ export type HappierApprovalFieldResolve<TSource> = ComponentType<
     label: string;
     value: string;
     children: (
-      /** `named`: the host replaced the value with a name, so a `code` literal reads as words again. */
-      resolved: Readonly<{ label: string; value: string; named?: boolean }>,
+      /** `named`: the host replaced the value with a name, so a `code` literal reads as words again. `note`: what it read beside it. */
+      resolved: Readonly<{ label: string; value: string; named?: boolean; note?: string }>,
     ) => ReactNode;
   }>
 >;
@@ -276,7 +276,7 @@ function ResolvedText<TSource>(
     label: string;
     value: string;
     children: (
-      resolved: Readonly<{ label: string; value: string; named?: boolean }>,
+      resolved: Readonly<{ label: string; value: string; named?: boolean; note?: string }>,
     ) => ReactNode;
   }>,
 ) {
@@ -415,8 +415,10 @@ export function HappierApprovalFields<TSource = never>(
     page ? text('value', value, code ? styles.pageCodeValue : styles.pageEntryValue)
       : text('value', value, code ? styles.codeValue : undefined);
   /** A value with its quieter line beneath it, in a page row's description step. */
-  const withNote = (row: HappierApprovalFieldRow<TSource>, value: ReactNode) => row.kind === 'value' && row.note
-    ? <View style={{ gap: space.s2 }}>{value}{text('value', row.note, styles.pageEntryValue)}</View> : value;
+  const withNote = (row: HappierApprovalFieldRow<TSource>, value: ReactNode, resolvedNote?: string) => {
+    const note = [resolvedNote, row.kind === 'value' ? row.note : undefined].filter(Boolean).join('\n');
+    return note ? <View style={{ gap: space.s2 }}>{value}{text('value', note, styles.pageEntryValue)}</View> : value;
+  };
   const isCode = (row: HappierApprovalFieldRow<TSource>, resolved: Readonly<{ named?: boolean }>) =>
     row.kind === 'value' && row.format === 'code' && resolved.named !== true;
   const look: HappierApprovalFieldsLook<TSource> = {
@@ -488,7 +490,7 @@ export function HappierApprovalFields<TSource = never>(
                   {(resolved) => (
                     <>
                       {text('label', resolved.label)}
-                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined))}
+                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined), resolved.note)}
                     </>
                   )}
                 </ResolvedText>
@@ -554,7 +556,7 @@ export function HappierApprovalFields<TSource = never>(
                 <>
                   <View style={labelColumn}>{keyText(resolved.label)}</View>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    {withNote(row, valueText(resolved.value, isCode(row, resolved)))}
+                    {withNote(row, valueText(resolved.value, isCode(row, resolved)), resolved.note)}
                   </View>
                 </>
               )}

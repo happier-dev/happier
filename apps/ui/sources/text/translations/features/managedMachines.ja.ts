@@ -315,6 +315,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "名前を変更",
             location: "場所",
             account: "アカウント",
+            newCloudComputer: "新しいクラウドコンピューター",
             paidBy: "支払い元",
             paidByAccount: ({ provider }: { provider: string }) => `${provider} アカウント`,
             paidByIncludedHours: "Happier プランに含まれる時間",

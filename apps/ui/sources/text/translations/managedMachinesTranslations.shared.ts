@@ -330,6 +330,7 @@ export const managedMachinesEn = {
             rename: "Rename",
             location: "Location",
             account: "Account",
+            newCloudComputer: "New cloud computer",
             paidBy: "Paid by",
             paidByAccount: ({ provider }: { provider: string }) => `${provider} account`,
             paidByIncludedHours: "Included hours of the Happier plan",

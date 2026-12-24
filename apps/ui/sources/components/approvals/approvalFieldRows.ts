@@ -351,6 +351,8 @@ function formatApprovalTimestamp(value: string): string {
  */
 export function nameApprovalReferenceLabel(label: string, reference: ApprovalReference | undefined): string {
     const handle = /(\s+(ids?|key|target|selection))+$/i;
+    // Unread, a start from a Preset still says that it makes a machine.
+    if (reference?.kind === 'machinePreset' && reference.makesMachine) return t('newSession.managedMachine.title');
     if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
     if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;

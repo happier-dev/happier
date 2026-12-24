@@ -315,6 +315,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "重命名",
             location: "位置",
             account: "账号",
+            newCloudComputer: "新的云端电脑",
             paidBy: "付费方",
             paidByAccount: ({ provider }: { provider: string }) => `${provider} 账号`,
             paidByIncludedHours: "Happier 套餐内含的时长",

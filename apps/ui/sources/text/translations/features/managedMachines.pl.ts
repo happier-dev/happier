@@ -316,6 +316,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "Zmień nazwę",
             location: "Lokalizacja",
             account: "Konto",
+            newCloudComputer: "Nowy komputer w chmurze",
             paidBy: "Płatność z",
             paidByAccount: ({ provider }: { provider: string }) => `Konto ${provider}`,
             paidByIncludedHours: "Godziny wliczone w plan Happier",

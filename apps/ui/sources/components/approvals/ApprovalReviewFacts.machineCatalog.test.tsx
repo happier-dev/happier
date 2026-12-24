@@ -6,11 +6,11 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { describeApprovalActionFields, getApprovalFieldValues, resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { MACHINE_PRESET_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { MACHINE_PRESET_ACTION_IDS_V1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { MACHINE_POOL_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { getActionSpec, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetGetResultV1Schema, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1, TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -295,6 +295,51 @@ it.each(zeroDefectCases)('keeps $actionId free of technical operands and untrans
         }
     }
     expect(defects).toEqual([]);
+});
+
+it.each([
+    { name: 'a cloud computer on the person’s own provider account', pluginId: 'happier.machine.e2b', localId: 'e2b',
+        choices: { templateId: 'happier' }, label: () => t('managedMachines.receipt.newCloudComputer'),
+        note: () => ['E2B', `${t('managedMachines.receipt.paidBy')} · ${t('managedMachines.receipt.paidByAccount', { provider: 'E2B' })}`] },
+    { name: 'a cloud computer the Home pays for', funding: { kind: 'home', size: 'standard' },
+        label: () => t('managedMachines.receipt.newCloudComputer'),
+        note: () => [t('managedMachines.receipt.cores', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
+    { name: 'a machine on a computer of one’s own', pluginId: 'happier.machine.lima', localId: 'lima', choices: {},
+        label: () => t('newSession.managedMachine.title'), note: () => ['Lima'], unpaid: true },
+])('says that agreeing makes $name, from which preset, before Details', async ({ pluginId, localId, choices, funding, label, note, unpaid }) => {
+    const serverIdentityId = 'srv_preset_start';
+    const serverId = await harness.addHome({ name: 'Studio Home', serverUrl: 'https://preset-start.test', accountId: 'reviewer',
+        serverIdentityId, currentAccount: true });
+    storage.getState().activateProfileScope({ serverId, accountId: 'reviewer' });
+    storage.getState().applyMachines([createMachineFixture({ id: machineId,
+        metadata: createMachineMetadataFixture({ displayName: 'Asking laptop' }) })], true, { sourceServerId: serverId });
+    harness.answer(serverId, `POST ${machinePresetActionEndpointPathV1('machines.presets.get')}`, {
+        body: ManagedMachinePresetGetResultV1Schema.parse({ kind: 'found', preset: {
+            id: 'preset-cloud', homeId: serverIdentityId, revision: 3, owner: { kind: 'account', accountId: 'reviewer' },
+            contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: 'Cloud dev', ...(funding ? { funding } : {}),
+                ...(pluginId ? { launch: { provider: { pluginId, localId }, schemaVersion: 1, name: 'Guest', choices } } : {}) } },
+        } }) });
+    const actionId = 'session.spawn_new';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        executionTarget: { serverId, machineId }, directory: { kind: 'managed' },
+        sessionPlacement: { kind: 'preset', homeId: serverIdentityId, presetId: 'preset-cloud' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
+    const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
+    for (const props of [{ anatomy: 'page' as const }, { collapsed: true }]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard {...props} serverId={serverId}
+            request={{ actionId, actionArgs, preview: null }} presentation={describeApprovalActionFields({ actionId, actionArgs })} />);
+        try {
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain('Cloud dev');
+            });
+            const text = screen.getTextContent().replace(/\s/g, ' ');
+            for (const said of [label(), t('artifacts.teamReferences.kinds.preset'), ...note()]) expect(text).toContain(said.replace(/\s/g, ' '));
+            if (unpaid) expect(text).not.toContain(t('managedMachines.receipt.paidBy'));
+            for (const raw of ['Asking laptop', 'preset-cloud', serverIdentityId, 'Kind', 'Managed']) expect(text).not.toContain(raw);
+        } finally { await screen.unmount(); }
+    }
 });
 
 it('reads session creation tags and choices by their display owners', async () => {

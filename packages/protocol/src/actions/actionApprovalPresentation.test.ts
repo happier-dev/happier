@@ -686,6 +686,18 @@ describe('approval field presentation', () => {
     expect(creation && 'entries' in creation ? creation.entries?.map(entry => entry.label) : null).toEqual(['Directory']);
   });
 
+  it('names the machine a Preset start makes, not the Machine that asks for it', () => {
+    const { rows } = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'cloud' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    } });
+    const read = rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(read.map(row => row.path)).toEqual(['executionTarget.serverId', 'agentTarget', 'sessionPlacement']);
+    expect(read.at(-1)).toMatchObject({ reference: { kind: 'machinePreset', id: 'cloud', homeId: 'home', makesMachine: true } });
+    expect(read.at(-1)).not.toHaveProperty('entries');
+  });
+
   it('projects one readable Machine placement and names the selected approval Profile by reference', () => {
     const target = { serverId: 'home', machineId: 'machine' };
     const { rows } = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {

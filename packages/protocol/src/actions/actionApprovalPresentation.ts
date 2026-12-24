@@ -323,7 +323,8 @@ export type ApprovalActionReference =
   /** A Saved Secret, read by its name and never by its value; one that is gone reads as unavailable. */
   | Readonly<{ kind: 'savedSecret'; id: string }>
   | Readonly<{ kind: 'managedMachine'; id: string; homeId?: string; unavailableWithoutName?: true }>
-  | Readonly<{ kind: 'machinePreset'; id: string; homeId?: string }>
+  /** `makesMachine`: approving makes a machine from it, so its row also says where, how big and who pays. */
+  | Readonly<{ kind: 'machinePreset'; id: string; homeId?: string; makesMachine?: true }>
   | Readonly<{ kind: 'machinePool'; id: string }>
   /** A Session preset, saved or built in, read by its name. */
   | Readonly<{ kind: 'launchProfile'; id: string }>
@@ -1811,6 +1812,13 @@ export function describeApprovalActionFields(input: Readonly<{
       ...(formattedChoice?.note ? { note: formattedChoice.note } : {}),
       ...(technical || lifted ? { technical: true as const } : {}),
     });
+    // The Preset reads by its name; files the start brings along stay their own fact.
+    if (field.path === 'sessionPlacement' && reference?.kind === 'machinePreset' && isRecord(values[0])) {
+      const { projectFiles, projectFilesSource } = values[0];
+      if (projectFiles || projectFilesSource) rows.push({ kind: 'value', path: 'sessionPlacement.projectFiles', title: 'Project files',
+        value: JSON.stringify({ projectFiles, projectFilesSource }),
+        entries: describeApprovalStructuredValue([{ ...(isRecord(projectFiles) ? projectFiles : {}), ...(projectFilesSource ? { source: projectFilesSource } : {}) }]) });
+    }
   }
   // A previewed visual is read by looking at it; its arguments stay one disclosure away.
   if (resolveApprovalVisualPreview(input)) {

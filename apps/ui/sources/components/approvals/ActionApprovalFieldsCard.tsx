@@ -77,9 +77,10 @@ import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
-/** What a folded card never folds away: the permission it asks for, and the App it will run in. */
+/** What a folded card never folds away: the permission it asks for, the App it will run in, and a machine it makes. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
-    return row.lead === true || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
+    return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
+        || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -480,7 +481,7 @@ const ApprovalReferenceResolve: HappierApprovalFieldResolve<ApprovalValueSource>
         props.source.exactRead ? EXACT_READ : undefined);
     return <>{props.children({ label: reading.label ?? nameApprovalReferenceLabel(props.label, props.source.reference),
         value: !props.source.plainUnavailable && isUnnamedApprovalReference(props.source.reference, reading) ? props.source.accountIdentity ?? UNNAMED_REFERENCE_VALUE
-            : readableApprovalReferenceText(props.source.reference, reading, props.source.referenceText), named: reading.named })}</>;
+            : readableApprovalReferenceText(props.source.reference, reading, props.source.referenceText), named: reading.named, ...(reading.note ? { note: reading.note } : {}) })}</>;
 };
 
 /** A card has no chips: its value reads as the names, with the note on its own quieter line beneath. */
@@ -511,9 +512,10 @@ function ApprovalValueItem(props: Readonly<{
     const resolved = useApprovalReferenceReading(admittedName === undefined && !sharedReading ? reference : undefined,
         row.value, source?.serverId ?? null, source?.exactRead ? EXACT_READ : undefined);
     const reading = admittedName === undefined ? sharedReading ?? resolved : { text: admittedName, named: true, session: undefined };
-    const label = nameApprovalReferenceLabel(row.label, source?.reference);
+    const label = ('label' in reading ? reading.label : undefined) ?? nameApprovalReferenceLabel(row.label, source?.reference);
     const unnamed = !source?.plainUnavailable && isUnnamedApprovalReference(source?.reference, reading);
-    const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n') : extras.note;
+    const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n')
+        : [('note' in reading ? reading.note : undefined), extras.note].filter(Boolean).join('\n') || undefined;
     const title = (
         <FieldLayout label={label} columns={columns}>
             <FieldValue value={unnamed ? source?.accountIdentity ?? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}

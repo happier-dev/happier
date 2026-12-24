@@ -12,6 +12,9 @@ import { describeManagedSize as describeSharedManagedSize, managedSizeDimensions
     formatManagedSizeBytes, resolveManagedConfigurationCost,
     type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 export { formatManagedSizeBytes } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { countryFlag, type ManagedReceiptCost } from './managedMachineDisplay';
 import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -333,6 +336,25 @@ export function describeManagedPresetOffer(preset: ManagedPresetOfferInput,
     localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): string | undefined {
     const facts = describeManagedPresetFacts(preset, localized);
     return [...(facts.provider ? [facts.provider] : []), ...facts.size, ...facts.place, ...(facts.keep ? [facts.keep] : [])].join(' · ') || undefined;
+}
+
+/**
+ * What agreeing to a start from this preset makes: a cloud computer or a machine on one's own, then in one line where
+ * and how big, and who pays for it. A fact the preset doesn't carry is left out.
+ */
+export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetContentV1, 'name' | 'launch' | 'reviewedFacts' | 'funding'>
+    & MachineRetentionOverrideV1, provider: Readonly<{ descriptor: MachineProvisionerContributionV1; inputHints?: ActionInputHints }> | null): Readonly<{ label: string; note: string }> {
+    const homePays = preset.funding?.kind === 'home' ? HOSTED_COMPUTE_SIZES[preset.funding.size] : null;
+    const providerTitle = provider && !homePays ? fallbackLocalized(provider.descriptor.title) : null;
+    const facts = describeManagedPresetFacts({ ...preset, providerTitle,
+        ...(provider ? { savedLaunchPresentation: { schema: provider.descriptor.launchSchema, inputHints: provider.inputHints } } : {}) });
+    const size = homePays ? managedSizeDimensions({ id: 'home', title: '', cpuCores: homePays.cpuCores, memoryBytes: homePays.memoryGb * 1024 ** 3 }) : facts.size;
+    const local = !homePays && (preset.reviewedFacts?.billing ?? provider?.descriptor.billing)?.location === 'local';
+    const payer = homePays ? t('common.homeProductName')
+        : !local && providerTitle ? t('managedMachines.receipt.paidByAccount', { provider: providerTitle }) : null;
+    return { label: t(local ? 'newSession.managedMachine.title' : 'managedMachines.receipt.newCloudComputer'), note: [
+        [t('artifacts.teamReferences.kinds.preset'), facts.provider, ...size, ...facts.place, facts.keep].filter(Boolean).join(' · '),
+        payer ? `${t('managedMachines.receipt.paidBy')} · ${payer}` : null].filter(Boolean).join('\n') };
 }
 
 /**

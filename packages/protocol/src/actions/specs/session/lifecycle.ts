@@ -28,6 +28,7 @@ import {
 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { AGENT_PERMISSION_INTENTS_V1 } from '../../../runtime/permissionIntentV1.js';
+import { SessionPresetPlacementV1Schema } from '../../../sessions/creation/sessionPlacementSelectionV1.js';
 import { SessionCreationKeyV1Schema } from '../../../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionRollbackModeSchema, SessionRollbackRpcResultSchema, SessionRollbackTargetSchema } from '../../../sessions/rollback.js';
 import { CheckpointCodeRollbackActionRequestSchema, CheckpointCodeRollbackResultSchema } from '../../../sessions/control/rollback/checkpointCodeRollback.js';
@@ -750,8 +751,15 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
       projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
       // A Machine placement already names its exact destination in the Machine row.
-      technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } }],
+      technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } },
+        // A Preset makes the machine the Session runs on; the Machine that asks for it, and its folder, are routing.
+        { path: 'executionTarget.machineId', when: { path: 'sessionPlacement.kind', equals: 'preset' } },
+        { path: 'directory', when: { path: 'directory.kind', equals: 'managed' } }],
       referenceForField: (path, value, input) => {
+        if (path === 'sessionPlacement') {
+          const placement = SessionPresetPlacementV1Schema.safeParse(value);
+          return placement.success ? { kind: 'machinePreset', id: placement.data.presetId, homeId: placement.data.homeId, makesMachine: true } : undefined;
+        }
         if (path === 'approvalProfileId' && (value === null || typeof value === 'string')) {
           return { kind: 'approvalProfile', id: value };
         }

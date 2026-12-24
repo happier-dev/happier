@@ -34,6 +34,7 @@ import type { ApprovalActionReference } from '@happier-dev/protocol/actions/acti
 import { projectPrivateLabelForRecipientV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { describeUnnamedApprovalSession, resolveApprovalHomeName, resolveApprovalHomeSentenceName } from './approvalRequesterLabels';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
 import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -110,6 +111,8 @@ type ApprovalReference = ApprovalActionReference;
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; /** The account or pool is not on this Home's list. */ targetMissing?: true; subject?: 'managedMachine';
     /** What the row is called when the reference declares it (a Provider purpose slot's declared title); else the row keeps its own label. */
     label?: string;
+    /** What the read learned beside the name (what a Preset makes, and who pays): a quieter line under it. */
+    note?: string;
     /** There is no name, and `text` says why in words: the card shows it, and no title takes it as its subject. */
     explained?: true;
     /** Approving would act on something this card can't name: Approve stays off, `text` says why. */
@@ -217,7 +220,8 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         account.assertCurrent();
     }
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
-        sources.machineCatalogName = await readMachineCatalogReferenceName(reference, account, signal);
+        if (reference.kind === 'machinePreset' && reference.makesMachine) sources.madeMachine = await readMachineMadeFromPreset(reference, account, signal);
+        else sources.machineCatalogName = await readMachineCatalogReferenceName(reference, account, signal);
         account.assertCurrent();
     }
     if (reference.kind === 'privateLabel') {
@@ -520,6 +524,31 @@ async function readMachineCatalogReferenceName(reference: MachineCatalogReferenc
             if (!view) return null;
             return await readMachinePoolPrivateNameV1({ view, labels: createMachinePoolPrivateLabelClientForAccount(account), signal });
         }
+        return (await openApprovalPreset(reference, account, signal))?.name ?? null;
+    } catch {
+        return null;
+    }
+}
+
+type MadeMachine = Readonly<{ name: string; label: string; note: string }>;
+
+/** The preset a start makes its machine from, with what that machine is and who pays, from the preset facts' owner. */
+async function readMachineMadeFromPreset(reference: Extract<ApprovalReference, { kind: 'machinePreset' }>, account: LazyActionAccountContext,
+    signal?: AbortSignal): Promise<MadeMachine | null> {
+    try {
+        const preset = await openApprovalPreset(reference, account, signal);
+        if (!preset) return null;
+        const { describeMachineMadeFromPreset } = await import('@/components/settings/machines/managed/managedConfigurationPresentation');
+        const { readUiMachineProvisionerDeclaration } = await import('@/sync/domains/machines/readUiMachineProvisionerDeclaration');
+        return { name: preset.name, ...describeMachineMadeFromPreset(preset, preset.launch
+            ? readUiMachineProvisionerDeclaration(preset.launch.provider, account.accountLifetime) : null) };
+    } catch {
+        return null;
+    }
+}
+
+async function openApprovalPreset(reference: Extract<ApprovalReference, { kind: 'machinePreset' }>, account: LazyActionAccountContext,
+    signal?: AbortSignal): Promise<OpenedManagedMachinePresetV1 | null> {
         const homeId = reference.homeId ?? account.serverIdentityId;
         if (!homeId || homeId !== account.serverIdentityId) return null;
         const found = await readConfirmationGetUnlessAskFirst(account, 'machines.presets.get', () =>
@@ -531,13 +560,10 @@ async function readMachineCatalogReferenceName(reference: MachineCatalogReferenc
         const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
         try {
             const preset = await openStoredMachinePresetAtCustody(found.preset, async () => custody);
-            return preset && typeof preset !== 'string' ? preset.name : null;
+            return preset && typeof preset !== 'string' ? preset : null;
         } finally {
             await custody?.dispose();
         }
-    } catch {
-        return null;
-    }
 }
 
 /** The confirmation's workspace, read from the invoking Account's census the way the approval page reads it. */
@@ -581,6 +607,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
+    if (reference.kind === 'machinePreset' && reference.makesMachine) return null;
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
         return { key: JSON.stringify([reference.kind, reference.id, reference.kind === 'machinePreset' && reference.homeId]),
             read: account => readMachineCatalogReferenceName(reference, account) };
@@ -691,6 +718,10 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         machineId: modelTarget?.machineId, cwd: modelTarget?.cwd, serverId: modelTarget ? approvalServerId : null,
     });
     const lookup = useApprovalReferenceLookup(reference, approvalServerId);
+    const madeFrom = reference?.kind === 'machinePreset' && reference.makesMachine ? reference : null;
+    const madeMachineKey = madeFrom ? JSON.stringify([madeFrom, getPreferredLanguage()]) : null;
+    const madeMachine = useScopedSharingRead(madeMachineKey, approvalServerId, async scope => madeFrom && madeMachineKey
+        ? shareApprovalReferenceRead(scope, madeMachineKey, account => readMachineMadeFromPreset(madeFrom, account)) : null);
     const machineCatalogReference = reference?.kind === 'machinePreset' || reference?.kind === 'machinePool' ? reference : null;
     const teamReference = isTeamDomainReference(reference) ? reference : null;
     const privateLabel = reference?.kind === 'privateLabel' ? reference : null;
@@ -745,7 +776,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         homeSetupStepName: reference?.kind === 'homeSetupStep' ? readSetupStepName(reference.id, ownHome ? viewer : null) : null,
         homeLayoutItemResolving: reference?.kind === 'homeLayoutItem' && homeLayout.resolving,
         machineCatalogName: machineCatalogReference ? lookup.value : null,
-        machineCatalogResolving: machineCatalogReference !== null && lookup.resolving,
+        madeMachine: madeMachine.value,
+        machineCatalogResolving: machineCatalogReference !== null && (lookup.resolving || madeMachine.resolving),
         workflowTitle: workflowRefs[0] ? workflowTitles.title(workflowRefs[0]) : null,
         workflowTitleResolving: workflowRefs[0] ? workflowTitles.isPending(workflowRefs[0]) : false,
         workflowRunName: workflowRun.text, workflowRunResolving: workflowRun.resolving });
@@ -920,6 +952,7 @@ type ApprovalReferenceSources = {
     homeLayoutItemName?: string | null;
     homeLayoutItemResolving?: boolean;
     machineCatalogName?: string | null;
+    madeMachine?: MadeMachine | null;
     machineCatalogResolving?: boolean;
     connectedAccount?: { accessibilityLabel: string; targetMissing?: true };
     savedSecret?: Readonly<{ name: string | null; resolving: boolean }>;
@@ -1052,9 +1085,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: name ?? t('common.unavailable'), named: Boolean(name) };
     }
     if (reference?.kind === 'machinePreset' || reference?.kind === 'machinePool') {
-        const name = sources.machineCatalogName;
+        const made = reference.kind === 'machinePreset' && reference.makesMachine ? sources.madeMachine : null;
+        const name = made?.name ?? sources.machineCatalogName;
         return { text: name ?? (sources.machineCatalogResolving ? t('common.loading') : t('common.unavailable')),
-            named: Boolean(name), ...(sources.machineCatalogResolving ? { resolving: true } : {}) };
+            named: Boolean(name), ...(made ? { label: made.label, note: made.note } : {}), ...(sources.machineCatalogResolving ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'managedMachine') {
         const title = readManagedMachineName(sources);
