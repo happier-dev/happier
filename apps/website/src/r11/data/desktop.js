@@ -1672,7 +1672,7 @@ export default {
         {
           icon: 'folder',
           title: 'Everything one step away',
-          text: 'Home, My work and your other places sit in the sidebar. Hide it with ⌘B, or Ctrl+B, when you need the room.',
+          text: 'Choose how Home looks at first open, customize Home widgets and the session sidebar, reach sign-in and recovery, connect a Terminal or phone, and start a Session from your preferred composer. Hide the sidebar with ⌘B (Ctrl+B) when you need room.',
         },
         {
           icon: 'bell',

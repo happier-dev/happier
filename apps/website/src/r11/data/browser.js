@@ -486,7 +486,7 @@ export default {
       items: [
         [
           'Which browser does Happier use?',
-          'For managed previews, Happier downloads a verified copy of Chrome for testing and controls it over a private channel with no open debugging ports. You can also pair the Happier extension to work in a Session tab group in your signed-in Chrome.',
+          'For managed previews, Happier downloads a verified copy of Chrome for testing and controls it over a private channel with no open debugging ports. You can also pair the Happier extension to open a Project browser tab group or attach an existing tab in your signed-in Chrome, then send an exact element or error to a Session or Side Chat.',
         ],
         [
           'How can my phone open localhost:5173 on my laptop without ngrok or open ports?',

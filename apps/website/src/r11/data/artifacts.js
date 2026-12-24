@@ -881,7 +881,7 @@ export default {
         ],
         [
           'What happens to a comment when the text changes?',
-          'The comment stays on the version it was made on. If the passage changed since, the thread says so and offers to attach it to the new text.',
+          'The comment stays on the version it was made on. If the passage changed since, the thread says so and offers to attach it to the new text. Everyone who can open a shared Document can read its comments, while private Discussions keep their own audience.',
         ],
         [
           'Can I share an app an agent built?',

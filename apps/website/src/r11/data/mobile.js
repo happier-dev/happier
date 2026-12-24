@@ -975,7 +975,7 @@ export default {
         {
           title: 'Add your phone',
           claim: 'One short-lived code, nothing to type',
-          body: 'On your computer, open Settings → Add your phone and choose a Home. Scan its code with Happier on your phone, or paste its pairing link. The code works once, expires after a few minutes, and you can cancel it. Setting up a new phone? It can show its own code instead: scan it from a device you already use and approve it there.',
+          body: 'On your computer, open Settings → Add your phone and choose a Home. Scan its code with Happier on your phone, or paste its pairing link. The code works once, expires after a few minutes, and you can cancel it. Setting up a new phone? It can show its own code instead: scan it from a device you already use and approve it there. Once connected, customize your Home widgets and start a Session from your preferred composer.',
           specs: [
             ['Code', 'One Home, works once, expires in minutes'],
             ['Other way round', 'The new phone shows a code, a signed-in device approves it'],

@@ -1196,8 +1196,12 @@ export default {
           'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
         ],
         [
+          'Can I summon Voice without opening a coding Session?',
+          'Yes. Start Global Voice by shortcut, hold-to-talk, hands-free or text from anywhere in Happier. Ask for a brief, handle a named request, or reveal the right Session and return to it later.',
+        ],
+        [
           'Can Voice see what is on my screen?',
-          'Only if you set Current UI context to On demand or Automatic. Even then, it reads the structured context the open Happier screen publishes, never pixels, the rest of your screen or other apps.',
+          'Choose a browser tab, window or display for Voice to see, mark it together, and ask Voice to guide you or watch for a condition—or attach and record an explicitly selected capture. Separate permission lets Voice operate the chosen surface, where you inspect the intended action, approve, pause, take over or hand back. Core Voice ships in the MIT build; screen guidance and computer control are included in builds with the separate source-available visual feature.',
         ],
         [
           'How does Voice decide which machine runs my Voice agent?',
