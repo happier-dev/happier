@@ -6407,7 +6407,7 @@ const detailPageTranslations = { es: {
         person: {
             placeholderTitle: 'Persona',
             friendshipTitle: 'Amistad',
-            sharedSessionsDescription: 'Sesiones que este amigo comparte contigo, solo lectura.',
+            sharedSessionsDescription: 'Sesiones que este amigo comparte contigo.',
             linkedAccountsTitle: 'Cuentas vinculadas',
             linkedAccountsDescription: 'Dónde más inicia sesión. Se abre en tu navegador.',
             ownProfileTitle: 'Este es tu perfil',

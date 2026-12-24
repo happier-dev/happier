@@ -6411,7 +6411,7 @@ const detailPageTranslations = { 'zh-Hans': {
         person: {
             placeholderTitle: '用户',
             friendshipTitle: '好友关系',
-            sharedSessionsDescription: '此好友与你共享的会话，仅可查看。',
+            sharedSessionsDescription: '此好友与你共享的会话。',
             linkedAccountsTitle: '关联账户',
             linkedAccountsDescription: '对方在其他地方的登录方式。将在浏览器中打开。',
             ownProfileTitle: '这是你的个人资料',

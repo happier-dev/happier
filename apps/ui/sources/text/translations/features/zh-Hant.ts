@@ -6432,7 +6432,7 @@ const detailPageTranslations = { 'zh-Hant': {
         person: {
             placeholderTitle: '使用者',
             friendshipTitle: '好友關係',
-            sharedSessionsDescription: '此好友與你分享的工作階段，僅可檢視。',
+            sharedSessionsDescription: '此好友與你分享的工作階段。',
             linkedAccountsTitle: '連結的帳號',
             linkedAccountsDescription: '對方在其他地方的登入方式。將在瀏覽器中開啟。',
             ownProfileTitle: '這是你的個人檔案',

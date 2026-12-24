@@ -6471,7 +6471,7 @@ const detailPageTranslations = { ja: {
         person: {
             placeholderTitle: 'ユーザー',
             friendshipTitle: 'フレンド',
-            sharedSessionsDescription: 'このフレンドが共有しているセッション（閲覧のみ）。',
+            sharedSessionsDescription: 'このフレンドが共有しているセッション。',
             linkedAccountsTitle: 'リンクされたアカウント',
             linkedAccountsDescription: '他のサインイン先です。ブラウザで開きます。',
             ownProfileTitle: 'あなたのプロフィールです',

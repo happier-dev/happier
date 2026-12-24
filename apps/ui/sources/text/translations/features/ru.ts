@@ -6546,7 +6546,7 @@ const detailPageTranslations = { ru: {
         person: {
             placeholderTitle: 'Пользователь',
             friendshipTitle: 'Дружба',
-            sharedSessionsDescription: 'Сессии, которыми этот друг делится с вами, только просмотр.',
+            sharedSessionsDescription: 'Сессии, которыми этот друг делится с вами.',
             linkedAccountsTitle: 'Связанные аккаунты',
             linkedAccountsDescription: 'Где ещё этот человек входит в систему. Откроется в браузере.',
             ownProfileTitle: 'Это ваш профиль',

@@ -6512,7 +6512,7 @@ const detailPageTranslations = { ca: {
         person: {
             placeholderTitle: 'Persona',
             friendshipTitle: 'Amistat',
-            sharedSessionsDescription: 'Sessions que aquest amic comparteix amb tu, només lectura.',
+            sharedSessionsDescription: 'Sessions que aquest amic comparteix amb tu.',
             linkedAccountsTitle: 'Comptes vinculats',
             linkedAccountsDescription: 'On més inicia sessió. S’obre al navegador.',
             ownProfileTitle: 'Aquest és el teu perfil',

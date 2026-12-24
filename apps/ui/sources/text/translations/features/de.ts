@@ -6523,7 +6523,7 @@ const detailPageTranslations = { de: {
         person: {
             placeholderTitle: 'Person',
             friendshipTitle: 'Freundschaft',
-            sharedSessionsDescription: 'Sessions, die diese Person mit dir teilt, nur lesend.',
+            sharedSessionsDescription: 'Sessions, die diese Person mit dir teilt.',
             linkedAccountsTitle: 'Verknüpfte Konten',
             linkedAccountsDescription: 'Wo sie sich sonst anmeldet. Öffnet sich im Browser.',
             ownProfileTitle: 'Das ist dein Profil',

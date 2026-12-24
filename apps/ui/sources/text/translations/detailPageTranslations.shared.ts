@@ -152,7 +152,7 @@ export const detailPageTranslationsEnglish = { en: {
         person: {
             placeholderTitle: 'Person',
             friendshipTitle: 'Friendship',
-            sharedSessionsDescription: 'Sessions this friend shares with you, view only.',
+            sharedSessionsDescription: 'Sessions this friend shares with you.',
             linkedAccountsTitle: 'Linked accounts',
             linkedAccountsDescription: 'Where else they sign in. Opens in your browser.',
             ownProfileTitle: 'This is your profile',

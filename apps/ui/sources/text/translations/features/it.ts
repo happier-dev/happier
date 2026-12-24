@@ -6520,7 +6520,7 @@ const detailPageTranslations = { it: {
         person: {
             placeholderTitle: 'Persona',
             friendshipTitle: 'Amicizia',
-            sharedSessionsDescription: 'Sessioni che questo amico condivide con te, sola lettura.',
+            sharedSessionsDescription: 'Sessioni che questo amico condivide con te.',
             linkedAccountsTitle: 'Account collegati',
             linkedAccountsDescription: 'Dove altro accede. Si apre nel browser.',
             ownProfileTitle: 'Questo è il tuo profilo',
