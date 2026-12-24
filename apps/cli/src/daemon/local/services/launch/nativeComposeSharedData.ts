@@ -26,12 +26,12 @@ const contained = (root: string, path: string) => {
 };
 const refusal = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Deployment data path escaped its owner' }); };
 
-async function readWriterBindSource(source: string): Promise<string> {
+async function readVisibleBindSource(source: string): Promise<string> {
     try { return await realpathWithAbsentSuffix(source); }
     catch (error) {
         if (!record(error) || error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
         // Accept visible workload sharing through an unresolved private symlink on a
-        // person-managed Machine so private directories do not block mixed-user deployments.
+        // person-managed Machine so private directories do not block mixed-user deployments or the cleanup after them.
         return resolve(source);
     }
 }
@@ -132,7 +132,7 @@ export function createNativeComposeIncumbentBindReader(input: Readonly<{
                 rawSources.push(mount.Source);
             }
         }
-        return [...new Set(await Promise.all(rawSources.map(source => realpathWithAbsentSuffix(source))))];
+        return [...new Set(await Promise.all(rawSources.map(readVisibleBindSource)))];
     }, async writers(paths: readonly string[]) {
         const [selected, rows] = await Promise.all([
             Promise.all(paths.map(path => realpathWithAbsentSuffix(path))),
@@ -146,7 +146,7 @@ export function createNativeComposeIncumbentBindReader(input: Readonly<{
                 candidates.push({ row, mountSource: mount.Source });
             }
         }
-        const resolvedSources = await Promise.all(candidates.map(({ mountSource }) => readWriterBindSource(mountSource)));
+        const resolvedSources = await Promise.all(candidates.map(({ mountSource }) => readVisibleBindSource(mountSource)));
         const ids = new Set<string>();
         for (let index = 0; index < candidates.length; index += 1) {
             const { row } = candidates[index]!;

@@ -66,6 +66,17 @@ describe('native Compose shared-data writer discovery', () => {
         });
     });
 
+    permissionTest('lists every bind source although an unrelated one has an inaccessible parent', async () => {
+        await withPaths(async ({ selected, foreign }) => {
+            const source = join(foreign, 'seed.sql');
+            await mkdir(source);
+            await chmod(foreign, 0o000);
+            await expect(realpath(source)).rejects.toMatchObject({ code: 'EACCES' });
+            await expect(foreignWriter(source).bindSources()).resolves.toEqual([source]);
+            await expect(foreignWriter(selected).bindSources()).resolves.toEqual([await realpath(selected)]);
+        });
+    });
+
     permissionTest('refuses a declared foreign writer below selected data despite its inaccessible parent', async () => {
         await withPaths(async ({ selected }) => {
             const privateDirectory = join(selected, 'private');
