@@ -168,3 +168,30 @@ describe('Discussion message approval', () => {
     expect(JSON.stringify(visible)).not.toContain('"label":"T"');
   });
 });
+
+it('says who a second opinion asks and who can read its source from then on, by name', () => {
+  const session = (sessionId: string) => ({ serverId: 'home', sessionId });
+  const source = { kind: 'session', message: { kind: 'session', session: session('answered'), messageId: 'answer' } };
+  const selection = { kind: 'session', session: session('reviewer') };
+  const broader = { ok: false, reason: 'destination_audience_broader' };
+  const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'discussion.second_opinion.start', actionArgs: {
+    source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }],
+    participants: [{ kind: 'account', accountId: 'bob' }],
+    retry: { creationLocalId: 'retry-create', quoteLocalId: 'retry-quote', questionLocalId: 'retry-question' },
+    confirmedPreview: { source, sourceAudienceAccountIds: ['alice'], sourceContentReady: true,
+      discussionAudienceAccountIds: ['alice', 'bob'], missingDiscussionSourceAccountIds: ['bob'], discussionDisclosure: broader, canGrantSource: true,
+      reviewers: [{ selection, sourceAccess: 'read', runtimeAccountId: 'carol', audienceAccountIds: ['alice', 'bob', 'carol'],
+        missingSourceAccountIds: ['bob', 'carol'], canGrantSource: true, disclosure: broader }] } } });
+  expect(unrepresentable).toBeNull();
+  const named = rows.flatMap(row => row.kind === 'value'
+    ? [row.reference, ...(row.entries ?? []).map(entry => entry.reference)].flatMap(reference => reference ? [[row.path, reference]] : []) : []);
+  expect(named).toEqual([
+    ['sourceSession', { kind: 'session', id: 'answered' }],
+    ['reviewerSessions', { kind: 'session', id: 'reviewer' }],
+    ['participants', { kind: 'account', id: 'bob' }],
+    ['newReaders', { kind: 'account', id: 'bob' }],
+    ['newReaders', { kind: 'account', id: 'carol' }],
+  ]);
+  // Every id on the card names somebody; the retry identities and the check itself are not for reading.
+  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'reviewerSessions', 'participants', 'newReaders', 'title']);
+});

@@ -31,6 +31,20 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
   } : {}) };
 }
 
+/** What a second opinion does, for the person approving it: who is asked, about what, and who can read the source from then on. */
+function presentSecondOpinion(input: unknown) {
+  const { question, title, source, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
+  const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
+  const started = reviewers.flatMap(({ selection }) => selection.kind === 'agent' ? [selection.choice] : selection.kind === 'model' ? [selection.launch] : []);
+  const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
+    ...confirmedPreview.reviewers.flatMap(reviewer => reviewer.missingSourceAccountIds)])] : [];
+  return { question, title,
+    ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId, quote: source.passage.quote }),
+    ...(sessions.length > 0 ? { reviewerSessions: sessions } : {}), ...(started.length > 0 ? { reviewers: started } : {}),
+    ...(participants?.length ? { participants } : {}),
+    ...(newReaders.length > 0 ? { newReaders: newReaders.map(accountId => ({ kind: 'account' as const, accountId })) } : {}) };
+}
+
 type DiscussionActionSpecV1<TId extends DiscussionActionIdV1> = PreNormalizedActionSpec & Readonly<{
   id: TId;
   inputSchema: DiscussionActionInputSchemasV1[TId];
@@ -104,6 +118,21 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       { path: 'retry', title: 'Retained retry identities', widget: 'json', required: true },
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
+    approvalPresentation: { projectInput: presentSecondOpinion,
+      referenceForField: (path, value) => typeof value !== 'string' ? undefined
+        : path === 'sourceSession' || path.startsWith('reviewerSessions') ? { kind: 'session', id: value }
+          : path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined,
+      inputHints: { fields: [
+        { path: 'question', title: 'Question', widget: 'textarea' },
+        { path: 'sourceSession', title: 'About an answer in', widget: 'text' },
+        { path: 'sourceDoc', title: 'About a passage in', widget: 'text' },
+        { path: 'quote', title: 'Passage', widget: 'textarea' },
+        { path: 'reviewerSessions', title: 'Asks', widget: 'json' },
+        { path: 'reviewers', title: 'Starts and asks', widget: 'json' },
+        { path: 'participants', title: 'People asked', widget: 'json' },
+        { path: 'newReaders', title: 'Can read the source from now on', widget: 'json' },
+        { path: 'title', title: 'Discussion title', widget: 'text' },
+      ] } },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'second-opinion', 'start'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
