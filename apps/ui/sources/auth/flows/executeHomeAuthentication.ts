@@ -300,12 +300,12 @@ async function runExecutableHomeAuthentication(
     if (options.accountContinuation?.homeServerIdentityId !== undefined
         && options.accountContinuation.homeServerIdentityId !== resolvedTarget.serverIdentityId) return;
     const persistenceTarget = { serverUrl: resolvedTarget.canonicalServerUrl, serverId: resolvedTarget.serverId };
-    const authenticated = async (credentials: AuthCredentials, teamId?: string | null) => {
+    const authenticated = async (credentials: AuthCredentials, teamId?: string) => {
         if (options.signal?.aborted) return;
         await options.onAuthenticated?.({
             homeServerIdentityId: resolvedTarget.serverIdentityId,
             credentials,
-            ...(teamId !== undefined ? { teamId } : {}),
+            ...(teamId ? { teamId } : {}),
         });
     };
 
@@ -315,7 +315,6 @@ async function runExecutableHomeAuthentication(
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
         let signedIn = false;
-        let admittedTeamId: string | null | undefined = options.teamAdmission?.teamId;
         try {
             const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
             if (hostedTermsRequired && !await requestHostedTermsAcceptance(options.signal)) return;
@@ -351,7 +350,6 @@ async function runExecutableHomeAuthentication(
                         ...(options.teamAdmission?.invitationToken
                             ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
                             : {}),
-                        onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
                     });
                     const created = credentials;
                     const requestAtTarget = createServerFetchAtEndpoint({
@@ -387,7 +385,7 @@ async function runExecutableHomeAuthentication(
                         onCompleted: async () => {
                             signedIn = true;
                             await options.onProvisioned?.();
-                            await authenticated(committedCredentials, admittedTeamId);
+                            await authenticated(committedCredentials, options.teamAdmission?.teamId);
                         },
                     });
                     return;
@@ -594,7 +592,7 @@ async function runExecutableHomeAuthentication(
         }
         const readAdmittedTeam = (payload: { teamId?: unknown }) => {
             if (!options.teamAdmission) return undefined;
-            if (payload.teamId === null) return null;
+            if (payload.teamId === null) return undefined;
             if (payload.teamId !== options.teamAdmission.teamId) throw new Error('Certificate response Team does not match the selected Team');
             return options.teamAdmission.teamId;
         };
