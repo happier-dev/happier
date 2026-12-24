@@ -29,12 +29,6 @@ enum Settlement {
     Interrupted,
 }
 
-impl Settlement {
-    fn after_swap(shown: bool) -> Self {
-        if shown { Self::Completed } else { Self::Fallback }
-    }
-}
-
 impl Handoff {
     fn prepare() -> Self {
         Self::Preparing { play: false, subscribed: false, ready: false }
@@ -83,6 +77,12 @@ impl Handoff {
 
     fn close(&mut self) -> bool {
         std::mem::replace(self, Self::Closed) == Self::Playing
+    }
+
+    /// Main is still hidden: the next close, overlay teardown or launch reveals it again.
+    fn reveal_failed(&mut self) -> Settlement {
+        *self = Self::Playing;
+        Settlement::Fallback
     }
 
     fn dismiss(&mut self, outcome: Settlement) -> Option<Settlement> {
@@ -176,18 +176,30 @@ mod tests {
     }
 
     #[test]
-    fn failed_swap_and_interruption_settle_only_the_opening_that_owns_main() {
+    fn swap_and_interruption_settle_only_the_opening_that_owns_main() {
         let mut handoff = Handoff::prepare();
         handoff.decide(true);
         handoff.overlay_ready();
         assert_eq!(handoff.first_content(true, || true), FirstContent::PlayOverlay);
         assert!(handoff.swap());
-        assert_eq!(Settlement::after_swap(false), Settlement::Fallback);
-        assert_eq!(Settlement::after_swap(true), Settlement::Completed);
         assert_eq!(handoff.dismiss(Settlement::Interrupted), None);
 
         let mut handoff = Handoff::Playing;
         assert_eq!(handoff.dismiss(Settlement::Interrupted), Some(Settlement::Interrupted));
         assert!(!handoff.swap());
+    }
+
+    #[test]
+    fn a_failed_reveal_leaves_main_for_the_next_close_or_request() {
+        let mut swapped = Handoff::Playing;
+        assert!(swapped.swap());
+        assert_eq!(swapped.reveal_failed(), Settlement::Fallback);
+        assert_eq!(swapped.dismiss(Settlement::Interrupted), Some(Settlement::Interrupted));
+
+        let mut dismissed = Handoff::Playing;
+        assert!(dismissed.close());
+        assert_eq!(dismissed.reveal_failed(), Settlement::Fallback);
+        assert!(dismissed.close());
+        assert!(!dismissed.close());
     }
 }

@@ -368,36 +368,8 @@ fn reveal_main(app: &AppHandle, request: MainWindowRevealRequest) -> Result<(), 
     window_chrome::reveal_main_window(app, &main, request).map_err(|error| error.to_string())
 }
 
-fn log_welcome_bounds(window: &WebviewWindow) {
-    let label = window.label().to_owned();
-    // Compare window-local CSS bounds. The replica lives at a desktop offset in its presenter.
-    let script = r#"(() => {
-        const byId = (node, id) => node.querySelector('[data-testid="' + id + '"]');
-        const pane = byId(document, 'unauth-shell-workflow-pane');
-        const column = pane && byId(pane, 'welcome-decision-panel');
-        if (!column) return null;
-        const frame = pane.closest('[inert]') || document.documentElement;
-        const origin = frame.getBoundingClientRect();
-        const bounds = node => {
-            if (!node) return null;
-            const {x, y, width, height} = node.getBoundingClientRect();
-            return [x - origin.x, y - origin.y, width, height];
-        };
-        return {
-            size: [origin.width, origin.height],
-            heading: Array.from(column.querySelectorAll('[role="heading"], h1, h2'), bounds),
-            doors: bounds(byId(column, 'welcome-doors')),
-            retention: bounds(byId(pane, 'welcome-retention')),
-            corner: bounds(byId(pane, 'unauth-shell-corner')),
-            footer: bounds(byId(pane, 'unauth-shell-welcome-footer')),
-            wordmark: bounds(byId(pane, 'welcome-mobile-wordmark')),
-        };
-    })()"#;
-    if let Err(error) = window.eval_with_callback(script, move |bounds| {
-        log::info!("first_open: Welcome bounds {label} {bounds}");
-    }) {
-        log::info!("first_open: Welcome bounds unavailable for {}: {error}", window.label());
-    }
+fn reveal_failed(app: &AppHandle) -> Settlement {
+    app.state::<FirstOpenState>().0.lock().unwrap().handoff.reveal_failed()
 }
 
 #[tauri::command]
@@ -405,14 +377,9 @@ pub async fn desktop_first_open_swap(window: WebviewWindow) -> Result<(), String
     ensure_caller(&window, OVERLAY)?;
     let app = window.app_handle();
     if app.state::<FirstOpenState>().0.lock().unwrap().handoff.swap() {
-        log_welcome_bounds(&window);
         let result = reveal_main(app, MainWindowRevealRequest::App);
-        if result.is_ok() {
-            if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                log_welcome_bounds(&main);
-            }
-        }
-        notify_main(app, Host::Settled { outcome: Settlement::after_swap(result.is_ok()) });
+        let outcome = if result.is_ok() { Settlement::Completed } else { reveal_failed(app) };
+        notify_main(app, Host::Settled { outcome });
         app.state::<FirstOpenState>().mark(format_args!("swap"));
         result?;
     }
@@ -447,7 +414,7 @@ fn dismissed(app: &AppHandle, request: MainWindowRevealRequest, outcome: Settlem
     };
     let Some(outcome) = outcome else { return false; };
     if let Err(error) = reveal_main(app, request) {
-        notify_main(app, Host::Settled { outcome: Settlement::Fallback });
+        notify_main(app, Host::Settled { outcome: reveal_failed(app) });
         log::warn!("Could not restore main after the opening: {error}");
         return false;
     }
