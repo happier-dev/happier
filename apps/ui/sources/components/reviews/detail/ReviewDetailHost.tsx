@@ -858,7 +858,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }
   // Until the Review owner's first read lands, the page stands on its record (title, scores, reviewers, findings); the
   // glance and the People row hold their lines (FINALISE B2) and person actions wait for metadata.
-  const canSubmit =Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
+  const canSubmit = Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
+  // Submitting leads while the round waits for this person; afterwards changing that answer waits under "…".
+  const submitLeads = canSubmit && human?.needsYou.requestedVerdict === true;
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;
   const peopleEditor = canEditPeople && peopleOpen && scope && human
     ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope}
@@ -899,7 +901,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
   // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
-  const primaryAction = canSubmit ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
+  const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
     : stopAction ? stopAction
     : personPending || !findingsKnown ? null
     : implementAction ?? settledNewRoundAction;
@@ -1072,7 +1074,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
       reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
       accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
-    const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
+    const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && !submitLeads ? [{ id: 'submit', testID: 'review-detail:submit-menu',
+        title: t('reviewWalkthrough.detail.submitReview'), onSelect: () => setSubmitOpen(true) }] : []),
+        ...(submitLeads && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
         title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
@@ -1105,7 +1109,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
-        const selectedPrimary = canSubmit || stopAction || personPending || !findingsKnown
+        const selectedPrimary = submitLeads || stopAction || personPending || !findingsKnown
           ? primaryAction : selectedImplement ?? settledNewRoundAction;
         return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
           ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []

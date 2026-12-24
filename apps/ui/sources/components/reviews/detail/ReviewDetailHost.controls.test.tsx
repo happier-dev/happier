@@ -411,6 +411,41 @@ it.each(['cold', 'warm'] as const)('keeps "…" on the header\'s trailing edge b
   } finally { await screen.unmount(); }
 });
 
+it('moves Submit review into "…" once the person has answered this round, so the next step can lead', async () => {
+  const reviewId = 'answered-review';
+  const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1,
+    requests: [{ id: 'me', roundOrdinal: 1, principal: { kind: 'account', accountId: 'alice' }, required: true, needsAccess: false }],
+    verdicts: [{ accountId: 'alice', roundOrdinal: 1, verdict: 'approve', submittedAt: 1, revision: 1 }],
+    needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+      pendingDecisions: false, canSubmitVerdict: true } };
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://answered-review.test', request: async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+      sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+      counts: { total: 0, needsDecision: 0 } }, human });
+    if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Answered', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Answered' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { t } = await import('@/text');
+  const submit = t('reviewWalkthrough.detail.submitReview');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    const view = () => screen.findByType(ReviewDetailView).props;
+    const entry = () => view().menu.find((item: { id: string }) => item.id === 'submit');
+    await vi.waitFor(() => expect(entry()).toMatchObject({ title: submit }));
+    expect(view().primaryAction?.title).not.toBe(submit);
+    await act(async () => { entry().onSelect(); });
+    expect(view().submit, 'a changed mind still opens the same form').not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 it('says the Review is shared, with whom through the Artifact audience owner, and offers Share and Delete in its "…"', async () => {
   const reviewId = 'shared-review-page';
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://shared-review-page.test', request: async url => {
