@@ -187,7 +187,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
       trackingKey: tracked.trackingKey,
       sessionId: input.sessionId,
       activeTurnId: nextActiveTurnId,
-      ...(recoveredTerminalTurnId ? { expectedActiveTurnId: recoveredTerminalTurnId } : {}),
+      ...(isTerminal ? { expectedActiveTurnId: turnId } : {}),
       ...(retainedAdmission
         ? { agentRuntimeDaemonServiceActiveAdmission: retainedAdmission }
         : {}),
@@ -209,7 +209,8 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
     return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
   }
 
-  if (recoveredTerminalTurnId && (tracked.activeTurnId || tracked.reattachedInterruptedTurnId !== recoveredTerminalTurnId)) {
+  // Another turn may have been admitted while the end of this one was stored.
+  if (isTerminal && ((tracked.activeTurnId ?? tracked.reattachedInterruptedTurnId) !== turnId || (recoveredTerminalTurnId && tracked.activeTurnId))) {
     return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
   }
 

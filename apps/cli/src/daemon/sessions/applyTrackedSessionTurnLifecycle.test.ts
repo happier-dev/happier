@@ -125,6 +125,18 @@ describe('applyTrackedSessionTurnLifecycle', () => {
     expect(current.activeTurnId).toBeUndefined();
   });
 
+  it('leaves the turn admitted meanwhile alone when the end of the turn before is reported', async () => {
+    const current = tracked({ activeTurnId: 'by-itself', agentRuntimeDaemonServiceAdmittedTurnId: 'by-itself' });
+    const admitted = { activeTurnId: 'message', agentRuntimeDaemonServiceAdmittedTurnId: 'message', agentRuntimeDaemonServiceAdmittedInputId: 'message',
+      agentRuntimeDaemonServiceAdmittedUserMessageSeq: 7, agentRuntimeDaemonServiceAdmittedUserMessageSeqs: [7] };
+    const updateSessionMarkerActiveTurn = vi.fn(async (_marker: unknown) => { Object.assign(current, admitted); return true; });
+    await expect(applyTrackedSessionTurnLifecycle({ trackedSessions: [current], sessionId: 'session-1',
+      event: 'assistant_message_end', turnId: 'by-itself', updateSessionMarkerActiveTurn,
+    })).resolves.toEqual({ status: 'ignored_turn_mismatch', activeTurnId: 'message' });
+    expect(current).toMatchObject(admitted);
+    expect(updateSessionMarkerActiveTurn.mock.calls[0]![0], 'the stored turn').toMatchObject({ activeTurnId: null, expectedActiveTurnId: 'by-itself' });
+  });
+
   it('settles only the exact turn retained across daemon reattachment', async () => {
     const current = tracked({
       reattachedInterruptedTurnId: 'session-turn:reattached',

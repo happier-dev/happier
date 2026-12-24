@@ -84,7 +84,9 @@ import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { registerAgentSessionRealtimeVoiceRpc } from '@/agent/runtime/session/realtime/registerAgentSessionRealtimeVoiceRpc';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
-import type { NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1, type NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { applyTrackedSessionTurnLifecycle } from '@/daemon/sessions/applyTrackedSessionTurnLifecycle';
 import { withCodexNativeAttachFixture } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { buildCodexAppServerConfigOverrides } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/config/overrides';
 import { createEventsFixture, createManualTranscriptFollowFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -261,11 +263,13 @@ async function withTitleHost(
     persistedWrites: () => number;
     localWrites: () => number;
     daemonOperations: () => readonly Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][];
+    daemon: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>>;
   }>) => Promise<void>,
   clientOverrides: Partial<HappyMcpSessionClient> = {},
   /** `protected` is a native Session's own host: no credentials and no lent Session reader. */
   authority: 'session' | 'account' | 'protected' = 'session',
   clientActionExecute?: import('@happier-dev/protocol').ActionExecutorDeps['clientActionExecute'],
+  controlRoute?: Parameters<typeof createSessionDaemonAuthorityFixture>[0]['controlRoute'],
 ) {
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
@@ -317,7 +321,7 @@ async function withTitleHost(
   const execute = createProductionSessionDaemonExecutor(credentials, () => executor);
   const daemonOperations: Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][] = [];
   const { projectRequesterAgentStartPolicyV1 } = await import('@/daemon/sessionEncryption/requesterAgentStartPolicy');
-  const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, ...(controlRoute ? { controlRoute } : {}),
     agentStartPolicy: projectRequesterAgentStartPolicyV1(getAccountSettings()),
     execute: operation => { daemonOperations.push(operation); return execute(operation, { sessionId, isCurrent: async () => true }); },
   });
@@ -333,7 +337,7 @@ async function withTitleHost(
   });
   try {
     await run({ runtime, readSharedMetadata: () => JSON.parse(metadata), persistedWrites: () => writes, localWrites: () => localWrites,
-      daemonOperations: () => daemonOperations });
+      daemonOperations: () => daemonOperations, daemon });
   } finally {
     try {
       await runtime.mcp.close();
@@ -513,8 +517,9 @@ describe('createHappierMcpServer real host admission', () => {
     { starter: 'owner', between: 'owner', rights: 'owner' },
     { starter: 'guest', between: 'owner', rights: 'guest' },
     { starter: 'owner', between: 'guest', rights: 'guest' },
-  ] as const).map(row => ({ ...row, mode, authority })))))(
-    'lets Claude ($mode) answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority)', async ({ starter, between, rights, mode, authority }) => {
+    { starter: 'guest', between: 'owner', rights: 'guest', waits: true },
+  ] as const).map(row => ({ waits: false, ...row, mode, authority })))))(
+    'lets Claude ($mode) answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority, owner\'s message waits: $waits)', async ({ starter, between, rights, waits, mode, authority }) => {
     const sessionId = 'c777777777777777777777779';
     const nativeId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
     const { serverId } = getTestServerBinding();
@@ -522,7 +527,7 @@ describe('createHappierMcpServer real host admission', () => {
       resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}), pluginIds: [] }) });
     await registryLease.release();
     const lifetime = new AbortController();
-    const claude = createSdkExecFixture();
+    const claude = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
     const transcripts = createManualTranscriptFollowFixture();
     const plugin = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: claude.service, transcripts: transcripts.service });
     const launch = { ctx: plugin, directory: '/tmp', launchEnv: {}, permissionMode: 'default' as const, happierSessionId: sessionId };
@@ -531,14 +536,27 @@ describe('createHappierMcpServer real host admission', () => {
     const provider = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: '/tmp' }, { services: { exec: claude.service, logger: plugin.logger }, session: { services: {
       activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext);
+    let daemon!: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>>;
+    const authorizeNewTurn: NonNullable<Parameters<typeof createNativeAgentSessionOperations>[12]> = async (witness, { signal }) => {
+      const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: daemon.authority, signal, admitsTurn: true, createRequest: token => ({
+        v: 1, context: { token, sessionId }, operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
+          witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
+      if (!response.ok) throw new Error(response.error.code);
+      return { status: 'admitted' };
+    };
     const native = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: { signal: lifetime.signal } as AgentSessionRuntimeContext,
       cwd: '/tmp', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-    });
+    }, undefined, [], undefined, undefined, authorizeNewTurn);
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = provider.watch(event => events.push(event));
-    const unsubscribe = native.subscribeRuntimeEvents(() => {});
+    // What the Session reports to its daemon about each turn.
+    const unsubscribe = native.subscribeRuntimeEvents(event => {
+      const report = event.kind === 'turn-start' ? 'task_started' as const : event.kind === 'turn-complete' ? 'assistant_message_end' as const : null;
+      if (report && 'turnId' in event) void applyTrackedSessionTurnLifecycle({ trackedSessions: [daemon.trackedSession], sessionId, event: report,
+        turnId: event.turnId, updateSessionMarkerActiveTurn: async () => true });
+    });
     // The rows Claude Code 2.1.353 writes on stdout.
     const emit = (row: Record<string, unknown>) => claude.emit({ session_id: nativeId, ...row });
     const hasSent = (messages: number) => vi.waitFor(() => expect(claude.written.filter(row => (row as { type?: string }).type === 'user')).toHaveLength(messages), { timeout: 5_000 });
@@ -547,7 +565,12 @@ describe('createHappierMcpServer real host admission', () => {
     const ends = (row: Record<string, unknown> = {}) => emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Done.', queued_turn_count: 0, ...row });
     const stream = {
       async starts() {},
-      async takes(messages: number) { await hasSent(messages); },
+      async receives(messages: number) { await hasSent(messages); },
+      async takes(messages: number) {
+        await hasSent(messages);
+        const sent = claude.written.filter(row => (row as { type?: string }).type === 'user') as { uuid: string }[];
+        await emit({ type: 'command_lifecycle', state: 'started', command_uuid: sent[messages - 1]!.uuid });
+      },
       async runsInBackground() {
         await emit({ type: 'system', subtype: 'init' });
         await says({ type: 'tool_use', id: 'toolu_background', name: 'Bash', input: { command: 'sleep 20', run_in_background: true } });
@@ -557,6 +580,8 @@ describe('createHappierMcpServer real host admission', () => {
       async answers(text: string, ending = {}) { await says({ type: 'text', text }); await ends(ending); },
       async learnsOfTheEnd() {
         await emit({ type: 'system', subtype: 'task_notification', task_id: 'b-command', tool_use_id: 'toolu_background', status: 'completed', summary: 'Background command completed' });
+      },
+      async goesOn() {
         await emit({ type: 'system', subtype: 'init' });
         await says({ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} });
       },
@@ -576,9 +601,12 @@ describe('createHappierMcpServer real host admission', () => {
         await operations.startProviderSession({});
         await hook({ hook_event_name: 'SessionStart', source: 'startup', transcript_path: `/tmp/${nativeId}.jsonl` });
       },
-      async takes(messages) {
-        const prompt = messages === 1 ? 'starts-command' : 'message-between';
+      async receives(messages) {
         await vi.waitFor(() => expect(plugin.agentRuntime.terminalHost.injectUserPrompt).toHaveBeenCalledTimes(messages));
+      },
+      async takes(messages) {
+        const prompt = ['starts-command', 'message-between', 'message-waiting'][messages - 1]!;
+        await this.receives(messages);
         await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: prompt, prompt });
         await row({ type: 'user', uuid: prompt, promptId: prompt, message: { role: 'user', content: prompt } });
       },
@@ -592,6 +620,8 @@ describe('createHappierMcpServer real host admission', () => {
       },
       async learnsOfTheEnd() {
         await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notified', prompt: notice });
+      },
+      async goesOn() {
         await row({ type: 'user', uuid: 'notice', promptId: 'notified', origin: { kind: 'task-notification' }, message: { role: 'user', content: notice } });
         await row({ type: 'assistant', uuid: 'reaction', parentUuid: 'notice', message: { role: 'assistant', stop_reason: 'tool_use',
           content: [{ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} }] } });
@@ -611,8 +641,11 @@ describe('createHappierMcpServer real host admission', () => {
     };
     try {
       await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+        daemon = fixture.daemon;
         const act = async (actionId: string, input: Record<string, unknown>) =>
           CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+        const changesAccount = async () => !JSON.stringify(await act('settings.set', { anchor: 'usage.coachPreferences',
+          value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } })).includes('Ask the Session owner to send this request');
         await agent.starts();
         const asking = ask('starts-command', starter, 1);
         await agent.takes(1);
@@ -628,24 +661,40 @@ describe('createHappierMcpServer real host admission', () => {
         expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
 
         await agent.learnsOfTheEnd();
+        const waiting = waits && ask('message-waiting', 'owner', 3);
+        if (waits) await agent.receives(3);
+        await agent.goesOn();
+        await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(3));
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
+        const answering = native.readActiveTurnAdmissionWitness!()!;
         // Claude works on in the process that ran the command.
         if (mode === 'stream') expect(claude.spawnClient).toHaveBeenCalledTimes(1);
         const titled = await act('session.title.set', { title: 'Set after the command' });
         expect(titled.isError, JSON.stringify(titled)).not.toBe(true);
         // The Session is reachable for both; the owner's Account only for the owner.
-        const changed = JSON.stringify(await act('settings.set', { anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } }));
-        if (rights === 'owner') expect(changed).not.toContain('Ask the Session owner to send this request');
-        else expect(changed).toContain('Ask the Session owner to send this request');
+        expect(await changesAccount()).toBe(rights === 'owner');
 
         if (mode === 'stream') await returns('toolu_happier', 'done');
         await agent.answers('The command finished.', { origin: { kind: 'task-notification' } });
+        if (waiting) {
+          await agent.takes(3);
+          await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()?.turnId).toBe('message-waiting'));
+          const own = await act('session.title.set', { title: 'Set for the message that waited' });
+          expect(own.isError, JSON.stringify(own)).not.toBe(true);
+          expect(await changesAccount(), 'the message that waited').toBe(true);
+          await agent.answers('An answer to the message that waited.');
+          await waiting;
+        }
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).toBeNull());
+        const late = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: daemon.authority, createRequest: token => ({ v: 1,
+          context: { token, sessionId }, operation: { kind: 'action.execute', requestId: 'late', actionId: 'session.title.set', input: { title: 'Too late' },
+            surface: 'agent', witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(answering) } }) });
+        expect(late.ok, JSON.stringify(late)).toBe(false);
         const own = events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider');
         expect(own).toMatchObject({ causedByTurnId: 'starts-command' });
         expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: 'The command finished.',
           turnId: own && 'turnId' in own ? own.turnId : null }));
-        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(3);
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(waits ? 4 : 3);
       }), {
         getActiveTurnAdmissionWitness: () => native.readActiveTurnAdmissionWitness?.() ?? null,
         getActiveTurnPermissionWitness: () => {
@@ -653,7 +702,7 @@ describe('createHappierMcpServer real host admission', () => {
           return witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority } : null;
         },
         getHostTurnWorkDepth: turnId => native.readActiveTurnAdmissionWitness?.()?.turnId === turnId ? 0 : undefined,
-      }, authority);
+      }, authority, undefined, { ownAccountId: 'account-1' });
     } finally { subscription.dispose(); unsubscribe(); lifetime.abort(); await native.resetOrDisposeRuntime(); }
   });
 

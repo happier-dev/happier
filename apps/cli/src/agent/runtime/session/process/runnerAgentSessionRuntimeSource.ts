@@ -2040,10 +2040,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
         },
         async authorizeNewTurn(witness, options) {
-            const response =
-                await gitTurn.admit(() => dispatchCurrentAgentRuntimeDaemonServiceRequest({
+            const authorize = () => dispatchCurrentAgentRuntimeDaemonServiceRequest({
                     authority: expectedAuthority,
                     signal: options.signal,
+                    admitsTurn: true,
                     createRequest: (capability) => ({
                         v: 1,
                         context: {
@@ -2057,9 +2057,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 witness,
                             ),
                             ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
+                            ...(options.keepsGitName ? { keepsGitName: true } : {}),
                         },
                     }),
-                }));
+                });
+            const response = await (options.keepsGitName ? authorize() : gitTurn.admit(authorize));
             if (
                 response.ok
                 && response.result.kind === 'turn.admission'
@@ -2072,7 +2074,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     response.result.witness.userMessageSeqs,
                 ) === JSON.stringify(witness.userMessageSeqs)
             ) {
-                try { await publishGitTurn?.(options.signal); }
+                try { if (!options.keepsGitName) await publishGitTurn?.(options.signal); }
                 catch (error) {
                     options.signal.throwIfAborted();
                     throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { failureCause: {

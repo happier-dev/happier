@@ -1447,7 +1447,7 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
     const read = await readSessionMarkerWithPath(params.trackingKey);
     if (!read || read.marker.happySessionId !== params.sessionId) return false;
     const { marker: existing } = read;
-    if (params.expectedActiveTurnId !== undefined && existing.activeTurnId !== params.expectedActiveTurnId) {
+    if (params.expectedActiveTurnId !== undefined && existing.activeTurnId && existing.activeTurnId !== params.expectedActiveTurnId) {
       return false;
     }
     if (

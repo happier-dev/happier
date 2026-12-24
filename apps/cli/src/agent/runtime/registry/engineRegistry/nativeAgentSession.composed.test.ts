@@ -12041,6 +12041,57 @@ describe('native Agent session host adapter', () => {
         await runtime.resetOrDisposeRuntime('session_closed');
     });
 
+    it('drops the admission of a waiting message that is still open when its turn ends', async () => {
+        const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => {
+            for (const listener of listeners) listener({ sessionId: 'late-admission', emittedAtMs: 1, sequence: ++sequence, ...event } as AgentSessionRuntimeEvent);
+        };
+        const sent = Promise.withResolvers<void>();
+        const taken = Promise.withResolvers<void>();
+        const session: AgentSessionRuntime = {
+            runtimeCapabilities: { providerContinuations: { supported: true } },
+            async send(request) {
+                emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                if (request.delivery.turnId === 'waits') { sent.resolve(); await taken.promise; }
+                emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                return { status: 'admitted' };
+            },
+            watch(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+            dispose() {},
+        };
+        const admissions: { turnId: string; again: boolean; signal: AbortSignal }[] = [];
+        const runtime = createNativeAgentSessionOperations(
+            session, 'late-admission', undefined, undefined, undefined, undefined, undefined,
+            undefined, undefined, [], undefined, undefined,
+            async ({ turnId }, { signal, keepsGitName }) => {
+                admissions.push({ turnId, again: keepsGitName === true, signal });
+                // The daemon answers late, for example while it is replaced.
+                if (keepsGitName) await new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+                return { status: 'admitted' };
+            },
+        );
+        runtime.setSelfStartedTurnLimit!(startedBy => ({ person: startedBy }));
+        const unsubscribe = runtime.subscribeRuntimeEvents(() => {});
+        await runtime.sendTurnPrompt('starts', { localId: 'starts', turnId: 'starts', userMessageSeq: 1 });
+        emit({ kind: 'tool-call', turnId: 'starts', toolCallId: 'background', toolName: 'Bash', input: {} });
+        emit({ kind: 'provider-continuation-registered', continuationId: 'task', parentTurnId: 'starts', parentToolCallId: 'background' });
+        emit({ kind: 'turn-complete', turnId: 'starts' });
+        const sending = runtime.sendTurnPrompt('waits', { localId: 'waits', turnId: 'waits', userMessageSeq: 2 });
+        await vi.waitFor(() => expect(admissions.map(({ turnId }) => turnId)).toEqual(['starts', 'waits']));
+        await sent.promise;
+        emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'starts', continuationId: 'task' });
+        emit({ kind: 'turn-complete', turnId: 'by-itself' });
+        taken.resolve();
+        await sending;
+        expect(admissions.map(({ turnId, again }) => [turnId, again])).toEqual([['starts', false], ['waits', false], ['by-itself', true], ['waits', true]]);
+        expect(admissions.map(({ signal }) => signal.aborted)).toEqual([false, false, true, false]);
+        emit({ kind: 'turn-complete', turnId: 'waits' });
+        expect(admissions.at(-1)!.signal.aborted).toBe(true);
+        unsubscribe();
+        await runtime.resetOrDisposeRuntime('session_closed');
+    });
+
     it('preserves provider continuation authority when foreground authorization finishes after it starts', async () => {
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
         let readWitness: () => NativeAgentNewTurnAdmissionWitness | null = () => null;

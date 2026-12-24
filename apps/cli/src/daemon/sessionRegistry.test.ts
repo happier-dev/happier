@@ -1145,6 +1145,9 @@ describe('sessionRegistry', () => {
     await expect(updateSessionMarkerActiveTurn({ trackingKey: legacyPidSessionTrackingKey(4321), sessionId: 'session-recovered',
       activeTurnId: null, expectedActiveTurnId: 'new-turn' })).resolves.toBe(true);
     expect((await readSessionMarker(legacyPidSessionTrackingKey(4321)))?.activeTurnId).toBeUndefined();
+    // The start of a turn may not have reached the marker; its end is settled all the same.
+    await expect(updateSessionMarkerActiveTurn({ trackingKey: legacyPidSessionTrackingKey(4321), sessionId: 'session-recovered',
+      activeTurnId: null, expectedActiveTurnId: 'unstored-turn' })).resolves.toBe(true);
   });
 
   it('reads the primary marker once while persisting exact turn admission', async () => {

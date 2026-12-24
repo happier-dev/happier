@@ -368,6 +368,18 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let continuationTurnAuthority: NativeTurnAuthority | null = null;
     let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
     let selfStartedTurn: Readonly<{ turnId: string; limit: ReturnType<SelfStartedTurnLimit> }> | null = null;
+    /** The daemon holds one admission. This one is of a turn that began by itself, or of a message that waited for its end. */
+    let laterAdmission: Readonly<{ turnId: string; abort: AbortController }> | null = null;
+    const admitLater = (admitted: NativeAgentNewTurnAdmissionWitness | undefined): void => {
+        laterAdmission?.abort.abort();
+        if (!authorizeNewTurn || !admitted || disposeStarted) return;
+        laterAdmission = { turnId: admitted.turnId, abort: new AbortController() };
+        const { signal } = laterAdmission.abort;
+        void authorizeNewTurn(admitted, Object.freeze({ signal, keepsGitName: true })).catch((error: unknown) => {
+            if (!signal.aborted) host.logger.warn('[NativeAgentSession] A turn without a new message was not admitted',
+                { code: readActionErrorCodeV1(error) ?? 'action_failed' });
+        });
+    };
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
         agentStartCaller: AgentStartSessionCallerV1;
@@ -897,6 +909,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     turnId: event.turnId,
                     ...(limit.person ? { actionRequestAttributionV1: limit.person } : {}),
                 }), admittedAuthorityInputId: authorityInputId };
+                admitLater(continuationTurnAuthority?.admitted);
             }
         }
         if (event.kind === 'provider-session-id') {
@@ -1024,8 +1037,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ) {
             activeTurnAuthority = null;
         }
-        if ((event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
-            && continuationTurnAuthority?.admitted.turnId === event.turnId) continuationTurnAuthority = null;
+        if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {
+            if (laterAdmission?.turnId === event.turnId) laterAdmission.abort.abort();
+            if (continuationTurnAuthority?.admitted.turnId === event.turnId) {
+                continuationTurnAuthority = null;
+                admitLater(activeTurnAuthority?.admitted);
+            }
+        }
         if (
             event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'
             || event.kind === 'turn-cancelled' || event.kind === 'runtime-ended'
@@ -1941,6 +1959,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             // This input isn't let in while the Agent's own turn runs, which keeps its own limits.
                             if (selfStartedTurn && selfStartedTurn.turnId === invariant.read().activeTurnId) {
                                 interactionLifecycle?.onSelfStartedTurn?.(selfStartedTurn.turnId, selfStartedTurn.limit);
+                                admitLater(continuationTurnAuthority?.admitted);
                             }
                         }
                     }
@@ -2430,6 +2449,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             : {}),
         async resetOrDisposeRuntime(reason) {
             disposeStarted = true;
+            laterAdmission?.abort.abort();
             nativeRealtimeInput?.dispose();
             disposePromise ??= Promise.resolve().then(async () => {
                 // Native evidence is fenced as soon as retirement begins. Preserve

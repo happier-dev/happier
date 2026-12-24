@@ -80,6 +80,8 @@ export function resolveNativeSteerAuthority(
 
 export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     signal: AbortSignal;
+    /** Nobody sends a message for this turn now, so it brings no Git name. */
+    keepsGitName?: true;
 }>;
 
 export function copyCausalPermissionAuthorityForNativeRuntime(

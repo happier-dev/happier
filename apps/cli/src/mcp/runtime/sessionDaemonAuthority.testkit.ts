@@ -41,6 +41,8 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   /** Use the real admitted registry for runner lifecycle observers at the remote daemon boundary. */
   lifecycleHookRegistry?: Parameters<typeof dispatchPluginHookEvent>[0]['runtimeRegistry'];
   dispatchService?: (request: AgentRuntimeDaemonServiceRequestV1) => Promise<unknown>;
+  /** The daemon's own control route: an Action also needs its turn admitted there. Whose Session it is. */
+  controlRoute?: Readonly<{ ownAccountId: string }>;
 }>) {
   const command = input.runnerRuntimeRoot
     ? `node ${JSON.stringify(join(input.runnerRuntimeRoot, 'dist/index.mjs'))}`
@@ -55,6 +57,17 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   const capability = 'A'.repeat(43);
   const errors: unknown[] = [];
   let actionRequestCount = 0;
+  const readAgentStartPolicy = () => {
+    const policy = input.agentStartPolicy;
+    return policy ? { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: {
+      workDepthLimit: policy.workDepthLimit, sessionAgentStartAllowListsV1: policy.sessionAgentStartAllowListsV1,
+      sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1,
+    } } } : { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable', message: 'Fixture policy unavailable' } };
+  };
+  const controlRoute = input.controlRoute && await openControlRoute({ ...input.controlRoute, readAgentStartPolicy, execute: async operation => {
+    actionRequestCount += 1;
+    return await input.execute(operation);
+  } });
   const server = createServer(async (request, response) => {
     try {
       // Match the control router: local-service discovery may inspect unrelated
@@ -74,7 +87,6 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
           && !(lifecycleHook && input.lifecycleHookRegistry)) {
           throw new Error(`Unexpected daemon service: ${parsed.operation.kind}`);
         }
-        const policy = input.agentStartPolicy;
         const result = AgentRuntimeDaemonServiceResponseV1Schema.parse(input.dispatchService
           ? await input.dispatchService(parsed)
           : lifecycleHook && input.lifecycleHookRegistry
@@ -82,12 +94,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
               kind: 'lifecycleHook', result: await dispatchPluginHookEvent({ runtimeRegistry: input.lifecycleHookRegistry,
                 event: lifecycleHook.event }),
             } } }
-          : parsed.operation.kind === 'agent_start.policy.read' && policy
-            ? { ok: true, result: { kind: 'agent_start.policy', policy: {
-              workDepthLimit: policy.workDepthLimit, sessionAgentStartAllowListsV1: policy.sessionAgentStartAllowListsV1,
-              sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1,
-            } } }
-            : { ok: false, error: { code: 'requester_agent_start_policy_unavailable', message: 'Fixture policy unavailable' } });
+          : readAgentStartPolicy());
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify(result));
         return;
@@ -106,8 +113,8 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
       response.writeHead(500).end();
     }
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
+  if (!controlRoute) await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = (controlRoute?.app.server ?? server).address();
   if (!address || typeof address === 'string') throw new Error('Missing daemon endpoint');
   const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
   const authority = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
@@ -120,11 +127,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   const previousAuthorityPath = process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE;
   await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability });
   process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE = path;
-  return {
-    runner,
-    get actionRequestCount() { return actionRequestCount; },
-    /** The same daemon-owned record consumed by approval Session-currentness. */
-    trackedSession: {
+  const trackedSession: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, happySessionId: input.sessionId,
       runnerProcessIdentity: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs,
         processCommandHash: runner.processCommandHash },
@@ -132,7 +135,14 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
       agentRuntimeDaemonServiceCapabilityHash: hashPrivateBearer(capability),
       runnerAgentSourceCustodyV1: authority.retainedAgent.sourceCustody,
       runnerAgentInvocationContext: { cwd: '/fixture', environment: {}, providerBindingActive: false },
-    } satisfies TrackedSession,
+    };
+  controlRoute?.children.push(trackedSession);
+  return {
+    runner,
+    authority,
+    get actionRequestCount() { return actionRequestCount; },
+    /** The same daemon-owned record consumed by approval Session-currentness. */
+    trackedSession,
     async close() {
       if (previousAuthorityPath === undefined) delete process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE;
       else process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE = previousAuthorityPath;
@@ -140,9 +150,37 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
         await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ ...authority, capabilityDigest: hashPrivateBearer(capability) });
       } finally {
         identity.mockRestore();
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        if (controlRoute) await controlRoute.app.close();
+        else await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       }
       if (errors.length > 0) throw new AggregateError(errors, 'Daemon Action boundary failed', { cause: errors[0] });
     },
   };
+}
+
+/** Only the marker file and the Action's effect are fixtures; the route decides itself whether the turn was admitted. */
+async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }: Readonly<{
+  ownAccountId: string;
+  readAgentStartPolicy(): AgentRuntimeDaemonServiceResponseV1;
+  execute(operation: ActionOperation): Promise<ActionExecuteResult>;
+}>) {
+  const [{ createDaemonControlApp }, { authorizeRunnerAgentTurnAdmission }] = await Promise.all([
+    import('@/daemon/controlServer'), import('@/daemon/agentRuntime/runnerAgentTurnAdmission')]);
+  const children: TrackedSession[] = [];
+  const app = createDaemonControlApp({ getChildren: () => children, machineId: 'fixture', stopSession: async () => ({ status: 'not_found' as const }),
+    spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+    requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'control-token',
+    agentRuntimeDaemonServices: { dispatch: async ({ context, operation }, subject) => {
+      if (operation.kind === 'action.execute') {
+        return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation) } };
+      }
+      if (operation.kind === 'agent_start.policy.read') return readAgentStartPolicy();
+      if (operation.kind !== 'turn.admission.authorize') throw new Error(`Unexpected daemon service: ${operation.kind}`);
+      const { kind: _kind, requestId: _requestId, ...admission } = operation;
+      return await authorizeRunnerAgentTurnAdmission({ retainedAgent: subject.retainedAgent, ...admission,
+        session: { sessionId: context.sessionId, accountId: ownAccountId, readHomeId: async () => null } });
+    } },
+    recordAgentRuntimeDaemonServiceAdmission: async () => true, clearAgentRuntimeDaemonServiceAdmission: async () => true });
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  return { app, children };
 }

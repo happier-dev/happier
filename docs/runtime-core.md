@@ -3792,8 +3792,10 @@ Nobody typed such a turn, so the retained person is only its upper limit. The ho
 asks the Session's turn requester (`setSelfStartedTurnLimit`) when the turn starts:
 it never has more rights than the last person who typed in the Session. When that
 can't be told, the turn runs, but its Happier Actions are refused with
-`turn_witness_absent`. A message accepted meanwhile keeps its own authority for its
-own later turn. This capability is a fact between an Agent and its host; it is not
+`turn_witness_absent`. The host asks the daemon to admit the turn through the same
+`turn.admission.authorize` as a message. The daemon holds one admission per Session, so
+a message accepted meanwhile is admitted again when that turn ends and keeps its own
+authority for its own later turn. This capability is a fact between an Agent and its host; it is not
 published with the Session's other runtime capabilities.
 
 The Claude SDK runtime keeps its process while background work runs. When a command

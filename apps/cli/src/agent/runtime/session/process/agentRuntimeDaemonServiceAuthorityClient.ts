@@ -925,7 +925,11 @@ type DaemonServiceDispatchInput = Readonly<{
   createRequest(capability: string): AgentRuntimeDaemonServiceRequestV1;
   timeoutMs?: number | null;
   signal?: AbortSignal;
+  /** Whatever a turn asks waits until its daemon has let that turn in. */
+  admitsTurn?: true;
 }>;
+
+const runningTurnAdmissions = new Map<string, Promise<unknown>>();
 
 async function waitForReplacementTurnAuthority(
   expected: AgentRuntimeDaemonServiceAuthorityExpectedInput,
@@ -976,7 +980,21 @@ async function waitForReplacementTurnAuthority(
   return null;
 }
 
-export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
+export function dispatchCurrentAgentRuntimeDaemonServiceRequest(
+  input: DaemonServiceDispatchInput,
+): Promise<AgentRuntimeDaemonServiceResponseV1> {
+  const dispatched = dispatchCurrentAuthority(input);
+  if (input.admitsTurn) {
+    const { path } = input.authority;
+    const settled = dispatched.catch(() => undefined).then(() => {
+      if (runningTurnAdmissions.get(path) === settled) runningTurnAdmissions.delete(path);
+    });
+    runningTurnAdmissions.set(path, settled);
+  }
+  return dispatched;
+}
+
+async function dispatchCurrentAuthority(
   input: DaemonServiceDispatchInput,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const authority =
@@ -1041,6 +1059,7 @@ async function dispatchAtAuthority(
   }
 
   const operation = request.operation;
+  if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
   const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId
     && isTurnPreparationOperation(operation);
 

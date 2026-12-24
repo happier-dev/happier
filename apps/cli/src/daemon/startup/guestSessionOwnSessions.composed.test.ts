@@ -29,6 +29,11 @@ import { resolveMachineAccess } from '../../../../server/sources/app/machines/ma
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
 
+import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { createSessionSocketTransport } from '@/api/session/connection/createSessionSocketTransport';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -270,7 +275,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
       callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
   }, { sessionId, isCurrent: async () => true }));
-  return { run, sessionId, executed, createExecutor };
+  return { run, execute, sessionId, executed, createExecutor };
 }
 
 type Policy = Readonly<Partial<Record<ActionId, Readonly<{ approvalRequiredSurfaces?: readonly string[] }>>>>;
@@ -343,6 +348,71 @@ it("reads the guest's own Account from the owner's computer, and what the owner'
   const managed = await run('machines.provisioners.list', { homeId: home.serverId });
   expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'machine_manage_required' } });
   expect(fixture.signatures).toHaveLength(1);
+}, 180_000);
+
+it("acts as the guest, not as the computer's owner, when the Agent of the guest's Session goes on by itself", async () => {
+  const { fixture, guest, unsharedId, sessionId, execute } = await openGuestJourney('plain');
+  const { home } = fixture;
+  const settings = (accountId: string) => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { settings: true, settingsVersion: true } });
+  const ownersSettings = await settings(home.accountId);
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, controlRoute: { ownAccountId: guest.accountId },
+    execute: operation => runWithServerHttpBaseUrl(home.baseUrl, () => execute(operation, { sessionId, isCurrent: async () => true })) });
+  fixture.cleanups.push(() => daemon.close());
+  const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+  let sequence = 0;
+  const emit = (event: Record<string, unknown>) => {
+    for (const listener of listeners) listener({ sessionId, emittedAtMs: 1, sequence: ++sequence, ...event } as AgentSessionRuntimeEvent);
+  };
+  // The Agent's process is the external boundary.
+  const provider: AgentSessionRuntime = {
+    runtimeCapabilities: { providerContinuations: { supported: true } },
+    async send(request) {
+      emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+      emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+      emit({ kind: 'tool-call', turnId: 'asked', toolCallId: 'call', toolName: 'Bash', input: {} });
+      emit({ kind: 'provider-continuation-registered', continuationId: 'work', parentTurnId: 'asked', parentToolCallId: 'call' });
+      emit({ kind: 'turn-complete', turnId: 'asked' });
+      return { status: 'admitted' };
+    },
+    watch(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+    dispose() {},
+  };
+  const lifetime = new AbortController();
+  const dispatch = (operation: Parameters<typeof execute>[0] | Record<string, unknown>, admitsTurn?: true) =>
+    dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: daemon.authority, ...(admitsTurn ? { admitsTurn } : {}),
+      createRequest: token => ({ v: 1, context: { token, sessionId }, operation } as never) });
+  const native = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
+    context: { signal: lifetime.signal } as AgentSessionRuntimeContext,
+    cwd: '/tmp', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  }, undefined, [], undefined, undefined, async witness => {
+    const admitted = await dispatch({ kind: 'turn.admission.authorize', requestId: witness.inputId, witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) }, true);
+    if (!admitted.ok) throw new Error(admitted.error.code);
+    return { status: 'admitted' };
+  });
+  fixture.cleanups.push(async () => { lifetime.abort(); await native.resetOrDisposeRuntime(); });
+  native.setSelfStartedTurnLimit!(createTurnRequester({ sessionId, ownAccountId: guest.accountId, createdHere: true, readLastTypedSender: async () => null }).limit);
+  const unsubscribe = native.subscribeRuntimeEvents(() => {});
+  fixture.cleanups.push(unsubscribe);
+  await native.sendTurnPrompt('asked', { localId: 'asked', turnId: 'asked', userMessageSeq: 1, userMessageSeqs: [1],
+    agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: guest.accountId }, persona: { serverId: home.serverId, sessionId }, origin: null } });
+  emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
+  const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...native.readActiveTurnAdmissionWitness!()!, callerPermissionMode: 'yolo' });
+  expect(witness.turnId).toBe('by-itself');
+  const act = async (actionId: ActionId, input: unknown) => {
+    const response = await dispatch({ kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent', witness });
+    if (!response.ok || response.result.kind !== 'action.execution') throw new Error(JSON.stringify(response));
+    return response.result.outcome;
+  };
+  const read = await act('settings.get', { anchor: 'usage.modelPrices' });
+  expect(read, JSON.stringify(read)).toMatchObject({ ok: true });
+  const changed = await act('settings.set', { anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } });
+  expect(JSON.stringify(changed)).not.toContain('Ask the Session owner to send this request');
+  expect(await settings(home.accountId)).toEqual(ownersSettings);
+  expect(await act('widgets.item.list', { surface: { serverId: home.serverId, accountId: home.accountId, owner: { kind: 'home' } } }))
+    .toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+  expect(await act('session.status.get', { sessionId: unsharedId })).toMatchObject({ ok: false, errorCode: 'session_not_found' });
 }, 180_000);
 
 it("cancels, stops and archives a guest's own Session, and nothing of the owner's", async () => {

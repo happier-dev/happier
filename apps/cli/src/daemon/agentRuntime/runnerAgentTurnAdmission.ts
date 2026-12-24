@@ -86,13 +86,15 @@ export async function authorizeRunnerAgentTurnAdmission(input: Readonly<{
   brokeredTeamEndpoint?: RunnerSessionBrokeredTeamEndpoint;
   witness: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'turn.admission.authorize' }>['witness'];
   sealedGitIdentityV1?: string;
+  /** Said by the Session's own process: nobody sent a message for this turn now. */
+  keepsGitName?: boolean;
   /** The Session whose Agent gets the turn, and whose Session it is. A Run has its own name from its launch. */
   session?: Readonly<{ sessionId: string; accountId: string | null; agentIsolation?: HostAgentIsolationLaunchSnapshot;
     readHomeId: () => Promise<string | null> }>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const decision = await authorizeRunnerAgentNewTurn({ retainedAgent: input.retainedAgent,
     ...(input.brokeredTeamEndpoint ? { brokeredTeamEndpoint: input.brokeredTeamEndpoint } : {}) });
-  if (decision.status === 'admitted' && input.session) {
+  if (decision.status === 'admitted' && input.session && !input.keepsGitName) {
     const isolation = input.session.agentIsolation;
     const requester = input.witness.actionRequestAttributionV1?.requester?.accountId;
     // Before the message reaches the Agent, so no command of this turn can still carry the last person's name.
