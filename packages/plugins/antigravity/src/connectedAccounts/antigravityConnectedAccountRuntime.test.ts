@@ -14,6 +14,7 @@ import {
   GEMINI_CONNECTED_ACCOUNT_SERVICE,
   GEMINI_API_KEY_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 import { antigravityConnectedAccountLaunch } from '../agent/connectedServices/continuity.js';
 
 const callbackUrl = 'https://antigravity.google/oauth-callback';
@@ -322,6 +323,22 @@ describe('Antigravity qualified Connected Account', () => {
       { existingFiles: { 'antigravity-cli/antigravity-oauth-token': otherGrant } });
     if (replaced.kind !== 'files') throw new Error('Native files were not materialized');
     expect(decodeAgyNativeCliCredential(replaced.files['antigravity-cli/antigravity-oauth-token'])?.refreshToken).toBe('selected-refresh');
+  });
+  it.each(['oauth-personal', 'native-import'])('starts agy on another person\'s Machine with the access token of a %s sign-in, never its refresh token or e-mail', async modeId => {
+    const mode = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(({ id }) => id === service.localId)?.authentication?.modes.find(({ id }) => id === modeId);
+    if (!mode) throw new Error(`Expected the ${modeId} mode`);
+    const lent = projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(mode, 'oauth'), nowMs: 1700000000000,
+      credential: { v: 1, values: { accessToken: 'selected-access', refreshToken: 'selected-refresh', projectId: 'selected-project',
+        expiresAtMs: '1700003600000', providerEmail: 'selected@example.test', providerAccountId: 'selected-id', scopes: JSON.stringify(scopes) } } });
+    expect(lent).toEqual({ ok: true, credential: { v: 1, values: { accessToken: 'selected-access', expiresAtMs: '1700003600000', projectId: 'selected-project' } } });
+    if (!lent.ok) return;
+    const accountRuntime = await runtime();
+    const there = readContext(store(new Map(Object.entries(lent.credential.values)))) as Parameters<typeof accountRuntime.materialize>[1];
+    const files = await accountRuntime.materialize({ kind: 'files', fileIds: ['antigravity-cli/antigravity-oauth-token'] }, there);
+    if (files.kind !== 'files') throw new Error('Native files were not materialized');
+    // agy 1.6.4 starts and answers with this file, and asks for a sign-in once the token has run out.
+    expect(JSON.parse(new TextDecoder().decode(files.files['antigravity-cli/antigravity-oauth-token']))).toMatchObject({
+      auth_method: 'consumer', token: { access_token: 'selected-access', refresh_token: '', expiry: new Date(1700003600000).toISOString() } });
   });
   it('forces native file token storage only for the selected-purpose key', async () => {
     const accountRuntime = await runtime();

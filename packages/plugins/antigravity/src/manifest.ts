@@ -1,7 +1,7 @@
 import { createAntigravityAgentRuntime } from './agent/runtime/factory.js';
 import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from './agent/runtime/preflight.js';
 import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './agent/runtime/permissionModes.js';
-import { ANTIGRAVITY_OAUTH_PROFILE, HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ANTIGRAVITY_OAUTH_PROFILE, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
 import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityNativeRuntime.js';
 import { ANTIGRAVITY_USAGE_MODEL_FAMILY_METADATA } from './connectedAccounts/usageModelFamilies.js';
 import { antigravityAccountAuthentication } from './connectedAccounts/account.js';
@@ -21,6 +21,8 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+const ANTIGRAVITY_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['projectId'] } as const;
 
 export const ANTIGRAVITY_PLUGIN = definePlugin({
   id: 'happier.agent.antigravity',
@@ -79,6 +81,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             callbackUrl: ANTIGRAVITY_OAUTH_PROFILE.callbackUrl,
             scopes: [...ANTIGRAVITY_OAUTH_PROFILE.scopes], pkce: 'required', outcomeReconciliation: 'none',
             allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode,
+            accessOnlyExport: ANTIGRAVITY_ACCESS_ONLY_EXPORT,
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' }, outcomeReconciliation: 'none',
             setup: {
@@ -87,6 +90,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
               createKeyTitle: { key: 'plugins.antigravity.text.readAntigravitySignInInstructions', fallback: 'Read Antigravity sign-in instructions' },
             },
             credentialOrigin: 'native_import',
+            accessOnlyExport: ANTIGRAVITY_ACCESS_ONLY_EXPORT,
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },
             fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.nativeLoginSource', fallback: 'Native login source' }, secret: false,
               description: { key: 'plugins.antigravity.text.importingSharesThisLoginWithHappierThe', fallback: 'Importing shares this login with Happier. The native app may ask you to sign in again when Happier renews it. For an earlier Happier sign-in, choose a profile from the selected computer.' },

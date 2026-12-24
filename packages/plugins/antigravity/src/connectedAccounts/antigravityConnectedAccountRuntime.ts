@@ -277,7 +277,8 @@ export function createAntigravityConnectedAccountRuntime(native?: NativeImport):
     const files: Record<string, Uint8Array> = {};
     if (request.fileIds.includes(ANTIGRAVITY_NATIVE_TOKEN_FILE)) {
       const accessToken = await read(context.credentials, 'accessToken', options), refreshToken = await read(context.credentials, 'refreshToken', options);
-      if (!accessToken || !refreshToken) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'Antigravity OAuth credentials are unavailable.' });
+      // agy 1.6.4 starts and answers without a refresh token, which stays with the person on somebody else's Machine.
+      if (!accessToken) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'Antigravity OAuth credentials are unavailable.' });
       const expiry = Number(await read(context.credentials, 'expiresAtMs', options));
       const expiresAt = Number.isFinite(expiry) && expiry > 0 ? expiry : null;
       // Native agy refreshes this file in place. Keep its newer access token for the

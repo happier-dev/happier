@@ -72,6 +72,9 @@ the session never falls back to the machine's own sign-in. A Gemini API key also
 runs in its own private profile, because `agy` remembers the API-key sign-in method
 in the profile it uses.
 
+On another person's Machine the session gets only the account's current access token,
+never its refresh token. Google's access tokens last about an hour.
+
 For Google Cloud, select a [Gemini service account](/accounts/connected-services#google-antigravity-in-03-development)
 when you start Antigravity. Happier prepares its credential file on the selected
 machine and tells `agy` to authenticate with Google Agent Platform. This method
