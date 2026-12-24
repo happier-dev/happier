@@ -61,7 +61,7 @@ describe('ordinary authoring adapters', () => {
         const { useNewSessionHostNavigation, useNewSessionHostParams } = await import('@/components/sessions/new/navigation/newSessionHost');
         const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
         const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
-        const { readNewSessionAttachmentDrafts } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
+        const { readNewSessionAttachmentDrafts, subscribeNewSessionAttachmentDraftRemoval } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
         const { resolveNewSessionDraftAttachmentFlowId } = await import('@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId');
         const scope = { serverId, accountId: 'account-a' };
         const existing = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: 'session-x' } });
@@ -91,7 +91,11 @@ describe('ordinary authoring adapters', () => {
             const composer = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: outcome.draftId } });
             expect(composer.read().document.text).toContain('Inspect this clipping');
             expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })?.input).toContain('Inspect this clipping');
-            expect(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(outcome.draftId))).toHaveLength(2);
+            // Saved files leave memory until a composer opens the draft and loads them again.
+            const flowId = resolveNewSessionDraftAttachmentFlowId(outcome.draftId);
+            const release = subscribeNewSessionAttachmentDraftRemoval(flowId, () => {});
+            try { await vi.waitFor(() => expect(readNewSessionAttachmentDrafts(flowId).map(draft => draft.source.name)).toEqual(['capture.png', 'Window text.txt'])); }
+            finally { release(); }
             expect(existing.read().document).toEqual(before);
         } finally { await hook.unmount(); }
     });

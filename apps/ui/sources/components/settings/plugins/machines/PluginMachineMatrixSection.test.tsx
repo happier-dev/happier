@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { Item } from '@/components/ui/lists/Item';
+import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -44,7 +45,7 @@ vi.mock('@/sync/domains/machines/useMachineInventorySnapshots', () => ({
 
 function machine(id: string, online: boolean) {
     const now = Date.now();
-    return {
+    const row = {
         id,
         updatedAt: now,
         active: online,
@@ -53,6 +54,9 @@ function machine(id: string, online: boolean) {
         metadataVersion: 1,
         metadata: { displayName: id },
     };
+    // The Home has answered this row's presence; an unanswered row stays unknown.
+    publishMachineActivities([{ machine: row, activity: row, projections: [] }]);
+    return row;
 }
 
 function materialization(machineId: string, overrides: Readonly<Record<string, unknown>> = {}) {
