@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { describe, expect, it } from 'vitest';
 
@@ -14,16 +15,21 @@ import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from '../../../../../../../pa
 import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
 import { createPublicAcpSession } from './createPublicAcpSession';
 
+function readLockedOption(agents: readonly unknown[] | undefined) {
+  const runtime = PluginAgentContributionV2Schema.parse(agents?.[0]).runtime;
+  return runtime && 'readOnlyPermissionModeConfigOptionId' in runtime ? runtime.readOnlyPermissionModeConfigOptionId : undefined;
+}
+
 const AGENTS = {
   // The mode ids of Qwen Code 0.29.7 (packages/core/src/config/approval-mode.ts).
   qwen: { modes: ['default', 'plan', 'auto-edit', 'auto', 'yolo'], mapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
-    lockedOption: QWEN_MANIFEST.contributes.agents[0]?.runtime?.readOnlyPermissionModeConfigOptionId },
+    lockedOption: readLockedOption(QWEN_MANIFEST.contributes.agents) },
   // Only the ids Devin's permission mapping proves.
   devin: { modes: ['ask', 'smart', 'bypass', 'plan'], mapping: DEVIN_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping,
     lockedOption: undefined },
   // The mode ids of FX 0.0.14.
   fx: { modes: ['auto', 'ask', 'full-access'], mapping: FX_PERMISSION_MODE_MAPPING,
-    lockedOption: FX_MANIFEST.contributes.agents[0]?.runtime?.readOnlyPermissionModeConfigOptionId },
+    lockedOption: readLockedOption(FX_MANIFEST.contributes.agents) },
 } as const;
 
 async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string | null, permission: AgentPermissionIntentV1) {
