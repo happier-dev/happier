@@ -12,6 +12,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowTriggerBlock } from '../triggers/WorkflowTriggerBlock';
 import { editWorkflowTriggerDraft } from '../triggers/workflowTriggerDraft';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { WORKFLOW_DEVICE_DRAFT_PREFIX } from './useWorkflowDeviceDraft';
@@ -1217,6 +1218,14 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         if (request.path.startsWith('/v3/automations/query') && request.method === 'POST'
             && request.body !== null && typeof request.body === 'object' && 'triggerEventDeclarations' in request.body) {
             return Response.json({ triggerEvents });
+        }
+        if (request.path === '/v1/machines/presets/get' && homeIdentity && request.body !== null
+            && typeof request.body === 'object' && 'id' in request.body) {
+            return Response.json({ kind: 'found', preset: { id: request.body.id, homeId: homeIdentity, revision: 1,
+                owner: { kind: 'account', accountId: 'account-a' }, contentEncryptionMode: 'plain', wakeOnAcceptedMessage: false,
+                retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, content: { t: 'plain', v: { v: 1, name: 'Cloud computer',
+                    launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } },
+                recipients: [] } });
         }
         const automationResponse = await automationBoundary.handle(request.url, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
@@ -3334,6 +3343,73 @@ describe('WorkflowEditorHostScreen composition', () => {
             const notice = readPresentationNotice();
             if (notice?.key === `workflow-draft-removal:${snapshot().draftId}`) retirePresentationNotice(notice.key);
         }
+    });
+
+    describe('where the triggers of a saved Workflow run', () => {
+        const homeId = 'srv_workflow-editor-journey';
+        const preset = (presetId: string) => ({ machineId: 'machine-a', directory: '/repo',
+            sessionPlacement: { kind: 'preset' as const, homeId, presetId } });
+        const everyMs = (ms: number) => ({ kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'interval' as const, everyMs: ms, scheduleExpr: null, timezone: null } });
+        const open = async (where: ReturnType<typeof preset>, triggersRunOn: ReturnType<typeof preset>) => {
+            const boundary = await serveMountedDraftActionHome(undefined, true, homeId);
+            const initial = await addDirectTrigger({ workflow: SAVED_TRIGGER_WORKFLOW_ID, project: triggersRunOn, trigger: everyMs(86400000) });
+            getStorage().getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [SAVED_TRIGGER_WORKFLOW_ID]: where } });
+            await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await vi.waitFor(() => expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers.rows).toHaveLength(1));
+            const section = () => {
+                const element = readBodyProps()!.triggersSection;
+                if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(element)) throw new Error('Missing trigger editor');
+                return element.props;
+            };
+            return { boundary, section,
+                stored: () => getStorage().getState().workflowTriggerSetsById[initial.set.automationId]!,
+                changeWhere: async (next: ReturnType<typeof preset>) => { await act(async () => readBodyProps()!.onChangeProjectTarget!(next)); },
+                changeTime: async () => { await act(async () => section().onChangeDraft(editWorkflowTriggerDraft(section().draft,
+                    { kind: 'update', triggerId: AutomationTriggerIdSchema.parse(initial.triggerId), trigger: { kind: 'schedule', schedule: everyMs(3600000).schedule } }))); } };
+        };
+
+        it('moves the triggers with the Workflow, together with their new time', async () => {
+            const editor = await open(preset('preset-a'), preset('preset-a'));
+            await editor.changeWhere(preset('preset-b'));
+            await editor.changeTime();
+            await saveDirectlyFromUi();
+            expect(editor.stored()).toMatchObject({ project: preset('preset-b'), triggers: [{ schedule: { everyMs: 3600000 } }] });
+        });
+
+        it('leaves triggers that were given their own place where they are', async () => {
+            const editor = await open(preset('preset-a'), preset('preset-c'));
+            await editor.changeWhere(preset('preset-b'));
+            await editor.changeTime();
+            await saveDirectlyFromUi();
+            expect(editor.stored()).toMatchObject({ project: preset('preset-c'), triggers: [{ schedule: { everyMs: 3600000 } }] });
+        });
+
+        it('takes both back with one Undo and moves both again with Redo', async () => {
+            const editor = await open(preset('preset-a'), preset('preset-a'));
+            const places = () => {
+                const { projectTarget, triggers } = readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings;
+                return [projectTarget, triggers.project];
+            };
+            await editor.changeWhere(preset('preset-b'));
+            expect(places()).toEqual([preset('preset-b'), preset('preset-b')]);
+            await act(async () => { readBodyProps()!.history!.undo(); });
+            await vi.waitFor(() => expect(places()).toEqual([preset('preset-a'), preset('preset-a')]));
+            await act(async () => { readBodyProps()!.history!.redo(); });
+            await vi.waitFor(() => expect(places()).toEqual([preset('preset-b'), preset('preset-b')]));
+        });
+
+        it.each(['card', 'sentence'] as const)('shows in the %s which preset the triggers run on when it is not the Workflow\'s', async (presentation) => {
+            const editor = await open(preset('preset-a'), preset('preset-c'));
+            const { set, draft } = editor.section();
+            const row = async (whereTarget: ReturnType<typeof preset>) => {
+                const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="place" presentation={presentation} set={set} draft={draft}
+                    onChangeDraft={() => {}} status="ready" onRetry={() => {}} whereTarget={whereTarget} whereSummary={null} inputs={[]} />);
+                return screen.findAllByTestId('place-trigger-runs-on').length > 0;
+            };
+            expect(await row(preset('preset-a'))).toBe(true);
+            expect(await row(preset('preset-c'))).toBe(false);
+        });
     });
 
     it('Copy retires the originating inline-trigger retarget while retaining personal-memory retry', async () => {

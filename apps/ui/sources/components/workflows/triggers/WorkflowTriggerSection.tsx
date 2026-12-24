@@ -69,6 +69,7 @@ import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore'
 import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
+    isSameWorkflowTriggerPlace,
     projectWorkflowTriggerRows,
     type WorkflowTriggerDraft,
     type WorkflowTriggerRowModel,
@@ -323,7 +324,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         ? props.set?.project ?? null
         : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
     const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null && props.whereTarget !== null
-        && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory));
+        && !isSameWorkflowTriggerPlace(runsOn, props.whereTarget));
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
@@ -677,9 +678,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
                         pendingReason={pendingReason} />} editable />
-                {controllerField ?? (rows.length > 0 && props.set?.executionPlacement !== undefined && runsOnDiffers
+                {controllerField ?? (rows.length > 0 && runsOnDiffers
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                        runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set.executionPlacement}
+                        runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
                 {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null

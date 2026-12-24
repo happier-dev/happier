@@ -4,7 +4,7 @@ import { createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEven
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { resolveWorkflowProjectTargetMachineV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTriggerRemoveRequestV1, WorkflowTriggerSetV1, WorkflowTriggerUpdateRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -140,6 +140,31 @@ export function captureWorkflowTriggerSnapshot(
         ...(priority === undefined ? {} : { priority }),
         ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }),
         ...(postSummaryToSource === undefined ? {} : { postSummaryToSource }) };
+}
+
+function readTriggerPlace(project: WorkflowTriggerProjectV1) {
+    const { machineId = null, directory, sessionPlacement } = resolveWorkflowProjectTargetMachineV1(project);
+    // A plain Machine choice says no more than the Machine id beside it.
+    const plainMachine = sessionPlacement?.kind === 'machine' && sessionPlacement.projectFiles === undefined;
+    return { machineId, directory, placement: sessionPlacement === undefined || plainMachine ? null : sessionPlacement };
+}
+
+/** Whether Runs start in the same place: Machine, folder and any saved cloud computer. */
+export function isSameWorkflowTriggerPlace(left: WorkflowTriggerProjectV1, right: WorkflowTriggerProjectV1): boolean {
+    return sameStrictJsonValue(readTriggerPlace(left), readTriggerPlace(right));
+}
+
+/**
+ * The saved set owns where its triggers run. When the workflow's Where changes, a set that ran there moves with it;
+ * one that was given its own place stays, and the editor shows that place.
+ */
+export function moveWorkflowTriggersWithWhere(set: WorkflowTriggerSetV1 | null, snapshot: WorkflowTriggerSnapshot,
+    before: WorkflowTriggerProjectV1 | null, next: WorkflowTriggerProjectV1 | null): WorkflowTriggerSnapshot {
+    if (snapshot.project === null || before === null || next === null) return snapshot;
+    // An Environment, a Home service or a Session decides where these run.
+    if (set?.deploymentEnvironment || set?.executionPlacement === 'cloud' || set?.scopeSessionId) return snapshot;
+    return isSameWorkflowTriggerPlace(snapshot.project, before) && !isSameWorkflowTriggerPlace(before, next)
+        ? { ...snapshot, project: next } : snapshot;
 }
 
 /** Rebase a history snapshot onto the current saved set after any successful writes. */

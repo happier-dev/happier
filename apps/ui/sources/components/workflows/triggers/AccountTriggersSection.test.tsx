@@ -400,15 +400,10 @@ describe('Account Workflow Library and settings', () => {
                 draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
                 whereTarget={{ machineId: 'different-authoring-machine', directory: '/authoring' }} whereSummary={null} inputs={[]} />);
             try {
-                if (presentation === 'card' || placement !== 'older-server') {
-                    expect(editor.findByTestId('placement-editor-trigger-runs-on')).not.toBeNull();
-                    if (!cloud) expect(editor.getTextContent()).toContain('Actual execution Machine');
-                }
+                expect(editor.findByTestId('placement-editor-trigger-runs-on')).not.toBeNull();
+                if (!cloud) expect(editor.getTextContent()).toContain('Actual execution Machine');
                 expect(editor.getTextContent()).not.toContain('Authoring Machine');
                 expect(editor.getTextContent().includes(t('setupOnboarding.relayCloudTitle'))).toBe(cloud);
-                if (presentation === 'sentence' && placement === 'older-server') {
-                    expect(editor.findByTestId('placement-editor-trigger-runs-on')).toBeNull();
-                }
                 if (environment) {
                     await waitForHomeGovernance(() => expect(editor.getTextContent()).toContain('different-environment-controller'));
                     expect(editor.findByTestId('placement-editor-trigger-controller')).not.toBeNull();

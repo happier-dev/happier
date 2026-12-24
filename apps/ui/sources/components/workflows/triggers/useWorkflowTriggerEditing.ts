@@ -30,6 +30,7 @@ import {
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
     projectWorkflowTriggerEvents,
+    moveWorkflowTriggersWithWhere,
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
     type WorkflowTriggerKnownDefinitions,
@@ -72,6 +73,8 @@ export type WorkflowTriggerEditing = Readonly<{
         trigger: AutomationTriggerDefinition;
     }>) => WorkflowTriggerSnapshot;
     restoreSnapshot: (snapshot: WorkflowTriggerSnapshot, intent?: 'restore' | 'edit') => WorkflowTriggerSnapshot | null;
+    /** The workflow's Where changed: triggers that ran there move with it. Returns the snapshot now in the draft. */
+    followWhere: (snapshot: WorkflowTriggerSnapshot, before: WorkflowProjectTargetV1 | null, next: WorkflowProjectTargetV1 | null) => WorkflowTriggerSnapshot;
     dirty: boolean;
     /** Triggers on screen but not complete yet: the When card and the Sentence view show the same ones. */
     incomplete: WorkflowTriggerIncomplete;
@@ -212,6 +215,10 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         // history, so Save acknowledgements bind its later Undo/Redo to saved rows.
         return captureWorkflowTriggerSnapshot(latest.set, restored, identify, rowIdentities.knownDefinitions);
     }, [identity, identify, rowIdentities, setDraft, updateScheduleModes]);
+    const followWhere = React.useCallback<WorkflowTriggerEditing['followWhere']>((snapshot, before, next) => {
+        const moved = moveWorkflowTriggersWithWhere(stateRef.current.set, snapshot, before, next);
+        return moved === snapshot ? snapshot : restoreSnapshot(moved, 'edit') ?? snapshot;
+    }, [restoreSnapshot]);
     const identitiesRef = React.useRef({ rowIdentities, identify });
     identitiesRef.current = { rowIdentities, identify };
 
@@ -327,7 +334,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
+    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, save };
 }

@@ -1442,7 +1442,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         changeSnapshot({ draft: next }, t('workflows.editor.history.edited'));
     });
     const changeReviewedProject = useEventCallback((next: WorkflowProjectTargetV1) => {
-        changeSnapshot({ projectTarget: next }, t('workflows.editor.history.where'));
+        const current = snapshotRef.current;
+        if (current === null) return;
+        changeSnapshot({ projectTarget: next, triggers: triggers.followWhere(current.triggers, current.projectTarget, next) },
+            t('workflows.editor.history.where'));
         setProjectTarget(next);
     });
     const inputModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(() => runReviewDraft === null ? null : ({
@@ -2609,6 +2612,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (restored === null) return { status: 'refused', reason: 'draft_retired', draftRevision: revision };
                 settings = { ...settings, triggers: restored };
             }
+            if (settings?.projectTarget !== undefined && edit.settings?.triggers === undefined) {
+                settings = { ...settings, triggers: triggers.followWhere(settings.triggers ?? current.triggers,
+                    current.projectTarget, settings.projectTarget) };
+            }
         } catch (error) {
             return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
                 ? error.code : 'invalid_trigger_snapshot', draftRevision: revision };
@@ -3289,7 +3296,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     const nextProject = insertion.sessionTarget === undefined ? projectTarget : resolveStarterProject(insertion.sessionTarget);
                     triggers.setDraft(nextTriggerDraft);
                     changeSnapshot({ draft: insertion.draft, projectTarget: nextProject,
-                        triggers: triggers.captureSnapshot(nextTriggerDraft) }, t('workflows.editor.history.example'));
+                        triggers: triggers.followWhere(triggers.captureSnapshot(nextTriggerDraft), projectTarget, nextProject) },
+                    t('workflows.editor.history.example'));
                     setProjectTarget(nextProject);
                     if (insertion.sessionTarget !== undefined) seededContextualTargetRef.current = true;
                 }}

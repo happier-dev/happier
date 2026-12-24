@@ -316,6 +316,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                         const restored = triggers.restoreSnapshot(parsed.data.settings.triggers, 'edit');
                         if (restored === null) return { status: 'refused', reason: 'draft_retired', draftRevision: revision };
                         nextTriggers = restored;
+                    } else if (parsed.data.settings?.projectTarget !== undefined) {
+                        nextTriggers = triggers.followWhere(before.triggers, before.projectTarget, parsed.data.settings.projectTarget);
                     }
                 } catch (error) {
                     return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
@@ -348,7 +350,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     return { startContext: source.intent.startContext, draftStore: source.store, onChange, get step() { return readStep(); }, get operands() { return readStep()?.input ?? {}; },
         changeStep, changeOperand, project, changeProject: next => {
             const before = readSnapshot();
-            if (history.record(before, { ...before, projectTarget: next }, t('workflows.editor.history.edited'))) {
+            const after = { ...before, projectTarget: next, triggers: triggers.followWhere(before.triggers, before.projectTarget, next) };
+            if (history.record(before, after, t('workflows.editor.history.edited'))) {
                 projectRef.current = next;
                 setProject(next);
             }
