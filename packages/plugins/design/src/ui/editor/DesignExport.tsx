@@ -15,7 +15,7 @@ import { DesignMenu } from './DesignMenu.js';
 import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useNearView } from './useFirstSeen.js';
-import { designFramePlacements, designFrameViewports, designLayerName, type DesignFramePlacement } from './designWorkProjection.js';
+import { designFramePlacements, designFrameViewports, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
 import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
