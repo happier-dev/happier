@@ -5522,6 +5522,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.publication.proposals.empty'
     | 'plugins.triage.publication.proposals.failed'
     | 'plugins.triage.publication.proposals.loading'
+    | 'plugins.triage.publication.publishTo'
     | 'plugins.triage.publication.rejected'
     | 'plugins.triage.publication.rejected.anchor'
     | 'plugins.triage.publication.rejected.changed'
@@ -12196,6 +12197,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.publication.proposals.empty",
   "plugins.triage.publication.proposals.failed",
   "plugins.triage.publication.proposals.loading",
+  "plugins.triage.publication.publishTo",
   "plugins.triage.publication.rejected",
   "plugins.triage.publication.rejected.anchor",
   "plugins.triage.publication.rejected.changed",

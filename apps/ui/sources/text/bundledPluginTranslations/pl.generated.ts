@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "Do tego wpisu nie ma jeszcze żadnego proponowanego komentarza przeglądu.",
   "plugins.triage.publication.proposals.failed": "Proponowane komentarze przeglądu są niedostępne",
   "plugins.triage.publication.proposals.loading": "Odczytywanie proponowanych komentarzy przeglądu…",
+  "plugins.triage.publication.publishTo": "Opublikuj w {forge}…",
   "plugins.triage.publication.rejected": "Nic nie opublikowano, ponieważ przegląd nie przeszedł już kontroli wstępnej",
   "plugins.triage.publication.rejected.anchor": "{forge} nie może bezpiecznie umieścić jednego z tych komentarzy",
   "plugins.triage.publication.rejected.changed": "Nic nie opublikowano, ponieważ pull request się zmienił",

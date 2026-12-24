@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "此項目尚未連結任何建議的審查留言。",
   "plugins.triage.publication.proposals.failed": "建議的審查留言無法使用",
   "plugins.triage.publication.proposals.loading": "正在讀取建議的審查留言…",
+  "plugins.triage.publication.publishTo": "發布到 {forge}…",
   "plugins.triage.publication.rejected": "未發布任何內容，因為該審查不再通過其預先檢查",
   "plugins.triage.publication.rejected.anchor": "{forge} 無法安全地放置其中一則留言",
   "plugins.triage.publication.rejected.changed": "未發布任何內容，因為拉取請求已變更",

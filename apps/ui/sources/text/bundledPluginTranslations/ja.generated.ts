@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "この項目にリンクされた提案レビューコメントはまだありません。",
   "plugins.triage.publication.proposals.failed": "提案されたレビューコメントを利用できません",
   "plugins.triage.publication.proposals.loading": "提案されたレビューコメントを読み込み中…",
+  "plugins.triage.publication.publishTo": "{forge} に公開…",
   "plugins.triage.publication.rejected": "レビューが事前チェックを通らなくなったため、何も公開されませんでした",
   "plugins.triage.publication.rejected.anchor": "{forge} はこれらのコメントの 1 つを安全に配置できません",
   "plugins.triage.publication.rejected.changed": "pull request が変更されたため、何も公開されませんでした",

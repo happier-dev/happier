@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "此条目尚未关联任何建议的评审评论。",
   "plugins.triage.publication.proposals.failed": "建议的评审评论不可用",
   "plugins.triage.publication.proposals.loading": "正在读取建议的评审评论…",
+  "plugins.triage.publication.publishTo": "发布到 {forge}…",
   "plugins.triage.publication.rejected": "未发布任何内容，因为该评审不再通过其预检",
   "plugins.triage.publication.rejected.anchor": "{forge} 无法安全地放置其中一条评论",
   "plugins.triage.publication.rejected.changed": "未发布任何内容，因为 pull request 已更改",

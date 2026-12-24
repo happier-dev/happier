@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "Encara no hi ha cap comentari de revisió proposat vinculat a aquesta entrada.",
   "plugins.triage.publication.proposals.failed": "Els comentaris de revisió proposats no estan disponibles",
   "plugins.triage.publication.proposals.loading": "S’estan llegint els comentaris de revisió proposats…",
+  "plugins.triage.publication.publishTo": "Publica a {forge}…",
   "plugins.triage.publication.rejected": "No s’ha publicat res perquè la revisió ja no passa les comprovacions prèvies",
   "plugins.triage.publication.rejected.anchor": "El {forge} no pot col·locar amb seguretat un d’aquests comentaris",
   "plugins.triage.publication.rejected.changed": "No s’ha publicat res perquè la pull request ha canviat",

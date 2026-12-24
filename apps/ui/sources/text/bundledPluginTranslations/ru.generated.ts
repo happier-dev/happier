@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "К этой записи ещё не привязано ни одного предложенного комментария ревью.",
   "plugins.triage.publication.proposals.failed": "Предложенные комментарии ревью недоступны",
   "plugins.triage.publication.proposals.loading": "Чтение предложенных комментариев ревью…",
+  "plugins.triage.publication.publishTo": "Опубликовать в {forge}…",
   "plugins.triage.publication.rejected": "Ничего не опубликовано: ревью больше не проходит предварительные проверки",
   "plugins.triage.publication.rejected.anchor": "{forge} не может безопасно разместить один из этих комментариев",
   "plugins.triage.publication.rejected.changed": "Ничего не опубликовано: pull request изменился",

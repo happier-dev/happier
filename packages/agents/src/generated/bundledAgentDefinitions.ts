@@ -4690,6 +4690,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "ZAI_CODING_CN_API_KEY"
       ],
       "loginLaunches": [],
+      "missingCredentialState": "unknown",
       "support": "status_only"
     },
     "displayName": "Pi Coding Agent CLI",

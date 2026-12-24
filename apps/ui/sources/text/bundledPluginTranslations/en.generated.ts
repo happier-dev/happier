@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "No proposed review comment is linked to this entry yet.",
   "plugins.triage.publication.proposals.failed": "Proposed review comments are unavailable",
   "plugins.triage.publication.proposals.loading": "Reading proposed review comments…",
+  "plugins.triage.publication.publishTo": "Publish to {forge}…",
   "plugins.triage.publication.rejected": "Nothing was published because the review no longer passed its preflight checks",
   "plugins.triage.publication.rejected.anchor": "{forge} cannot place one of these comments safely",
   "plugins.triage.publication.rejected.changed": "Nothing was published because the pull request changed",

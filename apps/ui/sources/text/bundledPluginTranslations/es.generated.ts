@@ -5524,6 +5524,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.proposals.empty": "Aún no hay ningún comentario de revisión propuesto vinculado a esta entrada.",
   "plugins.triage.publication.proposals.failed": "Los comentarios de revisión propuestos no están disponibles",
   "plugins.triage.publication.proposals.loading": "Leyendo los comentarios de revisión propuestos…",
+  "plugins.triage.publication.publishTo": "Publicar en {forge}…",
   "plugins.triage.publication.rejected": "No se publicó nada porque la revisión ya no superó sus comprobaciones previas",
   "plugins.triage.publication.rejected.anchor": "{forge} no puede colocar uno de estos comentarios de forma segura",
   "plugins.triage.publication.rejected.changed": "No se publicó nada porque el pull request cambió",
