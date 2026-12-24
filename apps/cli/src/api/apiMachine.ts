@@ -2884,6 +2884,7 @@ export class ApiMachineClient {
                 readSpawnFailureLimits: this.lifecycleDependencies.readSpawnFailureLimits,
                 ownerRemainder: this.lifecycleDependencies.ownerRemainder,
                 agentIsolation: this.lifecycleDependencies.agentIsolation,
+                readDaemonRights: () => this.getMachineAdminAccessRights(),
                 prepareManagedSessionHandoffDirectoryPlacement: async (request, context) => {
                     const signal = context?.signal ?? new AbortController().signal;
                     const prepareMember = createSessionAgentIsolationMemberPreparation({

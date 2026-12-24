@@ -2,6 +2,7 @@ import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocatio
 import type { ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 import type { TerminalPtyMachineCustody, TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import type { DaemonPersonTerminalPresentationV1 } from '@happier-dev/protocol/daemon/terminal';
 
 type Registration = Awaited<ReturnType<TerminalPtySessionManager['ensure']>>;
 
@@ -19,6 +20,7 @@ export async function consumeServiceShellTerminal(input: Readonly<{
     rows?: number;
     launch: HostAuthorizedPluginExecLaunch;
     signal?: AbortSignal;
+    personShell?: DaemonPersonTerminalPresentationV1;
     onRegistered(terminal: Registration): void;
     onOutcomeUncertain(): void;
 }>): Promise<ServiceShellObservation<Registration>> {
@@ -46,6 +48,7 @@ export async function consumeServiceShellTerminal(input: Readonly<{
         requesterAccountId: input.custody.requesterAccountId,
         cols: input.cols,
         rows: input.rows,
+        personShell: input.personShell,
         launchProcess: { file: input.launch.command, args: input.launch.args, env: input.launch.env,
             ...(input.launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) },
         authorizedProjectLaunch: input.launch,

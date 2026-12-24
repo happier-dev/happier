@@ -284,11 +284,11 @@ describe('machine shell RPC custody', () => {
       const input = { terminalKey: 'machine-shell:machine:opening', cwd: root };
       try {
         const opened = await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, input, { rpcContext });
-        expect(opened).toMatchObject({ ok: true, reused: false });
+        expect(opened).toMatchObject({ ok: true, reused: false, personShell: { placement: 'custodian' } });
         const terminal = sessions.list()[0]!;
         expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, input,
           { rpcContext: { ...rpcContext, callerAuthority: 'account_automation' } }))
-          .toMatchObject({ ok: true, reused: true, terminalId: terminal.terminalId });
+          .toMatchObject({ ok: true, reused: true, terminalId: terminal.terminalId, personShell: { placement: 'custodian' } });
         expect(terminal.cwd).toBe(root);
         expect(sessions.getCustody(terminal.terminalId)).toEqual({ kind: 'machine', serverId: 'home', homeServerIdentityId: 'home',
           requesterAccountId: 'owner', machineId: 'machine', installationId: 'installation', rootPath: root });

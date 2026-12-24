@@ -1,5 +1,6 @@
 import { DaemonTerminalEnsureResponseSchema, type DaemonTerminalEnsureRequest,
-    type DaemonTerminalEnsureResponse, type DaemonTerminalErrorCode } from '@happier-dev/protocol/daemon/terminal';
+    type DaemonTerminalEnsureResponse, type DaemonTerminalErrorCode,
+    type DaemonPersonTerminalPresentationV1 } from '@happier-dev/protocol/daemon/terminal';
 import { MACHINE_SERVICE_SHELL_OPERATION } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -24,6 +25,7 @@ export async function openServiceShellTerminal(input: Readonly<{
     terminalSessions: TerminalPtySessionManager;
     admissionDrain?: DaemonAdmissionDrain;
     operationRuntime: Pick<HostActionOperationRuntime, 'observeExecution'>;
+    readPersonShell?: () => DaemonPersonTerminalPresentationV1;
 }>): Promise<DaemonTerminalEnsureResponse> {
     const routing = { serverId: input.custody.serverId, machineId: input.custody.machineId };
     const result = await input.operationRuntime.observeExecution({
@@ -70,6 +72,7 @@ export async function openServiceShellTerminal(input: Readonly<{
                     ...(input.admissionDrain ? { admissionDrain: input.admissionDrain } : {}),
                     custody: input.custody, terminalKey: input.request.terminalKey,
                     cols: input.request.cols, rows: input.request.rows, launch, signal,
+                    personShell: input.readPersonShell?.(),
                     onOutcomeUncertain: uncertain,
                     onRegistered(terminal) {
                         if (!terminal.ok) return;

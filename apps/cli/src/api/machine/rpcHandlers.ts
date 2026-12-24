@@ -287,6 +287,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   readSpawnFailureLimits?: MachineTerminalRpcHandlerDeps['readSpawnFailureLimits'];
   ownerRemainder?: MachineTerminalRpcHandlerDeps['ownerRemainder'];
   agentIsolation?: MachineTerminalRpcHandlerDeps['agentIsolation'];
+  readDaemonRights?: MachineTerminalRpcHandlerDeps['readDaemonRights'];
   nativeOperationRuntime?: MachineTerminalRpcHandlerDeps['nativeOperationRuntime'] & Partial<Pick<import('@/api/apiMachine').ApiMachineClient, 'readMemberFolderOwner'>>;
   resolveHostHomeServerIdentityId?: MachineTerminalRpcHandlerDeps['resolveHostHomeServerIdentityId'];
   readSignInConnectedDefaultSelection?: NonNullable<Parameters<typeof registerMachineAgentSignInRpcHandlers>[0]['deps']>['readSignInConnectedDefaultSelection'];
@@ -822,6 +823,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       readSpawnFailureLimits: params.deps?.readSpawnFailureLimits,
       ownerRemainder: params.deps?.ownerRemainder,
       agentIsolation: params.deps?.agentIsolation,
+      readDaemonRights: params.deps?.readDaemonRights,
       nativeOperationRuntime: params.deps?.nativeOperationRuntime,
       resolveHostHomeServerIdentityId: params.deps?.resolveHostHomeServerIdentityId,
       serverId: params.deps?.currentServerId,

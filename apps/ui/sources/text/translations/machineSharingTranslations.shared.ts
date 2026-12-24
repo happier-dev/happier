@@ -40,6 +40,11 @@ export type MachineSharingCopy = Readonly<{
         prerequisites: Readonly<Record<Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>['code'], string>> }>;
     terminals: Readonly<{ projectEmpty: string; opening: string; sharedOsLead: string; sharedOsDetail: string; denied: string;
         rootDenied: string; offline: string; openUnknown: string; unavailable: string; failed: string }>;
+    terminalAuthority: Readonly<{
+        unknown: string; unknownDetail: string; administrator: string; ordinary: string;
+        lastReportedAdministrator: string; lastReportedOrdinary: string; member: string; sharedAgent: string;
+        separateHostRights: string; hostDetail: string; serviceHost: string; serviceDetail: string;
+    }>;
 }>;
 
 /** Locale-owned templates retain the typed interpolation contract. */
@@ -116,5 +121,6 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         projectEmpty: copy.terminals.projectEmpty, opening: copy.terminals.opening, sharedOsLead: machine(copy.terminals.sharedOsLead), sharedOsDetail: machine(copy.terminals.sharedOsDetail),
         denied: copy.terminals.denied, rootDenied: copy.terminals.rootDenied, offline: copy.terminals.offline,
         openUnknown: copy.terminals.openUnknown, unavailable: copy.terminals.unavailable, failed: copy.terminals.failed,
+        authority: { ...copy.terminalAuthority, serviceHost: ({ rights }: { rights: string }) => copy.terminalAuthority.serviceHost.replace('{rights}', rights) },
     } } };
 }

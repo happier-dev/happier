@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { TERMINAL_STREAM_MAX_READ_BYTES } from '@happier-dev/protocol/terminal/stream';
-import type { DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
+import type { DaemonPersonTerminalPresentationV1, DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
@@ -132,6 +132,9 @@ export function useMachineTerminalSession(params: Readonly<{
         : params.attachedTerminalId !== undefined || initialSurfaceState.terminalId ? 'connecting' : 'not-open');
     const [error, setError] = React.useState<string | null>(null);
     const [refusal, setRefusal] = React.useState<Readonly<{ code: string; reason: string }> | null>(null);
+    const [personShellReceipt, setPersonShellReceipt] = React.useState<Readonly<{
+        key: string; terminalId: string; scope: ServerAccountScope; presentation: DaemonPersonTerminalPresentationV1;
+    }> | null>(null);
     const [exitCode, setExitCode] = React.useState<number | null>(retainedExit?.exitCode ?? null);
     const [exitSignal, setExitSignal] = React.useState<number | null>(retainedExit?.signal ?? null);
     const operationLifetime = admission.lifetime;
@@ -688,6 +691,10 @@ export function useMachineTerminalSession(params: Readonly<{
             hasEstablishedTerminalRef.current = ensured.reused
                 || hasEstablishedTerminalRef.current && terminalIdRef.current === ensured.terminalId;
             terminalIdRef.current = ensured.terminalId;
+            setPersonShellReceipt('personShell' in ensured && ensured.personShell ? {
+                key: params.terminalKey, terminalId: ensured.terminalId,
+                scope: authority.scope, presentation: ensured.personShell,
+            } : null);
             if (!retainedExit) observedExitRef.current = null;
             syncOutputRetention(ensured.terminalId, cachedSurfaceState.terminalId === ensured.terminalId
                 ? cachedSurfaceState.outputRetention ?? null : null);
@@ -1227,6 +1234,11 @@ export function useMachineTerminalSession(params: Readonly<{
 
     return {
         status,
+        personShell: (status === 'connected' || status === 'exited') && params.attachedTerminalId === undefined
+            && personShellReceipt?.key === params.terminalKey && admission.lifetime?.isCurrent()
+            && personShellReceipt.terminalId === terminalIdRef.current
+            && areServerAccountScopesEqual(personShellReceipt.scope, admission.lifetime.scope)
+            ? personShellReceipt.presentation : undefined,
         rendererResource: admission.lifetime?.isCurrent()
             && areServerAccountScopesEqual(initialSurfaceState.scope, admission.lifetime.scope)
             && (params.attachedTerminalId === undefined || params.attachedTerminalId === initialSurfaceState.terminalId)

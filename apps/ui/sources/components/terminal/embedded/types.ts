@@ -1,6 +1,7 @@
 import type { EmbeddedTerminalRendererResource, EmbeddedTerminalWriteCompleteEvent } from './embeddedTerminalRendererHandle';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { DaemonPersonTerminalPresentationV1 } from '@happier-dev/protocol/daemon/terminal';
 
 export type EmbeddedTerminalPaneStatus = 'idle' | 'connecting' | 'connected' | 'not-open' | 'error' | 'exited';
 
@@ -13,6 +14,7 @@ export type EmbeddedTerminalDetectedUrl = Readonly<{
 export type EmbeddedTerminalPaneController = Readonly<{
     rendererResource?: EmbeddedTerminalRendererResource;
     status: EmbeddedTerminalPaneStatus;
+    personShell?: DaemonPersonTerminalPresentationV1;
     /** A borrowed view of a process another lifecycle owns: it reads output, it never types, resets or restarts. */
     readOnly?: boolean;
     error: string | null;

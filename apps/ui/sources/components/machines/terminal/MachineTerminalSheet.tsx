@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { DaemonTerminalLaunchIntent, DaemonTerminalShellAvailabilityV1 } from '@happier-dev/protocol/daemon/terminal';
 
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { SessionTerminalTrustNotice } from '@/components/sessions/terminal/strip/SessionTerminalTrustNotice';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useTerminalApprovalOpener } from '@/components/terminal/embedded/useTerminalApprovalOpener';
@@ -12,6 +13,7 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { MachineTerminalGuardWarning } from './MachineTerminalGuardWarning';
+import { describePersonTerminalAuthority } from './describePersonTerminalAuthority';
 import { describeMachineTerminalTitle } from './machineTerminalTitle';
 
 export type MachineTerminalSheetTarget = Readonly<{
@@ -79,6 +81,7 @@ const MachineTerminalModal = React.memo(function MachineTerminalModal(
         machineId={props.machineId}
         terminalKey={terminalKey}
       />
+      {controller.personShell ? <SessionTerminalTrustNotice testID="machine-terminal-authority" notice={describePersonTerminalAuthority(controller.personShell)} /> : null}
       <EmbeddedTerminalPane
         title={describeMachineTerminalTitle(props.machineName)}
         controller={{ ...controller, onOpenApproval }}

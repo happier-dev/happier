@@ -13738,6 +13738,16 @@ looked**, never in the list a page needs. After a refusal, the row shows the fil
 the list itself named. Builds between `0a61e21d9db` and this change sent the field
 unasked. No stored data or released 0.2 contract changes.
 
+In unreleased 0.3, the successful Machine terminal open and restart receipt
+may include `personShell`. The daemon supplies its admitted placement and,
+for the host execution user, the observed power and freshness from the
+Machine authority presenter. Reusing an open PTY returns its original
+presentation. The existing additive receipt accepts the field on older
+readers. The nested display projection is closed. Receipts without the
+projection show no rights in the terminal. Service shell receipts describe
+the host client separately from in-container rights. The field has no role
+in authorization, process selection, requests, or the terminal census.
+
 In unreleased 0.3, the Task list Action can report
 `resource_encryption_material_unavailable` for one stored Task whose retained
 key could not be opened. Other Tasks remain readable, and invalid content

@@ -1,5 +1,19 @@
 import { createMachineSharingTranslations } from '../machineSharingTranslations.shared';
 export const machineSharing = createMachineSharingTranslations({
+    terminalAuthority: {
+        unknown: "终端权限未知",
+        unknownDetail: "终端尚未报告执行权限。",
+        administrator: "管理员终端",
+        ordinary: "普通权限终端",
+        lastReportedAdministrator: "上次报告：管理员权限",
+        lastReportedOrdinary: "上次报告：普通权限",
+        member: "你的专用系统用户",
+        sharedAgent: "与代理共用的系统用户",
+        separateHostRights: "此终端使用与机器所有者不同的系统用户。",
+        hostDetail: "这些是打开终端时观察到的机器权限。",
+        serviceHost: "宿主机客户端：{rights}",
+        serviceDetail: "容器内的用户及其权限是独立的。",
+    },
     unsupportedOperation: "此机器不支持共享访问权限。请选择其他机器。",
     outcomeUnknown: "无法确认访问权限更改。再次更改前，请刷新以检查谁拥有访问权限。",
     fallback: { tailscaleSocketReachable: "独立的智能体用户可以访问 Tailscale 的管理套接字。请让机器管理员应用由 Happier 管理的 Tailscale 套接字设置，然后重新检查隔离。", adminDisabled: "管理员访问已关闭。要检查独立用户设置，请打开这台机器的安全设置，将管理员访问设为“预先授权”，保存后重试。预先授权允许 Happier 无需询问即可运行管理员命令。", adminCheckRequired: "此预览需要无需输入密码的管理员访问。重试前，请在这台机器的设置中检查管理员访问。", managedCliRequired: "受管 Happier CLI 缺失或无法运行。请在这台机器上安装或修复 Happier，然后重试。", prerequisites: {"unsupported_platform": "独立用户需要 Linux。请选择 Linux 机器。", "sudo_unavailable": "sudo 不可用。请在这台机器上安装或修复 sudo，然后重试。", "sudoers_invalid": "sudo 规则无效。请修复这台机器的管理员访问设置，然后重试。", "agent_user_missing": "缺少代理的 Linux 用户。请修复独立用户设置，然后重试。", "workspace_not_ready": "工作区文件夹尚未就绪。请确认文件夹存在且可访问，然后重试。", "payload_not_accessible": "独立用户无法运行受管 Happier CLI。请修复安装和访问权限，然后重试。", "workspace_ancestor_not_traversable": "上级文件夹阻止了工作区访问。请检查文件夹权限，然后重试。", "agent_launch_kind_unavailable": "此 Happier CLI 无法启动独立用户。请更新这台机器上的 Happier，然后重试。", "provisioning_unavailable": "无法检查独立用户设置。请查看这台机器的设置诊断，然后重试。", "launch_probe_failed": "独立用户启动检查失败。请修复这台机器的独立用户设置，然后重试。", "mcp_socket_access_unavailable": "独立用户无法访问会话套接字。请修复独立用户设置，然后重试。", "local_admin_api_accessible": "独立用户可以访问所有者的本地管理 API。请修复隔离设置后再重试。", "local_admin_api_containment_unavailable": "Happier 无法确认 Tailscale 的管理套接字是私有的。请让机器管理员应用由 Happier 管理的 Tailscale 套接字设置，然后重新检查隔离。如果这台机器无法提供私有套接字，请使用其他访问方式。", "metadata_unavailable": "这台机器的设置详情不可用。请重新连接机器，然后重试。"},  ownerLead: "你添加的人在 {machine} 上以你的身份工作：他们的代理可以读取、更改和运行你的代理能处理的任何内容。", ownerHome: "其中也包括在同一台机器上运行的你的 Home 的文件和数据。", lead: "这里的代理以 Happier 的用户运行。你添加的人可以做它能做的任何事，包括查看这个屏幕。", detail: "屏幕控制权只属于能管理这台机器的人。只与你信任的人共享。", offer: "独立用户为每个人提供各自的 Linux 用户、主目录和检出副本。", turnOn: "在“安全”中设置", previewing: "正在检查 {machine} 上会有哪些变化…", reviewUsers: "你添加的每个人都会在 {machine} 上获得自己的 Linux 用户。", reviewFolders: "工作区文件夹的权限会改变，以便这些用户能够访问。", reviewSessions: "{machine} 上正在运行的会话会重新启动。", reviewAdmin: "需要 {machine} 的管理员权限。", confirm: "开启", applying: "正在 {machine} 上开启独立用户…", alreadyOn: "独立用户已开启。", changed: "在你查看之后，{machine} 的设置发生了变化。", reviewAgain: "重新查看", failed: "无法开启独立用户。", locked: "{machine} 上正在进行另一项更改。完成后再试。", unknown: "可能已经开始。重试前请先检查 {machine}。", unavailable: "目前无法为 {machine} 开启独立用户。", approval: "正在等待你的批准。" },

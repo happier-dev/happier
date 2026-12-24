@@ -11,6 +11,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { SessionTerminalTrustNotice } from '@/components/sessions/terminal/strip/SessionTerminalTrustNotice';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { EmbeddedTerminalPaneFrame } from '@/components/terminal/embedded/EmbeddedTerminalPaneFrame';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -41,7 +42,14 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 
 afterEach(() => standardCleanup());
 
-it.each(['service', 'machine'] as const)('requests a %s shell through the existing sheet and real terminal Action', async kind => {
+it.each([
+    { kind: 'service', personShell: { placement: 'serviceHost', hostPower: 'administrator', freshness: 'current' }, authority: /authority\.serviceHost.*authority\.administrator/ },
+    { kind: 'machine', personShell: { placement: 'custodian', hostPower: 'administrator', freshness: 'current' }, authority: /authority\.administrator/ },
+    { kind: 'machine', personShell: { placement: 'compatibleManager', hostPower: 'administrator', freshness: 'stale' }, authority: /authority\.lastReportedAdministrator/ },
+    { kind: 'machine', personShell: { placement: 'member' }, authority: /authority\.member/ },
+    { kind: 'machine', personShell: { placement: 'custodian', hostPower: 'unknown' }, authority: /authority\.unknown/ },
+    { kind: 'machine', personShell: undefined, authority: /^ $/ },
+] as const)('opens a $kind shell and discloses only its own admitted rights ($personShell)', async ({ kind, personShell, authority }) => {
     const machine = createMachineFixture({ id: `sheet-${kind}`, active: true, activeAt: Date.now() });
     const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'sheet-owner', machine }),
         installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
@@ -73,7 +81,8 @@ it.each(['service', 'machine'] as const)('requests a %s shell through the existi
     rpc.mockReset();
     const terminalId = 'owned-pty';
     rpc.mockImplementation(async ({ method }) => {
-        if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId, reused: false };
+        if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId, reused: false,
+            ...(personShell ? { personShell } : {}) };
         if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) {
             return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
         }
@@ -118,6 +127,8 @@ it.each(['service', 'machine'] as const)('requests a %s shell through the existi
                 expect(request.payload).not.toHaveProperty('launch');
             }
             await vi.waitFor(() => expect(screen.findByType(EmbeddedTerminalPaneFrame).props.controller.terminalId).toBe(terminalId));
+            const notice = screen.findAllByType(SessionTerminalTrustNotice)[0]?.props.notice;
+            expect(`${notice?.lead ?? ''} ${notice?.detail ?? ''}`).toMatch(authority);
             await act(async () => { expect(await config.onDismissRequest?.('shared')).toBe(true); });
             expect(rpc.mock.calls.filter(([entry]) => entry.method === RPC_METHODS.DAEMON_TERMINAL_CLOSE))
                 .toMatchObject([[{ serverId, machineId: machine.id, payload: { terminalId } }]]);

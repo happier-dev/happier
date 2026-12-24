@@ -62,7 +62,7 @@ type ErrorResult = Readonly<{
   spawnFailure?: SpawnFailure;
 }>;
 
-type EnsureOk = Readonly<{ ok: true; terminalId: string; reused: boolean }>;
+type EnsureOk = Readonly<{ ok: true; terminalId: string; reused: boolean; personShell?: import('@happier-dev/protocol/daemon/terminal').DaemonPersonTerminalPresentationV1 }>;
 type EnsureResult = EnsureOk | ErrorResult | NonNullable<ReturnType<typeof readAgentLaunchTerminalExecFailure>>;
 type SimpleOk = Readonly<{ ok: true }>;
 
@@ -127,6 +127,7 @@ export type TerminalPtyEnsureInput = Readonly<{
   auxiliaryAgent?: true;
   /** Observed OS tuple from the same prepared native-operation owner. */
   nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
+  personShell?: EnsureOk['personShell'];
   sessionId?: string;
   /** Authenticated custody; supplied by the admitting owner, never a terminal request body. */
   requesterAccountId?: string;
@@ -346,6 +347,7 @@ type PtySession = {
   selfRetiredRuntimeHome?: boolean;
   onOperationRuntimeSelfRetired?: () => void;
   nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
+  personShell?: EnsureOk['personShell'];
   agent?: TerminalPtyAgentLaunch;
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
@@ -721,7 +723,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
             return okDisabled(isTerminalResizeUnavailableError(error) ? 'terminal_resize_unavailable' : 'terminal_not_found');
           }
         }
-        return { ok: true, terminalId: existingId, reused: true };
+        return { ok: true, terminalId: existingId, reused: true, ...(existing.personShell ? { personShell: existing.personShell } : {}) };
       }
     }
 
@@ -851,6 +853,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       ...(nativeLaunch ? { nativeLaunch } : {}),
       ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
       ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
+      ...(input.personShell ? { personShell: input.personShell } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
       terminalId,
       terminalKey: input.terminalKey,
@@ -1117,7 +1120,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         return sent.errorCode === 'terminal_forbidden' ? sent : okDisabled('terminal_spawn_failed');
       }
     }
-    return { ok: true, terminalId, reused: false };
+    return { ok: true, terminalId, reused: false, ...(session.personShell ? { personShell: session.personShell } : {}) };
   };
 
   const restart = async (input: TerminalPtyEnsureInput): Promise<EnsureResult> => {

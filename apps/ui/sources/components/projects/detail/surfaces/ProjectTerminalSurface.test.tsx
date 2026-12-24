@@ -85,7 +85,7 @@ vi.mock('react-native-unistyles', async () => {
 // Xterm is the external renderer boundary. The real pane/controller remains mounted;
 // no layout-ready event is emitted, so this presentation test does not request a PTY.
 vi.mock('@/components/terminal/xterm/XtermTerminalView.web', () => ({
-    XtermTerminalView: React.forwardRef((_props, _ref) => React.createElement('XtermBoundary')),
+    XtermTerminalView: React.forwardRef((props: { onReady(cols: number, rows: number): void }, _ref) => React.createElement('XtermBoundary', { onReady: props.onReady })),
 }));
 
 function ActiveProjectPane(props: React.PropsWithChildren<{ scopeId: string }>) {
@@ -94,7 +94,7 @@ function ActiveProjectPane(props: React.PropsWithChildren<{ scopeId: string }>) 
     return <>{props.children}</>;
 }
 
-async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[], machine?: ReturnType<typeof createMachineFixture>, additionalMachines: readonly ReturnType<typeof createMachineFixture>[] = []) {
+async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[], machine?: ReturnType<typeof createMachineFixture>, additionalMachines: readonly ReturnType<typeof createMachineFixture>[] = [], terminalApprovalWaived = false) {
     const serverUrl = `https://${serverId}.test`;
     const accountId = 'bob';
     const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
@@ -105,7 +105,8 @@ async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[]
     const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId, serverIdentityId: serverId, currentAccount: true,
         settings: {
             featureToggles: { 'terminal.embeddedPty': true },
-            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'session.terminals.open': ['ui'] } },
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'session.terminals.open': ['ui'],
+                ...(terminalApprovalWaived ? { 'machines.terminal.open': ['ui'] } : {}) } },
         } }],
         route: async request => {
             const relayed = await relay?.handle(request);
@@ -184,18 +185,25 @@ describe('Project terminal through the incumbent pane workspace', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
-    it('discloses the actual Machine placement before opening a Project Shell', async () => {
+    it('discloses the Machine placement before opening a Project Shell and the terminal rights after it', async () => {
         const serverId = 'srv_project_terminal_trust';
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
         const ref = { id: workspace.workspaceId, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 };
-        const home = await serveCensusHome(serverId, [ref]);
+        const home = await serveCensusHome(serverId, [ref], undefined, [], true);
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
             observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [workspace.machineId]);
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
-            outputRpc.mockResolvedValue({ ok: true, terminals: [], machineShell: { ok: true, cwd: workspace.rootPath } });
+            const terminalId = 'opened-project-shell';
+            outputRpc.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId, reused: false, personShell: { placement: 'member' } };
+                if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) return {
+                    ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true,
+                };
+                return { ok: true, terminals: [], machineShell: { ok: true, cwd: workspace.rootPath } };
+            });
             screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace} workspaceRef={ref} phone={false} /></AppPaneProvider>);
             await vi.waitFor(() => expect(screen!.findAllByType(SessionTerminalWorkspaceView)).toHaveLength(1));
             const base = storage.getState().machineListByServerId[serverId]?.find(machine => machine.id === workspace.machineId);
@@ -216,6 +224,16 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 { ...base!, isShared: false, metadata: { ...base!.metadata!, platform: 'linux', agentIsolation: { enabled: false } } },
             ], true, { sourceServerId: serverId }));
             expect(screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.notice).toBeUndefined();
+            const shell = () => screen!.findAllByType(SessionTerminalWorkspaceView)[0]!.props;
+            await act(async () => shell().onNewShell());
+            await vi.waitFor(() => expect(screen!.findAllByType('XtermBoundary')).toHaveLength(1));
+            await act(async () => screen!.findByType('XtermBoundary').props.onReady(80, 24));
+            await vi.waitFor(() => expect(shell().notice?.lead).toBe(t('machines.terminals.authority.member')));
+            await act(async () => storage.getState().applyMachines([
+                { ...base!, isShared: true, metadata: { ...base!.metadata!, platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } },
+            ], true, { sourceServerId: serverId }));
+            await vi.waitFor(() => expect(shell().notice?.detail).toContain(t('machines.sharing.memberUsersDetail', { machine: getMachineDisplayName(base!) ?? workspace.machineId })));
+            expect(shell().notice?.lead).toBe(t('machines.terminals.authority.member'));
         } finally { await screen?.unmount(); await home.dispose(); }
     });
     it.each(['running', 'missing'])('keeps desktop-created Shell Close, phone renderer and each New intent usable when the native Shell is %s', async nativeState => {

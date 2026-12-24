@@ -6,7 +6,8 @@ import { DaemonTerminalCloseRequestSchema, DaemonTerminalEnsureRequestSchema, Da
 import { TerminalStreamAckRequestSchema, TerminalStreamAckResponseSchema, TerminalStreamReadRequestSchema, TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { TerminalStreamInputRequestSchema, TerminalStreamInputResponseSchema } from '@happier-dev/protocol/terminal/input';
 import type { DaemonTerminalErrorCode, TerminalStreamAckRequest, TerminalStreamAckResponse, TerminalStreamInputRequest, TerminalStreamInputResponse, TerminalStreamReadRequest, TerminalStreamReadResponse } from '@happier-dev/protocol';
-import type { DaemonTerminalError, DaemonTerminalShellAvailabilityV1 } from '@happier-dev/protocol/daemon/terminal';
+import type { DaemonPersonTerminalPresentationV1, DaemonTerminalError, DaemonTerminalShellAvailabilityV1 } from '@happier-dev/protocol/daemon/terminal';
+import { presentMachineAuthorityV1, type MachineDaemonRightsV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { normalizeWorkspaceRootPathV1, projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -134,6 +135,7 @@ export type MachineTerminalRpcHandlerDeps = Readonly<{
   readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
   ownerRemainder?: import('@/daemon/processes/endOwnerRemainder').OwnerRemainderPort;
   agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  readDaemonRights?: () => MachineDaemonRightsV1;
   /** Same Machine native-operation owner used by Session, raw execution and MCP. */
   nativeOperationRuntime?: Pick<ApiMachineClient, 'prepareNativeOperation' | 'prepareConnectedAccountProcessEnvironment'>;
 }>;
@@ -285,6 +287,21 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     } catch (error) { if (!isPluginError(error)) throw error; return { ok: false as const, error }; }
   };
 
+  const projectPersonShellHostPower = (placement: DaemonPersonTerminalPresentationV1['placement']): DaemonPersonTerminalPresentationV1 => {
+    const power = presentMachineAuthorityV1(params.deps?.readDaemonRights?.() ?? {});
+    return { placement, hostPower: power.lastKnownHostAuthority, freshness: power.freshness };
+  };
+
+  const projectPersonShell = ({ identity, placement }: Extract<ReturnType<typeof placeTerminal>, { ok: true }>): DaemonPersonTerminalPresentationV1 | undefined => {
+    if (identity.kind === 'isolated' && !identity.presentPerson) return undefined;
+    if (placement === 'member' || placement === 'sharedAgent') return { placement };
+    if (placement === 'person' && identity.kind === 'owner_person') {
+      return projectPersonShellHostPower(identity.machineManager ? 'compatibleManager' : 'custodian');
+    }
+    if (placement === 'daemon') return projectPersonShellHostPower('daemon');
+    return undefined;
+  };
+
   const resolveMachineShellAvailability = async (context?: RpcHandlerContext,
     selectedIdentity?: HostRequesterExecutionIdentity): Promise<DaemonTerminalShellAvailabilityV1> => {
     const admission = context?.machineAdmission;
@@ -329,6 +346,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     return openServiceShellTerminal({ request, actionId, context, custody: { ...admitted.custody,
       ...(homeServerIdentityId ? { homeServerIdentityId } : {}) },
       terminalSessions: getSessionManager(), operationRuntime: params.deps.operationRuntime,
+      readPersonShell: () => projectPersonShellHostPower('serviceHost'),
       ...(params.deps.admissionDrain ? { admissionDrain: params.deps.admissionDrain } : {}) });
   };
 
@@ -969,6 +987,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       ...(launchProcess ? { launchProcess } : {}),
       ...(prepared ? { authorizedProjectLaunch: prepared.authorizedProjectLaunch } : {}),
       ...(nativeOperation?.memberIdentity ? { nativeExecutionIdentity: nativeOperation.memberIdentity } : {}),
+      ...(!warm ? { personShell: projectPersonShell(placed) } : {}),
       ...(sessionId ? { sessionId } : {}),
       signal: context.signal,
     });
@@ -1204,6 +1223,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         ...(launchProcess ? { launchProcess } : {}),
         ...(prepared ? { authorizedProjectLaunch: prepared.authorizedProjectLaunch } : {}),
         ...(nativeOperation?.memberIdentity ? { nativeExecutionIdentity: nativeOperation.memberIdentity } : {}),
+        personShell: projectPersonShell(placed),
         ...(sessionId ? { sessionId } : {}),
       });
       handedOff = true;

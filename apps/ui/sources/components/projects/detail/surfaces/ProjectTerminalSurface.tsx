@@ -40,6 +40,7 @@ import { initializeSessionTerminalWorkspaceForScope } from '@/components/session
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { describeMachineShareTrust } from '@/components/sharing/machines/machineShareTrust';
 import { isTerminalTargetReadOnly } from '@/components/sessions/terminal/terminalAttachment';
+import { describePersonTerminalAuthority } from '@/components/machines/terminal/describePersonTerminalAuthority';
 
 /** Project host of the same terminal workspace; the accepted checkout, not a Session, is its target. */
 export const ProjectTerminalSurface = React.memo((props: Readonly<{
@@ -192,7 +193,14 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
         machine: terminalMachine, count: presentedWorkspace.tabs.reduce((total, tab) => total + tab.terminals.length, 0) }) : undefined;
     const { separateUsers } = presentMachineAuthorityV1({ platform: platform ?? undefined,
         isolationPolicy: isolationPolicy ?? undefined, isolation: isolation ?? undefined });
-    const notice = managed || !shared ? undefined : describeMachineShareTrust(separateUsers.placement, true, terminalMachine);
+    const activeTerminalId = props.terminalInstanceId
+        ?? presentedWorkspace.tabs.find(tab => tab.id === presentedWorkspace.activeTabId)?.focusedTerminalId;
+    const activeIndex = presentedWorkspace.tabs.flatMap(tab => tab.terminals).findIndex(terminal => terminal.id === activeTerminalId);
+    const personShell = summaries[activeIndex]?.personShell;
+    const shareNotice = managed || !shared ? undefined : describeMachineShareTrust(separateUsers.placement, true, terminalMachine);
+    // An open terminal says which rights it has; on a shared Machine the help keeps saying whom that means trusting.
+    const rights = personShell ? describePersonTerminalAuthority(personShell) : undefined;
+    const notice = rights && shareNotice ? { ...rights, detail: `${rights.detail} ${shareNotice.detail}` } : rights ?? shareNotice;
     // The desktop pane carries the line in its own strip; a page without a strip carries it as one quiet row.
     const noticeRow = notice ? <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}><SessionTerminalTrustNotice notice={notice} /></View> : null;
     if (props.terminalInstanceId) {

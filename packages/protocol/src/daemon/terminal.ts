@@ -136,11 +136,20 @@ export const DaemonTerminalEnsureRequestSchema = lazyZodSchema(() => z.strictObj
 // Current writers never emit the reader-only predecessor field.
 export type DaemonTerminalEnsureRequest = Omit<z.infer<typeof DaemonTerminalEnsureRequestSchema>, 'initialCommand'>;
 
+const DaemonPersonTerminalPresentationV1Schema = lazyZodSchema(() => z.strictObject({
+  placement: z.enum(['custodian', 'compatibleManager', 'daemon', 'member', 'sharedAgent', 'serviceHost']),
+  hostPower: z.optional(z.enum(['administrator', 'ordinary', 'unknown'])),
+  freshness: z.optional(z.enum(['current', 'stale'])),
+}));
+export type DaemonPersonTerminalPresentationV1 = z.infer<typeof DaemonPersonTerminalPresentationV1Schema>;
+
 export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),
     terminalId: z.string().check(z.minLength(1)),
     reused: z.boolean(),
+    // Display evidence from the admitted launch. Never accepts request input or grants terminal access.
+    personShell: z.optional(DaemonPersonTerminalPresentationV1Schema),
   }),
   DaemonTerminalErrorSchema,
 ]));

@@ -24,8 +24,8 @@ export function useEmbeddedTerminalPresentation(input: Readonly<{
     React.useEffect(() => publishTerminalSurfaceSummary(terminalKey, {
         title: controller.terminalTitle ?? null, bell: unseenBell, status: controller.status,
         error: controller.status === 'error' ? controller.error : null,
-        failure: projectTerminalSurfaceFailure(controller), url,
-    }), [controller.connectionLost, controller.error, controller.readOnly, controller.status, controller.terminalTitle, terminalKey, unseenBell, url]);
+        failure: projectTerminalSurfaceFailure(controller), url, personShell: controller.personShell,
+    }), [controller.connectionLost, controller.error, controller.personShell, controller.readOnly, controller.status, controller.terminalTitle, terminalKey, unseenBell, url]);
     const handles = React.useMemo(() => createSessionTerminalLeafHandles(input.scopeId, input.presentationId), [input.scopeId, input.presentationId]);
     const findRuntime = useFindSurfaceRuntime();
     const mountedId = React.useId();

@@ -28,6 +28,7 @@ export type TerminalSurfaceSummary = Readonly<{
     /** The last bell not yet seen in a focused view. */
     bell: string | null;
     status: EmbeddedTerminalPaneStatus;
+    personShell?: EmbeddedTerminalPaneController['personShell'];
     /** The controller's error code while `status` is `error` (an unreachable machine is not a failed terminal). */
     error: string | null;
     /** Canonical presentation classification shared by every terminal surface. */
@@ -46,7 +47,7 @@ function notify(): void {
 
 function sameSummary(a: TerminalSurfaceSummary | undefined, b: TerminalSurfaceSummary): boolean {
     return a !== undefined && a.title === b.title && a.bell === b.bell && a.status === b.status
-        && a.error === b.error && a.failure === b.failure && a.url === b.url;
+        && a.error === b.error && a.failure === b.failure && a.url === b.url && a.personShell === b.personShell;
 }
 
 /** Called by the mounted leaf when its controller's facts change; notifies only on a real change. */

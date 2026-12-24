@@ -789,9 +789,9 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   // users, a Manage grantee's own terminal runs as their member user. The
   // custodian and an isolation-off Machine keep the daemon user.
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART].flatMap(method => ([
-    { name: 'Manage grantee, isolation on', accountId: 'member-a', isolationEnabled: true, member: true },
-    { name: 'Manage grantee, isolation off', accountId: 'member-a', isolationEnabled: false, member: false },
-    { name: 'Machine owner, isolation on', accountId: 'requester', isolationEnabled: true, member: false },
+    { name: 'Manage grantee, isolation on', accountId: 'member-a', isolationEnabled: true, member: true, placement: 'member' },
+    { name: 'Manage grantee, isolation off', accountId: 'member-a', isolationEnabled: false, member: false, placement: 'compatibleManager' },
+    { name: 'Machine owner, isolation on', accountId: 'requester', isolationEnabled: true, member: false, placement: 'custodian' },
   ] as const).map(c => ({ ...c, method }))))('places an admitted Manage machine shell without an accepted Project: $name through $method', async c => {
     const method = c.method;
     const f = await fixture({ accountId: c.accountId, isolationEnabled: c.isolationEnabled, acceptedWorkspace: false });
@@ -806,7 +806,8 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     const opened = await f.invokeTerminal(method, input, f.accountId, false, undefined, 'manage');
     const refusal = { errorCode: closedFailureReason(opened, 'errorCode'), code: closedFailureReason(opened, 'code'),
       error: closedFailureReason(opened, 'error'), processes: f.processes.length };
-    expect(opened, JSON.stringify(refusal)).toMatchObject({ ok: true, reused: false, terminalId: expect.any(String) });
+    expect(opened, JSON.stringify(refusal)).toMatchObject({ ok: true, reused: false, terminalId: expect.any(String),
+      personShell: { placement: c.placement } });
     if (!opened || typeof opened !== 'object' || !('terminalId' in opened) || typeof opened.terminalId !== 'string') {
       throw new Error('Admitted Manage machine shell refused');
     }
