@@ -31,6 +31,10 @@ import type { RequesterSessionRuntimeContext } from '../sessionEncryption/reques
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
+import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
+import { createProcessActionExecutor } from '../processes/actions/processActionExecutor';
+import { processRef } from '../processes/view/processRef';
 import {
   legacyPidSessionTrackingKey,
   type SessionTrackingKey,
@@ -69,10 +73,16 @@ it.each([
   // The daemon restarted while the share was withdrawn: the process marker is all that still names them.
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'restricted' },
   { turn: 'stopped', encryptionMode: 'plain', scoped: true, restartedOn: 'full' },
+  // The owner of the computer ends it on their Processes page, whether or not the guest still has access.
+  { turn: 'idle', encryptionMode: 'plain', ownerPresses: 'stop' },
+  { turn: 'idle', encryptionMode: 'plain', scoped: true, ownerPresses: 'stop' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, ownerPresses: 'kill' },
+  { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', ownerPresses: 'stop' },
 ] as const)(
-  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn) without the guest authority the withdrawal removed',
-  async ({ turn, encryptionMode, scoped = false, restartedOn }: Readonly<{
-    turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full' }>) => {
+  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses) without the guest authority the withdrawal removed',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses }: Readonly<{
+    turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full';
+    ownerPresses?: 'stop' | 'kill' }>) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-' },
       async ({ homeDir }) => {
@@ -94,6 +104,9 @@ it.each([
         let raw: ReturnType<typeof createSessionRecordFixture> | undefined;
         vi.spyOn(axios, 'get').mockImplementation(async (url) => {
           const path = new URL(String(url)).pathname;
+          // Home never gives a guest's Session to the owner of the computer.
+          if (path.includes('/v2/sessions/') && ownerPresses)
+            throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
           if (path.includes('/v2/sessions/') && raw)
             return { status: 200, data: { session: raw } };
           if (path.endsWith('/encryption/currentness'))
@@ -224,7 +237,8 @@ it.each([
         const child = spawn(
           process.execPath,
           ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
-          { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] },
+          { stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+            env: withProcessOwnerEnvironment(process.env, { kind: 'session', sessionId }) },
         );
         const exited = once(child, 'exit');
         let revision = 0;
@@ -315,6 +329,35 @@ it.each([
             processCommandHash: hashProcessCommand(identity.command),
           });
           await push(turn === 'idle' ? idle : working);
+          if (ownerPresses) {
+            // The same parts the daemon joins for its Processes page.
+            const target = { serverId: 'home-identity', machineId: 'machine', installationId: installation.installationId,
+              custodianAccountId: 'owner' };
+            registerDaemonProcessesRpcHandlers(rpc, { target: () => target, view: {} as never,
+              actions: createProcessActionExecutor({ ownership: runtime.processOwnershipRuntime, leftBehind: runtime.processLeftBehindPass,
+                allProcessesVisible: () => false, requesterForOwner: () => null, prepareKill: runtime.processActionLifecycle.prepareKill,
+                stopOwner: async (root, execution) => root.owner.kind === 'session' && await runtime.processActionLifecycle.stopExactSession({
+                  sessionId: root.owner.sessionId, pid: root.pid, start: root.start, ...execution }) }) });
+            const owners = await runtime.processOwnershipRuntime.readOwners({ freshness: 'fresh' });
+            const runner = owners.status === 'ok' ? owners.roots.find(root => root.pid === pid) : undefined;
+            if (!runner) throw new Error('The guest Session is not on the Processes page');
+            const press = (actorAccountId: string) => rpc.handleRequest({
+              method: `machine:${ownerPresses === 'stop' ? RPC_METHODS.MACHINES_PROCESSES_STOP : RPC_METHODS.MACHINES_PROCESSES_KILL}`,
+              callerAuthority: 'present_user',
+              params: { machineId: 'machine', ...(ownerPresses === 'kill' ? { tree: true } : {}),
+                targets: [{ ref: processRef(pid, runner.start), expect: { level: 'proven', owner: runner.owner } }] },
+              machineAdmission: { actorAccountId, custodianAccountId: 'owner', role: 'use', machineId: 'machine',
+                installationId: installation.installationId, encryptionMode },
+            });
+            expect(await press('another-guest')).toMatchObject({ status: 'refused' });
+            expect(child.exitCode === null && child.signalCode === null).toBe(true);
+            expect(await press('owner')).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended' }] });
+            await exited;
+            // An asked-for stop: the exit is no crash, so nothing starts it again.
+            expect(tracked.stopRequestedAtMs).toEqual(expect.any(Number));
+            expect(sessions.size).toBe(0);
+            return;
+          }
           if (turn === 'stopped') {
             // No record of who started it: nothing proves this Stop, whoever asks.
             sessions.set(tracked.trackingKey, { ...tracked, requesterWorkAttributionV1: undefined, scopedSessionRequester: undefined });

@@ -69,7 +69,7 @@ function buildMenu(
         if (canStop) entries.push({
           id: 'stop',
           title: t('machineProcesses.menu.stopSession'),
-          subtitle: blocked ?? t('machineProcesses.menu.stopSessionHint'),
+          subtitle: blocked ?? (item.owner.requester ? frees : t('machineProcesses.menu.stopSessionHint')),
           disabled: blocked !== null,
           run: () => controller.stop(item),
           ...(item.rootRef ? { previewsBytes: item.memoryBytes } : {}),

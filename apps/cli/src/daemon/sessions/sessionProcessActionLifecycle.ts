@@ -7,6 +7,8 @@ import type { ProcessActionExecution } from '../processes/actions/processActionE
 import { readSessionStopRequestSource } from './stopSessionDiagnostics';
 import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { isCustodianMachineAdmission } from '../lifecycle/requesterWorkAttribution';
+import { isAnotherAccountsSession } from '../sessionEncryption/requesterSessionAccountContextCustody';
 
 type ExactTarget = Readonly<{ pid: number; start: ProcessStartIdentity }>;
 type Execution = Readonly<{ signal?: AbortSignal;
@@ -35,13 +37,11 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
     && input.actionContext.actionCaller?.kind !== 'session';
   const isCleanup = (input: Execution, witness: BoundRunner) => {
     if (isAutomaticHostCleanup(input)) return true;
-    const target = witness.tracked.requesterWorkAttributionV1;
     const admission = input.rpcContext?.machineAdmission;
     // The Machine custodian may retire a guest process. That physical right
     // does not grant the guest Account's metadata mutation authority.
-    return !!target && !!admission && admission.actorAccountId === admission.custodianAccountId
-      && admission.machineId === target.machineId && admission.installationId === target.installationId
-      && admission.actorAccountId !== target.accountId;
+    return !!admission && isCustodianMachineAdmission(admission)
+      && isAnotherAccountsSession(witness.tracked, admission.custodianAccountId);
   };
   function bind(target: ExactTarget, sessionId?: string): BoundRunner[] | null {
     const matches = [...params.trackedSessionsByKey.values()].filter(row =>
