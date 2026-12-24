@@ -9192,11 +9192,10 @@ describe('SessionView (direct sessions)', () => {
     expect(JSON.stringify(sent.content)).not.toContain('Keep this comment for later.');
     const submission = actionExecutions.find(request => request.actionId === 'session.message.send');
     expect(submission).toBeDefined();
-    await expect(submission!.result).resolves.toMatchObject(refuseAck
-      ? { ok: false, errorCode: 'action_failed', error: 'session_input_pending' }
-      : { ok: true });
+    // A Home that never confirms: this device kept the message, comment included, and sends it again by itself.
+    await expect(submission!.result).resolves.toMatchObject({ ok: true });
     const remaining = Object.values(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey).flat();
-    expect(remaining.map((draft) => draft.id)).toEqual(refuseAck ? ['included-draft', 'detached-draft'] : ['detached-draft']);
+    expect(remaining.map((draft) => draft.id)).toEqual(['detached-draft']);
   });
 
 	  it('promotes project file link into canonical extra control metadata', async () => {
