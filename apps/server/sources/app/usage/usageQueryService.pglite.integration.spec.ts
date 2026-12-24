@@ -150,7 +150,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
             } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
         const send = (rows: ReturnType<typeof events>, sequence: number) => recordNativeUsageEventBatch(account.id, rows, () => false,
             rows.length, { machineId, agent, sourceRootKey: 'root', sequence, status: 'partial' });
-        const stored = () => db.usageEvent.findMany({ where: { accountId: account.id, externalKey: { startsWith: 'resent-' } },
+        const stored = () => db.usageEvent.findMany({ where: { accountId: account.id, externalKey: { startsWith: 'resent-' }, isCumulative: false },
             orderBy: { observedAt: 'asc' }, select: { updatedAt: true, inputTokens: true } });
 
         expect(await send(events({ status: 'partial', historyComplete: false, asOfMs: 200 }), 1)).toEqual({ acknowledgedCount: 40 });
@@ -162,6 +162,14 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const corrected = await stored();
         expect(corrected[0]!.inputTokens).toBe(7);
         expect(corrected.slice(1)).toEqual(first.slice(1));
+
+        // A running total means something else once its source was read to the end, so that change is stored.
+        const total = (historyComplete: boolean) => events({ status: historyComplete ? 'available' : 'partial', historyComplete, asOfMs: 900 })
+            .slice(0, 1).map(row => ({ ...row, scope: 'session_cumulative' as const, isCumulative: true, externalKey: 'resent-total' }));
+        await send(total(false), 4);
+        await send(total(true), 5);
+        expect(await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id, externalKey: 'resent-total' }, select: { metadata: true } }))
+            .toMatchObject({ metadata: { usageAccounting: { historyComplete: true } } });
     });
 
     it('captures 53 accounting slices including filtered TODAY without acquiring an interactive PostgreSQL transaction', async () => {

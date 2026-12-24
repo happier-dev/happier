@@ -129,6 +129,8 @@ export function registerNativeUsageCoverageRouteTests() {
             expect(await removeRange(terminal.observedAt, terminal.observedAt)).toBe(1);
             expect(await send([], { sequence: 3, status: 'complete' })).toEqual({ acknowledgedCount: 0 });
             expect(await incomplete(), 'retained newer rows reject old completion even after the fact was dropped').toBe(true);
+            expect(await send([], { sequence: 4, status: 'complete' })).toEqual({ acknowledgedCount: 0 });
+            expect(await incomplete(), 'a completion that was under way during the delete cannot settle the rows kept').toBe(true);
             expect(await removeRange(gap.observedAt, gap.observedAt)).toBe(1);
             expect(await incomplete(), 'history deletion drops the fact').toBe(true);
 

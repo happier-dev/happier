@@ -152,12 +152,12 @@ export async function invalidateNativeUsageSourceCoverage(tx: Tx, accountId: str
     }
 }
 
-/** After a dated delete a fact stays and only loses its completeness, so an older completion cannot return beside the rows kept. */
+/** After a dated delete a fact stays and only loses its completeness, so a completion sent before the delete cannot return beside the rows kept. */
 export async function dropNativeUsageSourceCoverage(tx: Tx, accountId: string, machineId: string,
     sourceRootKey: string, keepsOtherRows: boolean): Promise<boolean> {
     const where = { accountId, kind: nativeUsageCoverageKind, itemKey: hash([machineId, sourceRootKey]) };
     const result = keepsOtherRows
-        ? await tx.usageAccountingProjection.updateMany({ where: { ...where, payload: 'complete' }, data: { payload: 'invalidated' } })
+        ? await tx.usageAccountingProjection.updateMany({ where: { ...where, payload: { not: 'invalidated' } }, data: { payload: 'invalidated' } })
         : await tx.usageAccountingProjection.deleteMany({ where });
     return result.count > 0;
 }

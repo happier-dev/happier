@@ -506,11 +506,13 @@ function normalizeUsageOverlap(accountId: string, request: UsageEventIngestReque
 /**
  * How far the computer had read its source when it sent a record says nothing about the record itself. The
  * source's own fact, settled in the same batch, carries that, so a resend that differs only there changes nothing.
+ * A running total is the exception: reading its source to the end tells what the total includes.
  */
-function isSameNativeRecordMetadata(stored: unknown, incoming: unknown): boolean {
+function isSameNativeRecordMetadata(stored: unknown, incoming: unknown, isCumulative: boolean): boolean {
     const withoutReadingState = (metadata: unknown) => {
         const { usageAccounting, ...rest } = (metadata ?? {}) as Record<string, unknown>;
-        const { status, historyComplete: _historyComplete, asOfMs: _asOfMs, ...accounting } = (usageAccounting ?? {}) as Record<string, unknown>;
+        const { status, historyComplete, asOfMs: _asOfMs, ...fixed } = (usageAccounting ?? {}) as Record<string, unknown>;
+        const accounting = isCumulative ? { ...fixed, historyComplete } : fixed;
         return { ...rest, usageAccounting: status === 'partial' || status === 'available' ? accounting : { ...accounting, status } };
     };
     return isDeepStrictEqual(withoutReadingState(stored), withoutReadingState(incoming));
@@ -1408,7 +1410,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 const next = toUsageEventCreateInput(accountId, settledRequest, attribution, idempotencyKey, overlap,
                     settledRequest.subject ?? null, parsedRuntimeAccounting);
                 if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value)
-                    && !(key === 'metadata' && isSameNativeRecordMetadata(existing.metadata, value)))) {
+                    && !(key === 'metadata' && isSameNativeRecordMetadata(existing.metadata, value, settledRequest.isCumulative === true)))) {
                     await write(async writeTx => {
                         const updated = await writeTx.usageEvent.update({
                             where: { id: existing.id, observedAt: existing.observedAt,
