@@ -42,6 +42,8 @@ export function resolvePublicProfileUsageDemand(policy: PublicProfilePolicyV1) {
 export function hasWiderPublicProfileUsageFields(current: PublicProfilePolicyV1, next: PublicProfilePolicyV1): boolean {
   return Object.values(PUBLIC_PROFILE_FACT_FIELDS_V1).some(field => enabled(next, field) && !enabled(current, field));
 }
+/** An exact ratio gives its denominator away: a hidden total could be computed back from the shares. */
+const publicShare = (share: number) => Number(share.toPrecision(3));
 function projectFacts(facts: PublicUsageFactsV1, policy: PublicProfilePolicyV1): PublicUsageFactsV1 {
   const result = Object.fromEntries(Object.entries(facts).filter(([key]) => enabled(policy, PUBLIC_PROFILE_FACT_FIELDS_V1[key as keyof PublicUsageFactsV1]))) as PublicUsageFactsV1;
   // Bridge ids describe missing attribution, not public Agents. Keep the original
@@ -55,6 +57,13 @@ function projectFacts(facts: PublicUsageFactsV1, policy: PublicProfilePolicyV1):
     if (result.agentMix) result.agentMix = result.agentMix.map(({ tokens: _tokens, tokensFromParts: _tokensFromParts, ...entry }) => entry);
     if (result.sourceSplit) result.sourceSplit = result.sourceSplit.map(({ tokens: _tokens, tokensFromParts: _tokensFromParts, ...entry }) => entry);
   }
+  if (result.agentMix) result.agentMix = result.agentMix.map(row => ({ ...row, share: publicShare(row.share) }));
+  if (result.sourceSplit) result.sourceSplit = result.sourceSplit.map(row => ({ ...row, share: publicShare(row.share) }));
+  if (result.weeklyAgentMix) result.weeklyAgentMix = result.weeklyAgentMix.map(week => ({ ...week,
+    mix: week.mix.map(row => ({ ...row, share: publicShare(row.share) })) }));
+  if (result.machineKinds) result.machineKinds = result.machineKinds.map(row => ({ ...row, agentTimeShare: publicShare(row.agentTimeShare) }));
+  if (result.dayNightActivity) result.dayNightActivity = { ...result.dayNightActivity,
+    dayShare: publicShare(result.dayNightActivity.dayShare), nightShare: publicShare(result.dayNightActivity.nightShare) };
   if (result.highlights) result.highlights = result.highlights.filter(highlight => enabled(policy,
     highlight.kind === 'active_days' ? 'activeDays' : highlight.kind === 'peak_parallel' ? 'peakParallel' : 'mergedPrs'));
   return result;

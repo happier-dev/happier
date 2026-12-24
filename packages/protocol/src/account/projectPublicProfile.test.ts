@@ -71,6 +71,23 @@ describe('public-profile disclosure projection', () => {
     expect(projectPublicProfile(input)).not.toHaveProperty('relativePeriod');
     expect(PublicProfileViewV1Schema.safeParse(projectPublicProfile(input)).success).toBe(true);
   });
+  it('publishes shares that do not give away the hidden totals they were computed from', () => {
+    const mix = [{ agentId: 'codex', share: 204480 / 838160, coverage }, { agentId: 'claude', share: 633680 / 838160, coverage }];
+    const supplied = { agentMix: mix, sourceSplit: [{ execution: 'outside', share: 204480 / 838160 }, { execution: 'happier', share: 633680 / 838160 }],
+      weeklyAgentMix: [{ startMs: 1, endMs: 7, mix }],
+      machineKinds: [{ kind: 'desktop', count: 1, agentTimeShare: 204480 / 838160, coverage }],
+      dayNightActivity: { window: { startHour: 22, endHour: 6 }, dayShare: 204480 / 838160, nightShare: 633680 / 838160, coverage } };
+    const input = PublicProfileSnapshotV1Schema.parse({ ...snapshot, facts: supplied, lenses: [{ execution: 'outside', facts: supplied }] });
+    const projected = projectPublicProfileSnapshot(input, { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields,
+      tokens: false, agentTime: false, agentMix: true, sourceSplit: true, weeklyAgentMix: true, machineKinds: true, dayNightActivity: true } });
+    for (const facts of [projected.facts, ...projected.lenses!.map(lens => lens.facts)]) {
+      expect(facts.agentMix?.map(row => row.share)).toEqual([.244, .756]);
+      expect(facts.sourceSplit?.map(row => row.share)).toEqual([.244, .756]);
+      expect(facts.weeklyAgentMix?.[0]?.mix.map(row => row.share)).toEqual([.244, .756]);
+      expect(facts.machineKinds?.[0]?.agentTimeShare).toBe(.244);
+      expect(facts.dayNightActivity).toMatchObject({ dayShare: .244, nightShare: .756 });
+    }
+  });
   it('omits unattributed Agent rows from every public collection and source lens, retaining named shares and totals', () => {
     const rows = ['codex', 'unknown', 'legacy', 'custom-acp'].map(agentId => ({ agentId, share: .25, tokens: 10, coverage }));
     const supplied = { tokens: 40, agentMix: rows,
