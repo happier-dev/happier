@@ -369,6 +369,7 @@ describe('nested Session package-local projections', () => {
         expect(subagents.parseParticipantMessageV1).toBe(protocol.parseParticipantMessageV1);
         expect(subagents.parseSubagentCommandV1).toBe(protocol.parseSubagentCommandV1);
         expect(subagents.parseSubagentLaunchV1).toBe(protocol.parseSubagentLaunchV1);
+        expect(subagents.isAsyncSubagentLaunchToolResult).toBe(protocolTools.isAsyncSubAgentLaunchToolResult);
         expect(subagents.isGenericSubagentToolName).toBe(protocolTools.isGenericSubAgentToolName);
         expectTypeOf<ExecutionRunProfileContribution>()
             .toEqualTypeOf<protocol.PluginExecutionRunProfileContributionV2>();

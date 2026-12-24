@@ -1,9 +1,9 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
-import { findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  findConflictingConnectedAccountAlternative,
   CLAUDE_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CODE_API_KEY_ENV,

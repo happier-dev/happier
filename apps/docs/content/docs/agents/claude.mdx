@@ -295,7 +295,7 @@ Idle compaction keeps the same native conversation and adds one quiet compaction
 
 ## Claude Code session history (development source)
 
-**Show sessions in Claude Code** is on by default in the 0.3 development source. New Agent SDK, native unified-terminal, and execution-run launches use `CLAUDE_CODE_ENTRYPOINT=happier`. Turn the switch off before launching Claude to use Claude’s default attribution.
+**Show sessions in Claude Code** is off by default in the 0.3 development source, so Claude uses its default attribution. When you turn the switch on, new Agent SDK, native unified-terminal, and execution-run launches use `CLAUDE_CODE_ENTRYPOINT=happier`.
 
 Claude Code’s VS Code extension 2.1.296 excludes sessions attributed to `sdk-ts`, `sdk-py`, or `sdk-cli`. Happier uses the `happier` label to avoid that filter and retains the original session mode. Claude Code 2.1.283 and 2.1.296 rewrite `cli` to `sdk-cli` on noninteractive launches. The entrypoint is an internal Anthropic environment variable that also affects SDK client attribution, some question formatting, and built-in agent availability, so behavior can vary by Claude Code version.
 

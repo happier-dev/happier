@@ -9,6 +9,7 @@ export type { SubagentRefV1 } from '../subagents.js';
 export type { SubagentStatusV1 } from '../subagents.js';
 export type { SubagentSummary } from '../../services/sessions.js';
 export type { SubagentsService } from '../../services/sessions.js';
+export { isAsyncSubagentLaunchToolResult } from '../subagents.js';
 export { isGenericSubagentToolName } from '../subagents.js';
 export { parseParticipantMessageV1 } from '../subagents.js';
 export { parseSubagentCommandV1 } from '../subagents.js';

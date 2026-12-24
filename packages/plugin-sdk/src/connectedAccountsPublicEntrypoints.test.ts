@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { ConnectedAccountAuthCompletionResult, ConnectedAccountFailureRetryEvidence } from '@happier-dev/cli-common/connectedAccounts';
 import { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
+import { findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 
 import * as connectedAccounts from './connected-accounts/index.public.js';
 import * as connectedAccountsRuntime from './connected-accounts/index.js';
@@ -37,6 +38,10 @@ describe('Connected Accounts public entrypoint policy boundary', () => {
 
     expect(packageJson.exports).toHaveProperty('./connected-accounts');
     expect(packageJson.exports).not.toHaveProperty('./first-party/connected-accounts');
+  });
+
+  it('publishes the shared check for two accounts that serve one purpose', () => {
+    expect(connectedAccountsRuntime.findConflictingConnectedAccountAlternative).toBe(findConflictingConnectedAccountAlternative);
   });
 
   it('publishes the canonical Codex OAuth registration through the Connected Accounts entrypoint', () => {

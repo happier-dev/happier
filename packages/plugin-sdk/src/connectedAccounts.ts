@@ -109,7 +109,7 @@ export type ClaudeSubscriptionSetupTokenEnvironmentRequestV1 =
     typeof import('@happier-dev/protocol/agents/claude/connected-account-materialization').CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1;
 
 
-export { ConnectedAccountPurposeDeclarationsV1Schema } from '@happier-dev/protocol/connect/connected-account-purposes';
+export { ConnectedAccountPurposeDeclarationsV1Schema, findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 export { ConnectedAccountAuthFailureRequestV1Schema, ConnectedAccountQuotaFailureRequestV1Schema, ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 /** @realm daemon */
 export { ConnectedServiceAuthGroupIdSchema, ConnectedServiceBindingsV1Schema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';

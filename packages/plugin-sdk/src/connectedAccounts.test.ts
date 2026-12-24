@@ -343,6 +343,7 @@ const EXPECTED_EXPORTS = [
     'buildOauthAuthEntry',
     'classifyProviderLimitEvidence',
     'defineAuthMaterialization',
+    'findConflictingConnectedAccountAlternative',
     'isAuthenticateResult',
     'normalizeConnectedServiceLimitCategoryV1',
     'normalizeNonNegativeSafeMilliseconds',

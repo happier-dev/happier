@@ -15,8 +15,7 @@ import {
     type AgentSessionMcpToolPolicy,
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2';
+import { isAsyncSubagentLaunchToolResult, isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
 import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness, type ClaudeMcpNativeInventory } from './mcpUsage.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
@@ -806,7 +805,7 @@ function mapSdkToolResultRuntimeEvents(params: Readonly<{
     const sidechainId = readSdkSidechainId(params.message) ?? readClaudeProviderIdentityValue(result?.sidechainId);
     return extractToolResultBlocksFromSdkMessage(params.resultMessage).map(block => {
         const toolName = params.toolNameByCallId?.get(block.toolUseId);
-        const output = isRecord(block.output) && isAsyncSubAgentLaunchToolResult(block.output)
+        const output = isRecord(block.output) && isAsyncSubagentLaunchToolResult(block.output)
             && params.canStopChild?.(block.toolUseId)
             ? { ...block.output, nativeChildControl: { stop: true } }
             : block.output;
