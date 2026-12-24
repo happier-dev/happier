@@ -20,3 +20,17 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('tell
     });
   }
 });
+
+it.each([['Session', openSession], ['background Run', startRun]] as const)('ends the turn when the person stops at a question in a %s', async (_surface, start) => {
+  await withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      const asked = engine.vendor.askForTool({ name: 'write_file', input: { path: 'a.txt' } });
+      await conversation.answer('abort');
+      expect(await asked).toBe('refused');
+      expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+      expect(engine.vendor.stops).toBe(1);
+    } finally { await conversation.dispose(); }
+  });
+});

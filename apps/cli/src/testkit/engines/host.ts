@@ -54,7 +54,7 @@ import { resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from 
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import type { SimulatedEngine } from './types';
 
-export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied';
+export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied' | 'abort';
 
 /** What the sender asks for while the Agent works; null is a message without a choice, as Agents, Workflows and the CLI send it. */
 export type BusyChoice = 'add to turn' | 'wait for turn' | 'stop and send' | 'steer now' | null;
@@ -190,9 +190,10 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+  let stopTurn: (() => void | Promise<void>) | null = null;
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
     // This Session has no Role that could forbid writing.
-    getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS });
+    getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
   const readState = () => session.getAgentStateSnapshot() as AgentState;
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
@@ -229,7 +230,6 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
   const identity = subscribeSessionRuntimePublicationToMetadata({ session: session as never, sessionState: state.engine, runtime: operations,
     providerSessionMetadataKey: plan.config.providerSessionMetadataKey });
   const stopIdentityEvents = operations.subscribeRuntimeEvents(identity.observeRuntimeEvent);
-  let stopTurn: (() => void | Promise<void>) | null = null;
   const refused = new Map<string, string>();
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
@@ -301,7 +301,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     async answer(answer) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
       const result = await rpc.handlers.get('permission')!(nativeChoice ? { id, nativeChoice }
-        : { id, approved: answer !== 'denied', decision: answer });
+        : { id, approved: answer !== 'denied' && answer !== 'abort', decision: answer });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },

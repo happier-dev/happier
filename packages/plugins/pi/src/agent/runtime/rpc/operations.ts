@@ -1882,6 +1882,7 @@ async function createPiConversationRuntimeOperations(
     const controller = new AbortController();
     const task = (async (): Promise<void> => {
       let response: PiExtensionUiResponse | undefined;
+      let stoppedTurnId: string | undefined;
       try {
         if (request.method === 'confirm' && request.title.startsWith(PI_MCP_APPROVAL_CALL_PREFIX)) {
           // The dialog carries only a native correlation id. Tool authority and
@@ -1911,6 +1912,8 @@ async function createPiConversationRuntimeOperations(
             } });
             response = { type: 'extension_ui_response', id: request.id,
               confirmed: approval.status === 'approved' && activeMcpCalls.get(call.toolCallId) === call };
+            // A Session's host ends its own turn on Stop; in a Run only this conversation can.
+            if (approval.status === 'userCancelled' && !happierSessionId) stoppedTurnId = call.turnId;
           } else {
             response = { type: 'extension_ui_response', id: request.id, confirmed: false };
           }
@@ -1935,6 +1938,12 @@ async function createPiConversationRuntimeOperations(
         });
       } finally {
         blockingExtensionUiRequests.delete(request.id);
+      }
+      if (stoppedTurnId === undefined) return;
+      try {
+        await operations?.cancelTurn(stoppedTurnId, 'user');
+      } catch (error) {
+        params.logger.warn('[PiRuntime] Could not stop the turn', { error: error instanceof Error ? error.message : String(error) });
       }
     })();
     blockingExtensionUiRequests.set(request.id, { controller, task });
