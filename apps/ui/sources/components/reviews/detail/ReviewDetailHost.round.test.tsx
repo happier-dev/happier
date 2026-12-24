@@ -166,6 +166,28 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
   } finally { await screen.unmount(); }
 });
 
+it('says a reviewer whose Agent is not signed in needs that, and leads to that Agent on its own Machine', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://signed-out-reviewer.test' });
+  const { ReviewRoundRuns } = await import('./ReviewDetailHost');
+  const { router } = await import('expo-router');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewRoundRuns
+    scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }}
+    round={{ ordinal: 1, state: 'failed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'],
+      reviewerAgentIds: { 'step-1-reviewer-1': 'claude' },
+      runs: [{ kind: 'execution', runId: 'signed-out-run', machineId: 'review-machine' }],
+      reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', runId: 'signed-out-run', outcome: 'failed', reason: { run: 'failed',
+        errorCode: 'execution_run_failed', runtimeIssue: { code: 'provider_endpoint_auth_required', source: 'auth_error',
+          failureCause: { phase: 'authentication', failureReason: 'authentication_required' } } } }] }}
+  />);
+  try {
+    vi.mocked(router.push).mockClear();
+    expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.title', { agent: 'Claude' }));
+    await screen.pressByTestIdAsync('review-detail:run-sign-in:step-1-reviewer-1');
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/claude.*review-machine/));
+  } finally { await screen.unmount(); }
+});
+
 it('opens a running detached reviewer\'s own Run on its Machine, not the Workflow that runs it', async () => {
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-detached-review.test' });
   const { ReviewRoundRuns } = await import('./ReviewDetailHost');

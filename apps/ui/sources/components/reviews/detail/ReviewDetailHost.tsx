@@ -72,6 +72,7 @@ import { filterReviewChangesComments } from './reviewChangesComments';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
@@ -1434,6 +1435,9 @@ export function ReviewRoundRuns(props: Readonly<{
         const changesEngine = reviewer.engineStopped === true && Boolean(props.onChangeEngine);
         const runAgain = !didntFinish ? null : changesEngine ? props.onChangeEngine : props.onRetry;
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
+        const ownRun = reviewer.runId ? runsById.get(reviewer.runId) : undefined;
+        const signInRoute = reviewer.signInIssue && ownRun?.kind === 'execution'
+          ? createSessionAgentSignInRoute(reviewer.signInIssue, ownRun.machineId, scope?.serverId) : null;
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
           // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
           title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />} contentAlign="start"
@@ -1441,8 +1445,11 @@ export function ReviewRoundRuns(props: Readonly<{
           subtitle={failure ? reviewer.reason ?? failure.reason : joinHappierFacts(reviewer.outcome === null ? unfinished.has(reviewer.reviewerId)
             ? reviewRoundReviewerOutcomeLabel('partial') : null : reviewRoundReviewerStateLabel(reviewer), reviewer.outcome === 'failed' ? null : reviewer.reason) || undefined}
           // The details are a control of their own, so they stand under the row's press, inside its card.
-          {...(failure ? { bottomElement: <ItemGroupRowPositionBoundary><TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
-            testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /></ItemGroupRowPositionBoundary>,
+          {...(failure || signInRoute ? { bottomElement: <ItemGroupRowPositionBoundary>
+            {signInRoute ? <TextLinkButton size="meta" testID={`review-detail:run-sign-in:${reviewer.reviewerId}`}
+              label={t('session.agentAuthRequired.action')} onPress={() => router.push(signInRoute as never)} /> : null}
+            {failure ? <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+              testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /> : null}</ItemGroupRowPositionBoundary>,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
           // Its findings and how long it took sit in the row's right-aligned meta column (lab `detail-runs`).
           detail={joinHappierFacts(reviewer.findingsCount === null ? null

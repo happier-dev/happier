@@ -6,7 +6,7 @@ import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type Review
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
@@ -14,6 +14,7 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -48,6 +49,8 @@ export type ReviewRoundReviewer = Readonly<{
   reason: string | null;
   /** Its Agent or model is what stopped it (a usage limit, a sign-in, a model it can't run): the same one would stop again. */
   engineStopped?: true;
+  /** Its Agent isn't signed in on its Machine: the issue the shared sign-in route opens from. */
+  signInIssue?: SessionRuntimeIssueV1;
   /** The settled Action refusal, retained for the existing diagnostic disclosure. */
   failure?: ActionExecuteFailure;
   runId?: string;
@@ -99,18 +102,24 @@ export function reviewRoundReviewerShortStateLabel(reviewer: Pick<ReviewRoundRev
 type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
 type ReviewerReason = ReviewRoundReviewerOutcomeV1['reason'];
 
+function readReviewerRuntimeIssue(reason: ReviewerReason | undefined, agentId?: AgentId | null): SessionRuntimeIssueV1 | undefined {
+  return reason?.runtimeIssue ? SessionRuntimeIssueV1Schema.safeParse({ v: 1, scope: 'primary_session', status: 'failed',
+    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code, ...(agentId ? { agentId } : {}),
+    ...(reason.runtimeIssue.failureCause ? { failureCause: reason.runtimeIssue.failureCause } : {}) }).data : undefined;
+}
+
 /**
  * Why a reviewer didn't finish, in words, from its settled reason (P02 887367bc64d): the runtime issue or run error
  * through the run-failure owner's words ("Usage limit reached"), else how its run or its publishing ended. One map for
  * the notice and the Runs row, so a person can tell whether Retry will help.
  */
-export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined): string | null {
+export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined, agentId?: AgentId | null): string | null {
   if (!reason) return null;
   // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
   if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
-  const issue = reason.runtimeIssue ? SessionRuntimeIssueV1Schema.safeParse({ v: 1, scope: 'primary_session', status: 'failed',
-    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code,
-    ...(reason.runtimeIssue.failureCause ? { failureCause: reason.runtimeIssue.failureCause } : {}) }).data : undefined;
+  const issue = readReviewerRuntimeIssue(reason, agentId);
+  const signedOut = presentSessionAgentAuthRequired(issue);
+  if (signedOut) return signedOut.title;
   if (issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
     return presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary;
   }
@@ -389,10 +398,12 @@ function reviewerEngineStopped(reason: ReviewerReason | undefined): boolean {
 
 /** One reviewer's recorded result as the page reads it. */
 function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnType<typeof reviewRoundReviewerIdentity>): ReviewRoundReviewer {
+  const issue = reviewer.outcome === 'cancelled' ? undefined : readReviewerRuntimeIssue(reviewer.reason, identity.agentId);
   return {
     reviewerId: reviewer.reviewerId, ...identity,
     // A stopped reviewer's outcome already says so; it has no further cause and no failure.
-    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason),
+    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason, identity.agentId),
+    ...(issue && presentSessionAgentAuthRequired(issue) ? { signInIssue: issue } : {}),
     ...(reviewer.outcome !== 'completed' && reviewerEngineStopped(reviewer.reason) ? { engineStopped: true as const } : {}),
     // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
     ...(reviewer.reason?.errorCode && reviewer.reason.run !== 'cancelled' ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
