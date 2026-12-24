@@ -167,6 +167,7 @@ describe('account deployment pages on PostgreSQL wire protocol (PGlite)', () => 
                     hostTargetId: 'own-server',
                     targetKind: 'ownServer',
                     state: 'configured',
+                    machines: { create: { machineId: machine.id, installationId: 'page-installation', position: 0, state: 'active' } },
                     ...linkContent,
                 },
             });
