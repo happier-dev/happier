@@ -90,6 +90,10 @@ const managedCancelRequests: unknown[] = [];
 let managedCancelRefused = false;
 let managedFailedOperationId: string | null = null;
 let managedOperationUnreadable = false;
+/** Why the controller could not remove the computer, where a case names it. */
+let managedDeleteFailure: string | null = null;
+const removedMachine = (machine: ManagedMachineV1): ManagedMachineV1 => ({ ...machine, desired: 'delete', allocation: 'confirmed-absent',
+    resource: undefined, enrolledMachineId: undefined, nativeOperationRef: undefined, intentRevision: machine.intentRevision + 1 });
 /** What the controller says of the first creation, where a case names it. */
 let managedFirstOperation: Record<string, unknown> | null = null;
 /** The Session Home holds under the first request's creation key. */
@@ -126,6 +130,7 @@ beforeEach(async () => {
     managedFailedOperationId = null;
     managedOperationUnreadable = false;
     managedFirstOperation = null;
+    managedDeleteFailure = null;
     managedSessionLeft = null;
     managedSessionLookups.length = 0;
     managedConsentRpc = null;
@@ -289,6 +294,15 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     title: 'Start Session', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
                     error: { errorCode: 'target_unavailable', error: 'target_unavailable' },
                 } } };
+            }
+            const deleteRead = payload.params as { operationId?: string; waitForTerminal?: true } | null;
+            if (method === ACTION_OPERATION_RPC_METHODS_V2.get && managedMachine && deleteRead?.operationId === 'delete') {
+                expect(deleteRead.waitForTerminal).toBe(true);
+                if (!managedDeleteFailure) managedMachine = removedMachine(managedMachine);
+                return { ok: true, result: { kind: 'found', operation: { version: 1, operationId: 'delete', revision: 2,
+                    actionId: 'machines.managed.delete', state: managedDeleteFailure ? 'failed' : 'succeeded',
+                    scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Delete', createdAt: 1, startedAt: 1, settledAt: 2,
+                    cancellation: 'unsupported', ...(managedDeleteFailure ? { error: { errorCode: managedDeleteFailure, error: managedDeleteFailure } } : {}) } } };
             }
             const stop = managedStop;
             if (stop && managedMachine && (method === ACTION_OPERATION_RPC_METHODS_V1.cancel || method === ACTION_OPERATION_RPC_METHODS_V2.get)) {
@@ -1518,7 +1532,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(spawnRequests).toEqual([]);
         } finally { await hook.unmount(); }
     });
-    it.each(['its answer is lost', 'an earlier press deleted it'] as const)('retires a failed creation whose computer is deleted although %s', async how => {
+    it.each(['its answer is lost', 'an earlier press deleted it'] as const)('retires a failed creation only once its computer is gone, although %s', async how => {
         const selection = await createManagedDraft();
         const failed: ManagedMachineV1 = { id: 'lost-delete', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
             launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
@@ -1559,8 +1573,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
             vi.mocked(Modal.confirm).mockClear();
             if (how === 'its answer is lost') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
-            else managedMachine = { ...failed, desired: 'delete', intentRevision: 5 };
+            else managedMachine = removedMachine(failed);
             await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
+            if (how === 'its answer is lost') {
+                // Home took it, but nobody knows whether the computer is gone: the card stays, and the next Delete goes out.
+                await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', managedId: 'lost-delete' }));
+                expect(retired).not.toHaveBeenCalled();
+                managedMachine = removedMachine(failed);
+                await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
+            }
             await vi.waitFor(() => expect(retired, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toHaveBeenCalledOnce());
             expect(managedDeleteRequests).toHaveLength(how === 'its answer is lost' ? 1 : 0);
             expect(Modal.confirm).toHaveBeenCalledTimes(how === 'its answer is lost' ? 1 : 0);
@@ -1962,7 +1983,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 if (!deletes) return { kind: 'refused', code: 'native_resource_unavailable' };
                 managedMachine = { ...made, desired: 'delete', intentRevision: 2 };
                 return { kind: 'accepted', managedId: 'cancel-paid', intentRevision: 2, operation: { operationId: 'delete' },
-                    machineReferences: { homeId: runtime.serverIdentityId, coverage: 'complete', references: [], unavailable: [] } };
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: null, coverage: 'complete', references: [], unavailable: [] } };
             },
         });
         const inputs = await readCurrentProjection();

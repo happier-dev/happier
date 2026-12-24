@@ -146,7 +146,8 @@ export function presentNewSessionManagedRun(
   if (!run) return null;
   const stopping = progress.kind === 'acquiring' && progress.stopping === true;
   // A stop says what comes next. A Start goes out as it was first sent, so the person sees that their edits are not in it.
-  const note = stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
+  const removing = progress.kind === 'acquiring' && progress.removing === true;
+  const note = removing ? {} : stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
     : (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {

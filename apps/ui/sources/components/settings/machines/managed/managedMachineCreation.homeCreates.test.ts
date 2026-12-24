@@ -35,7 +35,7 @@ async function openHome() {
     await setServerProfileIdentityForUrl(serverUrl, homeId);
     await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token: createAccountTokenForTests('person', { currentAccount: true }) });
     const home = { machine: row as ManagedOpaquePresetMachineV1, presses: [] as { input: unknown; originalActionEnvelope?: { input: unknown } }[],
-        session: null as string | null, reads: 0, deletes: [] as unknown[], serverId: profile.id,
+        session: null as string | null, reads: 0, deletes: [] as unknown[], keepsAfterDelete: false, serverId: profile.id,
         async change(next: Partial<ManagedOpaquePresetMachineV1>) {
             home.machine = { ...home.machine, ...next };
             publishHomeAccountChange(profile.id, undefined, { source: 'socket', managedMachineChangedIds: [row.id] });
@@ -51,11 +51,12 @@ async function openHome() {
         if (pathname === '/v1/machines/managed/controller/admit') { home.presses.push(body); return Response.json({ machine: home.machine, presetContent: { content: presetContent.content, recipients: [] }, replayed: false }); }
         if (pathname === '/v1/machines/managed/actions/get') { home.reads++; return Response.json({ machine: home.machine, presetContent }); }
         if (pathname === '/v1/machines/managed/actions/birth.get') return Response.json({ source: home.session ? { kind: 'session', sessionId: home.session } : null });
-        if (pathname === '/v1/machines/managed/actions/references.get') return Response.json({ homeId, managedId: row.id, coverage: 'complete', references: [], unavailable: [] });
+        if (pathname === '/v1/machines/managed/actions/references.get') return Response.json({ homeId, machineId: null, coverage: 'complete', references: [], unavailable: [] });
         if (pathname === '/v1/machines/managed/controller/admit-control') {
             home.deletes.push(body);
-            home.machine = { ...home.machine, creationState: 'canceled', desired: 'delete', allocation: 'confirmed-absent', homeCreation: {} };
-            return Response.json({ machine: home.machine, replayed: false });
+            home.machine = { ...home.machine, creationState: 'canceled', desired: 'delete', homeCreation: {},
+                ...(home.keepsAfterDelete ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : { allocation: 'confirmed-absent' }) };
+            return Response.json({ machine: home.machine, presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
         }
         throw new Error(`Unexpected request: ${pathname} ${JSON.stringify(body)}`);
     });
@@ -117,6 +118,20 @@ describe('a computer the person\'s Home makes', () => {
         cancel.abort();
         await expect(result).resolves.toEqual({ kind: 'delete_requested', managedId: row.id });
         expect(home.deletes).toMatchObject([{ action: 'machines.managed.delete', input: { managedId: row.id } }]);
+    });
+
+    it.each(['removed', 'refused'] as const)('waits until the Home has %s the computer it was told to delete', async ends => {
+        const home = await openHome();
+        home.keepsAfterDelete = true;
+        const cancel = new AbortController();
+        const { result, progress } = press(home, cancel.signal);
+        await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+        cancel.abort();
+        await vi.waitFor(() => expect(progress.at(-1)).toMatchObject({ kind: 'acquiring', removing: true }));
+        await home.change(ends === 'removed' ? { allocation: 'confirmed-absent', cleanup: undefined }
+            : { cleanup: { disposition: 'unavailable', reason: 'resource_absent_under_current_key' } });
+        await expect(result).resolves.toMatchObject(ends === 'removed' ? { kind: 'delete_requested', managedId: row.id }
+            : { kind: 'failed', code: 'resource_absent_under_current_key' });
     });
 
     it('says why the Home refused, and hands a Start the computer refused back to this app', async () => {

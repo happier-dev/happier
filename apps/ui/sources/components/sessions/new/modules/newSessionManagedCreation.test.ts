@@ -415,7 +415,9 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     /** The controller works until the test finishes it or its operation is cancelled; finishing starts the Session it was given. */
     worksUntilFinished?: boolean;
     /** How the controller records work its person stopped. */
-    stopRecordedAs?: 'cancelled' | 'failed' }> = {}) {
+    stopRecordedAs?: 'cancelled' | 'failed';
+    /** How the controller's removal ends after Home accepted the Delete; the next one succeeds. */
+    firstDeleteEnds?: 'failed' | 'unreadable' }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
@@ -443,6 +445,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     let pendingAcquireCommit: Promise<void> | undefined;
     let acquireCommitted = false;
     let actionFailure = input.actionFailure;
+    let { firstDeleteEnds } = input;
+    const remove = () => { machine = { ...machine, enrolledMachineId: undefined, resource: undefined, allocation: 'confirmed-absent' }; };
     // The controller's side of one creation, as its operation runtime settles it.
     const work: { state: 'running' | 'cancelled' | 'failed' | 'succeeded'; startsSession: boolean; sessions: string[]; changed: () => void } = {
         state: 'running', startsSession: false, sessions: [], changed: () => {} };
@@ -522,9 +526,10 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             }
             if (request.actionId === 'machines.managed.delete') {
                 const machineId = machine.enrolledMachineId ?? null;
-                if (input.settlePrewarm) machine = { ...machine, enrolledMachineId: undefined, resource: undefined, allocation: 'confirmed-absent' };
+                machine = { ...machine, desired: 'delete', intentRevision: machine.intentRevision + 1 };
+                if (input.accountExecution) remove();
                 return {
-                    kind: 'accepted', managedId: machine.id, intentRevision: machine.intentRevision + 1,
+                    kind: 'accepted', managedId: machine.id, intentRevision: machine.intentRevision,
                     operation: { operationId: 'delete' }, machineReferences: {
                         homeId: machine.homeId, machineId, coverage: 'complete',
                         references: [{ kind: 'machine_pool', id: 'pool', name: 'Guest pool' }], unavailable: [],
@@ -591,6 +596,17 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         },
         actionOperationAction: async request => {
             actions.push(request);
+            if ('operationId' in request.input && request.input.operationId === 'delete') {
+                expect(request.input).toMatchObject({ waitForTerminal: true });
+                const ends = firstDeleteEnds;
+                firstDeleteEnds = undefined;
+                if (ends === 'unreadable') return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+                if (!ends) remove();
+                return { kind: 'found', operation: { version: 1, operationId: 'delete', revision: 2, actionId: 'machines.managed.delete',
+                    state: ends ? 'failed' : 'succeeded', scope: { accountId: 'account', machineId: 'controller' }, title: 'Delete',
+                    createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+                    ...(ends ? { error: { errorCode: 'native_effect_failed', error: 'The runtime refused' } } : {}) } };
+            }
             if (input.worksUntilFinished) {
                 if (request.actionId === 'action.operations.cancel') {
                     if (work.state !== 'running') return { kind: 'already_settled' };
@@ -1419,6 +1435,18 @@ describe('ordinary managed creation continuation', () => {
         expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete').map(value => value.input))
             .toEqual([{ homeId: 'home', managedId: 'paid', when: 'now', expectedRevision: 1, intent: 'delete', reviewedDependencies: true }]);
         expect(boundary.actions.filter(value => ['machines.managed.bootstrap.retry', 'machines.managed.acquire'].includes(value.actionId))).toHaveLength(1);
+    });
+    it.each([
+        { ends: 'failed', code: 'native_effect_failed' }, { ends: 'unreadable', code: 'target_unavailable' },
+    ] as const)('says why an accepted Delete did not remove the computer ($ends), and sends the next one', async ({ ends, code }) => {
+        const boundary = transport({ failed: true, firstDeleteEnds: ends });
+        await boundary.run();
+        const press = () => boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'delete', reviewDelete: async () => true });
+        expect(await press()).toMatchObject({ kind: 'failed', code });
+        expect(boundary.progress.at(-1)).toMatchObject({ kind: 'failed', code, managedId: 'paid' });
+        expect(await press()).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete').map(value => value.input))
+            .toMatchObject([{ expectedRevision: 1 }, { expectedRevision: 2 }]);
     });
     describe('Cancel while a computer is made', () => {
         const agentStart: ManagedAcquireAgentStartV1 = { creationKey: buildManualSessionCreationKey('send-1'), directory: { kind: 'path', path: '/work' },

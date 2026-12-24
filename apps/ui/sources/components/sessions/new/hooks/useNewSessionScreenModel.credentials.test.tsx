@@ -2131,6 +2131,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             execute: async input => {
                 deleted.push(input);
                 await deleteAccepted.promise;
+                managed = { ...managed, desired: 'delete', intentRevision: 5, allocation: 'confirmed-absent',
+                    resource: undefined, enrolledMachineId: undefined, machineSetup: undefined };
                 return { kind: 'accepted', managedId: 'retained-paid', intentRevision: 5, operation: { operationId: 'delete' },
                     machineReferences: { homeId, machineId: 'failed-guest', coverage: 'complete', references: [], unavailable: [] } };
             },
