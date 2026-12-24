@@ -227,6 +227,89 @@ it("sweeps a lost close, admits one fenced reconnect, then settles unattended us
     }
 });
 
+it("moves a person's running call to their other device, counted once, and never touches or reveals another person's", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-move-here-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "10",
+        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "fixture-signing-secret",
+        VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = new Date("2026-12-12T12:00:00Z").getTime();
+    vi.setSystemTime(startedAt);
+    try {
+        const [person, other, idle] = await Promise.all([1, 2, 3].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
+        const mint = (accountId: string) => app.inject({ method: "POST", url: "/v1/voice/token",
+            headers: { "x-test-user-id": accountId }, payload: {} });
+        const moveHere = (accountId: string) => app.inject({ method: "POST", url: "/v1/voice/session/release",
+            headers: { "x-test-user-id": accountId }, payload: { endRunning: true } });
+        const bridge = (leaseId: string, action: string, payload: object) => internalApp.inject({ method: "POST",
+            url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer fixture-internal-secret" }, payload });
+        const settled = (leaseId: string) => db.voiceConversation.findMany({ where: { leaseId }, select: { durationSeconds: true } });
+        const startCall = async (accountId: string, sessionId: string) => {
+            const minted = await mint(accountId);
+            expect(minted.statusCode, minted.body).toBe(200);
+            const { leaseId } = minted.json() as { leaseId: string };
+            expect((await bridge(leaseId, "claim", { sessionId })).statusCode).toBe(200);
+            return leaseId;
+        };
+        const phone = await startCall(person.id, "phone");
+        const stranger = await startCall(other.id, "stranger");
+        vi.setSystemTime(startedAt + 10_000);
+        expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 10 })).statusCode).toBe(200);
+        vi.setSystemTime(startedAt + 14_000);
+        const refused = await mint(person.id);
+        expect([refused.statusCode, refused.json()]).toEqual([429, { allowed: false, reason: "too_many_sessions" }]);
+
+        // Somebody without a call gets the same answer as somebody whose call ended.
+        const nothingToMove = await moveHere(idle.id);
+        expect([nothingToMove.statusCode, nothingToMove.json()]).toEqual([200, { ok: true }]);
+        expect(await settled(phone)).toEqual([]);
+
+        // An ending that cannot be saved is reported, and the call goes on.
+        const transaction = db.$transaction;
+        db.$transaction = (() => Promise.reject(new Error("fixture database refused the write"))) as typeof transaction;
+        try {
+            expect((await moveHere(person.id)).statusCode).toBe(503);
+        } finally { db.$transaction = transaction; }
+        expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 10 })).statusCode).toBe(200);
+        vi.setSystemTime(startedAt + 18_000);
+
+        const moved = await moveHere(person.id);
+        expect([moved.statusCode, moved.json()]).toEqual([200, { ok: true }]);
+        // Reported seconds plus the time since that report, so moving is never a way around the minutes.
+        expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
+        const desktop = await startCall(person.id, "desktop");
+        expect(desktop).not.toBe(phone);
+
+        // The first device's carrier learns at its next report, and cannot come back or be counted again.
+        expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 25 })).statusCode).toBe(404);
+        await bridge(phone, "close", { sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now() });
+        expect((await bridge(phone, "claim", { sessionId: "phone-again" })).statusCode).toBe(404);
+        expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
+        expect(await settled(stranger)).toEqual([]);
+        expect((await bridge(stranger, "heartbeat", { sessionId: "stranger", durationSeconds: 18 })).statusCode).toBe(200);
+
+        // A device that went silent is counted by what it last reported, as when nobody moves the call.
+        vi.setSystemTime(startedAt + 18_000 + voiceHeartbeatGraceMs + 1_000);
+        expect((await moveHere(person.id)).statusCode).toBe(200);
+        expect(await settled(desktop)).toEqual([{ durationSeconds: 0 }]);
+    } finally {
+        vi.useRealTimers();
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
 it("holds a stale unsettled reservation against monthly and Pack credit until settlement releases the unused part", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-stale-hold-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",

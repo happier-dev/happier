@@ -21736,7 +21736,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         end: "結束",
         sendNow: "立即傳送",
         captions: { thinkingInputUnavailable: "請等待回覆後再傳送訊息。", connecting: "正在開啟音訊通道", listening: "請說", listeningSend: "說完後按「傳送」", transcribing: "正在轉成文字", thinking: "正在思考回答", speaking: "你可以隨時打斷", interrupted: "請說", muted: "語音仍可說話", reconnecting: "連線中斷 · 正在重試", blocked: "允許存取麥克風即可說話", failed: "請重試，或檢查語音設定", needsYou: "等待你的決定" },
-        recovery: { allow: "允許", setUp: "設定" },
+        recovery: { allow: "允許", setUp: "設定", moveHere: "移到這裡", moveHereFailed: "無法結束另一個對話，它仍在進行。請重試。" },
         readAloud: { preparing: "正在準備朗讀", speaking: "正在朗讀", stop: "停止朗讀" },
         nativeGuidance: { point: "指示", viewerFallback: "螢幕引導無法使用。請使用共享檢視器。", localMacOnly: "螢幕引導需要在共享螢幕的 Mac 上執行 Happier。請使用共享檢視器。" },
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", failed: "執行失敗了。", cancelled: "執行已取消。", unavailable: "無法關注此執行。" },

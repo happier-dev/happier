@@ -17221,7 +17221,7 @@ settingsSession: {
         mic_unavailable: 'マイクが見つかりません。接続してからもう一度お試しください。',
         speech_recognition_unavailable: 'ここでは音声認識を利用できません。別の音声認識エンジンを選んでください。',
         previous_session_stop_failed: '前の音声セッションを停止できませんでした。',
-        voice_in_use: 'Voice は別のデバイスまたはタブですでに使用中です。そちらで終了してから、もう一度お試しください。',
+        voice_in_use: 'Voice は別のデバイスまたはタブですでに使用中です。',
         conversation_full: 'この会話は上限に達しました。新しい会話を始めてください。',
         agent_selection_unavailable: '選択したエージェントを利用できません。音声設定でエージェントを選択してください。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} のエージェントを利用できません。音声設定を確認してください。`,

@@ -16807,7 +16807,7 @@ settingsSession: {
         mic_unavailable: 'Aucun micro trouvé. Branches-en un et réessaie.',
         speech_recognition_unavailable: 'La reconnaissance vocale n’est pas disponible ici. Choisis un autre moteur de reconnaissance.',
         previous_session_stop_failed: 'La session vocale précédente n’a pas pu être arrêtée.',
-        voice_in_use: 'Voice est déjà utilisé sur un autre appareil ou dans un autre onglet. Arrête-le là-bas, puis réessaie.',
+        voice_in_use: 'Voice est déjà utilisé sur un autre appareil ou dans un autre onglet.',
         conversation_full: 'Cette conversation est pleine. Commences-en une nouvelle.',
         agent_selection_unavailable: 'L’agent sélectionné est indisponible. Choisissez un agent dans les réglages vocaux.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agent ${service} est indisponible. Vérifiez ses réglages vocaux.`,

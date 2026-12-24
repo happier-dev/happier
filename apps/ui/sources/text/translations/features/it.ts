@@ -21840,7 +21840,7 @@ const voicePresenceTranslations = { it: {
         end: "Termina",
         sendNow: "Invia ora",
         captions: { thinkingInputUnavailable: "Attendi la risposta prima di inviare altri messaggi.", connecting: "Apertura del canale audio", listening: "Vai pure", listeningSend: "Parla, poi premi Invia", transcribing: "Conversione in testo", thinking: "Sto preparando una risposta", speaking: "Puoi interrompere in qualsiasi momento", interrupted: "Vai pure", muted: "Voce può ancora parlare", reconnecting: "Connessione persa · riprovo", blocked: "Consenti l'accesso al microfono per parlare", failed: "Riprova o controlla le impostazioni di Voce", needsYou: "In attesa della tua decisione" },
-        recovery: { allow: "Consenti", setUp: "Configura" },
+        recovery: { allow: "Consenti", setUp: "Configura", moveHere: "Sposta qui", moveHereFailed: "Non è stato possibile terminare l’altra conversazione, che è ancora in corso. Riprova." },
         readAloud: { preparing: "Preparazione della lettura", speaking: "Lettura ad alta voce", stop: "Interrompi la lettura" },
         nativeGuidance: { point: "Indica", viewerFallback: "La guida sullo schermo non è disponibile. Usa il visualizzatore condiviso.", localMacOnly: "La guida sullo schermo richiede Happier sul Mac condiviso. Usa il visualizzatore condiviso." },
         runWatch: { start: "Segui l’esecuzione con Voice", stop: "Smetti di seguire l’esecuzione", finished: "L’esecuzione è terminata.", failed: "L’esecuzione non è riuscita.", cancelled: "L’esecuzione è stata annullata.", unavailable: "Impossibile seguire questa esecuzione." },

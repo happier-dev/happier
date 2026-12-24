@@ -4,7 +4,8 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { type VoiceSessionReleaseBody, voiceSessionReleaseBodySchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
-import { endUnclaimedHostedVoiceLeases } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { db } from "@/storage/db";
+import { endUnclaimedHostedVoiceLeases, readClaimedHostedVoiceLeaseIds } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeVoiceSession, readVoiceSessionCompletionLease } from "./voiceSessionComplete";
 
@@ -29,24 +30,30 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
             return reply.code(404).send({ ok: false, reason: "not_found" as const });
         }
 
-        const { leaseId } = request.body as VoiceSessionReleaseBody;
+        const body = request.body as VoiceSessionReleaseBody;
+        const endRunning = "endRunning" in body;
         try {
-            const lease = await readVoiceSessionCompletionLease(request.userId, leaseId);
-            if (lease?.providerConversationId) {
-                const result = await completeVoiceSession({
-                    userId: request.userId,
-                    leaseId,
-                    lease,
-                    providerConversationId: lease.providerConversationId,
-                });
-                if (!result.ok && result.reason === "upstream_error") {
-                    return reply.code(503).send({ ok: false, reason: "upstream_error" as const });
+            const leaseIds = endRunning ? await readClaimedHostedVoiceLeaseIds(db, request.userId, new Date()) : [body.leaseId];
+            for (const leaseId of leaseIds) {
+                const lease = await readVoiceSessionCompletionLease(request.userId, leaseId);
+                if (lease?.providerConversationId) {
+                    const result = await completeVoiceSession({
+                        userId: request.userId,
+                        leaseId,
+                        lease,
+                        providerConversationId: lease.providerConversationId,
+                        endRunning,
+                    });
+                    // A call that reconnected meanwhile answers not_found and still runs.
+                    if (!result.ok && (endRunning || result.reason === "upstream_error")) {
+                        return reply.code(503).send({ ok: false, reason: "upstream_error" as const });
+                    }
+                } else if (lease) {
+                    await inHostedVoiceWrite(
+                        tx => endUnclaimedHostedVoiceLeases(tx, { accountId: request.userId, leaseId }, new Date()),
+                        { accountId: request.userId },
+                    );
                 }
-            } else if (lease) {
-                await inHostedVoiceWrite(
-                    tx => endUnclaimedHostedVoiceLeases(tx, { accountId: request.userId, leaseId }, new Date()),
-                    { accountId: request.userId },
-                );
             }
         } catch {
             return reply.code(503).send({ ok: false, reason: "upstream_error" as const });

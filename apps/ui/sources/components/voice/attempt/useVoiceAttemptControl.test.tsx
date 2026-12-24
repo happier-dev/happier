@@ -220,6 +220,9 @@ async function startVoiceRuntime(target: SessionAddress | null) {
   await voiceSessionManager.toggle(target);
 }
 
+/** The Home's answer to ending a running Voice call. */
+const releaseVoiceCall = vi.fn((_body: unknown): Response => Response.json({ ok: true }));
+
 async function installElevenLabsLifecycle(
   target: SessionAddress | null = null,
 ) {
@@ -428,6 +431,7 @@ async function restoreAttemptAccount(accountId = 'attempt-account') {
       });
       if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(elevenLabsCredentialMaterials);
       if (path === '/v1/features') return Response.json(features);
+      if (path === '/v1/voice/session/release') return releaseVoiceCall(JSON.parse(String(init?.body)));
       if (path === '/v1/machines') return Response.json([machineRow]);
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machineRow : null);
@@ -2600,6 +2604,19 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     expect(hook.getCurrent()).toMatchObject({
       surfaceState: 'error', statusWord: t('voice.readiness.short.voiceInUse'),
       captionLabel: t('settingsVoice.local.machineErrors.voice_in_use'),
+      recoveryLabel: t('voicePresence.recovery.moveHere'),
+    });
+    await hook.unmount();
+  });
+
+  it('says that the call ended on the device another one took it from', async () => {
+    const hook = await renderControl({
+      adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,
+      errorCode: 'voice_lease_expired', errorMessage: 'voice_lease_expired', errorPresentation: 'error', errorRecoveryAction: 'retry',
+    });
+    expect(hook.getCurrent()).toMatchObject({
+      statusWord: t('voicePresence.ended'), captionLabel: t('settingsVoice.pages.minutes.leaseExpired'),
+      recoveryLabel: t('common.retry'),
     });
     await hook.unmount();
   });
@@ -3937,6 +3954,52 @@ describe('useVoiceAttemptControl terminal connection failures', () => {
       expect(sdk.startSession).toHaveBeenCalledTimes(2);
       expect(getVoiceSessionPresentedAttemptId()).not.toBe(admittedAttempt);
       expect(controller.getAttemptTargetSessionAddress()).toBeNull();
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  it.each([true, false])('moves a call that runs elsewhere with one tap, or says that it keeps running (Home ends it: %s)', async (ends) => {
+    const { Modal } = await import('@/modal');
+    const notice = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const startsWhenEnded: number[] = [];
+    releaseVoiceCall.mockReset().mockImplementation(() => {
+      startsWhenEnded.push(sdk.startSession.mock.calls.length);
+      return ends ? Response.json({ ok: true }) : Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 });
+    });
+    const { controller } = await installElevenLabsLifecycle();
+    sdk.startSession.mockRejectedValueOnce(new Error('voice_connection_failed'));
+    const { useVoiceAttemptControl } = await import('./useVoiceAttemptControl');
+    const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+    const { createVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+    const hook = await renderHook(() => useVoiceAttemptControl(GLOBAL_TARGET));
+    try {
+      await act(async () => { await hook.getCurrent().onToggle(); });
+      // This service has no such limit, so its failed start carries the refusal Happier Voice gives.
+      await act(async () => { voiceConversationRuntimeMachine.setError({
+        controlSessionId: controller.getSnapshot().sessionId!,
+        error: createVoiceMachineError({ kind: 'provider_error', reason: 'too_many_sessions' }),
+      }); });
+      expect(hook.getCurrent().recoveryLabel).toBe(t('voicePresence.recovery.moveHere'));
+      expect(releaseVoiceCall).not.toHaveBeenCalled();
+
+      await act(async () => { expect(await hook.getCurrent().onRecover()).toBe(ends); });
+
+      expect(releaseVoiceCall).toHaveBeenCalledExactlyOnceWith({ endRunning: true });
+      expect(startsWhenEnded).toEqual([1]);
+      if (ends) {
+        await waitForTestEvent(controller.subscribe, controller.getSnapshot, (snapshot) => snapshot.status === 'connected');
+        expect(sdk.startSession).toHaveBeenCalledTimes(2);
+        expect(notice).not.toHaveBeenCalled();
+      } else {
+        expect(sdk.startSession).toHaveBeenCalledTimes(1);
+        expect(notice).toHaveBeenCalledExactlyOnceWith(
+          t('voice.readiness.short.voiceInUse'), t('voicePresence.recovery.moveHereFailed'),
+          expect.arrayContaining([expect.objectContaining({ text: t('common.retry'), onPress: expect.any(Function) })]),
+          { commandBridge: expect.any(Function) },
+        );
+        expect(hook.getCurrent().recoveryLabel).toBe(t('voicePresence.recovery.moveHere'));
+      }
     } finally {
       await hook.unmount();
     }

@@ -17158,7 +17158,7 @@ settingsSession: {
         mic_unavailable: 'Nessun microfono trovato. Collegane uno e riprova.',
         speech_recognition_unavailable: 'Il riconoscimento vocale non è disponibile qui. Scegli un altro motore vocale.',
         previous_session_stop_failed: 'Impossibile interrompere la sessione vocale precedente.',
-        voice_in_use: 'Voice è già in uso su un altro dispositivo o in un’altra scheda. Terminalo lì, poi riprova.',
+        voice_in_use: 'Voice è già in uso su un altro dispositivo o in un’altra scheda.',
         conversation_full: 'Questa conversazione è piena. Avviane una nuova.',
         agent_selection_unavailable: 'L’agente selezionato non è disponibile. Scegli un agente nelle impostazioni vocali.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agente ${service} non è disponibile. Controlla le sue impostazioni vocali.`,

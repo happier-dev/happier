@@ -2,6 +2,7 @@ import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { endRunningHostedVoiceLease } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -64,6 +65,8 @@ export async function completeVoiceSession(input: Readonly<{
     leaseId: string;
     providerConversationId: string;
     lease?: Awaited<ReturnType<typeof readVoiceSessionCompletionLease>>;
+    /** The person ends this call from another device: a running call ends and settles in one write. */
+    endRunning?: boolean;
 }>): Promise<VoiceSessionCompletionResult> {
     const { userId, leaseId, providerConversationId } = input;
     const lease = input.lease === undefined ? await readVoiceSessionCompletionLease(userId, leaseId) : input.lease;
@@ -136,6 +139,8 @@ export async function completeVoiceSession(input: Readonly<{
                     providerUsage: true,
                     createdAt: true,
                     claimedAt: true,
+                    lastHeartbeatAt: true,
+                    expiresAt: true,
                     endedAt: true,
                     conversation: { select: { ...completedConversationSelect, id: true } },
                 },
@@ -218,6 +223,7 @@ export async function completeVoiceSession(input: Readonly<{
             let durationSeconds: number;
             let startedAt: Date | null = null;
             let endedAt: Date | null = null;
+            let endedNow: ReturnType<typeof endRunningHostedVoiceLease> | null = null;
             if (existingForConversation) {
                 durationSeconds = existingForConversation.durationSeconds;
             } else {
@@ -227,12 +233,16 @@ export async function completeVoiceSession(input: Readonly<{
                 }
                 // The bridge closes at its deadline. Crash recovery records the end
                 // once the heartbeat is stale, so expiry alone cannot settle over a final report.
-                if (currentLease.endedAt === null) {
+                const { claimedAt, attestedDurationSeconds } = currentLease;
+                if (currentLease.endedAt === null && !input.endRunning) {
                     return "upstream_error" as const;
                 }
-                durationSeconds = currentLease.attestedDurationSeconds;
-                startedAt = currentLease.claimedAt;
-                endedAt = currentLease.endedAt;
+                if (currentLease.endedAt === null) {
+                    endedNow = endRunningHostedVoiceLease({ ...currentLease, claimedAt, attestedDurationSeconds }, new Date());
+                }
+                durationSeconds = endedNow?.attestedDurationSeconds ?? attestedDurationSeconds;
+                startedAt = claimedAt;
+                endedAt = endedNow?.endedAt ?? currentLease.endedAt;
             }
 
             const bindLease = await tx.voiceSessionLease.updateMany({
@@ -246,6 +256,7 @@ export async function completeVoiceSession(input: Readonly<{
                     providerId: providerIdentity.providerId,
                     providerConversationId: providerIdentity.providerConversationId,
                     providerConversationKey: providerIdentity.providerConversationKey,
+                    ...endedNow,
                 },
             });
             if (bindLease.count !== 1) {

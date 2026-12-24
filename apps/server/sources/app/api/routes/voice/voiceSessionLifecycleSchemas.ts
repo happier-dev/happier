@@ -33,8 +33,10 @@ export const voiceSessionLifecycleBodySchema = z.object({
 
 export type VoiceSessionLifecycleBody = z.infer<typeof voiceSessionLifecycleBodySchema>;
 
-export const voiceSessionReleaseBodySchema = z.object({
-    leaseId: voiceSessionLeaseIdSchema,
-});
+/** One lease its own device is done with, or every call the Account still has running ("Move here"). */
+export const voiceSessionReleaseBodySchema = z.union([
+    z.object({ leaseId: voiceSessionLeaseIdSchema }),
+    z.object({ endRunning: z.literal(true) }),
+]);
 
 export type VoiceSessionReleaseBody = z.infer<typeof voiceSessionReleaseBodySchema>;

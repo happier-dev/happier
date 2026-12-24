@@ -4307,6 +4307,7 @@ does not activate that unfinished admission path.
 - `POST /v1/version`
 - `POST /v1/voice/token`
 - `POST /v1/voice/lease/mint`
+- `POST /v1/voice/session/release`
 - `GET /v1/voice/balance`
 
 In 0.3 development, both Voice mint routes return the same admission result. An
@@ -4318,6 +4319,15 @@ bridge can report which limit ended the connection.
 `GET /v1/voice/balance` can include `maxConcurrentSessions`, the Home's limit
 after applying the Account's plan, pack and grant allowances. The limit
 describes total capacity even when a conversation occupies a slot.
+
+A start above that limit receives HTTP 429 with `too_many_sessions`.
+`POST /v1/voice/session/release` with `{ "leaseId" }` lets go of one lease whose
+call has ended. With `{ "endRunning": true }` it ends and settles the signed-in
+Account's running calls, so another device can start one. The answer is the same
+when that Account has no call. HTTP 503 means a call could not be ended and still
+runs. A call ended this way counts its reported seconds plus the time since that
+report; its bridge closes the provider connection at its next heartbeat, within
+15 seconds.
 
 ### Dev-only
 - `POST /logs-combined-from-cli-and-mobile-for-simple-ai-debugging` (only if enabled)

@@ -55,7 +55,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     homeServerId?: string | null;
 }>): VoiceAttemptPresentation {
     const { control, recoveryAction, recoveryContext, agentTitle, agentMachineLabel } = input;
-    const recovery = resolveVoiceSurfaceRecovery(recoveryAction);
+    const recovery = resolveVoiceSurfaceRecovery(recoveryAction, input.errorMessage);
     const connectedService = resolveConnectedServiceUxDiagnosticPresentation(input.errorConnectedServiceDiagnostic);
     const provider = input.errorProviderError ? presentProviderError(input.errorProviderError) : null;
     const providerRecovery = input.errorProviderError ? presentProviderRecoveryAction(input.errorProviderError, {
@@ -109,6 +109,8 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
         : failureKind === 'service_temporarily_unavailable' && input.errorMessage === 'audio_user_gesture_required'
             ? t('voice.readiness.short.audioBlocked')
         : failureKind === 'provider_error' && input.errorMessage === 'too_many_sessions' ? t('voice.readiness.short.voiceInUse')
+        // Its Home ended the call, for instance because the person moved it to another device.
+        : failureKind === 'provider_error' && input.errorMessage === 'voice_lease_expired' ? t('voicePresence.ended')
         : failureKind === 'provider_error' && statusPresentation.labelKey === 'voiceAssistant.connectionError'
             ? t(statusPresentation.labelKey) : null;
     return {

@@ -22,6 +22,34 @@ export async function endUnclaimedHostedVoiceLeases(
     return count;
 }
 
+/** The Account's calls that occupy its concurrency limit, unclaimed starts aside. */
+export async function readClaimedHostedVoiceLeaseIds(tx: Tx, accountId: string, now: Date): Promise<string[]> {
+    const leases = await tx.voiceSessionLease.findMany({
+        where: { accountId, providerConversationId: { not: null }, expiresAt: { gt: now }, conversation: null },
+        select: { id: true },
+    });
+    return leases.map(lease => lease.id);
+}
+
+/**
+ * How a running call ends when the Home ends it: now, with the reported seconds and those since
+ * that report. A call whose bridge went silent ends as the sweeper ends it.
+ */
+export function endRunningHostedVoiceLease(
+    lease: Readonly<{ claimedAt: Date; lastHeartbeatAt: Date | null; expiresAt: Date;
+        attestedDurationSeconds: number; reservedSeconds: number }>,
+    now: Date,
+): Readonly<{ endedAt: Date; attestedDurationSeconds: number }> {
+    const lastContactMs = (lease.lastHeartbeatAt ?? lease.claimedAt).getTime();
+    const silentAtMs = lastContactMs + voiceHeartbeatGraceMs;
+    const endedAtMs = Math.min(now.getTime(), lease.expiresAt.getTime(), silentAtMs);
+    const unreportedSeconds = now.getTime() < silentAtMs ? Math.max(0, Math.floor((endedAtMs - lastContactMs) / 1_000)) : 0;
+    return {
+        endedAt: new Date(endedAtMs),
+        attestedDurationSeconds: Math.min(lease.reservedSeconds, lease.attestedDurationSeconds + unreportedSeconds),
+    };
+}
+
 /** Two heartbeat intervals give a disconnected socket a short opportunity to reconnect. */
 export const voiceReconnectWindowMs = 2 * voiceHeartbeatIntervalMs;
 

@@ -5,7 +5,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import type { VoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
-import type { VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { resolveVoiceSurfaceRecovery, type VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { getVoiceSessionFailedAttempt, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } from '@/voice/session/voiceSessionStore';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
@@ -16,12 +16,31 @@ import {
     VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET,
     VOICE_SETTINGS_PROVIDER_FOCUS_TARGET,
 } from '@/voice/settings/voiceSettingsRouteFocus';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { canDispatchProviderRecoveryAction, dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 
 export { resolveVoiceAttemptRecoveryRuntimeTarget, type VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
+
+/** The person's call on another device could not be ended, so it goes on there and none starts here. */
+export const VOICE_MOVE_HERE_FAILED_CODE = 'voice_move_here_failed';
+
+async function endVoiceCallElsewhere(): Promise<void> {
+    try {
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('voice_move_here_requires_sign_in');
+        await releaseHappierVoiceSession(credentials, { endRunning: true });
+    } catch (cause) {
+        // A Home that was never reached keeps its own words.
+        if (cause instanceof HappyError && cause.code === SERVER_UNREACHABLE_ERROR_CODE && cause.effectAttempted === false) throw cause;
+        throw new HappyError(VOICE_MOVE_HERE_FAILED_CODE, true, { code: VOICE_MOVE_HERE_FAILED_CODE, cause });
+    }
+}
 
 export type VoiceAttemptRecoveryContext = Readonly<{
     connectRecoveryTarget: VoiceConnectRecoveryTarget;
@@ -71,6 +90,7 @@ export function resolveVoiceAttemptRecoveryAvailable(
         case 'update_agent_runtime':
             return context.runtimeRecoveryTarget !== null;
         case 'retry':
+        case 'move_here':
         case 'reconnect':
         case 'select_execution_machine':
             return normalizeNonEmptyString(context.attemptSessionId) !== null
@@ -199,6 +219,11 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
              * named — the retarget the attempt contract forbids.
              */
             if (!retry) return false;
+            if (!quotaBinding && resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason)?.kind === 'move_here') {
+                await endVoiceCallElsewhere();
+                if (params.isCurrent?.() === false
+                    || ('expectedAttempt' in params && !voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null))) return false;
+            }
             await retry();
             return true;
         }

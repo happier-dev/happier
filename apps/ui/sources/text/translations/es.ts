@@ -16933,7 +16933,7 @@ settingsSession: {
         mic_unavailable: 'No se encontró ningún micrófono. Conecta uno y vuelve a intentarlo.',
         speech_recognition_unavailable: 'El reconocimiento de voz no está disponible aquí. Elige otro motor de voz.',
         previous_session_stop_failed: 'No se pudo detener la sesión de voz anterior.',
-        voice_in_use: 'Voice ya se está usando en otro dispositivo o pestaña. Termina allí y vuelve a intentarlo.',
+        voice_in_use: 'Voice ya se está usando en otro dispositivo o pestaña.',
         conversation_full: 'Esta conversación está llena. Empieza una nueva.',
         agent_selection_unavailable: 'El agente seleccionado no está disponible. Elige un agente en los ajustes de voz.',
         provider_agent_unavailable: ({ service }: { service: string }) => `El agente de ${service} no está disponible. Revisa sus ajustes de voz.`,

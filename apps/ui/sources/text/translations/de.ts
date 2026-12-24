@@ -17001,7 +17001,7 @@ settingsSession: {
                 mic_unavailable: 'Kein Mikrofon gefunden. Schließe eines an und versuche es erneut.',
                 speech_recognition_unavailable: 'Spracherkennung ist hier nicht verfügbar. Wähle eine andere Spracherkennung.',
                 previous_session_stop_failed: 'Die vorherige Voice-Session konnte nicht beendet werden.',
-                voice_in_use: 'Voice wird bereits auf einem anderen Gerät oder in einem anderen Tab verwendet. Beende es dort und versuche es erneut.',
+                voice_in_use: 'Voice wird bereits auf einem anderen Gerät oder in einem anderen Tab verwendet.',
                 conversation_full: 'Dieses Gespräch ist voll. Starte ein neues.',
                 agent_selection_unavailable: 'Der ausgewählte Agent ist nicht verfügbar. Wähle einen Agenten in den Voice-Einstellungen.',
                 provider_agent_unavailable: ({ service }: { service: string }) => `Der ${service}-Agent ist nicht verfügbar. Prüfe seine Voice-Einstellungen.`,

@@ -21504,7 +21504,7 @@ const voicePresenceTranslations = { de: {
         end: "Beenden",
         sendNow: "Jetzt senden",
         captions: { thinkingInputUnavailable: "Warte auf die Antwort, bevor du weitere Nachrichten sendest.", connecting: "Audiokanal wird geöffnet", listening: "Lege los", listeningSend: "Sprich, dann tippe auf Senden", transcribing: "Wird in Text umgewandelt", thinking: "Antwort wird erarbeitet", speaking: "Du kannst jederzeit unterbrechen", interrupted: "Lege los", muted: "Voice kann weiter sprechen", reconnecting: "Keine Verbindung · neuer Versuch", blocked: "Erlaube den Mikrofonzugriff, um zu sprechen", failed: "Versuche es erneut oder prüfe die Voice-Einstellungen", needsYou: "Wartet auf deine Entscheidung" },
-        recovery: { allow: "Erlauben", setUp: "Einrichten" },
+        recovery: { allow: "Erlauben", setUp: "Einrichten", moveHere: "Hierher holen", moveHereFailed: "Das andere Gespräch konnte nicht beendet werden und läuft weiter. Versuche es erneut." },
         readAloud: { preparing: "Vorlesen wird vorbereitet", speaking: "Liest vor", stop: "Vorlesen beenden" },
         nativeGuidance: { point: "Zeigen", viewerFallback: "Die Bildschirmführung ist nicht verfügbar. Verwende die geteilte Ansicht.", localMacOnly: "Für die Bildschirmführung muss Happier auf dem geteilten Mac laufen. Verwende die geteilte Ansicht." },
         runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", failed: "Der Run ist fehlgeschlagen.", cancelled: "Der Run wurde abgebrochen.", unavailable: "Dieser Run konnte nicht beobachtet werden." },

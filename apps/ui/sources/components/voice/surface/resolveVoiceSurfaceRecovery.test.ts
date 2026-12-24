@@ -29,6 +29,13 @@ describe('resolveVoiceSurfaceRecovery', () => {
     });
   });
 
+  it('offers to move the call here only when the Home says it runs elsewhere', () => {
+    expect(resolveVoiceSurfaceRecovery('retry', 'too_many_sessions')).toEqual({
+      kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise',
+    });
+    expect(resolveVoiceSurfaceRecovery('retry', 'rate_limited')?.kind).toBe('retry');
+  });
+
   it('does not render a recovery action for terminal none', () => {
     expect(resolveVoiceSurfaceRecovery('none')).toBeNull();
     expect(resolveVoiceSurfaceRecovery(null)).toBeNull();

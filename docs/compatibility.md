@@ -1143,7 +1143,10 @@ defaults to older tokens. `GET /v1/voice/balance` is an additive Account-authent
 read. Its monthly balance includes pending reservations and excludes expired,
 unattested time. The balance and the Billing refresh Action can include
 `maxConcurrentSessions`, the Home's limit after applying plan, pack and grant
-allowances. Clients omit the concurrency label when the Home omits this field. A
+allowances. Clients omit the concurrency label when the Home omits this field.
+`POST /v1/voice/session/release` also accepts `{ "endRunning": true }` to end the
+Account's running calls. An older Home refuses that body, so Move here reports
+that the other call keeps running. A
 self-hosted balance can also include `depletionCause: "monthly_session_limit"`
 when the monthly conversation quota blocks a new lease. The Voice status card
 uses the balance's `resetsAt` for recovery copy and retains its existing balance

@@ -102,6 +102,7 @@ import {
     resolveVoiceAttemptRecoveryAvailable,
     resolveVoiceAttemptRecoveryRuntimeTarget,
     type VoiceAttemptRecoveryRuntimeTarget,
+    VOICE_MOVE_HERE_FAILED_CODE,
 } from './voiceAttemptRecovery';
 
 type OpenConversationTarget = Readonly<{ address: SessionAddress | null; requestAddress: SessionAddress | null }>;
@@ -389,6 +390,13 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const executeControlForOutput = React.useCallback(async function executeVoiceControl(
         actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
     ): Promise<unknown> {
+        const offerRetry = (title: string, message: string) => {
+            if (!isCurrent()) return;
+            Modal.alert(title, message, [
+                { text: t('common.close'), style: 'cancel' },
+                { text: t('common.retry'), onPress: () => executeVoiceControl(actionId, input, tag, operation) },
+            ], { commandBridge });
+        };
         try {
             // Approval can await: retain the originating tab and focus-return target, not the then-focused destination.
             const navigation = actionId === 'ui.voice_global.recover' || actionId === 'ui.voice_global.open_conversation'
@@ -398,15 +406,13 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
                 ...(navigation ? { openRoute: (route: string) => navigation.navigate(() => router.push(route as never)) } : {}),
             });
             const output = VoiceConversationActionOutputSchemas[actionId].parse(result);
+            if ('status' in output && output.status === 'unavailable' && 'code' in output && output.code === VOICE_MOVE_HERE_FAILED_CODE) {
+                offerRetry(t('voice.readiness.short.voiceInUse'), t('voicePresence.recovery.moveHereFailed'));
+            }
             return 'status' in output && output.status === 'completed' ? output : null;
         } catch (error) {
             if (error instanceof HappyError && error.code === SERVER_UNREACHABLE_ERROR_CODE && error.effectAttempted === false) {
-                if (isCurrent()) {
-                    Modal.alert(t('voiceAssistant.connectionError'), t('settingsPlugins.targetSelection.unreachableThisHome'), [
-                        { text: t('common.close'), style: 'cancel' },
-                        { text: t('common.retry'), onPress: () => executeVoiceControl(actionId, input, tag, operation) },
-                    ], { commandBridge });
-                }
+                offerRetry(t('voiceAssistant.connectionError'), t('settingsPlugins.targetSelection.unreachableThisHome'));
             } else {
                 fireAndForget(Promise.reject(error), { tag });
             }
@@ -418,8 +424,8 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     ): Promise<boolean> => await executeControlForOutput(actionId, input, tag, operation) !== null, [executeControlForOutput]);
     const recoveryAction = resolveVoiceSnapshotRecoveryAction(snap);
     const recovery = React.useMemo(
-        () => resolveVoiceSurfaceRecovery(recoveryAction),
-        [recoveryAction],
+        () => resolveVoiceSurfaceRecovery(recoveryAction, snap.errorMessage),
+        [recoveryAction, snap.errorMessage],
     );
     /*
      * The caller's stated target, normalized once (§2.5).

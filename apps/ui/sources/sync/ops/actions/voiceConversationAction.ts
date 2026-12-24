@@ -29,7 +29,8 @@ import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresenta
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, tLoose } from '@/text';
 import { executeVoiceAttemptRecovery, readRetainedVoiceQuotaAttempt, resolveVoiceAttemptRecoveryAvailable, resolveVoiceAttemptRecoveryRuntimeTarget,
-    type VoiceAttemptRecoveryContext } from '@/components/voice/attempt/voiceAttemptRecovery';
+    VOICE_MOVE_HERE_FAILED_CODE, type VoiceAttemptRecoveryContext } from '@/components/voice/attempt/voiceAttemptRecovery';
+import { HappyError } from '@/utils/errors/errors';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -136,7 +137,7 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
             providerConfig: bindingScope === 'session' ? null : readVoiceProviderSettingsConfig(voiceSettings, providerId),
             sessionMetadata: metadata, connectedServiceEntries: getConnectedServiceRegistrySnapshot().entries }) };
     const recoveryAction = resolveVoiceSnapshotRecoveryAction(snapshot);
-    const recovery = resolveVoiceSurfaceRecovery(recoveryAction);
+    const recovery = resolveVoiceSurfaceRecovery(recoveryAction, snapshot.errorMessage);
     const setupIncomplete = !admission.connectedServicesBindingReady || !admission.credentialReady;
     const control = projectVoiceAttemptControlSnapshot({ snapshot, capturing: false,
         startAdmitted: ownsVoiceRuntime && voiceEnabled && admission.canStart,
@@ -362,6 +363,7 @@ export async function executeVoiceConversationAction(
                         ...('choice' in value ? { choice: value.choice } : {}),
                         isCurrent: deps.isCurrent, navigate: deps.navigate })) return unavailable('voice_recovery_unavailable');
                 } catch (error) {
+                    if (error instanceof HappyError && error.code === VOICE_MOVE_HERE_FAILED_CODE) return unavailable(error.code);
                     if (!quotaBinding || isPluginError(error)) throw error;
                     startFailureCode = readSafeVoiceRuntimeFailureCode(error);
                     if (!startFailureCode) throw error;

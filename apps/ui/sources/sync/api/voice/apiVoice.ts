@@ -231,7 +231,7 @@ export { fetchHostedVoiceBalance as fetchHappierVoiceBalance };
 async function postHappierVoiceSessionLifecycle(
     credentials: AuthCredentials,
     path: '/v1/voice/session/complete' | '/v1/voice/session/release',
-    params: { leaseId: string; providerConversationId?: string },
+    params: { leaseId: string; providerConversationId?: string } | { endRunning: true },
     errorPrefix: string,
     options?: { timeoutMs?: number; request?: ServerFetch },
 ): Promise<void> {
@@ -278,9 +278,10 @@ export async function completeHappierVoiceSession(
     );
 }
 
+/** Lets go of one lease, or ends every call this Account still has running, wherever it runs. */
 export async function releaseHappierVoiceSession(
     credentials: AuthCredentials,
-    params: { leaseId: string },
+    params: { leaseId: string } | { endRunning: true },
     options?: { timeoutMs?: number; request?: ServerFetch },
 ): Promise<void> {
     return postHappierVoiceSessionLifecycle(

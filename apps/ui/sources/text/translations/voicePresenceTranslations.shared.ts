@@ -50,7 +50,7 @@ export type VoicePresenceTranslation = Readonly<{
     sendNow: string;
     captions: Readonly<{ connecting: string; listening: string; listeningSend: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
     /** The transport's short recovery verbs; the full recovery label stays the accessible name. */
-    recovery: Readonly<{ allow: string; setUp: string }>;
+    recovery: Readonly<{ allow: string; setUp: string; moveHere: string; moveHereFailed: string }>;
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
     readAloud: Readonly<{ preparing: string; speaking: string; stop: string }>;
     nativeGuidance: Readonly<{ point: string; viewerFallback: string; localMacOnly: string }>;
@@ -116,7 +116,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         end: "End",
         sendNow: "Send now",
         captions: { thinkingInputUnavailable: "Wait for the reply before sending more.", connecting: "Opening the audio channel", listening: "Go ahead", listeningSend: "Talk, then press Send", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
-        recovery: { allow: "Allow", setUp: "Set up" },
+        recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "The other call couldn’t be ended and keeps running. Try again." },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },

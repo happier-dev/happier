@@ -21868,7 +21868,7 @@ const voicePresenceTranslations = { pl: {
         end: "Zakończ",
         sendNow: "Wyślij teraz",
         captions: { thinkingInputUnavailable: "Poczekaj na odpowiedź, zanim wyślesz kolejną wiadomość.", connecting: "Otwieranie kanału audio", listening: "Śmiało", listeningSend: "Mów, potem naciśnij Wyślij", transcribing: "Zamiana na tekst", thinking: "Przygotowuję odpowiedź", speaking: "Możesz przerwać w każdej chwili", interrupted: "Śmiało", muted: "Głos nadal może mówić", reconnecting: "Utracono połączenie · ponawianie", blocked: "Zezwól na dostęp do mikrofonu, aby mówić", failed: "Spróbuj ponownie lub sprawdź ustawienia Głosu", needsYou: "Czeka na twoją decyzję" },
-        recovery: { allow: "Zezwól", setUp: "Skonfiguruj" },
+        recovery: { allow: "Zezwól", setUp: "Skonfiguruj", moveHere: "Przenieś tutaj", moveHereFailed: "Nie udało się zakończyć drugiej rozmowy i nadal trwa. Spróbuj ponownie." },
         readAloud: { preparing: "Przygotowywanie czytania", speaking: "Czytanie na głos", stop: "Zatrzymaj czytanie" },
         nativeGuidance: { point: "Wskaż", viewerFallback: "Wskazówki na ekranie są niedostępne. Użyj udostępnionego podglądu.", localMacOnly: "Wskazówki na ekranie wymagają Happier na udostępnionym Macu. Użyj udostępnionego podglądu." },
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", failed: "Uruchomienie nie powiodło się.", cancelled: "Uruchomienie zostało anulowane.", unavailable: "Nie udało się obserwować tego uruchomienia." },

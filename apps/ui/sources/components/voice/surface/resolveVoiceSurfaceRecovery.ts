@@ -10,6 +10,7 @@ export type VoiceSurfaceRecovery = Readonly<{
     | 'select_speech_engine'
     | 'open_settings'
     | 'retry'
+    | 'move_here'
     | 'reconnect'
     | 'connect_agent'
     | 'install_agent_runtime'
@@ -18,6 +19,7 @@ export type VoiceSurfaceRecovery = Readonly<{
   labelKey:
     | 'voicePresence.recovery.setUp'
     | 'voicePresence.recovery.allow'
+    | 'voicePresence.recovery.moveHere'
     | 'voiceSurface.reconnect'
     | 'voiceSurface.connectAgent'
     | 'voiceSurface.installAgentRuntime'
@@ -45,6 +47,8 @@ export function resolveVoiceSnapshotRecoveryAction(
 
 export function resolveVoiceSurfaceRecovery(
   action: VoiceMachineRecoveryAction | null | undefined,
+  /** The failure's own reason, where trying again means something more particular. */
+  reason?: string | null,
 ): VoiceSurfaceRecovery | null {
   switch (action) {
     case 'review_credentials':
@@ -63,6 +67,10 @@ export function resolveVoiceSurfaceRecovery(
     case 'open_settings_then_reconnect':
       return { kind: 'open_settings', labelKey: 'voicePresence.recovery.allow', icon: 'microphone' };
     case 'retry':
+      // Another device holds the person's Happier Voice call: trying again takes it over.
+      if (reason === 'too_many_sessions') {
+        return { kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise' };
+      }
       return { kind: 'retry', labelKey: 'common.retry', icon: 'arrow-clockwise' };
     case 'reconnect':
       return { kind: 'reconnect', labelKey: 'voiceSurface.reconnect', icon: 'arrow-clockwise' };
