@@ -83,10 +83,10 @@ export function readApprovalEngineReference(value: unknown): ApprovalActionRefer
   return model && 'agentTargetKey' in model && readApprovalAgentReference(model.agentTargetKey)?.id === agent.id ? model : undefined;
 }
 
-/** An address of saved content (`{ serverId, artifactId }`), alone or under `ref`, reads by that content's name. */
+/** An address of saved content (`{ serverId, artifactId }`, with or without `kind: 'artifact'`), alone or under `ref`, reads by that content's name. */
 export function readApprovalArtifactReference(value: unknown): ApprovalActionReference | undefined {
   const ref = isRecord(value) && isRecord(value.ref) && holdsOnly(value, ['ref']) ? value.ref : value;
-  return isRecord(ref) && holdsOnly(ref, ['serverId', 'artifactId']) && typeof ref.serverId === 'string' && typeof ref.artifactId === 'string' && ref.artifactId.trim()
+  return isRecord(ref) && holdsOnly(ref, ['kind', 'serverId', 'artifactId']) && (ref.kind === undefined || ref.kind === 'artifact') && typeof ref.serverId === 'string' && typeof ref.artifactId === 'string' && ref.artifactId.trim()
     ? { kind: 'artifact', id: ref.artifactId } : undefined;
 }
 

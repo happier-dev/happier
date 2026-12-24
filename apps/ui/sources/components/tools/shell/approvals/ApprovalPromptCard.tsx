@@ -266,7 +266,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         const execution = readApprovalExecutionFailure(props.approval);
         if (!execution) return null;
         // A plugin Action's own sentence is the reason, as on the approval's page; a bare code is not one.
-        const said = isTargetActionApproval(props.approval) && execution.error !== execution.errorCode ? execution.error : null;
+        const said = execution.error !== execution.errorCode ? execution.error : null;
         return presentActionFailureOutcome(execution, undefined, said || t('approvals.failureNoReason'));
     }, [props.approval]);
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);

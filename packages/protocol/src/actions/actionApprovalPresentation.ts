@@ -399,7 +399,7 @@ function isTechnicalApprovalKey(key: string | undefined): boolean {
   // Every `expected…Revision` or `expectedUpdatedAt` operand is an optimistic-concurrency check (item, layout, metadata, intent…).
   return key === 'v' || (key !== undefined && /^expected(?:[A-Z][A-Za-z]*)?(?:Revisions?|UpdatedAt)$/.test(key))
     // A retry key makes a request idempotent; it says nothing about what the request does.
-    || key === 'creationKey' || key === 'idempotencyKey' || key === 'clientMutationId';
+    || key === 'creationKey' || key === 'idempotencyKey' || key === 'clientMutationId' || key === 'mutationId';
 }
 
 /**
@@ -1329,14 +1329,17 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
  * in words, one row per value. Keys that name an identifier only route the press, so they stay under Technical details.
  */
 function describeUndeclaredContributedInput(value: unknown, localId: string, path: readonly string[] = []): ApprovalActionFieldRow[] {
-  if (isRecord(value)) return Object.entries(value).flatMap(([key, entry]) => describeUndeclaredContributedInput(entry, localId, [...path, key]));
+  if (isRecord(value) && !readApprovalArtifactReference(value)) {
+    return Object.entries(value).flatMap(([key, entry]) => describeUndeclaredContributedInput(entry, localId, [...path, key])
+      .map(row => isTechnicalApprovalKey(key) && row.kind === 'value' ? { ...row, technical: true as const } : row));
+  }
   // A list of records has no one-line reading; the raw input under Technical details carries it.
   if (value === undefined || value === null || path.length === 0 || (Array.isArray(value) && value.some(isRecord))) return [];
   const key = path[path.length - 1]!;
   // An operand that names something (a Session, a Machine, a Team) reads by that name, its id in Technical details.
   const reference = describeApprovalOperandReference(path.join('.'), value);
   return [{ kind: 'value', path: `input.${path.join('.')}`, title: humanizeApprovalKey(path.join('_')),
-    value: formatApprovalScalar(value), ...(reference ? { reference }
+    value: isRecord(value) ? JSON.stringify(value) : formatApprovalScalar(value), ...(reference ? { reference }
       : /(^id|Ids?)$/.test(key) || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
 }
 
@@ -1995,7 +1998,7 @@ export function projectTargetActionApprovalOperandRows(
       : label === undefined && choice == null && !reference && values.length === 1 ? describeApprovalStructuredValue([value]) : undefined;
     return literal === null ? [] : [{
       kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
-      ...(reference ? { reference } : {}), ...(entries ? { entries } : {}),
+      ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),
     }];
   });
 }

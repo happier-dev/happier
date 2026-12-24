@@ -200,6 +200,7 @@ describe('Action arguments read by meaning', () => {
     ['an older Agent target', { agentTarget: { kind: 'builtInAgent', agentId: 'claude' } }],
     ['a design', { ref: { serverId: 'home', artifactId: 'work' } }],
     ['an address', { serverId: 'home', artifactId: 'work' }],
+    ['an address that says its kind', { kind: 'artifact', serverId: 'home', artifactId: 'work' }],
   ] as const)('reads %s by name only while it holds nothing the name leaves out', (_kind, plain) => {
     const review = (step: unknown) => describeApprovalRequestFields({ kind: 'plugin_target_action', input: { step }, secretInputPaths: [],
       inputFields: [{ path: 'step', title: 'Step' }] }).rows.filter(row => row.kind !== 'value' || !row.technical);
@@ -254,6 +255,20 @@ describe('Action arguments read by meaning', () => {
     const unnamed = read([design('calm'), { ...design('bold'), draft: true }]);
     expect(unnamed).not.toHaveProperty('entries');
     expect(unnamed).toMatchObject({ value: expect.stringContaining('draft') });
+  });
+
+  it('names the saved content an Agent changes, and leaves the version it read and its retry key to the details', () => {
+    const input = { ref: { kind: 'artifact', serverId: 'home', artifactId: 'work' }, expectedRevision: { headerVersion: 9, bodyVersion: 9 },
+      mutationId: 'edit-1', text: 'Ship on Friday' };
+    const fields = ['expectedRevision', 'mutationId', 'ref', 'text'].map(path => ({ path, title: path }));
+    for (const { rows } of [
+      describeApprovalRequestFields({ kind: 'plugin_target_action', qualifiedActionId: 'acme.pages/actions/edit', input, secretInputPaths: [] },
+        { targetActionFieldPresentation: { fields, formatValue: () => null } }),
+      describeApprovalActionFields({ actionId: 'action.invoke', actionArgs: { action: { pluginId: 'acme.pages', localId: 'edit' }, input } }),
+    ]) {
+      expect(visible(rows).map(row => row.path)).toEqual(['input.ref', 'input.text']);
+      expect(visible(rows)[0]).toMatchObject({ reference: { kind: 'artifact', id: 'work' } });
+    }
   });
 
   it('keeps an operand in view that the installed declaration does not label', () => {
