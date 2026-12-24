@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 
@@ -20,6 +21,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 
 vi.mock('@/modal', async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -38,9 +40,9 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(() => boundary.dispose());
 
 describe('Send now on an inactive shared Session', () => {
-    it.each(['guest-sent', 'owner-sent', 'view-only', 'wake-refused'] as const)('settles Send now for %s', async (outcome) => {
-        const owner = outcome === 'owner-sent';
-        const sent = outcome === 'guest-sent' || owner;
+    it.each(['guest-sent', 'owner-sent', 'owner-signed-out', 'view-only', 'wake-refused'] as const)('settles Send now for %s', async (outcome) => {
+        const owner = outcome === 'owner-sent' || outcome === 'owner-signed-out';
+        const sent = outcome === 'guest-sent' || outcome === 'owner-sent';
         const level = owner ? 'owner' : outcome === 'view-only' ? 'view' : 'edit';
         const serverUrl = 'https://guest-pending-wake.example.test';
         const serverIdentityId = 'srv_guest_pending_wake';
@@ -85,6 +87,10 @@ describe('Send now on an inactive shared Session', () => {
                 const decoded = await socketRpcCodec.decodeRequestParams(codec, request.payload, `${request.targetId}:${request.method}`);
                 expect(decoded.params).toMatchObject({ sessionId, executionAuthorization: { requestId: localId } });
                 expect(acceptedOriginal).toBe(localId);
+                if (outcome === 'owner-signed-out') return socketRpcCodec.encodeResponse(codec, {
+                    type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'Private native diagnostic',
+                    errorDetail: { kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT, message: 'Private native diagnostic' },
+                }, decoded.callId);
                 delivered.push(localId);
                 return socketRpcCodec.encodeResponse(codec, { type: 'success', sessionId }, decoded.callId);
             });
@@ -152,6 +158,12 @@ describe('Send now on an inactive shared Session', () => {
             if (sent) {
                 expect(result, result?.ok === false ? result.error : undefined).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
                 expect(Modal.alert).not.toHaveBeenCalled();
+            } else if (outcome === 'owner-signed-out') {
+                // The same words and the same way to the Agent's page as a refused Resume.
+                expect(result).toMatchObject({ ok: false });
+                expect(Modal.alert).toHaveBeenCalledExactlyOnceWith(
+                    t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'tester.local' }), t('machineAgents.draftKept'),
+                    expect.arrayContaining([expect.objectContaining({ text: t('machineAgents.actionSignIn') })]));
             } else {
                 const errorCode = outcome === 'view-only' ? 'session-not-found' : 'content_unavailable';
                 expect(result).toMatchObject({ ok: false, errorCode });

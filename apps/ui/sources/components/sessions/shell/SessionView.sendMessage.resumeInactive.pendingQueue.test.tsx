@@ -764,6 +764,72 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { name: 'opens the "Runs through" list for an Agent that supports connected accounts', connectedAccounts: true },
+        { name: 'opens the Agent page for an Agent without connected accounts', connectedAccounts: false },
+    ])('$name when its sign-in was refused', async ({ connectedAccounts }) => {
+        setMachineOnline(true);
+        projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: {
+            codex: { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                catalogAgentId: 'codex', isBuiltIn: true,
+                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+                ...(connectedAccounts ? { connectedAccounts: [{ purpose: 'primary',
+                    service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }] } : {}),
+            },
+        } });
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: 301,
+            code: 'provider_endpoint_auth_required', agentId: 'codex',
+        } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            if (connectedAccounts) {
+                await vi.waitFor(() => expect(screen.findByTestId('session-start-failure-choose-account')).not.toBeNull());
+                await screen.pressByTestIdAsync('session-start-failure-choose-account');
+                expect(findAgentInput(screen).props.openActionChipRequest).toMatchObject({ chipKey: expect.any(String) });
+                expect(routerPushSpy).not.toHaveBeenCalled();
+            } else {
+                await flushHookEffects();
+                expect(screen.findByTestId('session-start-failure-choose-account')).toBeNull();
+                await screen.pressByTestIdAsync('session-start-failure-sign-in');
+                expect(routerPushSpy).toHaveBeenCalledOnce();
+            }
+            expect(resumeCalls()).toHaveLength(0);
+            expect(pendingWrites()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { name: 'leaves the start to a waiting message\'s own Send now', waiting: true },
+        { name: 'offers Retry when no message waits', waiting: false },
+    ])('$name once another account was chosen for a refused sign-in', async ({ waiting }) => {
+        setMachineOnline(true);
+        const serviceId = 'happier.agent.codex/openai-codex';
+        projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: {
+            codex: { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                catalogAgentId: 'codex', isBuiltIn: true,
+                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+                connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+            },
+        } });
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: 301,
+            code: 'provider_endpoint_auth_required', agentId: 'codex',
+        }, metadata: { ...currentSession().metadata!, connectedServicesUpdatedAt: 302, connectedServices: { v: 2,
+            bindingsByServiceId: { [serviceId]: { source: 'team_resource', resourceId: 'shared', deliveryMode: 'brokered' } } } } });
+        if (waiting) storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+        }], discarded: [] });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('session-start-failure')).not.toBeNull());
+            await flushHookEffects();
+            expect(screen.findByTestId('session-start-failure-choose-account')).toBeNull();
+            expect(screen.findByTestId('session-start-failure-sign-in')).toBeNull();
+            expect(screen.findByTestId('session-start-failure-retry') === null).toBe(waiting);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the owner app composer unavailable when owner facts prove context cannot be restored', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, codexSessionId: '', forkV1: {
             v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 7,

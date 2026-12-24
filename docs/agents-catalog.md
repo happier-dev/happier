@@ -2412,6 +2412,10 @@ credential. The inline signed-out state keeps Sign in and offers
 a healthy connected account through the existing launch-binding writer. This changes
 only the draft selection, never the Agent's stored default. An empty admitted
 purpose-default catalog remains Native; availability alone does not select a default.
+A Session whose start was refused for the Agent's own sign-in offers the composer's
+**Runs through** list first when the Agent declares connected accounts. That choice goes
+through the ordinary account switch, which needs no continuity proof while no native
+conversation is recorded for the Session.
 
 ### Agent CLI install and update jobs (0.3 development)
 

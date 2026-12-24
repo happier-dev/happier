@@ -161,4 +161,31 @@ describe('SessionStartFailureBanner', () => {
         expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.action'));
         await screen.unmount();
     });
+    it('leads with the account choice for an Agent that supports connected accounts, and keeps its own sign-in beside it', async () => {
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'codex' });
+        const refused = resolveSessionStartFailureNotice({ issue, sessionActive: false })!;
+        const signIn = vi.fn();
+        const chooseAccount = vi.fn();
+        const screen = await renderScreen(<SessionStartFailureBanner notice={refused} retry={null} signIn={signIn} chooseAccount={chooseAccount} />);
+        const choose = screen.findByTestId('session-start-failure-choose-account');
+        expect(choose?.props.accessibilityLabel).toBe(t('session.pendingActivation.actions.chooseAccount'));
+        await pressTestInstanceAsync(choose);
+        expect(chooseAccount).toHaveBeenCalledOnce();
+        expect(signIn).not.toHaveBeenCalled();
+        const ownSignIn = screen.findByTestId('session-start-failure-sign-in');
+        expect(ownSignIn?.props.accessibilityLabel).toBe(t('machineAgents.actionSignIn'));
+        await pressTestInstanceAsync(ownSignIn);
+        expect(signIn).toHaveBeenCalledOnce();
+    });
+    it('stops asking for a sign-in once an account was chosen after the refusal', async () => {
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'codex' });
+        const refused = resolveSessionStartFailureNotice({ issue, sessionActive: false })!;
+        const screen = await renderScreen(<SessionStartFailureBanner notice={refused} retry={null} signIn={vi.fn()} chooseAccount={vi.fn()} chosenAccount="Work" />);
+        expect(screen.getTextContent()).toContain(t('connectedServices.authChip.armedNote', { source: 'Work' }));
+        expect(screen.getTextContent()).not.toContain(refused.message);
+        expect(screen.findByTestId('session-start-failure-choose-account')).toBeNull();
+        expect(screen.findByTestId('session-start-failure-sign-in')).toBeNull();
+    });
 });

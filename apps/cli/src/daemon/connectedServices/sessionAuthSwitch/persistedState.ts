@@ -138,6 +138,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
       active: rawSession.active,
       metadataVersion: rawSession.metadataVersion,
       pendingVersion: rawSession.pendingVersion,
+      lastRuntimeIssue: rawSession.lastRuntimeIssue,
     }) : undefined,
     metadata,
     connectedServices: readConnectedServiceBindingsOrEmpty(

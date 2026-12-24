@@ -16,6 +16,7 @@ import type { ApiClient } from '@/api/api';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
+import { resolveSharedStateRequiredSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/sharedStateContinuity';
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from '@/daemon/connectedServices/sessionAuthSwitch/resolveTrackedConnectedServiceSwitchContinuityContext';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -159,5 +160,33 @@ describe('persisted native resume → connected-service target reachability', ()
       if (result?.ok) { await result.auth?.materializationPurposeLease?.dispose(); await result.auth?.cleanupOnExit?.(); }
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  const signedOut = { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: 2,
+    code: 'provider_endpoint_auth_required', agentId: 'claude' };
+  it.each([
+    { name: 'moves to a connected account after its first start was refused for sign-in', issue: signedOut, nativeId: null, mode: 'restart_rematerialize' },
+    { name: 'keeps asking for proof when nothing says why no conversation is recorded', issue: null, nativeId: null, mode: 'unsupported' },
+    { name: 'keeps asking for proof when a conversation was recorded before the refusal', issue: signedOut, nativeId: id, mode: 'unsupported' },
+  ])('$name', async ({ issue, nativeId, mode }) => {
+    const { metadata: initial } = createSessionMetadata({ flavor: 'claude', directory: '/project',
+      machineId: 'machine-resume-hint', startedBy: 'daemon', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+      launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) });
+    const metadata = { ...initial, ...(nativeId ? { claudeSessionId: nativeId } : {}),
+      connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_refused_first_start', createdAt: 1, source: 'first_spawn' } };
+    home.encryption.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    home.session.mockResolvedValue({ id: 'refused-first-start', seq: 3, active: false, encryptionMode: 'plain',
+      metadataVersion: 1, agentStateVersion: 0, agentState: null, dataEncryptionKey: null, lastRuntimeIssue: issue,
+      metadata: JSON.stringify(metadata) });
+    const inactive = await resolveInactiveConnectedServiceSessionContext({ token: 'synthetic-owner',
+      credentials: { token: 'synthetic-owner', encryption: null }, sessionId: 'refused-first-start', currentMachineId: 'machine-resume-hint' });
+    expect(inactive?.vendorResumeId).toBe(nativeId ?? undefined);
+    await expect(resolveSharedStateRequiredSwitchContinuity({ agentId: 'claude',
+      accountSettings: accountSettingsParse({ connectedServicesProviderStateSharingSettingsV1: {
+        v: 1, defaults: { configMode: 'linked', stateMode: 'shared' } } }),
+      serviceId: 'happier.agent.claude/claude-subscription', targetMaterializedRoot: join(tmpdir(), 'refused-first-start-home'),
+      materializationIdentity: inactive?.connectedServiceMaterializationIdentityV1, vendorResumeId: inactive?.vendorResumeId,
+      cwd: inactive?.cwd, candidatePersistedSessionFile: inactive?.candidatePersistedSessionFile,
+      failedFirstLaunch: inactive?.failedFirstLaunch })).resolves.toMatchObject({ mode });
   });
 });

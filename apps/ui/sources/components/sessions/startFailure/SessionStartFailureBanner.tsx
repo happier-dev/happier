@@ -18,6 +18,10 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
     reviewConnection?: () => void;
     /** Opens the Agent's own sign-in for a refused connected account (`createSessionAgentSignInRoute`). */
     signIn?: () => void;
+    /** Opens the composer's "Runs through" list, for an Agent that supports connected accounts. */
+    chooseAccount?: () => void;
+    /** The account chosen since this failure: the Session no longer needs the refused sign-in. */
+    chosenAccount?: string | null;
     /**
      * Continues in a Replay fork of this Session, offered when the issue's `action` says the Agent's
      * own conversation is gone; retrying would ask for the same missing conversation again.
@@ -26,23 +30,39 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
 }>) {
     const { notice } = props;
     const retry = notice.retryable ? props.retry : null;
+    const chosenAccount = props.signIn ? props.chosenAccount : null;
+    const signIn = chosenAccount ? undefined : props.signIn;
     return (
         <ComposerAuxiliaryFrame>
             <WarningActionBanner
                 testID="session-start-failure"
                 tone="warning"
                 title={notice.title ?? t('session.startFailure.title')}
-                body={notice.message}
+                body={chosenAccount ? t('connectedServices.authChip.armedNote', { source: chosenAccount }) : notice.message}
                 // Its one action stays on the title's line, where it is not moved by Technical details opening below.
                 actionsPlacement="title"
                 // The transcript row for this failure defers to the notice, so its raw cause moves here.
                 content={<RuntimeIssueDetails issue={notice.issue} />}
-                {...(props.signIn
+                {...(signIn && props.chooseAccount
+                    ? {
+                        actionTestID: 'session-start-failure-choose-account',
+                        actionLabel: t('session.pendingActivation.actions.chooseAccount'),
+                        actionAccessibilityLabel: t('session.pendingActivation.actions.chooseAccount'),
+                        onActionPress: props.chooseAccount,
+                        secondaryActions: [{
+                            key: 'sign-in',
+                            testID: 'session-start-failure-sign-in',
+                            label: t('machineAgents.actionSignIn'),
+                            accessibilityLabel: t('machineAgents.actionSignIn'),
+                            onPress: signIn,
+                        }],
+                    }
+                    : signIn
                     ? {
                         actionTestID: 'session-start-failure-sign-in',
                         actionLabel: t('session.agentAuthRequired.action'),
                         actionAccessibilityLabel: t('session.agentAuthRequired.action'),
-                        onActionPress: props.signIn,
+                        onActionPress: signIn,
                     }
                     : notice.providerRecovery && props.reviewConnection
                     ? {

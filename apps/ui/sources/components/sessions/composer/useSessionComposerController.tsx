@@ -6278,6 +6278,11 @@ export function useSessionComposerController({
                 queuedInputDeliverable,
             });
         }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
+        // The account the person chose after the refusal; the Session's own sign-in has no name here.
+        const startFailureChosenAccount = startFailureNotice
+            && typeof ownerMetadata?.connectedServicesUpdatedAt === 'number'
+            && ownerMetadata.connectedServicesUpdatedAt > startFailureNotice.issue.occurredAt
+            ? sessionConnectedServicesAuthSwitch.nativeSourceLabel : null;
         // An announced stop and its Keep running outrank the footer's terminal and external Agent lines, which
         // return once the stop is withdrawn. Without a composer there is no status line to say it, so they stay.
         const footerYieldsToGuardStop = shouldShowInput && draftsAdmitted && guardComposerState?.kind === 'warning';
@@ -6657,13 +6662,15 @@ export function useSessionComposerController({
         // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
         const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
         const managedWakeRow = pendingActivationPresentation?.row ?? null;
-        // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start.
+        // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start. It would
+        // leave a refused message waiting: once an account was chosen, that message's own Send now is the next step.
         const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
             && !sessionMachineAccessRemoved && canOpenSession && !offersPendingDeliverAndResume(pendingMessages, session)
+            && !(startFailureChosenAccount && pendingMessages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session)))
             ? { busy: sessionStatus.state === 'resuming',
                 run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
             : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, canOpenSession,
-                pendingMessages, session, sessionStatus.state, handleResumeSession]);
+                pendingMessages, session, startFailureChosenAccount, sessionStatus.state, handleResumeSession]);
         const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
             const presentation = sessionManagedCreation.presentation;
@@ -9345,6 +9352,8 @@ export function useSessionComposerController({
         externalTranscriptSnapshotNotice: hasComposerInput ? null : externalTranscriptSnapshotNotice,
         hasComposerInput,
         startFailureNotice,
+        startFailureChosenAccount,
+        chooseSessionAccount: hasComposerInput && !isReadOnly && connectedServicesAuthRecoveryChip ? openSessionAccountChooser : undefined,
         startFailureRetry,
         continueWithHistory,
         isHiddenSystemSessionSession,

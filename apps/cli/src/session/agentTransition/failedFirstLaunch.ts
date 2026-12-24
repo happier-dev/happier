@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { readSessionRuntimeIssueNativeAuthAgentId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceSpawnAdmission } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
@@ -86,7 +87,13 @@ export async function resolveFailedFirstLaunchAccountSwitch(input: Readonly<{
   active: unknown;
   metadataVersion: unknown;
   pendingVersion: unknown;
+  lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
 }>): Promise<'retry_original_transition' | undefined> {
+  // The Agent refused this Session's last start for its own sign-in. The continuity owner still asks for
+  // proof when a conversation was recorded before that; without one there is nothing to carry over.
+  if (input.active === false && readSessionRuntimeIssueNativeAuthAgentId(input.lastRuntimeIssue) === input.agentId) {
+    return 'retry_original_transition';
+  }
   const attempt = attempts.get(input.sessionId);
   if (!attempt || attempt.state !== 'credential_refused' || input.active !== false) return;
   const { launch } = attempt;
