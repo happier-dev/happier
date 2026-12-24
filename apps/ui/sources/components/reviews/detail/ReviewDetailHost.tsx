@@ -970,7 +970,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
         </ItemGroup> : null}
-        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={hasQuestions} />
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading embedded={embedded} followsSection={hasQuestions} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
               selection={listSelection}
               renderRow={renderFindingRow} />

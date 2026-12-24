@@ -178,7 +178,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   if (props.rows.length === 0) return null;
   return (
     <View testID={props.testID ?? 'review-findings'} style={styles.list}>
-      <View testID="review-findings:filter-line" style={[styles.filters, props.followsSection ? styles.filtersAfterSection : null]}>
+      <View testID="review-findings:filter-line" style={[styles.filters, props.embedded ? styles.filtersEmbedded : null, props.followsSection ? styles.filtersAfterSection : null]}>
       <View style={styles.filterTabs}>
       <SegmentedTabBar<DecisionFilter>
         role="radiogroup"
@@ -228,10 +228,10 @@ const FINDINGS_LOADING: ItemLoadState = Object.freeze({ kind: 'loading' });
  * with marked two-line rows, so the first finding lands where its placeholder stood instead of under a filter line
  * and a section title that appear late.
  */
-export function ReviewFindingsLoading(props: Readonly<{ followsSection?: boolean }>) {
+export function ReviewFindingsLoading(props: Readonly<{ embedded?: boolean; followsSection?: boolean }>) {
   return (
     <View testID="review-findings:loading" style={styles.list}>
-      <View testID="review-findings:filter-line" style={[styles.filters, props.followsSection ? styles.filtersAfterSection : null]}>
+      <View testID="review-findings:filter-line" style={[styles.filters, props.embedded ? styles.filtersEmbedded : null, props.followsSection ? styles.filtersAfterSection : null]}>
         {/* The filter pills stand at the page control's height, as chips do on a page line. */}
         <SkeletonTitle lineHeight={HAPPIER_PAGE_METRICS.controlHeightPx} />
       </View>
@@ -251,6 +251,8 @@ const styles = StyleSheet.create((theme) => ({
   filters: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
     flexDirection: 'row', alignItems: 'center',
     justifyContent: 'space-between', gap: theme.space.s12 },
+  // A card that embeds the Review already gives the gutter; the pills start at its text edge, clear of the line above.
+  filtersEmbedded: { paddingHorizontal: 0, marginTop: theme.space.s12 },
   // After a section above it the line opens the findings section, one section gap below it, as an untitled section does.
   filtersAfterSection: { marginTop: HAPPIER_PAGE_METRICS.sectionGapPx },
   filterTabs: { flexShrink: 1, minWidth: 0 },
