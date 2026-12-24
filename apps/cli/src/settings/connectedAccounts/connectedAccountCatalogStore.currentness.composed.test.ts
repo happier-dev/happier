@@ -130,6 +130,8 @@ async function catalogAuthorityFixture() {
   });
   return {
     store, record, channel, rowRequested, releaseRow,
+    /** The Home pushes a changed mode, and ends the connection of a revoked sign-in. */
+    deliver: (change: 'mode' | 'epoch') => change === 'mode' ? channel.push(accountId, currentness) : channel.disconnect(),
     warm: () => holder.read(),
     reads: () => reads,
     holdRow: () => { holdRow = true; },
@@ -147,21 +149,21 @@ async function catalogAuthorityFixture() {
   };
 }
 
-it('borrows warm catalog identity while freshly admitting each opened result', async () => {
+it('opens each catalog under the Account mode it holds, without asking the Home for it again', async () => {
   const f = await catalogAuthorityFixture();
   try {
     await f.warm();
     for (let read = 0; read < 2; read++) {
       await expect(f.store.readAdmittedCatalog('configurations')).resolves.toMatchObject({ status: 'ready', record: f.record });
     }
-    // One socket warm-up plus exactly one final HTTP authority point per read.
-    expect(f.reads()).toBe(3);
+    // Only the warm-up.
+    expect(f.reads()).toBe(1);
   } finally { await f.close(); }
 });
 
 it.each([
   ['mode', false], ['epoch', false], ['mode', true], ['epoch', true],
-] as const)('withholds opened catalog after committed %s before socket delivery (gap=%s)', async (change, gap) => {
+] as const)('notices a committed %s at the next read, and at once when the connection is lost (lost=%s)', async (change, lost) => {
   const f = await catalogAuthorityFixture();
   try {
     await f.warm();
@@ -170,12 +172,18 @@ it.each([
     const settled = read.then(value => ({ value }), error => ({ error }));
     await f.rowRequested.promise;
     f.change(change);
-    if (gap) await f.channel.disconnect();
+    if (lost) await f.channel.disconnect();
     else expect(f.channel.clients.every(client => client.connected)).toBe(true);
     f.releaseRow.resolve();
     const result = await settled;
-    if (change === 'mode') expect(result).toMatchObject({ error: { code: 'account_mode_downgrade_unverified', canTryAgain: false } });
-    else expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
+    if (lost) return expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
+    // The row was read and opened under the mode admitted when the read began.
+    expect(result).toMatchObject({ value: { status: 'ready', record: f.record } });
+
+    await f.deliver(change);
+    // The next read passes the mode admission again: an encrypted Account the Home reports as plain is refused.
+    await expect(f.store.readAdmittedCatalog('configurations')).rejects.toMatchObject(change === 'mode'
+      ? { code: 'account_mode_downgrade_unverified', canTryAgain: false } : { code: 'account_encryption_currentness_unavailable' });
   } finally { await f.close(); }
 });
 

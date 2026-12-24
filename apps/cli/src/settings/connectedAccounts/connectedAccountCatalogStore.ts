@@ -137,7 +137,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readAdmittedCatalog = async (key: ConnectedAccountCatalogKeyV1) => {
     const storage = await readStorageContext('identity');
     const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: () => readRow(key) });
-    const current = await readStorageContext();
+    const current = await readStorageContext('identity');
     await verifyCurrent();
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
