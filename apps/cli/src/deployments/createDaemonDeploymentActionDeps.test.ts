@@ -180,7 +180,7 @@ const pendingSocket = vi.hoisted(() => {
         const receive = (event: string, ...args: unknown[]) => {
             for (const listener of [...(listeners.get(key(event)) ?? [])]) listener(...args);
         };
-        const socket = { connected: false, io: { timeout() {}, on() {}, off() {} },
+        const socket = { connected: false, io: { opts: {}, timeout() {}, on() {}, off() {} },
             on(event: string, listener: (...args: unknown[]) => void) {
                 const group = listeners.get(key(event)) ?? new Set(); group.add(listener); listeners.set(key(event), group);
             },
@@ -196,6 +196,25 @@ const pendingSocket = vi.hoisted(() => {
     return { createSocket, emit, listeners };
 });
 vi.mock('socket.io-client', () => ({ io: () => pendingSocket.createSocket() }));
+
+/** The own-server log folder belongs to a saved Home, so a case that writes one saves this Home first. */
+async function saveHomeProfileFixture(serverUrl: string): Promise<void> {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-deployment-home-'));
+    const previousHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+    const previousSettings = Object.getOwnPropertyDescriptor(configuration, 'settingsFile')!;
+    onTestFinished(async () => {
+        Object.defineProperty(configuration, 'happyHomeDir', previousHome);
+        Object.defineProperty(configuration, 'settingsFile', previousSettings);
+        await rm(homeDir, { recursive: true, force: true });
+    });
+    Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, value: homeDir });
+    Object.defineProperty(configuration, 'settingsFile', { configurable: true, value: join(homeDir, 'settings.json') });
+    const profile = await addServerProfile({ name: 'home', serverUrl, webappUrl: serverUrl });
+    await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+        v: 1, homeServerIdentityId: 'srv_deployment_home', canonicalServerUrl: profile.serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: profile.serverUrl }],
+    } });
+}
 
 const stageLogWriteBoundary = vi.hoisted(() => ({ diskFull: false }));
 vi.mock('node:fs', async importOriginal => {
@@ -1592,6 +1611,7 @@ describe('installed deployment storage and target composition', () => {
     });
     it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
+        await saveHomeProfileFixture('https://platform.test');
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
         const actionAutomations = createActionAutomationPortV1({
@@ -2093,7 +2113,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 if ((scenario === 'compact repository missing SCM provider' || rootSource || confirmedUpload || publicTelemetrySync) && new URL(request.url!).pathname === `/v1/projects/sources/${environment.environment.projectSourceId}`) return { status: 200,
                     data: { ok: true, canManage: true, source: { id: environment.environment.projectSourceId, revision: 1,
-                        name: 'Repository without attachment', audience: [], createdByAccountId: 'owner', attachments: [],
+                        name: 'Repository without attachment', owner: environment.environment.owner, audience: [], createdByAccountId: 'owner', attachments: [],
                         repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                             repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } } };
                 if (new URL(request.url!).pathname.endsWith('/deployments')) {
@@ -2287,7 +2307,8 @@ describe('installed deployment storage and target composition', () => {
             }
             if (providerTeardown) {
                 const denied = scenario === 'provider teardown denied';
-                if (scenario === 'provider teardown created default') {
+                // Happier deletes only a resource it created; the other cases keep a linked resource.
+                if (scenario !== 'provider teardown linked default' && scenario !== 'provider teardown explicit unlink') {
                     row.content = { ...row.content, providerResourceOrigin: 'created' };
                     put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, row.content);
                 }
