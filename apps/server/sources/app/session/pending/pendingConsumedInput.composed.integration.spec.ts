@@ -17,7 +17,9 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
 import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
 import { registerSessionFollowSourceRoutes } from '@/app/api/routes/session/registerSessionFollowSourceRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
@@ -71,6 +73,10 @@ import { prepareSessionInputForProviderDispatch } from '../../../../../cli/src/a
 import { createPermissionModeQueueState } from '../../../../../cli/src/agent/runtime/createPermissionModeQueueState';
 import { runPermissionModePromptLoop } from '../../../../../cli/src/agent/runtime/runPermissionModePromptLoop';
 import { MessageBuffer } from '../../../../../cli/src/ui/ink/messageBuffer';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { persistSessionConnectedServiceBindings } from '../../../../../cli/src/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
+import { createActionSettingsProvider } from '../../../../../cli/src/settings/actionsSettingsProvider';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 describe('consumed ACP input → host turn → Pending', () => {
@@ -88,6 +94,8 @@ describe('consumed ACP input → host turn → Pending', () => {
         registerAccountProfileRoute(app);
         registerSessionListingRoutes(app);
         registerSessionMessageRoutes(app);
+        registerSessionTurnMutationRoute(app);
+        registerSessionPatchRoute(app);
         registerSessionFollowRoutes(app);
         registerSessionFollowSourceRoutes(app);
         sessionPendingRoutes(app);
@@ -101,6 +109,136 @@ describe('consumed ACP input → host turn → Pending', () => {
         clients.clear();
         vi.unstubAllEnvs();
     });
+
+    it.each(['held message', 'continuation', 'account switched'] as const)('waits for a usage limit at the Home and goes on once when the wait ends (%s)', async kind => {
+        harness.resetEnv();
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const machineId = randomUUID();
+            const metadata = createTestMetadata({ path: harness.baseDir, flavor: 'claude', machineId });
+            const projected = createSessionOwnerMetadataV1({ metadata });
+            if (!projected.ok) throw new Error('Expected owner Session metadata');
+            const ownerMetadataEnvelope = createPlainSessionOwnerMetadataEnvelopeV1(projected.ownerMetadata);
+            const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const credentials = { token };
+            const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id, encryptionMode: 'plain',
+                metadataLayoutVersion: 1, metadata: JSON.stringify(sharedMetadata), seq: 1,
+                ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(ownerMetadataEnvelope) } });
+            await db.sessionMessage.create({ data: { sessionId: session.id, localId: randomUUID(), seq: 1, messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The work that meets the limit' } } },
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } } });
+            const machine = await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+            const client = new ApiSessionClient(token, {
+                id: session.id, seq: 1, encryptionMode: 'plain', metadata, metadataVersion: 0, metadataLayoutVersion: 1,
+                ownerMetadataEnvelope, agentState: null, agentStateVersion: 0,
+            }, {
+                metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials },
+                localMachineId: machine.id,
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({
+                    usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } }) }),
+                initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                    sessionId: session.id, agentRuntimeApplicability: 'supported',
+                })],
+                transport: { serverId: 'usage-limit-home', serverUrl: origin, resolveToken: async () => token,
+                    createSessionSocketTransport: binding => createSessionSocketTransport({ ...binding, token, serverUrl: origin,
+                        accessKeyBinding: 'preestablished' }) },
+            });
+            clients.add(client);
+            const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+                mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+            registerPermissionModeMessageQueueBinding({ session: client, queue,
+                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+            expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
+            await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
+
+            // The Agent's turn ends on its limit; the runner's own Auto Wait saves the wait.
+            const failedTurn = { v: 1 as const, sessionId: session.id, turnId: randomUUID(), agentId: 'claude' };
+            const occurredAt = Date.now();
+            const resetAtMs = occurredAt + (kind === 'account switched' ? 3_600_000 : 4_000);
+            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'begin', mutationId: randomUUID(), observedAt: occurredAt - 1,
+                transcriptAnchors: { startUserMessageSeq: 1 } });
+            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'fail', mutationId: randomUUID(), observedAt: occurredAt,
+                issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt, agentId: 'claude',
+                    usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
+            const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true } });
+            await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
+
+            const localId = randomUUID();
+            if (kind !== 'continuation') expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
+                localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Sent while waiting' } } },
+                requestedAction: { v: 1, kind: 'steer_if_active' },
+            }, { headers: { Authorization: 'Bearer ' + token } })).data).toMatchObject({ didWrite: true });
+
+            const received: { atMs: number; armed: boolean | undefined; localIds: readonly string[] }[] = [];
+            const stop = new AbortController();
+            let emitNative: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+            let sequence = 0;
+            const runtime = createNativeAgentSessionOperations({
+                send: async request => {
+                    if (request.delivery.kind !== 'newTurn') throw new Error('Expected a new turn');
+                    received.push({ atMs: Date.now(), armed: (await readWait())?.armed, localIds: request.inputIds });
+                    const envelope = () => ({ sessionId: session.id, sequence: ++sequence, emittedAtMs: Date.now() });
+                    emitNative?.({ ...envelope(), kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                    emitNative?.({ ...envelope(), kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                    emitNative?.({ ...envelope(), kind: 'turn-complete', turnId: request.delivery.turnId });
+                    return { status: 'admitted' };
+                },
+                watch: handler => { emitNative = handler; return { dispose() { emitNative = undefined; } }; },
+                dispose: async () => {},
+            }, session.id, undefined, undefined, undefined, undefined, undefined, {
+                context: { signal: stop.signal } as AgentSessionRuntimeContext,
+                cwd: harness.baseDir, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+                cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+            });
+            const turn = createSessionTurnLifecycle({ agentId: 'claude', onAcceptedTurnLifecycle: async () => {}, session: client });
+            const unsubscribe = runtime.subscribeRuntimeEvents(event => turn.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse(event)));
+            const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
+            const unbind = bindSessionProviderInputOutcome({ runtime, observe: acceptance.observeProviderInputOutcome,
+                wakePendingMaterialization: () => client.wakePendingMaterialization() });
+            const loop = runPermissionModePromptLoop({
+                providerName: 'Fixture', agentMessageType: 'claude', explicitPermissionMode: undefined,
+                session: client, runtime, messageQueue: queue, inputConsumer: createSessionProviderInputConsumer({ messageQueue: queue,
+                    session: createSessionProviderInputConsumerSessionAdapter(client), pendingQueueDeliveryTiming: 'after_foreground_ready' }),
+                permissionHandler: { setPermissionMode() {}, reset() {} },
+                createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+                messageBuffer: new MessageBuffer(), shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
+                keepAlive() {}, setThinking() {}, sendReady: () => { if (received.length > 0) stop.abort(); },
+                currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                formatPromptErrorMessage: String, registerProviderAcceptedEffect: acceptance.registerProviderAcceptedEffect,
+            });
+            try {
+                if (kind === 'account switched') {
+                    await new Promise(resolve => setTimeout(resolve, 1_000));
+                    expect(received).toEqual([]);
+                    // The daemon writes this, so the runner learns from the Home that nothing holds the message any more.
+                    await persistSessionConnectedServiceBindings({ token, credentials: { token, encryption: null }, sessionId: session.id,
+                        normalizedBindings: { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
+                            source: 'connected', selection: 'profile', profileId: 'other' } } } });
+                }
+                await waitForCondition(() => Promise.resolve(received.length > 0),
+                    { timeoutMs: 15_000, intervalMs: 20, label: 'the Agent receives input after the reset' });
+                await loop;
+                await client.flush();
+                await turn.drainAcceptedLifecycle();
+                expect(received).toHaveLength(1);
+                if (kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
+                if (kind !== 'continuation') expect(received[0]!.localIds).toEqual([localId]);
+                else expect(received[0]!.localIds).not.toContain(localId);
+                await waitForCondition(async () => (await readWait())?.armed === false, { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(2);
+            } finally {
+                stop.abort();
+                await loop.catch(() => undefined);
+                unsubscribe();
+                unbind();
+                await runtime.resetOrDisposeRuntime();
+            }
+        });
+    }, 40_000);
 
     it.each([
         { scenario: 'team', title: 'observes a committed input refusal through real HTTP and advances the next ordinary input' },

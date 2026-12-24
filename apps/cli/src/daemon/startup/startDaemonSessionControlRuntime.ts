@@ -33,7 +33,8 @@ import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDi
 import { resolveDaemonProvidersFeatureEnabled } from '@/daemon/spawn/providerFeatureDecision';
 import { snapshotTrackedSessionForTemporaryThrottleResume, buildTrackedExistingSessionResumeSeed } from '@/daemon/connectedServices/usageLimitRecovery/resumeSource';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
-import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
+import { cancelStoredSessionUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
+import { settleLostRuntimeAuthUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/settleLostRuntimeAuthUsageLimitWait';
 import { tryReadSessionMetadataRecord, resolvePersistedConnectedServiceSwitchSessionState, resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
 import { resolveConnectedServiceMaterializationIdentityFromTrackedSession, resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -1662,6 +1663,8 @@ export async function startDaemonSessionControlRuntime(
     checkRuntimeAuthUsageLimitRecovery: (
       input: Readonly<{ sessionId: string; attemptId: string; resumePromptMode?: SessionContinuationResumePromptModeV1 }>,
     ) => Promise<unknown>;
+    settleLostRuntimeAuthUsageLimitWait: (sessionId: string) => Promise<void>;
+    ownsProtectedSessionUsageLimitRecovery: (sessionId: string) => boolean;
     wakeRuntimeAuthRecoveryPresentation: (sessionId?: string) => void;
     retryTemporaryThrottleNow: (
       input: Readonly<{ sessionId: string }>,
@@ -8777,25 +8780,26 @@ export async function startDaemonSessionControlRuntime(
           );
         });
         temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
-        if (params.daemonSessionMutationCustody.stage) {
-          await persistExplicitSessionStopUsageLimitRecoveryCancellation({
-            credentials: stopCredentials,
+        // Only the Session's own Account can open its wait, whoever's computer runs it.
+        await withSessionAccountContext(sessionId, async (accountContext) => {
+          const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
+          if (!stage) return;
+          await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
+            credentials: accountContext?.bootstrap.credentials ?? stopCredentials,
             sessionId,
-            mutationCustody: {
-              stage: params.daemonSessionMutationCustody.stage,
-            },
-            ...(options?.metadataContext?.resolveAuthorizationHeaders
+            mutationCustody: { stage },
+            ...(!accountContext && options?.metadataContext?.resolveAuthorizationHeaders
               ? { resolveAuthorizationHeaders: options.metadataContext.resolveAuthorizationHeaders } : {}),
-          }).catch((error) => {
-            logger.warn(
-              '[DAEMON RUN] Failed to publish explicit Stop recovery cancellation',
-              {
-                sessionId,
-                error: serializeAxiosErrorForLog(error),
-              },
-            );
-          });
-        }
+          }));
+        }).catch((error) => {
+          logger.warn(
+            '[DAEMON RUN] Failed to publish explicit Stop recovery cancellation',
+            {
+              sessionId,
+              error: serializeAxiosErrorForLog(error),
+            },
+          );
+        });
         physicallyRetiredTerminalAttachmentIdBySessionId.delete(sessionId);
         logger.infoFile('[DAEMON STOP] Recovery cancellation completed', {
           sessionId,
@@ -8980,6 +8984,16 @@ export async function startDaemonSessionControlRuntime(
     250,
     { min: 1, max: 60_000 },
   );
+  const settleLostSessionRuntimeAuthUsageLimitWait = async (sessionId: string): Promise<void> =>
+    await withSessionAccountContext(sessionId, async (accountContext) =>
+      await withSessionAccountHome(accountContext, async () => {
+        const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
+        if (!stage) throw new Error('lost_runtime_auth_wait_custody_unavailable');
+        await settleLostRuntimeAuthUsageLimitWait({ sessionId,
+          credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+          mutationCustody: { stage }, recordedRecoveries: runtimeAuthRecoveryScheduler,
+          machine: { id: params.machineId, host: params.currentMachineHost ?? null, homeDir: params.currentMachineHomeDir ?? null } });
+      }));
   const recordRuntimeAuthRecoveryDiagnostic = (
     diagnostic: RuntimeAuthRecoveryDiagnostic,
   ): void => {
@@ -9001,6 +9015,13 @@ export async function startDaemonSessionControlRuntime(
             },
           );
         },
+      });
+    }
+    // A superseded recovery leaves no record behind, so nothing else would end the wait it showed.
+    if (diagnostic.event === 'runtime_auth_recovery_superseded') {
+      void settleLostSessionRuntimeAuthUsageLimitWait(diagnostic.sessionId).catch((error) => {
+        logger.warn('[DAEMON RUN] Superseded recovery could not end its Session wait; the next connection retries it', {
+          sessionId: diagnostic.sessionId, error: serializeAxiosErrorForLog(error) });
       });
     }
     if (
@@ -14908,6 +14929,12 @@ export async function startDaemonSessionControlRuntime(
               if (mayPublish) {
                 const publication = await enqueueOwnerPublication({ kind: 'runtimeFacts', facts: operation.ownerRuntimeFacts });
                 if (publication === true || (typeof publication === 'object' && 'modelIntent' in publication)) {
+                  if (operation.ownerRuntimeFacts.usageLimitRecovery?.kind === 'set') {
+                    void params.getApiMachineForSessions()?.restoreSessionAccountUsageLimitRecovery(sessionId).catch((error) => {
+                      logger.warn('[DAEMON RUN] A saved usage-limit wait is not scheduled yet; the next start schedules it', {
+                        sessionId, error: serializeAxiosErrorForLog(error) });
+                    });
+                  }
                   return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const,
                     ...(publication !== true && publication.modelIntent ? { modelIntent: publication.modelIntent } : {}) } };
                 }
@@ -16559,7 +16586,7 @@ export async function startDaemonSessionControlRuntime(
                     next: input.teamCredentialBindings,
                     previous: input.previousTeamCredentialBindings,
                   });
-                await persistSessionConnectedServiceBindings({
+                return await persistSessionConnectedServiceBindings({
                   token: sessionCredentials.token,
                   credentials: sessionCredentials,
                   sessionId,
@@ -17963,6 +17990,13 @@ export async function startDaemonSessionControlRuntime(
     checkRuntimeAuthUsageLimitRecovery: async (input) => {
       runtimeAuthRecoveryScheduler.wakePendingVisibleEventDrain(input.sessionId);
       return await checkRuntimeAuthUsageLimitRecovery({ scheduler: runtimeAuthRecoveryScheduler, ...input });
+    },
+    settleLostRuntimeAuthUsageLimitWait: settleLostSessionRuntimeAuthUsageLimitWait,
+    // The same fact that starts this runner with only its Session key.
+    ownsProtectedSessionUsageLimitRecovery: sessionId => {
+      const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+      return Boolean(tracked?.hostedSession && tracked.reportMarkerCustody?.retiring !== true
+        && tracked.requesterSessionRuntimeContext?.bootstrap.accountEncryptionMode === 'e2ee');
     },
     wakeRuntimeAuthRecoveryPresentation: sessionId => runtimeAuthRecoveryScheduler.wakePendingVisibleEventDrain(sessionId),
     retryTemporaryThrottleNow: async ({ sessionId }) =>

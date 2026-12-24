@@ -20,6 +20,7 @@ const requesterSessionId = 'c222222222222222222222222';
 const viewedSessionId = 'c333333333333333333333333';
 const unprojectedSessionId = 'c333333333333333333333338';
 const waitingSessionId = 'c555555555555555555555555';
+const finishedSessionId = 'c666666666666666666666666';
 const editedSessionId = 'c444444444444444444444444';
 const owner = { token: 'owner-token', encryption: null } as const;
 const requester = { token: 'requester-token', encryption: null } as const;
@@ -88,7 +89,8 @@ describe('Machine Session controls requested by someone other than the installed
       [owner.token]: { [ownerSessionId]: row(ownerSessionId, 'owner'), [editedSessionId]: row(editedSessionId, 'owner') },
       [requester.token]: { [requesterSessionId]: row(requesterSessionId, 'owner'), [viewedSessionId]: row(viewedSessionId, 'view'),
         [unprojectedSessionId]: { ...row(unprojectedSessionId, 'edit'), effectiveAccess: undefined },
-        [editedSessionId]: row(editedSessionId, 'edit'), [waitingSessionId]: armed(waitingSessionId) },
+        [editedSessionId]: row(editedSessionId, 'edit'), [waitingSessionId]: armed(waitingSessionId),
+        [finishedSessionId]: { ...armed(finishedSessionId), latestTurnStatus: 'completed' } },
     };
     // Home HTTP is the boundary: each Account sees only the Sessions it may open.
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -117,7 +119,7 @@ describe('Machine Session controls requested by someone other than the installed
         stageUsageLimitRecoveryMutation: stage, resumeInactiveSessionWhenUsageLimitReady: resume,
         scheduleInactiveSessionUsageLimitRecoveryCheck: schedule, cancelInactiveSessionUsageLimitRecoveryCheck: cancel,
         withSessionAccountContext: async (sessionId, operation) => await operation(
-          sessionId === requesterSessionId || sessionId === waitingSessionId ? sessionAccount : null),
+          [requesterSessionId, waitingSessionId, finishedSessionId].includes(sessionId) ? sessionAccount : null),
         readInactiveSessionUsageLimitRecovery: (): SessionUsageLimitRecoveryV1 | null => null,
       },
     });
@@ -190,6 +192,15 @@ describe('Machine Session controls requested by someone other than the installed
   it('restores the requester\'s wait after a daemon start', async () => {
     await registration.restoreSessionAccountUsageLimitRecovery(waitingSessionId);
     expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ sessionId: waitingSessionId }));
+    expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
+  });
+
+  it('ends the requester\'s stored wait after a daemon start when the Session went on without it', async () => {
+    await registration.restoreSessionAccountUsageLimitRecovery(finishedSessionId);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(stageAsRequester).toHaveBeenCalledWith(expect.objectContaining({ mutation: expect.objectContaining({
+      op: { kind: 'set', value: expect.objectContaining({ status: 'cancelled', nextCheckAtMs: null }) } }) }));
+    expect(stage).not.toHaveBeenCalled();
     expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
   });
 

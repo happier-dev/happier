@@ -1,4 +1,5 @@
 import { auth } from "@/app/auth/auth";
+import { endMachineUsageLimitWaitsInTx } from "@/app/session/metadata/sessionUsageLimitWait";
 import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
 import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
@@ -525,6 +526,7 @@ export async function revokeMachineInTx(
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
             }).then(decodeMachineStoredContent);
+            await endMachineUsageLimitWaitsInTx(fencedTx, params.machineId);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {
                     machineId: params.machineId,

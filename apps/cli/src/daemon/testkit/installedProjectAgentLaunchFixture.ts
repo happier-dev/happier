@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { onTestFinished, vi } from 'vitest';
 import { ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { ApiMachineClient } from '@/api/apiMachine';
+import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { ApiClient } from '@/api/api';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
@@ -44,6 +44,8 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   agentIsolationEnabled?: boolean;
   agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   mcpCatalog?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['mcpCatalog'];
+  homeFeatures?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['homeFeatures'];
+  withSessionAccountContext?: ApiMachineClientLifecycleDependencies['withSessionAccountContext'];
   additionalAccountCredentials?: readonly StoredCredentials[];
   readAdditionalHttpResponse?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['readAdditionalHttpResponse'];
   accountSettings?: Readonly<Record<string, unknown>>;
@@ -57,6 +59,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     ? { serverId, homeServerIdentityId, boundSessionId: options.boundSessionId,
       serverUrl, machineAccess: options.machineAccess,
       agentIsolationEnabled: options.agentIsolationEnabled, mcpCatalog: options.mcpCatalog,
+      homeFeatures: options.homeFeatures,
       readAdditionalHttpResponse: options.readAdditionalHttpResponse,
       additionalAccountCredentials: options.additionalAccountCredentials,
       // Account decision ingress may proceed directly over RPC. Original
@@ -67,6 +70,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
       serverUrl, credentials: options.requesterCredentials, machineAccess: options.machineAccess,
       agentIsolationEnabled: options.agentIsolationEnabled, mcpCatalog: options.mcpCatalog,
       accountSettings: options.accountSettings,
+      homeFeatures: options.homeFeatures,
       readAdditionalHttpResponse: options.readAdditionalHttpResponse,
       additionalAccountCredentials: options.additionalAccountCredentials });
   let accountActionCredentials: StoredCredentials | undefined;
@@ -198,7 +202,8 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
       happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
     undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
-      resolveCurrentServerIdentityId: () => homeServerIdentityId });
+      resolveCurrentServerIdentityId: () => homeServerIdentityId,
+      withSessionAccountContext: options.withSessionAccountContext });
   const actionsSettingsProvider = options.accountActionCredentials
     ? createActionSettingsProvider({ allowEnvironmentOverride: false,
       scopeKey: accountActionSettings?.scopeKey,

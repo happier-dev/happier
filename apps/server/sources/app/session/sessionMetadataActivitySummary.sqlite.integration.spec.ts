@@ -16,6 +16,8 @@ import { prepareSessionMetadataTuplePatchV1, updateSessionMetadataTupleWithRetry
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { SessionMetadataTuplePatchSuccessV1Schema } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
 import { SessionFollowInputV1Schema } from "@happier-dev/protocol/sessions/follow/sessionFollowInputV1";
+import { transitionSessionArchiveStateInTx } from "./archive/transitionSessionArchiveStateInTx";
+import { backfillOwnedSessionLegacyState } from "./metadata/sessionLegacyState";
 import { admitSessionFollowRelationsForInputInTx } from "./follow/sessionFollowEdgeService";
 import { setSessionManager } from "./follow/sessionManagerService";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -211,6 +213,39 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
                 .toMatchObject({ ok: false, error: "forbidden" });
             expect((await db.session.findUniqueOrThrow({ where: { id: current.session.id } })).metadataVersion).toBe(1);
         } finally { policyPredicates.mockRestore(); }
+    });
+
+    it("ends the wait for a usage limit with Archive, refuses a stranger's wait, and ignores a late one", async () => {
+        const { account, session, ownerPatch } = await seed();
+        const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
+        const armed = { status: "armed" as const, dueAtMs: 5_000 };
+        const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true, dueAtMs: true } });
+        const arm = async (actorUserId = account.id) => {
+            const current = await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { metadataVersion: true, agentStateVersion: true } });
+            return await updateSessionMetadataEnvelopeTuple({ ...ownerPatch(current.metadataVersion, current.agentStateVersion),
+                sharedMetadata: { ciphertext: JSON.stringify({ v: 1, summary: { text: 'Edited', updatedAt: current.metadataVersion } }), expectedVersion: current.metadataVersion },
+                actorUserId, authentication, usageLimitWaitV1: armed });
+        };
+        const archive = (archived: boolean) => inTx(tx => transitionSessionArchiveStateInTx({
+            tx, sessionId: session.id, wasArchived: !archived, archivedAt: archived ? new Date() : null }));
+
+        expect(await arm(stranger.id)).toMatchObject({ ok: false });
+        expect(await readWait()).toBeNull();
+        expect(await arm()).toMatchObject({ ok: true });
+        expect(await readWait()).toEqual({ armed: true, dueAtMs: 5_000n });
+
+        await archive(true);
+        expect(await readWait()).toEqual({ armed: false, dueAtMs: null });
+        // The runner reports the wait it still knew when the archive committed.
+        expect(await arm()).toMatchObject({ ok: true });
+        expect(await readWait()).toEqual({ armed: false, dueAtMs: null });
+        await db.sessionUsageLimitWait.delete({ where: { sessionId: session.id } });
+        await backfillOwnedSessionLegacyState({ accountId: account.id, sessionId: session.id,
+            observation: { usageLimitWait: armed, observedMetadataVersion:
+                (await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { metadataVersion: true } })).metadataVersion } });
+        expect((await readWait())?.armed ?? false).toBe(false);
+        await archive(false);
+        expect((await readWait())?.armed ?? false).toBe(false);
     });
 
     it("derives Account crypto currentness once for an admitted owner tuple", async () => {

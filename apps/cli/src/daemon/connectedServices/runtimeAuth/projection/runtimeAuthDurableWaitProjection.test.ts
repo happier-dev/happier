@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryDiagnostic } from '../RuntimeAuthRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../../recoveryScheduler/recoveryIntentFileStore';
+import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
+import { mergeUsageLimitRecoveryIntent } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from './connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 
 describe('durable runtime-auth wait presentation', () => {
@@ -67,6 +69,94 @@ describe('durable runtime-auth wait presentation', () => {
     } finally {
       scheduler.dispose();
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  // The Home keeps the field; it merges each delivery into what it already has.
+  async function openDueWait(input: Readonly<{ groupId: string | null; onDue: Record<string, unknown> }>) {
+    const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-projection-'));
+    let nowMs = 1_000;
+    let home: SessionUsageLimitRecoveryV1 | null = null;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      durableStore: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
+      recover: async () => input.onDue,
+      continueAfterUsageLimitReset: async () => input.onDue,
+    });
+    // Started once at daemon start, before any wait exists.
+    scheduler.schedulePendingVisibleEventDrain({ delayMs: 0, deliver: async (delivery) => {
+      home = mergeUsageLimitRecoveryIntent(home, buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent));
+    } });
+    const classification = {
+      kind: 'usage_limit' as const, serviceId: readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!,
+      profileId: 'member', groupId: input.groupId, resetsAtMs: 60_000, planType: null, rateLimits: null,
+      ...(input.groupId ? {} : { quotaScope: 'account' as const }), source: 'structured_provider_error' as const,
+    };
+    const intake = await scheduler.beginClassifiedFailure({
+      reportId: 'runtime-auth-report:due', sessionId: 'session', switchesThisTurn: 0, classification,
+    });
+    if (intake.status !== 'scheduled') throw new Error('Expected admitted recovery');
+    const key = { sessionId: 'session', serviceId: classification.serviceId, profileId: 'member', groupId: input.groupId };
+    await scheduler.settleResultByKey({
+      ...key, classificationFailureKind: classification.kind, expectedAttemptId: intake.attemptId, classificationResetsAtMs: 60_000,
+      result: { status: 'no_eligible_member', groupExhausted: true },
+    });
+    scheduler.wakePendingVisibleEventDrain('session');
+    await vi.waitFor(() => expect(home).toMatchObject({ status: 'waiting', nextCheckAtMs: 60_000 }));
+    // The Home holds the Session's messages for this wait like for any other.
+    expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: 60_000 });
+    return { scheduler, key, attemptId: intake.attemptId, readHome: () => home,
+      reachReset: () => { nowMs = 60_000; },
+      close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true }); } };
+  }
+
+  it('tells the Home that the Session went on, and then that the wait is over', async () => {
+    const wait = await openDueWait({ groupId: null, onDue: { status: 'continuation_enqueued' } });
+    try {
+      wait.reachReset();
+      await wait.scheduler.wake({ sessionId: 'session', reason: 'timer' });
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }));
+      await wait.scheduler.markProviderOutcomeProofByIdentity({ ...wait.key, proofKind: 'provider_activity', observedAtMs: 60_000 });
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({
+        status: 'paused', nextCheckAtMs: null, runtimeAuthRecoveryAttemptId: wait.attemptId,
+      }));
+    } finally {
+      await wait.close();
+    }
+  });
+
+  it('tells the Home that a pool went on with another member', async () => {
+    const wait = await openDueWait({ groupId: 'pool', onDue: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'other', generation: 2 } } });
+    try {
+      wait.reachReset();
+      await wait.scheduler.wake({ sessionId: 'session', reason: 'timer' });
+      expect(wait.scheduler.read('session')).toMatchObject({ status: 'resumed_awaiting_proof' });
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }));
+    } finally {
+      await wait.close();
+    }
+  });
+
+  it('tells the Home that a new failure already moved the pool to another member', async () => {
+    const wait = await openDueWait({ groupId: 'pool', onDue: {} });
+    try {
+      await wait.scheduler.markAwaitingProviderOutcomeProofByKey({
+        ...wait.key, expectedAttemptId: wait.attemptId, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'other', generation: 2 } },
+      });
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }));
+    } finally {
+      await wait.close();
+    }
+  });
+
+  it('tells the Home when a due wait ends without a continuation', async () => {
+    const wait = await openDueWait({ groupId: null, onDue: { status: 'continuation_cancelled' } });
+    try {
+      wait.reachReset();
+      await wait.scheduler.wake({ sessionId: 'session', reason: 'timer' });
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({ status: 'cancelled', nextCheckAtMs: null }));
+    } finally {
+      await wait.close();
     }
   });
 });

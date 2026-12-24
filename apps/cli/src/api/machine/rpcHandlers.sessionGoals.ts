@@ -41,7 +41,7 @@ import {
   routeSessionUsageLimitRecoveryWaitResumeCancel,
   routeSessionUsageLimitRecoveryWaitResumeEnable,
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
-import { isPendingUsageLimitRecoveryStatus } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { routeSessionUsageLimitRecoverySwitchAccountNow } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoverySwitchAccountNow';
 import type { DaemonUsageLimitRecoveryFieldMutation, DaemonWorkStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import type { AccountSettings } from '@happier-dev/protocol';
@@ -61,6 +61,7 @@ import { readRuntimeAuthUsageLimitRecoveryAttemptId, type CheckRuntimeAuthUsageL
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { logger } from '@/ui/logger';
+import { cancelStoredSessionUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -79,6 +80,9 @@ type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
   readInactiveSessionUsageLimitRecovery?: ReadInactiveSessionUsageLimitRecovery;
   cancelConnectedServiceRuntimeAuthRecovery?: CancelConnectedServiceRuntimeAuthRecovery;
   checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery;
+  settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
+  /** The runner of this Session holds only its Session key, so this daemon keeps its wait even while it runs. */
+  ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
   currentMachineId?: string;
   machineActionDirectTargetTransport?: Parameters<typeof createCliActionDeps>[0]['machineActionDirectTargetTransport'];
@@ -179,7 +183,7 @@ type OpenedSession = Extract<Awaited<ReturnType<typeof openSessionAsRequester>>,
 /** The Account whose custody delivers the writes, resume and later checks of one control. */
 type SessionControlCustody = Pick<RegisterMachineSessionGoalRpcHandlersDeps,
   'stageUsageLimitRecoveryMutation' | 'stageWorkStateMutation' | 'resumeInactiveSessionWhenUsageLimitReady'>
-  & Readonly<{ rawSession: RawSessionRecord; isSessionAccount: boolean }>;
+  & Readonly<{ rawSession: RawSessionRecord; isSessionAccount: boolean; ownsActiveRecovery: boolean }>;
 
 /**
  * Open the Session, then run the control while the Session's own Account custody is held. A guest's
@@ -188,11 +192,16 @@ type SessionControlCustody = Pick<RegisterMachineSessionGoalRpcHandlersDeps,
 async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAsRequester>[0], 'sessionAccount'> & Readonly<{
   /** Background work has no requester: it opens a guest's Session as that Session's Account. */
   asSessionAccount?: boolean;
+  /** Turning a wait on or off, or checking it: this daemon does it for a live Session whose wait it keeps. */
+  usageLimitWaitControl?: boolean;
 }>, run: (opened: OpenedSession, custody: SessionControlCustody) => Promise<T>, refuse: (result: unknown) => T): Promise<T> {
+  const ownsActiveRecovery = ({ rawSession, sessionId }: OpenedSession['transport']): boolean =>
+    params.usageLimitWaitControl === true && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
   const runAsSessionAccount = async (session: RequesterSessionRuntimeContext, opened: OpenedSession, rawSession: RawSessionRecord) => {
     const mutations = session.daemonSessionMutationCustody;
     const resume = params.deps?.resumeInactiveSessionWhenUsageLimitReady;
     return await runWithServerHttpBaseUrl(session.bootstrap.serverHttpBaseUrl, () => run(opened, { rawSession, isSessionAccount: true,
+      ownsActiveRecovery: ownsActiveRecovery(opened.transport),
       stageUsageLimitRecoveryMutation: mutations.stage, stageWorkStateMutation: mutations.stageWorkState,
       ...(resume ? { resumeInactiveSessionWhenUsageLimitReady: input => resume({ ...input, rawSession, account: {
         credentials: session.bootstrap.credentials, settings: session.readAccountSettingsSnapshot().settings } }) } : {}) }));
@@ -212,12 +221,13 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
     if (!opened.ok) return refuse(opened.result);
     const { rawSession } = opened.transport;
     const runInstalled = (session: RawSessionRecord) => run(opened, { rawSession: session, isSessionAccount: false,
+      ownsActiveRecovery: ownsActiveRecovery(opened.transport),
       stageUsageLimitRecoveryMutation: params.deps?.stageUsageLimitRecoveryMutation,
       stageWorkStateMutation: params.deps?.stageWorkStateMutation,
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady });
     const ownsSession = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
-    // A live Session's own runner performs the control and its writes. A shared Session's read changes nothing here.
-    if (!opened.isGuest || rawSession.active === true || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
+    // A live Session's own runner performs the control and its writes, unless this daemon keeps its wait. A shared Session's read changes nothing here.
+    if (!opened.isGuest || rawSession.active === true && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
     const runInCustody = async (session: RequesterSessionRuntimeContext | null) => {
       if (session && ownsSession) return await runAsSessionAccount(session, opened, rawSession);
       // The guest edits another person's Session, or their own has no custody here. Only its owner's row can land later work.
@@ -297,7 +307,7 @@ function resolveLocalUsageLimitContext(params: Readonly<{
     rawSession: transport.rawSession,
   });
   const daemonOwnedCheck = params.operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
-  if (transport.rawSession.active === true && !daemonOwnedCheck) {
+  if (transport.rawSession.active === true && !daemonOwnedCheck && !params.custody.ownsActiveRecovery) {
     return {
       ok: false,
       result: buildUsageLimitRecoveryOperationError({
@@ -468,7 +478,9 @@ async function executeUsageLimitControl(params: Readonly<{
   return await withOpenedSession({ sessionId: expectedSessionAddress?.sessionId ?? sessionId,
     access: 'control', deps: params.deps, context: params.context,
     ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
-    asSessionAccount: params.asSessionAccount }, async (opened, custody) => {
+    asSessionAccount: params.asSessionAccount,
+    usageLimitWaitControl: params.operation !== 'consumeResetCredit' && params.operation !== 'switchAccountNow'
+      && !('operation' in parsed.data && parsed.data.operation === 'switch_account_now') }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
       operation: params.operation === 'checkNow' && 'operation' in parsed.data && parsed.data.operation === 'switch_account_now'
         ? 'switchAccountNow' : params.operation,
@@ -506,11 +518,13 @@ async function executeUsageLimitControl(params: Readonly<{
       rawSession: resolved.rawSession,
       metadata,
       currentMachineId: params.deps?.currentMachineId ?? null,
-      callLiveSessionRpc: async () => buildUsageLimitRecoveryOperationError({
-        errorCode: 'session_usage_limit_recovery_control_active_runner_owned',
-        status: 'session_unreachable',
-        sessionId: resolved.sessionId,
-      }),
+      callLiveSessionRpc: async () => custody.ownsActiveRecovery
+        ? { ok: false, errorCode: 'unsupported_session_runtime_method' }
+        : buildUsageLimitRecoveryOperationError({
+            errorCode: 'session_usage_limit_recovery_control_active_runner_owned',
+            status: 'session_unreachable',
+            sessionId: resolved.sessionId,
+          }),
       stageUsageLimitRecoveryMutation,
       ...(params.deps?.checkRuntimeAuthUsageLimitRecovery
         ? { checkRuntimeAuthUsageLimitRecovery: params.deps.checkRuntimeAuthUsageLimitRecovery }
@@ -675,17 +689,32 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, async (raw: unknown, context) => (
     await invokeUsageLimitControl('consumeResetCredit', raw, context)
   ));
+  const isFinishedTurn = ({ latestTurnStatus }: RawSessionRecord) => latestTurnStatus === 'completed' || latestTurnStatus === 'cancelled';
   /** A daemon start forgets the runner of a guest Session's wait, and only that Session's Account can read it. */
   const restoreSessionAccountUsageLimitRecovery = async (sessionId: string): Promise<void> => {
-    await withOpenedSession({ sessionId, access: 'control', deps: params.deps, asSessionAccount: true }, async ({ credentials, transport }) => {
+    await withOpenedSession({ sessionId, access: 'control', deps: params.deps, asSessionAccount: true,
+      usageLimitWaitControl: true }, async ({ credentials, transport }, custody) => {
       const { rawSession } = transport;
-      if (rawSession.active === true || rawSession.archivedAt != null
-        || rawSession.latestTurnStatus != null && rawSession.latestTurnStatus !== 'failed') return;
+      if (rawSession.archivedAt != null) return;
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode });
       const recovery = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
-      if (!recovery.success || !isPendingUsageLimitRecoveryStatus(recovery.data.status) || recovery.data.runtimeAuthRecoveryAttemptId) return;
+      if (!recovery.success || !isPendingUsageLimitRecoveryStatus(recovery.data.status)) return;
+      if (recovery.data.runtimeAuthRecoveryAttemptId) {
+        await params.deps?.settleLostRuntimeAuthUsageLimitWait?.(transport.sessionId);
+        return;
+      }
+      if (rawSession.active === true && !custody.ownsActiveRecovery) return;
+      const stage = custody.stageUsageLimitRecoveryMutation;
+      if (stage && isFinishedTurn(rawSession)) {
+        // The Session went on without this wait, and nothing else would end it.
+        await cancelStoredSessionUsageLimitWait({ credentials, sessionId: transport.sessionId, mutationCustody: { stage },
+          shouldCancel: async stored => isFinishedTurn(stored.rawSession)
+            && hasSameUsageLimitRecoveryIdentity(stored.recovery, recovery.data) });
+      }
+      if (rawSession.latestTurnStatus != null && rawSession.latestTurnStatus !== 'failed') return;
       await params.deps?.scheduleInactiveSessionUsageLimitRecoveryCheck?.({ sessionId: transport.sessionId, recovery: recovery.data,
+        probeIfUnscheduled: custody.ownsActiveRecovery,
         runCheckNow: () => probeInactiveUsageLimitRecovery(transport.sessionId, recovery.data.resumePromptMode, true) });
     }, () => undefined);
   };

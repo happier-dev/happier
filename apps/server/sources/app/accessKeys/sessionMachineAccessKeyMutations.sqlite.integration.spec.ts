@@ -461,6 +461,13 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         const ownSession = await createSession(custodian.id, "custodian-session");
         const requesterSession = await createSession(requester.id, "requester-session");
         const foreignBinding = { accountId: requester.id, machineId: machine.id, sessionId: requesterSession.id };
+        // Both Sessions keep a key for the removed Machine; only the requester's one runs there.
+        for (const [session, accountId, hostId] of [[requesterSession, requester.id, machine.id], [ownSession, custodian.id, otherMachine.id]] as const) {
+            await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+                homeId: "home", accountId, sessionId: session.id, machineId: hostId, installationId: "installation" } } });
+            await db.sessionUsageLimitWait.create({ data: { accountId, sessionId: session.id, intentRevision: 3, armed: true, dueAtMs: 5_000n } });
+        }
+        const readWait = (sessionId: string) => db.sessionUsageLimitWait.findUnique({ where: { sessionId }, select: { armed: true, dueAtMs: true } });
         await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
             accountId: custodian.id, machineId: machine.id, sessionId: ownSession.id, data: "retained-owner-key",
         }));
@@ -484,6 +491,7 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         await expect(inTx((tx) => revokeMachineInTx(tx, { accountId: stranger.id, machineId: machine.id })))
             .resolves.toEqual({ ok: false, reason: "machine_not_found" });
         await expect(db.accessKey.count({ where: { machineId: machine.id } })).resolves.toBe(2);
+        await expect(readWait(requesterSession.id)).resolves.toEqual({ armed: true, dueAtMs: 5_000n });
         const disconnectedRooms: string[] = [];
         // Socket.IO transport is the boundary; tuple discovery and durable
         // Machine mutation stay real, including after-transaction delivery.
@@ -499,6 +507,13 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             `session:${requesterSession.id}:machine:${machine.id}:${requester.id}`,
         ]));
         expect(disconnectedRooms).not.toContain(`session:${requesterSession.id}:${requester.id}`);
+        await expect(readWait(requesterSession.id)).resolves.toEqual({ armed: false, dueAtMs: null });
+        await expect(readWait(ownSession.id)).resolves.toEqual({ armed: true, dueAtMs: 5_000n });
+        // The Session's own Account hears that its wait ended; a wait that goes on says nothing.
+        const readNotice = async (accountId: string, sessionId: string) => (await db.accountChange.findFirst({
+            where: { accountId, kind: "session", entityId: sessionId }, select: { hint: true } }))?.hint ?? {};
+        expect(await readNotice(requester.id, requesterSession.id)).toHaveProperty("usageLimitWaitChangedAtCursor");
+        expect(await readNotice(custodian.id, ownSession.id)).not.toHaveProperty("usageLimitWaitChangedAtCursor");
         await expect(db.accessKey.count({ where: { machineId: machine.id } })).resolves.toBe(0);
         await expect(readSessionMachineAccessKeyInTx(db, { ...foreignBinding, machineId: otherMachine.id }))
             .resolves.toMatchObject({ data: "other-key", dataVersion: 3 });

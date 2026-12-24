@@ -9,6 +9,7 @@ import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sess
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -79,6 +80,39 @@ describe('Pending reset start custody (real SQLite)', () => {
         return { params, claim, machine, session, held: { ...held, reset: { ...reset,
             witness: { ...reset.witness, id: `${reset.witness.id}-${account.id}` } } } };
     }
+
+    it.each(['reset', 'failed check'] as const)('holds an ordinary message while the Session waits for its limit, lets Send now pass, and releases it after the %s', async ending => {
+        const f = await fixture();
+        const publish = (intentRevision: number, status: 'armed' | 'cleared', dueAtMs: number | null) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
+            sessionId: f.session.id, accountId: f.session.accountId, archived: false, intentRevision, wait: { status, dueAtMs } }));
+        const enqueue = async (kind: 'steer_if_active' | 'send_now') => {
+            const localId = randomUUID();
+            expect(await enqueuePendingMessage({ ...f.params, localId, targetMachineId: f.machine.id, requestedAction: { v: 1, kind },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: kind } } } })).toMatchObject({ ok: true });
+            return localId;
+        };
+        const queued = (localId: string) => db.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId: f.session.id, localId } }, select: { status: true, deliveryState: true } });
+        await publish(1, 'armed', Date.now() + 60_000);
+        const steerIfActive = await enqueue('steer_if_active');
+        expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+        // A turn that is still finishing does not take a held message either.
+        expect(await materializeNextPendingMessage({ ...f.claim, foregroundState: 'active_steerable' }))
+            .toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+        for (const localId of [f.params.localId, steerIfActive]) expect(await queued(localId)).toEqual({ status: 'queued', deliveryState: null });
+        expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
+
+        const urgent = await enqueue('send_now');
+        expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: true,
+            message: { localId: urgent, providerAction: 'send' } });
+        expect(await queued(f.params.localId)).toEqual({ status: 'queued', deliveryState: null });
+        await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId: f.session.id, localId: urgent } } });
+
+        // A check that failed leaves the wait saved with nothing due that could end it.
+        await publish(2, ending === 'reset' ? 'cleared' : 'armed', null);
+        expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: true,
+            message: { localId: f.params.localId, providerAction: 'send' } });
+    });
 
     it('holds the exact admitted input until an exact binding release, without another enqueue', async () => {
         const f = await fixture();

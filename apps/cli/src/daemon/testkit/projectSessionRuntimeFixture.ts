@@ -15,7 +15,7 @@ import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
+import type { FeaturesResponse, MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -47,6 +47,7 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   machineAccess?: Readonly<{ custodianAccountId: string; role: 'use' | 'manage'; admitted?: true }>;
   agentIsolationEnabled?: boolean;
   mcpCatalog?: McpServerCatalogV1;
+  homeFeatures?: FeaturesResponse;
   additionalAccountCredentials?: readonly StoredCredentials[];
   readAdditionalHttpResponse?: (url: string, request: import('axios').AxiosRequestConfig | undefined) => Promise<Readonly<{ status: number; data: unknown }> | undefined>;
 }> = {}): Promise<ProjectSessionRuntimeFixture> {
@@ -106,6 +107,10 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
     // The composed seed fixture owns its listening port and real transfer HTTP.
     if (url.hostname === '127.0.0.1' && url.pathname.startsWith('/machine-transfers/')) return await nativeFetch(input, init);
     const path = url.pathname;
+    if (options.homeFeatures && url.origin === new URL(serverUrl).origin
+      && (path === '/v1/features' || path === '/v1/features/authenticated')) {
+      return Response.json(options.homeFeatures);
+    }
     if (path === '/v1/account/profile') return Response.json({ id: accountId });
     throw new Error(`Unexpected Home fetch: ${path}`);
   });

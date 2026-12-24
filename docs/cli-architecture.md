@@ -627,6 +627,37 @@ its separately owned quota backoff. A newer accepted failure replaces an older
 wait through the canonical usage-limit metadata merge; the presence of an older
 daemon attempt alone cannot suppress it.
 
+The Home keeps one `SessionUsageLimitWait` row per Session, written with the owner
+metadata tuple. While it is armed and a check is due, Pending materialization
+claims only explicit `send_now` and `steer_now` input for the Session's own queue
+and defers the rest with `waiting_for_quota_reset`. The reset continuation is `send_now`, so it passes
+an armed wait; when input is already queued, the Home suppresses the continuation,
+the recovery settles as cancelled and the cleared wait releases that input.
+Archive and Machine removal clear the row, the latter only for Sessions whose
+committed placement is that Machine. An archived Session's row cannot be armed
+again by a late owner write. A Session account switch cancels the old account's
+wait in the same metadata write, and the continuation after the switch takes that
+wait's fingerprint and resume prompt mode. If that continuation can't be sent, the
+switch still succeeds with a warning. A suppressed continuation for an inactive
+Session arms the start of the first queued input that its sender may still start.
+With resume prompts off, the daemon asks for only that start
+(`queued_user_input_only`), which stores no input of its own.
+A wait run by a connected account's own recovery is projected the same way; every
+settlement of that recovery wakes the delivery that writes its end to the Home. A
+recovery that its computer no longer has, or that was superseded, ends its wait
+through `settleLostRuntimeAuthUsageLimitWait`, at the latest on reconnect.
+`doesUsageLimitWaitHoldMessagesV1` decides
+whether the wait holds input: after a failed check nothing is due that could end
+it, so it stays visible but holds nothing.
+
+A runner that holds only the Session key can't write this wait. It sends the wait
+its limit started, and the new turn that ends one, to its daemon as the
+`usageLimitRecovery` owner runtime fact. The daemon compares the turn with the one
+Home accepted, writes with the Session Account's custody and schedules the check.
+Enable, Cancel and Check now for such a live Session go to the daemon:
+`ownsProtectedSessionUsageLimitRecovery` names it as the owner there, and the
+runner answers `unsupported_session_runtime_method`.
+
 Registered Session `check_now` controls route a current daemon-owned intent to
 the Machine's existing recovery endpoint, including for active Sessions. The
 current failure fingerprint qualifies that route; a superseded attempt cannot

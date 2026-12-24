@@ -69,6 +69,7 @@ import {
   readPendingQueueV2DeliveryStatusByLocalIdFromServer,
   settlePendingQueueV2ResumeFailure,
   type PendingQueueDeliveryBlockedReason,
+  type PendingQueueWriteBody,
 } from '@/api/session/pendingQueueV2Transport';
 import {
   findTranscriptEncryptedMessageByLocalId,
@@ -316,7 +317,7 @@ type SendSessionMessageParams = Readonly<{
   /** Flat Action aliases need exact receiver Agent/Provider resolution before model admission. */
   modelInputConstraints?: readonly (CallerInputConstraintsV1 | undefined)[];
   incomingResumeOptions?: Parameters<typeof requestInactiveSessionResume>[0]['incomingOptions'];
-  pendingAdmissionMode?: 'continuation_if_no_queued_user_input';
+  pendingAdmissionMode?: PendingQueueWriteBody['deliveryMode'];
   recovery?: SessionPendingEnqueueByMachineRequestV1['recovery'];
   /** Host recovery qualification against the fresh Session used for authoring. */
   canAdmitPendingInput?: (input: Readonly<{

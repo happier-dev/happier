@@ -95,7 +95,11 @@ export function createCliUsageLimitRecoveryActionDeps(
       );
       const refusal = caller && readActionFailureEnvelope(result);
       if (refusal && (refusal.failureCause || refusal.effectAttempted !== undefined)) return refusal;
-      return normalizeSessionUsageLimitRecoveryOperationResultV1(result, { sessionId: transport.sessionId });
+      const live = normalizeSessionUsageLimitRecoveryOperationResultV1(result, { sessionId: transport.sessionId });
+      // A runner without the owner key leaves its wait to the daemon, which answers below.
+      const daemonKeepsWait = !live.ok && live.errorCode === 'unsupported_session_runtime_method'
+        && (operation === 'enable' || operation === 'cancel' || operation === 'checkNow');
+      if (!daemonKeepsWait) return live;
     }
 
     const rawMachineId = normalizeStringValue(transport.rawSession.machineId);

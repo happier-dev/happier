@@ -114,7 +114,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             ...publication.facts,
             ...(workState ? { workState: { ...workState, agentId } } : {}),
             ...(nativeModes ? { nativeModes: { ...nativeModes, agentId } } : {}),
-          });
+          }, rawSession);
         }
 
         const withStart = isOwner && publication.start ? applySessionRunnerStart(metadata, publication.start) : metadata;

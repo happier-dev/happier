@@ -35,6 +35,7 @@ import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type V
 import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
+    resolveStructuralSessionAccessForAccountsInTx,
     resolveSessionAccessForOperation,
     resolveSessionAccessForRowsInTx,
     type SessionAccessOperationDecision,
@@ -411,17 +412,23 @@ async function rejoinPendingDeliveryResolutionRace<T>(operation: () => Promise<T
 
 export type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 
+/**
+ * After an interruption the queued message replaces the continuation. `queued_user_input_only` asks for its start
+ * alone: nothing is stored, also when nothing is queued.
+ */
+export type PendingContinuationAdmissionMode = "continuation_if_no_queued_user_input" | "queued_user_input_only";
+
 function readVerifiedPendingSender(
     sender: Readonly<{
         localId: string;
         replacementLocalId?: string | null;
         followDeliveryV1?: SessionInputAdmissionReceiptV1['followDeliveryV1'];
-        admissionMode?: "continuation_if_no_queued_user_input";
+        admissionMode?: PendingContinuationAdmissionMode;
         automatedInput?: true;
     } & ({ authentication: SessionAccessAuthentication }
         | { verifiedSignedSenderAccountId?: string; sessionOwnerAccountId: string })>,
 ): Readonly<{ verifiedPresentUser: true; actorAccountId?: string; sessionRelationship?: "owner" | "nonOwner" }> | undefined {
-    if (sender.automatedInput || sender.followDeliveryV1 || sender.admissionMode === "continuation_if_no_queued_user_input"
+    if (sender.automatedInput || sender.followDeliveryV1 || sender.admissionMode !== undefined
         || sender.localId.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)
         || sender.replacementLocalId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)) return undefined;
     if ("authentication" in sender) {
@@ -794,8 +801,10 @@ export type EnqueuePendingMessageResult =
         pendingCount: number;
         pendingBlockedCount: number;
         pendingVersion: number;
-        badgeAttentionChanged: false;
-        recipientCursors: [];
+        badgeAttentionChanged: boolean;
+        recipientCursors: RecipientCursor[];
+        /** The queued message that took over the start this continuation asked for. */
+        activationTarget?: PendingActivationTarget;
       }
     | {
         ok: false;
@@ -836,7 +845,7 @@ type PendingMessageInput = {
     deliveryMode?: "external_handoff";
     automatedInput?: true;
 
-    admissionMode?: "continuation_if_no_queued_user_input";
+    admissionMode?: PendingContinuationAdmissionMode;
     requestedAction: PendingRequestedActionV1;
     resumeWhenAvailable?: true;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
@@ -1067,6 +1076,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
         ? params.deliveryMode
         : null;
     const admissionMode = params.admissionMode === undefined || params.admissionMode === "continuation_if_no_queued_user_input"
+        || params.admissionMode === "queued_user_input_only"
         ? params.admissionMode
         : null;
     const requestedActionResult = PendingRequestedActionV1Schema.safeParse(params.requestedAction);
@@ -1923,12 +1933,35 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
             }
 
-            if (admissionMode === "continuation_if_no_queued_user_input") {
-                const queuedUserInput = await tx.sessionPendingMessage.findFirst({
+            if (admissionMode !== undefined) {
+                const queuedUserInput = await tx.sessionPendingMessage.findMany({
                     where: { sessionId, targetExecutionRunId: null, status: "queued", messageRole: "user" },
-                    select: { localId: true },
+                    orderBy: { position: "asc" },
+                    select: { localId: true, authorAccountId: true, deliveryState: true },
                 });
-                if (queuedUserInput) {
+                if (queuedUserInput.length > 0 || admissionMode === "queued_user_input_only") {
+                    // The queued message replaces the continuation, so it also takes over its start. It may
+                    // have been sent while a runner was alive, which stored no start of its own.
+                    let activationTarget: Awaited<ReturnType<typeof armPendingActivationAuthorizationInTx>>;
+                    // Only the owner asks for this start: it runs another message than the caller's own.
+                    if (access.access.level === "owner" && !session.active && session.pendingActivationStatus !== "waiting"
+                        && shouldArmPendingActivationAuthorization({ requestedAction, resumeWhenAvailable: params.resumeWhenAvailable })) {
+                        for (const queued of queuedUserInput) {
+                            if (queued.deliveryState !== null) continue;
+                            // The start belongs to the message's sender, under the access that person has now.
+                            const senderAccountId = queued.authorAccountId ?? session.accountId;
+                            const senderAccess = (await resolveStructuralSessionAccessForAccountsInTx(tx, {
+                                sessionId, accountIds: [senderAccountId] })).get(senderAccountId);
+                            if (!senderAccess) continue;
+                            activationTarget = await armPendingActivationAuthorizationInTx({ tx, sessionId,
+                                requestId: queued.localId, currentAccess: senderAccess, resumeWhenAvailable: true });
+                            if (activationTarget) break;
+                        }
+                    }
+                    if (activationTarget) {
+                        return { ok: true, suppressed: true, didWrite: false, activationTarget,
+                            ...await applyPendingSessionStateChange({ tx, sessionId, activationTarget }) } as const;
+                    }
                     return {
                         ok: true,
                         suppressed: true,

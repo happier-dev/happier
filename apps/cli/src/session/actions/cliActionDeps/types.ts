@@ -48,6 +48,8 @@ export type ResumeInactiveSessionWhenUsageLimitReady = (input: Readonly<{
 export type ScheduleInactiveSessionUsageLimitRecoveryCheck = (input: Readonly<{
   sessionId: string;
   recovery: SessionUsageLimitRecoveryV1;
+  /** Ask once now when the limit names no reset time, as a live runner does for its own wait. */
+  probeIfUnscheduled?: boolean;
   runCheckNow: () => Promise<unknown>;
 }>) => Promise<void> | void;
 

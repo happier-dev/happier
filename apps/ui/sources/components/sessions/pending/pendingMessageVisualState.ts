@@ -49,6 +49,8 @@ export type PendingMessageVisualState = Readonly<{
         | 'waiting_for_foreground_turn'
         /** Asked to join the running turn, but the agent cannot take it mid-turn right now. */
         | 'steer_unavailable_waiting_for_turn'
+        /** The Session waits for a usage limit; the Home holds the message until it resets. */
+        | 'waiting_for_quota_reset'
         | 'waiting_for_runtime_activity'
         | 'runtime_activity_unknown'
         | 'waiting_for_predecessor'
@@ -69,6 +71,7 @@ export type PendingMessageQueuedStateOptions = Readonly<{
     foregroundState?: PendingForegroundState;
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     runtimeActivity?: 'idle' | 'active' | 'unknown';
+    waitsForUsageLimit?: boolean;
 }>;
 
 export type PendingDeliveryBlockedReasonPresentation = Readonly<{
@@ -565,6 +568,7 @@ export function getPendingMessageVisualState(
         foregroundState: options?.foregroundState ?? 'ready',
         deliveryTiming: options?.deliveryTiming ?? 'after_foreground_ready',
         runtimeActivity: options?.runtimeActivity ?? 'unknown',
+        waitsForUsageLimit: options?.waitsForUsageLimit ?? false,
     });
     return {
         kind: 'queued',
@@ -586,9 +590,12 @@ function derivePendingMessageQueuedReason(
     context: Required<Omit<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved'>>,
 ): PendingMessageVisualState['queuedReason'] {
     if (message.pendingRequestedActionMalformed === true) return 'unsupported_action';
+    const action = message.pendingRequestedAction?.kind ?? 'enqueue';
+    // The queue's first message says the limit; the rows behind it wait for that message, as elsewhere.
+    if (context.waitsForUsageLimit && action !== 'send_now' && action !== 'steer_now'
+        && !context.hasProviderDeliveryInFlight && !context.hasEarlierRow) return 'waiting_for_quota_reset';
     if (!context.runtimeReachable) return 'waiting_for_runtime';
 
-    const action = message.pendingRequestedAction?.kind ?? 'enqueue';
     if (context.hasProviderDeliveryInFlight) return 'waiting_for_predecessor';
     const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
     if (resolvePendingPriorityInvocation(action, context.foregroundState, waitsForBackground)) return undefined;

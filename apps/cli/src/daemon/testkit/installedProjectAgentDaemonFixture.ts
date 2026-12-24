@@ -59,7 +59,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'readAdditionalHttpResponse'>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
@@ -81,10 +81,14 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   };
   const accountActionCredentials = requesterOptions?.accountActionCredentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+  // The Machine client asks the daemon for the requester's sign-in only once a handler runs.
+  const withSessionAccountContext: NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>['withSessionAccountContext'] =
+    (...args) => daemon.withSessionAccountContext(...args);
   const fixture = await createInstalledProjectAgentLaunchFixture(unassociated
     ? { prepareProject: false, serverId, serverUrl, ...birth, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       mcpCatalog: requesterOptions?.mcpCatalog,
+      homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
@@ -92,6 +96,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     : { serverId, serverUrl, ...birth, accountActionCredentials, machineAccess: requesterOptions?.machineAccess,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       mcpCatalog: requesterOptions?.mcpCatalog,
+      homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext });

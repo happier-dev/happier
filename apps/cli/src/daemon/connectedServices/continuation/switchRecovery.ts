@@ -1,5 +1,5 @@
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
+import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -70,6 +70,7 @@ export function createConnectedServiceContinuationHandler(
 ): (input: Readonly<{
       sessionId: string;
       attemptId: string;
+      endedWait?: SessionUsageLimitRecoveryV1;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
@@ -86,25 +87,31 @@ export function createConnectedServiceContinuationHandler(
     input: Readonly<{
       sessionId: string;
       attemptId: string;
+      /** The usage-limit wait this switch ended: the turn that failed there goes on, as that wait was set. */
+      endedWait?: SessionUsageLimitRecoveryV1;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
   ) => {
-    const interruptedOriginId = params.interruptedOriginId?.trim() ?? '';
+    const { endedWait } = input;
+    const interruptedOriginId = (endedWait?.issueFingerprint ?? params.interruptedOriginId)?.trim() ?? '';
     if (!interruptedOriginId) return;
     return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       interruptedOriginId,
-      interruption: params.resolveInterruption({
+      interruption: endedWait ? 'provider_failed_turn' : params.resolveInterruption({
         sessionId: input.sessionId,
         action: input.action,
         switchReason: input.switchReason,
       }),
-      resumePromptMode: await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
+      resumePromptMode: endedWait?.resumePromptMode ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       recoveryKind: params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
+      // Work that went on, or an archived Session, has nothing left to continue.
+      ...(endedWait ? { isCurrent: ({ rawSession }) => rawSession.archivedAt == null
+        && (rawSession.latestTurnStatus ?? 'failed') === 'failed' } : {}),
     });
   };
 }

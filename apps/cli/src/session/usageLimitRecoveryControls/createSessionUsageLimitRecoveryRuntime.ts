@@ -7,6 +7,7 @@ import {
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { Metadata } from '@/api/types';
+import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -45,6 +46,11 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   machineAdmissionTransport?: CliActionMachineAdmissionTransport;
   runRequest: <T>(operation: () => Promise<T>) => Promise<T>;
   isFeatureEnabled?: () => Promise<boolean>;
+  /** A runner that holds only the Session key can't save a wait: its daemon keeps it and answers for it. */
+  daemonOwner?: Readonly<{
+    keepsWait: () => boolean;
+    publish: (fact: NonNullable<SessionOwnerRuntimeFacts['usageLimitRecovery']>) => Promise<void>;
+  }>;
   readNativeReadiness?: RuntimeControls['checkUsageLimitRecoveryNow'];
   getAccountSettings: () => AccountSettings | null;
   nowMs?: () => number;
@@ -52,6 +58,9 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   const nowMs = deps.nowMs ?? Date.now;
   let disposed = false;
   let acceptedFailure: SessionRuntimeIssueV1 | null = null;
+  // The daemon-kept wait isn't readable here. Only a start or a failed turn can leave one, so ordinary turns report nothing.
+  let daemonMayKeepWait = true;
+  const daemonOwned = { ok: false, errorCode: 'unsupported_session_runtime_method' } as const;
   const read = (): SessionUsageLimitRecoveryV1 | null => {
     const parsed = storedUsageLimitRecoverySchema.safeParse(deps.getMetadata()?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
     return parsed.success ? parsed.data : null;
@@ -108,6 +117,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         // inactive provider client when the active runtime has no such control.
         ...(context.rawSession.active ? { resolveAdapter: async () => null } : {}),
         resumeInactiveSessionWhenReady: async ({ rawSession, metadata, readiness }) => {
+          // This Session runs, so its queue goes on by itself once the wait ends.
+          if (intent.resumePromptMode === 'off') return false;
           const parsed = storedUsageLimitRecoverySchema.safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
           if (!parsed.success) return false;
           const continued = await continueSessionAfterUsageLimitReset({ credentials: context.credentials,
@@ -129,6 +140,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   async function enable(request: Parameters<RuntimeControls['enableUsageLimitWaitResume']>[0], probeUnknownTiming = true) {
     return await deps.runRequest(async () => {
     if (disposed || request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
+    if (deps.daemonOwner?.keepsWait()) return daemonOwned;
     const context = await readContext();
     if (!context) return { ok: false, errorCode: 'usage_limit_recovery_session_unavailable' };
     const existing = read();
@@ -166,6 +178,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     enableUsageLimitWaitResume: enable,
     cancelUsageLimitWaitResume: async (request) => {
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
+      if (deps.daemonOwner?.keepsWait()) return daemonOwned;
       const linked = read();
       if (linked?.runtimeAuthRecoveryAttemptId) {
         let settled = false;
@@ -187,6 +200,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     },
     checkUsageLimitRecoveryNow: async (request) => {
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
+      if (deps.daemonOwner?.keepsWait()) return daemonOwned;
       let current = read();
       if (current?.status === 'cancelled') return { ok: true, status: 'cancelled' };
       if (current?.status === 'exhausted') return { ok: true, status: 'exhausted' };
@@ -205,6 +219,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   return {
     controls,
     restore: async () => {
+      if (deps.daemonOwner?.keepsWait()) return;
       const intent = read();
       if (!intent || intent.runtimeAuthRecoveryAttemptId
         || !isPendingUsageLimitRecoveryStatus(intent.status)) return;
@@ -214,8 +229,10 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     },
     observeFailure: async (issue: SessionRuntimeIssueV1) => {
       acceptedFailure = issue.source === 'usage_limit' ? issue : null;
+      daemonMayKeepWait = true;
       if (disposed) return;
-      const existing = read();
+      const daemonOwner = deps.daemonOwner?.keepsWait() ? deps.daemonOwner : null;
+      const existing = daemonOwner ? null : read();
       if (existing && isSessionUsageLimitRecoveryForIssue(issue, existing)) {
         if (!existing.runtimeAuthRecoveryAttemptId && isPendingUsageLimitRecoveryStatus(existing.status)) {
           await scheduler.upsertScheduled({ sessionId: deps.sessionId, intent: existing });
@@ -232,10 +249,26 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         accountSettings: deps.getAccountSettings() });
       const intent = buildRecoveryIntentFromUsageLimitIssue({ issue, resumePromptMode,
         connectedServices: deps.getMetadata()?.connectedServices });
-      if (intent) await arm(intent, intent.nextCheckAtMs === null);
+      if (!intent) return;
+      if (!daemonOwner) await arm(intent, intent.nextCheckAtMs === null);
+      // A connected account's limit already reaches its own recovery in the daemon.
+      else if (intent.selectedAuth.kind === 'native') await daemonOwner.publish({ kind: 'set', value: intent });
     },
-    observeSupersession: async () => {
+    /** `published` settles once Home knows the turn, which the daemon checks before it ends the wait. */
+    observeSupersession: async (turn: Readonly<{ turnId: string; observedAt: number }>, published?: Promise<void>) => {
       acceptedFailure = null;
+      if (deps.daemonOwner?.keepsWait()) {
+        if (disposed || !daemonMayKeepWait) return;
+        daemonMayKeepWait = false;
+        try {
+          await published;
+          if (!disposed) await deps.daemonOwner.publish({ kind: 'supersede', turnId: turn.turnId, observedAt: turn.observedAt });
+        } catch (error) {
+          daemonMayKeepWait = true;
+          throw error;
+        }
+        return;
+      }
       const intent = read();
       if (intent && !intent.runtimeAuthRecoveryAttemptId) await scheduler.cancelExact({ sessionId: deps.sessionId,
         issueFingerprint: intent.issueFingerprint, armedAtMs: intent.armedAtMs });

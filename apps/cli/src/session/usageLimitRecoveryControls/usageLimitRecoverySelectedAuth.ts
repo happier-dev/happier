@@ -2,6 +2,11 @@ import {
   ConnectedAccountServiceKeyIngressSchema,
   ConnectedServiceBindingsV2IngressSchema,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import {
+  isPendingUsageLimitRecoveryStatus,
+  readSessionUsageLimitRecoveryFromMetadata,
+} from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type {
   ConnectedAccountServiceKey,
   SessionRuntimeIssueV1,
@@ -45,4 +50,33 @@ export function resolveUsageLimitRecoverySelectedAuthFromIssue(input: Readonly<{
     return { kind: 'profile', serviceId, profileId };
   }
   return serviceId ? { kind: 'native', serviceId } : { kind: 'native' };
+}
+
+export function matchesCurrentBinding(metadata: Record<string, unknown>, auth: SessionUsageLimitRecoveryV1['selectedAuth'], anyPoolMember = false): boolean {
+  if (metadata.connectedServices === undefined) return auth.kind === 'native';
+  const parsed = createStoredReadSchema(ConnectedServiceBindingsV2IngressSchema).safeParse(metadata.connectedServices);
+  if (!parsed.success) return false;
+  if (auth.kind === 'native') {
+    const binding = auth.serviceId ? parsed.data.bindingsByServiceId[auth.serviceId] : undefined;
+    return auth.serviceId
+      ? !binding || binding.source === 'native'
+      : !Object.values(parsed.data.bindingsByServiceId).some((binding) => binding.source !== 'native');
+  }
+  const binding = parsed.data.bindingsByServiceId[auth.serviceId];
+  if (binding?.source !== 'connected') return false;
+  return auth.kind === 'profile'
+    ? binding.selection === 'profile' && binding.profileId === auth.profileId
+    : binding.selection === 'group' && binding.groupId === auth.groupId
+      && (anyPoolMember || binding.profileId === undefined || binding.profileId === auth.profileId);
+}
+
+/** The wait for an account that new bindings replace. A pool's own recovery moves between its members by itself. */
+export function readUsageLimitWaitOfReplacedAccount(
+  metadata: Record<string, unknown>, connectedServices: unknown,
+): SessionUsageLimitRecoveryV1 | null {
+  const recovery = readSessionUsageLimitRecoveryFromMetadata(metadata);
+  const anyPoolMember = recovery?.runtimeAuthRecoveryAttemptId !== undefined;
+  return recovery && isPendingUsageLimitRecoveryStatus(recovery.status)
+    && matchesCurrentBinding(metadata, recovery.selectedAuth, anyPoolMember)
+    && !matchesCurrentBinding({ connectedServices }, recovery.selectedAuth, anyPoolMember) ? recovery : null;
 }

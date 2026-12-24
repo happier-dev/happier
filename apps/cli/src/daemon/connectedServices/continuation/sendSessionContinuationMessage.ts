@@ -129,21 +129,30 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
   return first && others.every(samePerson) ? first : { kind: 'unknown' };
 }
 
+/** Starts a stopped Session for the message already queued, as that message's own sender. It adds no prompt. */
+async function startQueuedInput(params: SendParams & Readonly<{ localId: string }>): ReturnType<typeof sendSessionMessage> {
+  const sent = await sendSessionMessage({ ...params, pendingAdmissionMode: 'queued_user_input_only' });
+  // A Home without this request refuses it. The message stays queued there, and Send now sends it.
+  return !sent.ok && sent.admissionResult?.status === 'rejected' && sent.admissionResult.code === 'session_input_invalid'
+    ? { ok: true, sessionId: params.idOrPrefix, localId: params.localId, waited: false, suppressed: true } : sent;
+}
+
 /**
  * Sends "Continue where you left off" for the person whose turn stopped. The owner's turn continues as
  * the owner's message; another person's names them, so what was refused to their message stays refused.
  */
 export async function sendSessionContinuationMessage(params: SendParams & Readonly<{ localId: string }>): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, localId, credentials } = params;
+  if (params.pendingAdmissionMode === 'queued_user_input_only') return await startQueuedInput(params);
   const requester = await readContinuedTurnRequester(params);
   if (requester.kind === 'owner') return await sendSessionMessage(params);
   if (requester.kind === 'unknown') {
     logger.infoFile('[ConnectedServices] Continuation not sent: the stopped turn has no single known requester', { sessionId });
-    return { ok: true, sessionId, localId, waited: false, suppressed: true };
+    return await startQueuedInput(params);
   }
   const { pendingAdmissionMode, canAdmitPendingInput, ...message } = params;
   const machineAdmissionTransport = params.machineAdmissionTransport ?? getDaemonMachineAdmissionTransport(configuration.activeServerId);
-  return await sendSessionMessage({
+  const sent = await sendSessionMessage({
     ...message,
     inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester.attribution),
     ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
@@ -152,4 +161,5 @@ export async function sendSessionContinuationMessage(params: SendParams & Readon
       && (!pendingAdmissionMode || !(await listPendingQueueV2DeliveryStatusesFromServer({ token: credentials.token, sessionId }))
         .some(entry => entry.status === 'queued' && entry.localId !== localId)),
   });
+  return sent.ok && sent.suppressed ? await startQueuedInput(params) : sent;
 }

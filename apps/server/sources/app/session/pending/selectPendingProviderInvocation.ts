@@ -157,18 +157,21 @@ export function readPendingSteerCustody(
     return { steerPipelineOpen: heldSteerLocalIds.length > 0 && heldSteerLocalIds.length === unresolved.length, heldSteerLocalIds };
 }
 
+export type PendingExplicitActionsOnlyReason = 'waiting_for_quota_reset' | 'waiting_for_predecessor';
+
 export function selectPendingProviderInvocation(params: Readonly<{
     rows: readonly PendingInvocationCandidate[];
     foregroundState: PendingClaimForegroundState;
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
     steerPipelineOpen?: boolean;
-    explicitActionsOnly?: boolean;
+    /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
+    explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     allowBackgroundSteering?: boolean;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
     if (ordered.length === 0) {
-        return { deferredReason: params.explicitActionsOnly ? 'waiting_for_predecessor' : 'no_pending' };
+        return { deferredReason: params.explicitActionsOnly ?? 'no_pending' };
     }
     const steerPipelineOpen = params.steerPipelineOpen === true;
     if (ordered[0]!.deliveryState === 'delivering' && !steerPipelineOpen) {
@@ -178,14 +181,15 @@ export function selectPendingProviderInvocation(params: Readonly<{
     // Automatic claims remain FIFO. An explicit action instead targets its exact localId and may
     // bypass ordinary or blocked predecessors; any unresolved delivering claim is rejoined before
     // this selector and remains a hard predecessor above, except for the steer pipeline.
-    const actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly);
+    const actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly !== undefined);
     for (const row of ordered) {
         const exactAction = selectExactAction(row, actions);
         if (!exactAction) continue;
         if (steerPipelineOpen && exactAction.providerAction !== 'steer') break;
         return exactAction;
     }
-    if (steerPipelineOpen || params.explicitActionsOnly) return { deferredReason: 'waiting_for_predecessor' };
+    if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
+    if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
 
     let activity: 'idle' | 'active' | 'unknown' | undefined;
     const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();

@@ -862,6 +862,12 @@ function withRuntimeAuthWaitPresentation(intent: RuntimeAuthRecoveryIntent): Run
   };
 }
 
+/** The Session goes on, so the wait it showed has no check left to wait for. Its proof still settles the attempt. */
+function endShownWait(intent: RuntimeAuthRecoveryIntent, shown: RuntimeAuthRecoveryIntent): RuntimeAuthRecoveryIntent {
+  return shown.lastSettledTransition === 'scheduled' && shown.nextRetryAtMs !== null
+    ? withRuntimeAuthWaitPresentation(intent) : intent;
+}
+
 function settleVisibleTransition(
   intent: RuntimeAuthRecoveryIntent,
   transition: Extract<RuntimeAuthRecoveryTransition, 'terminal' | 'recovered'>,
@@ -1189,7 +1195,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return {
               status: 'pending' as const,
               wakeResult: { status: 'waiting' },
-              intent: {
+              intent: endShownWait({
                 ...intent,
                 status: 'resumed_awaiting_proof',
                 nextRetryAtMs: null,
@@ -1213,7 +1219,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                       pendingTargetGeneration: intent.pendingTargetGeneration ?? null,
                       pendingTargetCredentialRevision: intent.pendingTargetCredentialRevision ?? null,
                     }),
-              },
+              }, intent),
             };
           }
           if (disposition?.kind === 'terminal') {
@@ -1352,6 +1358,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           ...(recoveredEvent ? { transcriptEvent: recoveredEvent.transcriptEvent } : {}),
         });
       },
+      onSettled: ({ intent }) => this.wakePendingVisibleEventDrain(intent.sessionId),
       onSuperseded: ({ intent, reason }) => {
         this.#forgetIntent(intent.sessionId, this.#keyForIntent(intent));
         this.#emit({
@@ -1894,6 +1901,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       failurePhase: cleared.failurePhase,
       attemptCount: cleared.attemptCount,
     });
+    this.wakePendingVisibleEventDrain(cleared.sessionId);
     return cleared;
   }
 
@@ -1929,10 +1937,12 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         ) {
           return { intent: current, result: null };
         }
-        const next: RuntimeAuthRecoveryIntent = {
+        const next = endShownWait({
           ...current,
           status: 'resumed_awaiting_proof',
           nextRetryAtMs: null,
+          // This attempt ran outside the timer; the Home keeps the later attempt's facts.
+          attemptCount: current.nextRetryAtMs === null ? current.attemptCount : current.attemptCount + 1,
           lastError: input.expectedPendingTargetCredentialRevision !== undefined
             ? current.lastError
             : 'recovery_unproven_awaiting_provider_outcome',
@@ -1950,11 +1960,14 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 pendingTargetGeneration: current.pendingTargetGeneration ?? null,
                 pendingTargetCredentialRevision: current.pendingTargetCredentialRevision ?? null,
               }),
-        };
+        }, current);
         return { intent: next, result: next };
       },
     });
-    if (awaiting) this.#rememberIntent(awaiting);
+    if (awaiting) {
+      this.#rememberIntent(awaiting);
+      this.wakePendingVisibleEventDrain(awaiting.sessionId);
+    }
     return awaiting;
   }
 
@@ -2109,6 +2122,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       failurePhase: recovered.failurePhase,
       attemptCount: recovered.attemptCount,
     });
+    this.wakePendingVisibleEventDrain(recovered.sessionId);
     return recovered;
   }
 

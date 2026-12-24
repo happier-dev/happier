@@ -643,6 +643,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         deliveryMode: z.optional(z.union([
                             z.literal("external_handoff"),
                             z.literal("continuation_if_no_queued_user_input"),
+                            z.literal("queued_user_input_only"),
                         ])),
                         requestedAction: z.optional(PendingRequestedActionV1Schema),
                         resumeWhenAvailable: z.optional(z.literal(true)),
@@ -660,6 +661,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         deliveryMode: z.optional(z.union([
                             z.literal("external_handoff"),
                             z.literal("continuation_if_no_queued_user_input"),
+                            z.literal("queued_user_input_only"),
                         ])),
                         requestedAction: z.optional(PendingRequestedActionV1Schema),
                         resumeWhenAvailable: z.optional(z.literal(true)),
@@ -716,8 +718,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 : undefined;
             const deliveryMode = requestedDeliveryMode === "external_handoff" ? "external_handoff" as const : undefined;
             const admissionMode = requestedDeliveryMode === "continuation_if_no_queued_user_input"
-                ? "continuation_if_no_queued_user_input" as const
-                : undefined;
+                || requestedDeliveryMode === "queued_user_input_only" ? requestedDeliveryMode : undefined;
             const rawRequestedAction =
                 body && typeof body === "object" && "requestedAction" in body
                     ? (body as { requestedAction?: unknown }).requestedAction
@@ -798,6 +799,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
+            await publishEnqueuedPendingMessage({
+                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
+            });
+
             if (res.suppressed === true) {
                 return reply.send({
                     didWrite: false,
@@ -805,10 +810,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ...toPendingStateJson(res, request.params.runId),
                 });
             }
-
-            await publishEnqueuedPendingMessage({
-                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
-            });
 
             return reply.send({
                 didWrite: res.didWrite,

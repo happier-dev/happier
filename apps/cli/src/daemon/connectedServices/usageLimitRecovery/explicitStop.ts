@@ -4,9 +4,12 @@ import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSession
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop, persistUsageLimitRecoveryFieldDurably } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
+import { readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { DaemonSessionMutationCustody } from "@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody";
 
-export async function persistExplicitSessionStopUsageLimitRecoveryCancellation(
+/** Cancels the wait a Session's own Account keeps at its Home: after an explicit Stop, or when `shouldCancel` says so. */
+export async function cancelStoredSessionUsageLimitWait(
   input: Readonly<{
     credentials: Parameters<
       typeof updateSessionMetadataWithRetry
@@ -14,6 +17,7 @@ export async function persistExplicitSessionStopUsageLimitRecoveryCancellation(
     sessionId: string;
     mutationCustody: Pick<DaemonSessionMutationCustody, 'stage'>;
     resolveAuthorizationHeaders?: Parameters<typeof fetchSessionByIdCompat>[0]['resolveAuthorizationHeaders'];
+    shouldCancel?: (stored: Readonly<{ recovery: SessionUsageLimitRecoveryV1; metadata: Record<string, unknown>; rawSession: RawSessionRecord }>) => Promise<boolean>;
   }>,
 ): Promise<void> {
   const token = input.credentials.token.trim();
@@ -47,6 +51,10 @@ export async function persistExplicitSessionStopUsageLimitRecoveryCancellation(
   const nextMetadata =
     cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop(currentMetadata);
   if (nextMetadata === currentMetadata) return;
+  if (input.shouldCancel) {
+    const recovery = readSessionUsageLimitRecoveryFromMetadata(currentMetadata);
+    if (!recovery || !await input.shouldCancel({ recovery, metadata: currentMetadata, rawSession })) return;
+  }
   const stagingStartedAtMs = Date.now();
   await persistUsageLimitRecoveryFieldDurably({
     sessionId: input.sessionId,

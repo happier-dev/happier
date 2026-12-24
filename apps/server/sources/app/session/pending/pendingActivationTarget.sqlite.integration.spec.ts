@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, beforeAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -13,6 +13,8 @@ import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { removeSessionFollowSource, setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
@@ -428,6 +430,79 @@ describe('exact requester pending activation target (real SQLite)', () => {
         expect(await accepted(laterInput.localId)).toMatchObject({ ok: true, didResolve: false });
         expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
         expect(await db.sessionMessage.count({ where: { sessionId: f.session.id, localId: laterInput.localId } })).toBe(1);
+    });
+
+    it.each(['continuation_if_no_queued_user_input', 'queued_user_input_only'] as const)(
+        'starts a stopped Session for the message that waited through its limit, and never for a person who could not start it (%s)', async deliveryMode => {
+        const f = await fixture();
+        const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.requester.id,
+            accountId: guest.id, accessLevel: 'edit' } });
+        const publishWait = (intentRevision: number, status: 'armed' | 'cleared', dueAtMs: number | null) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
+            sessionId: f.session.id, accountId: f.requester.id, archived: false, intentRevision, wait: { status, dueAtMs } }));
+        // Both messages arrive while the runner is alive, so neither asks for a start. Then the runner is lost.
+        await db.session.update({ where: { id: f.session.id }, data: { active: true } });
+        await publishWait(1, 'armed', Date.now() + 60_000);
+        const waiting = { ...f.input, requestedAction: { v: 1, kind: 'enqueue' } } as const;
+        const guestLocalId = randomUUID();
+        expect(await enqueuePendingMessage({ ...waiting, actorUserId: guest.id, localId: guestLocalId })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: f.session.id }, data: { active: false } });
+        const custodianSocket = createFakeSocket();
+        const connection: ClientConnection = { connectionType: 'machine-scoped', userId: f.custodian.id, machineId: f.selectedMachine.id,
+            socket: custodianSocket as unknown as Socket };
+        const hints = () => vi.mocked(custodianSocket.emit).mock.calls.filter(([, payload]) =>
+            (payload as { type?: string } | undefined)?.type === 'pending-activation-requested').map(([, payload]) => payload);
+        eventRouter.addConnection(connection.userId, connection);
+        try {
+            await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                const continueAfterReset = async (callerId = f.requester.id) => {
+                    const response = await app.inject({ method: 'POST', url: `/v2/sessions/${f.session.id}/pending`,
+                        headers: { 'x-test-user-id': callerId }, payload: { localId: `connected-service-continuation:${randomUUID()}`,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'continue' } } }, messageRole: 'user',
+                            deliveryMode, requestedAction: { v: 1, kind: 'send_now' } } });
+                    expect(response.json()).toMatchObject({ suppressed: true });
+                };
+                if (deliveryMode === 'queued_user_input_only') {
+                    // Nothing waits, and the person wants no prompt of their own after a limit.
+                    await db.sessionPendingMessage.updateMany({ where: { sessionId: f.session.id }, data: { status: 'discarded' } });
+                    await continueAfterReset();
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: f.session.id, status: 'queued' } })).toBe(0);
+                    await db.sessionPendingMessage.updateMany({ where: { sessionId: f.session.id }, data: { status: 'queued' } });
+                }
+                await continueAfterReset();
+                expect(hints()).toEqual([]);
+                await db.session.update({ where: { id: f.session.id }, data: { active: true } });
+                expect(await enqueuePendingMessage(waiting)).toMatchObject({ ok: true });
+                await continueAfterReset();
+                // A runner that is alive takes the message itself.
+                expect(hints()).toEqual([]);
+                await db.session.update({ where: { id: f.session.id }, data: { active: false } });
+                // Asking on behalf of the owner's message doesn't let a guest start the owner's Session.
+                await continueAfterReset(guest.id);
+                expect(hints()).toEqual([]);
+                await continueAfterReset();
+                expect(hints()).toEqual([expect.objectContaining({ target: f.target, requestId: f.input.localId })]);
+                await continueAfterReset();
+                expect(hints()).toHaveLength(1);
+            });
+        } finally { eventRouter.removeConnection(connection.userId, connection); }
+        await publishWait(2, 'cleared', null);
+        const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the selected publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const materialize = () => materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        const delivered: string[] = [];
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const next = await materialize();
+            if (!next.ok || !next.didMaterialize || !next.message?.localId) break;
+            delivered.push(next.message.localId);
+            expect(await resolveAcceptedPendingDelivery({ actorUserId: f.requester.id, sessionId: f.session.id,
+                localId: next.message.localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(delivered).toEqual([guestLocalId, f.input.localId]);
     });
 
     it('keeps target-less predecessor input from becoming foreign publisher authority', async () => {

@@ -5760,6 +5760,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         where: { id: params.sessionId },
         select: withSessionContentSelect({
             active: true,
+            archivedAt: true,
             latestTurnId: true,
             latestTurnStatus: true,
             seq: true,
@@ -6019,7 +6020,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
 
     if (params.mode === 'owner' && params.usageLimitWaitV1) {
         await publishSessionUsageLimitWaitInTx(tx, {
-            sessionId: params.sessionId, accountId: access.sessionOwnerId,
+            sessionId: params.sessionId, accountId: access.sessionOwnerId, archived: current.archivedAt !== null,
             intentRevision: nextMetadataVersion, wait: params.usageLimitWaitV1,
         });
     }

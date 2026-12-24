@@ -28,7 +28,7 @@ export async function backfillOwnedSessionLegacyState(input: Readonly<{
         await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [accountId]);
         const owned = await tx.session.findFirst({
             where: { id: sessionId, accountId },
-            select: { metadataVersion: true, managerNotice: { select: { sessionId: true } }, usageLimitWait: { select: { sessionId: true } } },
+            select: { archivedAt: true, metadataVersion: true, managerNotice: { select: { sessionId: true } }, usageLimitWait: { select: { sessionId: true } } },
         });
         if (!owned) return 'missing' as const;
         const backfillManager = observation.managerChanged && !owned.managerNotice;
@@ -41,7 +41,7 @@ export async function backfillOwnedSessionLegacyState(input: Readonly<{
         }
         if (backfillWait && observation.usageLimitWait) {
             await publishSessionUsageLimitWaitInTx(tx, {
-                accountId, sessionId, intentRevision: owned.metadataVersion, wait: observation.usageLimitWait,
+                accountId, sessionId, archived: owned.archivedAt !== null, intentRevision: owned.metadataVersion, wait: observation.usageLimitWait,
             });
             await markSessionProjectionRecipientsChanged({
                 tx, sessionId, recipientAccountIds: [accountId], hint: { usageLimitWaitChanged: true },

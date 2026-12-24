@@ -173,7 +173,6 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
   it.each([
     { interruption: 'none' as const, resumePromptMode: 'standard' as const, status: 'not_interrupted' },
     { interruption: 'clean_boundary' as const, resumePromptMode: 'standard' as const, status: 'not_interrupted' },
-    { interruption: 'provider_failed_turn' as const, resumePromptMode: 'off' as const, status: 'disabled' },
   ])('does not enqueue for $status', async ({ interruption, resumePromptMode, status }) => {
     const sendMessage = vi.fn();
     const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials, sendMessage });
@@ -186,6 +185,19 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
       resumePromptMode,
     })).resolves.toEqual({ status });
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('asks only for the queued message when the person turned resume prompts off', async () => {
+    const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+      ok: true as const, sessionId: 'session-1', localId: input.localId ?? 'missing', waited: false, suppressed: true as const,
+    }));
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials,
+      sendMessage: sendMessage as typeof import('@/session/services/sendSessionMessage').sendSessionMessage });
+    await expect(dispatcher.enqueueInterruptedOriginContinuation({ sessionId: 'session-1', attemptId: 'attempt-1',
+      interruptedOriginId: 'failure-boundary-1', interruption: 'provider_failed_turn', resumePromptMode: 'off',
+    })).resolves.toEqual({ status: 'disabled' });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ pendingAdmissionMode: 'queued_user_input_only' }));
   });
 
   it('keeps account-switch continuation neutral before handing the row to Pending', async () => {

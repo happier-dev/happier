@@ -80,7 +80,8 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCompactSessionListRowFixture,
     createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, SESSION_USAGE_LIMIT_WAITS_PATH_V1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { settleLostRuntimeAuthUsageLimitWait } from '../connectedServices/usageLimitRecovery/settleLostRuntimeAuthUsageLimitWait';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -98,6 +99,7 @@ import { writePrivateOwnerFile } from '../privateBearerFile';
 import { readAccountChangesCursor } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1, sessionManagerNoticeAcknowledgementPathV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -379,6 +381,113 @@ describe('bootstrapMachineSyncRuntime', () => {
             }
         });
     });
+    it('ends only the wait whose recovery this computer lost when the daemon reconnects', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'bootstrap-wait-reconnect-' }, async ({ homeDir }) => {
+            const machineId = 'wait-machine';
+            const lostSession = 'c123456789012345678901234';
+            const presentSession = 'c123456789012345678901235';
+            const accountId = 'wait-account';
+            const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+            const runtimeAuth = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now,
+                recover: async () => { throw new Error('Reconnect must not probe linked waits'); } });
+            await runtimeAuth.beginClassifiedFailure({ reportId: 'runtime-auth:still-present',
+                sessionId: presentSession, switchesThisTurn: 0,
+                classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture',
+                    groupId: null, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+            const retained = runtimeAuth.readForSession(presentSession);
+            expect(retained).toHaveLength(1);
+            const makeRow = (id: string, attemptId: string, latestTurnStatus: 'failed' | 'completed' = 'failed') => {
+                const recovery: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', issueFingerprint: id, armedAtMs: 1,
+                    resetAtMs: null, nextCheckAtMs: null, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+                    resumePromptMode: 'off', selectedAuth: { kind: 'native' }, runtimeAuthRecoveryAttemptId: attemptId };
+                const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+                    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                    metadata: { machineId, flavor: 'codex', sessionUsageLimitRecoveryV1: recovery }, agentState: null });
+                return createSessionRecordFixture({ id, active: false, latestTurnStatus, metadataLayoutVersion: 1,
+                    encryptionMode: 'plain', ownerAccountId: accountId, metadata: fields.sharedMetadata.ciphertext,
+                    ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null });
+            };
+            const rows = new Map([
+                // A later turn doesn't end this wait either: only its lost recovery could.
+                [lostSession, makeRow(lostSession, 'lost-attempt', 'completed')],
+                [presentSession, makeRow(presentSession, retained[0]!.attemptId)],
+            ]);
+            const writes: unknown[] = [];
+            const app = fastify();
+            app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+            app.get(SESSION_USAGE_LIMIT_WAITS_PATH_V1, async () => ({ waits: [...rows.keys()].map(sessionId => ({
+                sessionId, intentRevision: 7, status: 'armed', dueAtMs: null,
+            })), nextCursor: null }));
+            app.get('/v2/sessions', async () => ({ sessions: [], nextCursor: null, hasNext: false }));
+            app.get('/v2/sessions/:sessionId', async request => ({ session: rows.get((request.params as { sessionId: string }).sessionId) }));
+            app.patch('/v2/sessions/:sessionId', async request => {
+                const { sessionId } = request.params as { sessionId: string };
+                const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
+                if (patch.mode !== 'owner') throw new Error('Expected an owner patch');
+                const row = rows.get(sessionId)!;
+                writes.push({ sessionId, wait: patch.usageLimitWaitV1 });
+                row.metadata = patch.sharedMetadata.ciphertext;
+                row.ownerMetadata = patch.ownerMetadata;
+                row.metadataVersion += 1;
+                return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+                    agentState: { version: row.agentStateVersion } };
+            });
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
+            const { createDaemonSessionMutationCustody } = await vi.importActual<
+                typeof import('../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody')
+            >('../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody');
+            const custody = createDaemonSessionMutationCustody({ credentials });
+            let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
+            const transport = { ...createApiMachineTransportFixture(),
+                setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
+                listPendingRequesterSessionBootstraps: async () => [],
+                connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
+                updateDaemonState: vi.fn(async () => 'published' as const), updateMachineMetadata: vi.fn(async () => 'published' as const),
+            };
+            const runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId,
+                machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+                credentials, preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
+                filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+                createConnectedApiMachine: () => transport as unknown as ConnectedApiMachineForBootstrap,
+                attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+                startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+                spawnSession: async () => { throw new Error('Reconnect must not spawn linked waits'); },
+                stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_wait_home', machineId }),
+                getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                    features: { sessions: { enabled: true, usageLimitRecovery: { enabled: true } } },
+                    capabilities: { serverIdentity: { serverIdentityId: 'srv_wait_home' } },
+                }) }), loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+                directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+                connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
+                daemonSessionMutationCustody: custody,
+                settleLostRuntimeAuthUsageLimitWait: sessionId => settleLostRuntimeAuthUsageLimitWait({ sessionId, credentials,
+                    mutationCustody: custody, recordedRecoveries: runtimeAuth, machine: { id: machineId, host: 'host', homeDir } }),
+            });
+            try {
+                if (!connectOptions?.onConnect) throw new Error('Machine connect callback missing');
+                await connectOptions.onConnect();
+                await expect.poll(() => writes, { message: 'lost Runtime Auth wait cancellation write' }).toMatchObject([
+                    { sessionId: lostSession, wait: { status: 'cleared', dueAtMs: null } },
+                ]);
+                expect(tryDecryptSessionOwnerMetadataView({ credentials, rawSession: rows.get(lostSession)!,
+                    accountEncryptionMode: 'plain' })?.sessionUsageLimitRecoveryV1).toMatchObject({
+                    status: 'cancelled', runtimeAuthRecoveryAttemptId: 'lost-attempt',
+                });
+                expect(tryDecryptSessionOwnerMetadataView({ credentials, rawSession: rows.get(presentSession)!,
+                    accountEncryptionMode: 'plain' })?.sessionUsageLimitRecoveryV1).toMatchObject({
+                    status: 'waiting', runtimeAuthRecoveryAttemptId: retained[0]!.attemptId,
+                });
+            } finally {
+                runtimeAuth.dispose();
+                await retireMachineSyncRuntimeAttempt(runtime);
+                await custody.close();
+                restoreHttp();
+                await app.close();
+            }
+        });
+    });
+
     it.each(['accepted', 'stopped', 'denied', 'busy', 'idle_host', 'storage_retry', 'unknown_retry'] as const)('admits a Discussion receiver original before local resume (%s)', async state => {
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-discussion-' }, async ({ homeDir }) => {
             const accountId = 'discussion-account';

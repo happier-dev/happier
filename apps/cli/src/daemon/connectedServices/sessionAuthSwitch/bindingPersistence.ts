@@ -1,8 +1,10 @@
 import { projectProviderObservedAccountMetadata } from './providerObservedAccountMetadata';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata, writeConnectedServiceMaterializationIdentityV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
-import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { CatalogAgentId } from '@/agent/catalog/types';
+import { readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { generateConnectedServiceMaterializationIdentityV1 } from "@/daemon/connectedServices/materialization/identity";
@@ -19,7 +21,7 @@ export async function persistSessionConnectedServiceBindings(
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
   }> & (Readonly<{ normalizedBindings: ConnectedServiceBindingsV2; providerObservedAccount?: never; isCurrent?: never }>
     | Readonly<{ normalizedBindings?: never; providerObservedAccount: Readonly<{ serviceId: import('@happier-dev/protocol').ConnectedAccountServiceKey; groupId: string; profileId: string }>; isCurrent: () => boolean | Promise<boolean> }>),
-): Promise<void> {
+): Promise<Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>> {
   const rawSession = await fetchSessionByIdCompat({ reason: 'session-control',
     token: input.token,
     sessionId: input.sessionId,
@@ -27,6 +29,7 @@ export async function persistSessionConnectedServiceBindings(
   if (!rawSession) {
     throw new Error('session_not_found');
   }
+  let endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null = null;
   await updateSessionMetadataWithRetry({
     token: input.token,
     credentials: input.credentials,
@@ -57,8 +60,12 @@ export async function persistSessionConnectedServiceBindings(
       const materializationIdentity =
         input.connectedServiceMaterializationIdentityV1 ??
         readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
+      // The old account's reset no longer matters to a Session that moved to another account.
+      const endedWait = readUsageLimitWaitOfReplacedAccount(metadata, projected.connectedServices);
+      endedUsageLimitWait = endedWait;
       const nextMetadata = {
         ...projected,
+        ...(endedWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
         connectedServicesUpdatedAt: Math.max(Date.now(), existingUpdatedAt + 1),
       };
       return materializationIdentity
@@ -69,6 +76,7 @@ export async function persistSessionConnectedServiceBindings(
         : nextMetadata;
     },
   });
+  return { endedUsageLimitWait };
 }
 
 export function selectConnectedServiceCredentialBindingIntentsForPersist(

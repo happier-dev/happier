@@ -111,6 +111,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   readonly #clearOnSuccess: boolean;
   readonly #onDelayed: ((input: { sessionId: string; intent: TIntent; retryAtMs: number; reason: string }) => void) | null;
   readonly #onExhausted: ((input: { sessionId: string; intent: TIntent; lastError: string | null }) => void) | null;
+  readonly #onSettled: ((input: { sessionId: string; intent: TIntent }) => void) | null;
   readonly #onSuperseded: ((input: { sessionId: string; intent: TIntent; reason: string | null }) => void) | null;
   readonly #exhaustAfterWait: boolean;
   readonly #honorTimerNotBefore: boolean;
@@ -139,6 +140,8 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     clearOnSuccess?: boolean;
     onDelayed?: (input: { sessionId: string; intent: TIntent; retryAtMs: number; reason: string }) => void;
     onExhausted?: (input: { sessionId: string; intent: TIntent; lastError: string | null }) => void;
+    /** After an attempt went on without proof, or ended for good; the other outcomes have their own callback. */
+    onSettled?: (input: { sessionId: string; intent: TIntent }) => void;
     onSuperseded?: (input: { sessionId: string; intent: TIntent; reason: string | null }) => void;
     exhaustAfterWait?: boolean;
     honorTimerNotBefore?: boolean;
@@ -172,6 +175,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     this.#clearOnSuccess = deps.clearOnSuccess ?? false;
     this.#onDelayed = deps.onDelayed ?? null;
     this.#onExhausted = deps.onExhausted ?? null;
+    this.#onSettled = deps.onSettled ?? null;
     this.#onSuperseded = deps.onSuperseded ?? null;
     this.#exhaustAfterWait = deps.exhaustAfterWait ?? true;
     this.#honorTimerNotBefore = deps.honorTimerNotBefore ?? false;
@@ -692,6 +696,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
 
     if (recovery.status === 'pending') {
       if (!await this.#replaceIfCurrent(input.sessionId, checking, recovery.intent, effectClaimToken)) return { status: 'inactive' };
+      this.#onSettled?.({ sessionId: input.sessionId, intent: recovery.intent });
       return recovery.wakeResult ?? { status: 'pending' };
     }
 
@@ -726,6 +731,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       const cancelled = this.#markCancelled(terminal);
       if (!await this.#replaceIfCurrent(input.sessionId, checking, cancelled, effectClaimToken)) return { status: 'inactive' };
       this.#clearTimer(input.sessionId);
+      this.#onSettled?.({ sessionId: input.sessionId, intent: cancelled });
       return recovery.wakeResult ?? { status: 'terminal' };
     }
 

@@ -15,6 +15,10 @@ import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry
 import * as processIdentity from '@/daemon/processIdentity';
 import { ApiClient } from '@/api/api';
 import type { UserMessage } from '@/api/types';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import type { StoredCredentials } from '@/persistence';
+import type { SessionMcpSelectionV1 } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
+import { projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -30,13 +34,18 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
   homeServerIdentityId: string;
   control?: Parameters<typeof startDaemonControlServer>[0];
   initialMessage?: UserMessage;
+  protectedSession?: Readonly<{ client: ApiSessionClient; credentials: StoredCredentials; mcpSelection: SessionMcpSelectionV1 }>;
   persistTurnMutation?: (mutation: SessionTurnMutationV1) => Promise<void>;
   beforeDaemonHttpRequest?: (operation: AgentRuntimeDaemonServiceRequestV1['operation']) => Promise<void>;
 }>) {
   const { fixture: h, homeServerIdentityId: home, initialMessage } = input;
-  const credentials = h.installedCredentials;
+  const credentials = input.protectedSession?.credentials ?? h.installedCredentials;
   if (!credentials) throw new Error('Installed runtime omitted ordinary owner custody');
-  const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
+  const target = { kind: 'agent' as const, identity: { pluginId: 'acme.project-launch', localId: 'agent' } };
+  const snapshot = input.protectedSession ? readSessionHostRequesterSettingsContext(projectSessionHostRequesterSettings({
+    accountId: h.requester.bootstrap.attribution.accountId, serverId: h.requester.bootstrap.attribution.serverId,
+    homeServerIdentityId: home, sessionId: h.sessionId, versionFloor: 0,
+  }, h.requester.bootstrap.accountSettingsContext, target)) : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
   const command = `${process.execPath} ${join(h.f.directory, '.runner-snapshots', 'conversation-runner', 'index.mjs')}`;
   Object.assign(h.runner, { snapshotIdentity: 'snapshot:conversation-runner', processCommandHash: hashProcessCommand(command) });
   h.tracked.processCommandHash = h.runner.processCommandHash;
@@ -88,7 +97,7 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
   let stop: (() => Promise<void>) | undefined;
   const assistant: string[] = [];
   const transcriptSequences = new Map<string, number>();
-  const session = createMutableApiSessionClientFixture({ sessionId: h.sessionId,
+  const session = input.protectedSession?.client ?? createMutableApiSessionClientFixture({ sessionId: h.sessionId,
     serverBinding: { serverId: h.f.bootstrap.attribution.serverId, serverUrl: 'https://session-home.test' },
     metadata: createTestMetadata({ path: h.cwd, machineId: 'machine', permissionMode: 'default',
       mcpSelectionV1: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }),
@@ -135,8 +144,11 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
     },
   });
   const api = await ApiClient.create(credentials);
-  const outcome = runHostSessionRuntime({ ...plan.opts, accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
+  const outcome = runHostSessionRuntime({ ...plan.opts, accountSettingsContext: snapshot ? { ...snapshot, whenRefreshed: null } : null }, {
     ...plan.config, pluginRuntimeRegistryLease: h.plugin.lease,
+    ...(input.protectedSession ? { resolvedMcpServers: {}, augmentSessionMetadata: metadata => ({
+      ...(plan.config.augmentSessionMetadata?.(metadata) ?? metadata), mcpSelectionV1: input.protectedSession!.mcpSelection,
+    }) } : {}),
     processLifecycleOwnership: 'caller',
     // The inputless startup-refusal probe explicitly opens the native runtime.
     ...(initialMessage ? {} : { startRuntimeBeforeFirstPrompt: true }),

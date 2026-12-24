@@ -166,7 +166,7 @@ export async function publishEnqueuedPendingMessage(params: Readonly<{
     result: EnqueuePendingMessageResult;
 }>): Promise<void> {
     const { result: res, sessionId, actorUserId, executionRunId } = params;
-    if (!res.ok || res.suppressed === true) return;
+    if (!res.ok || res.suppressed === true && !res.activationTarget) return;
     await emitPendingChanged({
         sessionId,
         changedByAccountId: actorUserId,
@@ -174,7 +174,7 @@ export async function publishEnqueuedPendingMessage(params: Readonly<{
         pendingBlockedCount: res.pendingBlockedCount,
         pendingVersion: res.pendingVersion,
         ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
-        meaningfulActivityAt: res.terminal === true ? undefined : res.meaningfulActivityAt,
+        meaningfulActivityAt: res.terminal === true || res.suppressed === true ? undefined : res.meaningfulActivityAt,
         recipientCursors: res.recipientCursors,
         ...("activationTarget" in res && res.activationTarget
             ? { activationTarget: res.activationTarget }

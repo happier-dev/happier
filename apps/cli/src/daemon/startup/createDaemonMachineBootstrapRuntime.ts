@@ -275,6 +275,8 @@ export function createDaemonMachineBootstrapRuntime(
     publicProfileRefreshHandle?: BootstrapRuntime['publicProfileRefreshHandle'];
     cancelConnectedServiceRuntimeAuthRecovery?: BootstrapRuntime['cancelConnectedServiceRuntimeAuthRecovery'];
     checkRuntimeAuthUsageLimitRecovery?: BootstrapRuntime['checkRuntimeAuthUsageLimitRecovery'];
+    settleLostRuntimeAuthUsageLimitWait?: BootstrapRuntime['settleLostRuntimeAuthUsageLimitWait'];
+    ownsProtectedSessionUsageLimitRecovery?: BootstrapRuntime['ownsProtectedSessionUsageLimitRecovery'];
     wakeRuntimeAuthRecoveryPresentation?: BootstrapRuntime['wakeRuntimeAuthRecoveryPresentation'];
     retryTemporaryThrottleNow?: BootstrapRuntime['retryTemporaryThrottleNow'];
     readTemporaryThrottleRecovery?: BootstrapRuntime['readTemporaryThrottleRecovery'];
@@ -1160,6 +1162,12 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.checkRuntimeAuthUsageLimitRecovery
       ? { checkRuntimeAuthUsageLimitRecovery: params.checkRuntimeAuthUsageLimitRecovery }
+      : {}),
+    ...(params.settleLostRuntimeAuthUsageLimitWait
+      ? { settleLostRuntimeAuthUsageLimitWait: params.settleLostRuntimeAuthUsageLimitWait }
+      : {}),
+    ...(params.ownsProtectedSessionUsageLimitRecovery
+      ? { ownsProtectedSessionUsageLimitRecovery: params.ownsProtectedSessionUsageLimitRecovery }
       : {}),
     ...(params.wakeRuntimeAuthRecoveryPresentation
       ? { wakeRuntimeAuthRecoveryPresentation: params.wakeRuntimeAuthRecoveryPresentation }

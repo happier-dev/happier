@@ -1145,9 +1145,9 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     }));
   });
 
-  it('does not auto-resume inactive check-now when persisted recovery disables resume prompts', async () => {
+  it('pauses the wait after asking for the queued message when persisted recovery disables resume prompts', async () => {
     const checkNow = vi.fn(async () => ({ ok: true, status: 'ready' }));
-    const resumeInactiveSessionWhenReady = vi.fn(async () => true);
+    const resumeInactiveSessionWhenReady = vi.fn(async (): Promise<{ status: 'disabled' }> => ({ status: 'disabled' }));
     const recovery = {
       v: 1,
       status: 'waiting',
@@ -1162,7 +1162,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       selectedAuth: { kind: 'native', serviceId: 'openai-codex' },
     };
 
-    await expect(routeSessionUsageLimitRecoveryCheckNow({
+    const check = () => routeSessionUsageLimitRecoveryCheckNow({
       token: 'token',
       credentials: createCredentials(),
       sessionId: 'sess_off',
@@ -1175,14 +1175,22 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       callLiveSessionRpc: vi.fn(),
       resolveAdapter: vi.fn(async () => ({ checkNow })),
       resumeInactiveSessionWhenReady,
-    })).resolves.toMatchObject({ ok: true, status: 'ready', sessionId: 'sess_off',
+    });
+    await expect(check()).resolves.toMatchObject({ ok: true, status: 'ready', sessionId: 'sess_off',
       metadata: { sessionUsageLimitRecoveryV1: { status: 'paused', resumePromptMode: 'off', nextCheckAtMs: null } },
     });
 
     expect(stageUsageLimitRecoveryMutation).toHaveBeenCalledWith(expect.objectContaining({
       op: { kind: 'set', value: expect.objectContaining({ status: 'paused', resumePromptMode: 'off', nextCheckAtMs: null }) },
     }));
-    expect(resumeInactiveSessionWhenReady).not.toHaveBeenCalled();
+    expect(resumeInactiveSessionWhenReady).toHaveBeenCalledOnce();
+    // The start failed: the wait stays, so the next check asks again.
+    resumeInactiveSessionWhenReady.mockRejectedValueOnce(new Error('Home unavailable'));
+    stageUsageLimitRecoveryMutation.mockClear();
+    await expect(check()).rejects.toThrow('Home unavailable');
+    expect(stageUsageLimitRecoveryMutation).toHaveBeenLastCalledWith(expect.objectContaining({
+      op: { kind: 'set', value: expect.objectContaining({ status: 'waiting', resumePromptMode: 'off' }) },
+    }));
   });
 
   it('resumes an inactive local session with persisted ready metadata when resume prompts are enabled', async () => {

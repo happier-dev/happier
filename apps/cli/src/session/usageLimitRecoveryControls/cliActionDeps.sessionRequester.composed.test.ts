@@ -113,6 +113,17 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
       localActionContext: { externalActionExecutionAuthorization: { binding: { actionId, accountId: 'owner' } } } });
   });
 
+  it.each(controls.filter(([, , input]) => !('operation' in input)))('takes %s to the Machine as the same requester when a live runner leaves its wait to its daemon', async (actionId, method, input) => {
+    active = true;
+    vi.spyOn(sessionRpc, 'callSessionRpc').mockResolvedValueOnce({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>(async () => ({ ok: true, status: 'waiting', sessionId }));
+    const result = await createExecutor(invoke).execute(actionId as ActionId, { sessionId, ...input }, sessionRequesterContext(actionId));
+    expect(result).toMatchObject({ ok: true, result: { ok: true, status: 'waiting', sessionId } });
+    expect(invoke.mock.calls.map(([called]) => called)).toEqual([method]);
+    expect(invoke.mock.calls[0]![2]).toMatchObject({ admissionResult: { ok: true },
+      localActionContext: { externalActionExecutionAuthorization: { binding: { actionId, accountId: 'owner' } } } });
+  });
+
   it.each(controls)('refuses another person\'s %s before opening the Session as the installed Account', async (actionId, _method, input) => {
     const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
     const context = sessionRequesterContext(actionId);

@@ -30,7 +30,8 @@ import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAut
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
-import { createConnectedServiceContinuationHandler } from './switchRecovery';
+import { createConnectedServiceSwitchDeferralQueue } from '../sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import { createConnectedServiceContinuationHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from './switchRecovery';
 import { USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from './continuationResumePrompt';
 
 // HTTP is the process boundary. Keep issue validation, continuation identity,
@@ -58,6 +59,8 @@ const recovery: SessionUsageLimitRecoveryV1 = {
   lastProbeError: null, resumePromptMode: 'standard',
   selectedAuth: { kind: 'profile', serviceId, profileId: 'account-1' },
 };
+
+const postedModes = () => http.post.mock.calls.map(([, body]) => body.deliveryMode);
 
 function storedInput(accountId: string | null, seq = 4, stored: Partial<SessionMessageV1> = {}) {
   return createTurnInputFixture({ seq, ...(accountId ? { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
@@ -280,10 +283,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post).not.toHaveBeenCalled();
     policyAvailable = true;
     await continueAfterSwitch(switched);
-    expect(http.post).not.toHaveBeenCalled();
+    expect(http.post.mock.lastCall?.[1]).toMatchObject({ deliveryMode: 'queued_user_input_only' });
     resumePromptMode = 'standard';
     await continueAfterSwitch(switched);
-    expect(http.post).toHaveBeenCalledOnce();
+    expect(http.post.mock.lastCall?.[1]).toMatchObject({ deliveryMode: 'continuation_if_no_queued_user_input' });
   });
   it.each([
     { observedAt: 90, ownMessage: true }, { observedAt: 150, ownMessage: true },
@@ -418,16 +421,19 @@ describe('continueSessionAfterUsageLimitReset', () => {
       const read = http.get.getMockImplementation()!;
       http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
         ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued' }] } } : read(url));
+      http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
       expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
       expect(admitted).not.toHaveBeenCalled();
+      expect(postedModes()).toEqual(['queued_user_input_only']);
     });
 
     it.each([
       ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
       ['nothing says whom the turn worked for', []],
-    ] as const)('sends nothing when %s', async (_case, inputs) => {
+    ] as const)('adds no prompt when %s, and starts only the message already waiting', async (_case, inputs) => {
+      http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
       expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toEqual({ status: 'suppressed' });
-      expect(http.post).not.toHaveBeenCalled();
+      expect(postedModes()).toEqual(['queued_user_input_only']);
       expect(admitted).not.toHaveBeenCalled();
     });
 
@@ -438,6 +444,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
       const stoppedWithoutMessage = (meta: Record<string, unknown>, inputs: readonly ReturnType<typeof storedInput>[] = [], stored: Partial<SessionMessageV1> = {},
         asked?: ReturnType<typeof storedInput>) => {
         const input = fixture({}, inputs);
+        // The Home stores nothing for this request; it only starts what is queued.
+        const accept = http.post.getMockImplementation()!;
+        http.post.mockImplementation(async (url, body) => body.deliveryMode === 'queued_user_input_only'
+          ? { status: 200, data: { didWrite: false, terminal: false, suppressed: true } } : accept(url, body));
         const read = http.get.getMockImplementation()!;
         const row = { ...createTurnFailureMarkerFixture('canonical-failed-turn', meta), ...stored };
         http.get.mockImplementation(async (url: string) => {
@@ -478,16 +488,43 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ] as const)('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }: Partial<SessionMessageV1>) => {
         expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs, inputAdmissionReceipt ? { inputAdmissionReceipt } : {})))
           .toEqual({ status: 'suppressed' });
-        expect(http.post).not.toHaveBeenCalled();
+        expect(postedModes()).toEqual(['queued_user_input_only']);
       });
 
-      it('sends nothing when the person it worked for isn\u2019t known', async () => {
+      it('adds no prompt when the person it worked for isn\u2019t known', async () => {
         const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf(null) });
         expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
-        expect(http.post).not.toHaveBeenCalled();
+        expect(postedModes()).toEqual(['queued_user_input_only']);
         expect(admitted).not.toHaveBeenCalled();
       });
     });
+  });
+
+  // The handler the daemon gives a switch by hand, on real Session facts.
+  it.each(['hot_applied', 'restart_requested'] as const)('goes on at once after a switch by hand ended a wait, as that wait was set (%s)', async action => {
+    const switched = (endedWait?: SessionUsageLimitRecoveryV1) => createConnectedServiceContinuationHandler({ credentials,
+      interruptedOriginId: null, resumePromptMode: 'standard', customResumePrompt: 'Pick up the work',
+      resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input,
+        interruptedSessionId: sessionId, turnDeferralQueue: createConnectedServiceSwitchDeferralQueue({ disableDeferral: false }) }),
+    })({ sessionId, attemptId: 'by-hand', action, switchReason: 'manual', ...(endedWait ? { endedWait } : {}) });
+    const prompts = () => http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.content.v.content.text]);
+    fixture({ active: action === 'hot_applied' });
+    await switched();
+    expect(prompts()).toEqual([]);
+    await switched(recovery);
+    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Continue where you left off']]);
+    http.post.mockClear();
+    await switched({ ...recovery, resumePromptMode: 'custom' });
+    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Pick up the work']]);
+    http.post.mockClear();
+    await switched({ ...recovery, resumePromptMode: 'off' });
+    expect(postedModes()).toEqual(['queued_user_input_only']);
+    http.post.mockClear();
+    for (const moved of [{ archivedAt: 1 }, { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'in_progress' as const }]) {
+      fixture(moved);
+      await switched(recovery).catch(() => undefined);
+    }
+    expect(prompts()).toEqual([]);
   });
 
   it.each([0, 1_000, 4_000])('continues the same failed turn after a %i ms reset-clock change', async driftMs => {
@@ -705,7 +742,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ? { status: 200, data: { session: { ...input.rawSession, metadata: JSON.stringify(freshMetadata) } } } : read(url));
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: currentRecovery,
       customResumePrompt: 'Continue from the authoritative custom mode' })).toEqual({ status: 'disabled' });
-    expect(http.post).not.toHaveBeenCalled();
+    expect(postedModes()).toEqual(['queued_user_input_only']);
   });
 
   it('reads current policy at continuation and leaves an unreadable policy retryable', async () => {
@@ -726,7 +763,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post).not.toHaveBeenCalled();
     policyAvailable = true;
     expect(await continueSessionAfterUsageLimitReset(continuation)).toEqual({ status: 'disabled' });
-    expect(http.post).not.toHaveBeenCalled();
+    expect(postedModes()).toEqual(['queued_user_input_only']);
   });
 
   it('does not continue after the qualified Session account binding changes', async () => {
@@ -798,15 +835,27 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post).not.toHaveBeenCalled();
   });
 
-  it('waits until the reset and honors disabled continuation', async () => {
+  it('waits until the reset, then starts only the queued message when resume prompts are off', async () => {
     const input = fixture();
     expect(await continueSessionAfterUsageLimitReset({ ...input, nowMs: 199 })).toEqual({ status: 'not_ready' });
+    expect(await continueSessionAfterUsageLimitReset({ ...input, nowMs: 199, recovery: { ...recovery, resumePromptMode: 'off' } }))
+      .toEqual({ status: 'not_ready' });
+    expect(http.post).not.toHaveBeenCalled();
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: { ...recovery, resumePromptMode: 'off' } }))
       .toEqual({ status: 'disabled' });
-    const unownedRecovery = { ...recovery, runtimeAuthRecoveryAttemptId: undefined };
+    const unownedRecovery = { ...recovery, issueFingerprint: 'usage-limit:claude:interrupted-turn:100:200', runtimeAuthRecoveryAttemptId: undefined };
     input.metadata.sessionUsageLimitRecoveryV1 = { ...input.metadata.sessionUsageLimitRecoveryV1, ...unownedRecovery, resumePromptMode: 'off' };
+    input.rawSession.metadata = JSON.stringify(input.metadata);
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: unownedRecovery }))
       .toEqual({ status: 'disabled' });
-    expect(http.post).not.toHaveBeenCalled();
+    expect(postedModes()).toEqual(['queued_user_input_only', 'queued_user_input_only']);
+    // The Session went on or was archived meanwhile: nothing is asked.
+    expect(await continueSessionAfterUsageLimitReset({ ...fixture({ latestTurnStatus: 'completed' }), recovery: unownedRecovery }))
+      .toEqual({ status: 'superseded' });
+    expect(http.post).toHaveBeenCalledTimes(2);
+    // An older Home doesn't know the request; the message stays queued and nothing is tried again.
+    http.post.mockRejectedValue(Object.assign(new Error('Bad request'), { isAxiosError: true, response: { status: 400, data: { error: 'invalid-params' } } }));
+    expect(await continueSessionAfterUsageLimitReset({ ...fixture(), recovery: { ...recovery, resumePromptMode: 'off' } }))
+      .toEqual({ status: 'disabled' });
   });
 });

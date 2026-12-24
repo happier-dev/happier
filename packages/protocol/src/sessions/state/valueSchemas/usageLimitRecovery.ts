@@ -105,6 +105,17 @@ export const SessionUsageLimitRecoveryV1Schema = lazyZodSchema(() => z.strictObj
   }));
 export type SessionUsageLimitRecoveryV1 = z.infer<typeof SessionUsageLimitRecoveryV1Schema>;
 
+export function isPendingUsageLimitRecoveryStatus(status: SessionUsageLimitRecoveryStatusV1): boolean {
+  return status === 'armed' || status === 'waiting' || status === 'checking';
+}
+
+/** A wait holds the Session's messages only while a check is due that can end it; after a failed check none is. */
+export function doesUsageLimitWaitHoldMessagesV1(
+  wait: Readonly<{ armed: boolean; dueAtMs: number | bigint | null }> | null | undefined,
+): boolean {
+  return wait?.armed === true && wait.dueAtMs !== null;
+}
+
 /** Presentation only: never carries selected credential/profile identities or resume configuration. */
 export const SessionUsageLimitRecoveryDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.pick(SessionUsageLimitRecoveryV1Schema, {

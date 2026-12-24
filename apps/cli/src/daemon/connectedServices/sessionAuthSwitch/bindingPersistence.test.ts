@@ -19,9 +19,10 @@ const bindings = { v: 2 as const, bindingsByServiceId: { [serviceId]: {
 const credentials = { token: 'account-projection-test', encryption: null };
 const plainCurrentness = { mode: 'plain', version: 1, signingKeyFingerprint: null,
   contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
-function fixture() {
+function fixture(recovery?: Record<string, unknown>) {
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
-    metadata: { path: '/repo', host: 'host', connectedServices: bindings }, agentState: null });
+    metadata: { path: '/repo', host: 'host', connectedServices: bindings,
+      ...(recovery ? { sessionUsageLimitRecoveryV1: recovery } : {}) }, agentState: null });
   return { id: 'sess_applied_account', encryptionMode: 'plain', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1,
     metadataVersion: 1, agentState: null, agentStateVersion: 1, dataEncryptionKey: null,
@@ -67,7 +68,31 @@ describe('applied account metadata persistence', () => {
     http.currentness.mockImplementation(async () => { current = false; return plainCurrentness; });
     await expect(persistSessionConnectedServiceBindings({ token: credentials.token, credentials, sessionId: initial.id,
       providerObservedAccount: { serviceId, groupId: 'pool', profileId: 'observed' }, isCurrent: async () => current,
-    })).resolves.toBeUndefined();
+    })).resolves.toEqual({ endedUsageLimitWait: null });
     expect(http.patch).not.toHaveBeenCalled();
+  });
+  it('ends the wait for the old account when the Session moves to another one, and only then', async () => {
+    const waiting = { v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+      armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+      selectedAuth: { kind: 'group', serviceId, groupId: 'pool', profileId: 'fallback' } };
+    const other = { v: 2 as const, bindingsByServiceId: { [serviceId]: {
+      source: 'connected' as const, selection: 'profile' as const, profileId: 'other' } } };
+    const persist = async (recovery: Record<string, unknown>, normalizedBindings: typeof bindings | typeof other) => {
+      http.patch.mockClear();
+      const initial = fixture(recovery);
+      http.read.mockResolvedValue(initial);
+      const { endedUsageLimitWait: ended } = await persistSessionConnectedServiceBindings({ token: credentials.token, credentials,
+        sessionId: initial.id, normalizedBindings });
+      const { patch, metadata } = readPatch(0);
+      return { recovery: metadata.sessionUsageLimitRecoveryV1, wait: patch.usageLimitWaitV1, ended };
+    };
+    expect(await persist(waiting, bindings)).toMatchObject({ recovery: { status: 'waiting', nextCheckAtMs: 5_000 }, wait: undefined, ended: null });
+    expect(await persist(waiting, other)).toMatchObject({ recovery: { status: 'cancelled', nextCheckAtMs: null },
+      wait: { status: 'cleared', dueAtMs: null }, ended: { issueFingerprint: waiting.issueFingerprint, resumePromptMode: 'standard' } });
+    // A pool's own recovery moves to another member by itself; only leaving the pool ends its wait.
+    const linked = { ...waiting, runtimeAuthRecoveryAttemptId: 'attempt' };
+    const otherMember = { v: 2 as const, bindingsByServiceId: { [serviceId]: { ...bindings.bindingsByServiceId[serviceId], profileId: 'second' } } };
+    expect(await persist(linked, otherMember)).toMatchObject({ recovery: { status: 'waiting' }, wait: undefined });
+    expect(await persist(linked, other)).toMatchObject({ recovery: { status: 'cancelled' }, wait: { status: 'cleared' } });
   });
 });

@@ -1,4 +1,4 @@
-import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SessionUsageLimitRecoveryV1Schema, isPendingUsageLimitRecoveryStatus } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 
 type UsageLimitRecoveryIdentity = Pick<
@@ -6,9 +6,7 @@ type UsageLimitRecoveryIdentity = Pick<
     'issueFingerprint' | 'armedAtMs' | 'runtimeAuthRecoveryAttemptId'
 >;
 
-export function isPendingUsageLimitRecoveryStatus(status: SessionUsageLimitRecoveryV1['status']): boolean {
-    return status === 'armed' || status === 'waiting' || status === 'checking';
-}
+export { isPendingUsageLimitRecoveryStatus };
 
 /**
  * Canonical lifecycle identity. Legacy/non-runtime records retain tuple identity,

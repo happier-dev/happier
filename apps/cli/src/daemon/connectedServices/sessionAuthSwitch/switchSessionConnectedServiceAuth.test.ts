@@ -16,6 +16,7 @@ import {
   type ConnectedServiceAuthGroupV1,
   type ConnectedServiceBindingsV2,
   type ConnectedServiceMaterializationIdentityV1,
+  type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 import { CODEX_PLUGIN } from '@happier-dev/plugins-codex/manifest';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -1180,6 +1181,44 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: () => {},
       request: { sessionId: 'sess_idle', agentId: 'claude', bindings: bindings('new-profile') },
     })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
+  });
+
+  it.each(['stopped', 'running, applied in place', 'running, restarted'] as const)('goes on with the new account when a Session was waiting for the old one (%s)', async state => {
+    const waiting: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', resumePromptMode: 'off', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+      armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+      selectedAuth: { kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'old-profile' } };
+    const switchWaiting = async (endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null, dryRun = false, fails = false) => {
+      const order: string[] = [];
+      const result = await switchSessionConnectedServiceAuth({
+        core: createCore(), dryRun,
+        postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+        getChildren: () => state === 'stopped' ? [] : [{ ...trackedSession(), happySessionId: 'sess_waiting' }],
+        resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
+        api: { listConnectedServiceProfiles: async () => ({ serviceId: 'happier.agent.claude/anthropic',
+          profiles: [{ profileId: 'new-profile', status: 'connected' }] }) },
+        resolveContinuity: async () => ({ mode: state === 'running, applied in place' ? 'hot_apply' : 'restart_rematerialize' }),
+        restartSession: async () => { order.push('restart'); },
+        persistSessionBindings: async () => { order.push('persist'); return { endedUsageLimitWait }; },
+        hotApply: async () => { order.push('apply'); return { ok: true }; },
+        registerHotApplyTargets: () => {},
+        emitSessionEvent: () => {},
+        continueAfterRuntimeAuthSwitch: async input => {
+          if (fails) throw new Error('Home unavailable');
+          order.push(`continue ${input.sessionId} ${input.endedWait?.issueFingerprint} ${input.endedWait?.resumePromptMode}`);
+        },
+        request: { sessionId: 'sess_waiting', agentId: 'claude', bindings: bindings('new-profile') },
+      });
+      // The account did change: a continuation that could not be sent is a warning beside that.
+      expect(result).toMatchObject({ ok: true, action: { stopped: 'metadata_updated',
+        'running, applied in place': 'hot_applied', 'running, restarted': 'restart_requested' }[state],
+      warnings: fails ? ['connected_service_switch_continuation_not_sent'] : [] });
+      return order;
+    };
+    const applied = { stopped: [], 'running, applied in place': ['apply'], 'running, restarted': ['restart'] }[state];
+    expect(await switchWaiting(waiting)).toEqual(['persist', ...applied, `continue sess_waiting ${waiting.issueFingerprint} off`]);
+    expect((await switchWaiting(null)).filter(step => step.includes(waiting.issueFingerprint))).toEqual([]);
+    expect(await switchWaiting(waiting, false, true)).toEqual(['persist', ...applied]);
+    expect(await switchWaiting(waiting, true)).toEqual([]);
   });
 
   it('preserves a qualified Connected Account service through inactive Session switching', async () => {

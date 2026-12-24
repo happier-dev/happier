@@ -4,6 +4,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import type { PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
@@ -804,6 +805,7 @@ export class ApiSessionClient extends EventEmitter {
     private readPromptLibraryAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
     private sessionRuntimeControlsSettled = false;
     private readonly usageLimitRecoveryRuntime: ReturnType<typeof createSessionUsageLimitRecoveryRuntime>;
+    private ownerRuntimeFactsPublisher: PublishSessionOwnerRuntimeFacts | undefined;
     private nativeUsageLimitReadiness: SessionRuntimeControls['checkUsageLimitRecoveryNow'] | null = null;
     readonly executionRuns: HappyMcpExecutionRunService;
     /** Existing native runtime accessor installed by applyRunnerMcpSessionContext. */
@@ -1986,7 +1988,11 @@ export class ApiSessionClient extends EventEmitter {
             currentMachineId: options.localMachineId ?? null,
             ...(options.machineAdmissionTransport ? { machineAdmissionTransport: options.machineAdmissionTransport } : {}),
             getMetadata: () => this.getMetadataSnapshot(),
-            updateMetadata: update => this.updateMetadata(update),
+            updateMetadata: async update => {
+                await this.updateMetadata(update);
+                // The Home may have held messages for the wait this write ended.
+                this.wakePendingMaterialization();
+            },
             runRequest: operation => this.runSessionRequest(operation),
             readContext: async () => await this.runSessionRequest(async () => {
                 const credentials = await this.readCurrentOwnerCredentials();
@@ -2006,6 +2012,15 @@ export class ApiSessionClient extends EventEmitter {
                 return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token) ? snapshot.settings : null;
             }),
             isFeatureEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: this.transport.serverUrl }),
+            daemonOwner: {
+                keepsWait: () => this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata(),
+                publish: async fact => {
+                    if (!this.ownerRuntimeFactsPublisher) throw new Error('usage_limit_wait_daemon_unavailable');
+                    await this.ownerRuntimeFactsPublisher({ usageLimitRecovery: fact });
+                    // The Home may have held messages for the wait this write ended.
+                    this.wakePendingMaterialization();
+                },
+            },
             readNativeReadiness: request => this.nativeUsageLimitReadiness?.(request)
                 ?? { ok: false, errorCode: 'unsupported_session_runtime_method' },
         });
@@ -2946,6 +2961,11 @@ export class ApiSessionClient extends EventEmitter {
             '[session]',
             'session_runtime_control_capabilities',
         );
+    }
+
+    /** The daemon route for owner facts this runner can't write itself; the runtime host provides it once the Agent is open. */
+    bindOwnerRuntimeFactsPublisher(publish: PublishSessionOwnerRuntimeFacts): void {
+        this.ownerRuntimeFactsPublisher = publish;
     }
 
     hasOwnerMetadataAuthority(): boolean {
@@ -5157,7 +5177,7 @@ export class ApiSessionClient extends EventEmitter {
                     void this.usageLimitRecoveryRuntime.observeFailure(mutation.issue)
                         .catch(this.usageLimitRecoveryRuntime.reportError);
                 } else if (mutation.action === 'complete' || mutation.action === 'cancel') {
-                    void this.usageLimitRecoveryRuntime.observeSupersession()
+                    void this.usageLimitRecoveryRuntime.observeSupersession(mutation)
                         .catch(this.usageLimitRecoveryRuntime.reportError);
                 }
             }).finally(() => {
@@ -5165,7 +5185,7 @@ export class ApiSessionClient extends EventEmitter {
             })
             : persistedUpdate.then(() => {
                 if (mutation.action === 'begin') {
-                    void this.usageLimitRecoveryRuntime.observeSupersession()
+                    void this.usageLimitRecoveryRuntime.observeSupersession(mutation, publication)
                         .catch(this.usageLimitRecoveryRuntime.reportError);
                 }
             });

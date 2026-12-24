@@ -702,6 +702,8 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
     attemptId: string;
   }>) => Promise<unknown> | unknown;
   checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery;
+  settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
+  ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   wakeRuntimeAuthRecoveryPresentation?: (sessionId?: string) => void;
   setDaemonServerWorkOnline?: (online: boolean) => void;
   onMachineConnectionOnline?: () => void | Promise<void>;
@@ -1563,10 +1565,11 @@ export async function bootstrapMachineSyncRuntime(
             readiness,
             customResumePrompt: (account?.settings ?? getActiveAccountSettingsSnapshot()?.settings)?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
           }) : false,
-        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, runCheckNow }) => {
+        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, probeIfUnscheduled, runCheckNow }) => {
           await inactiveUsageLimitRecoveryCheckOwner.schedule({
             sessionId,
             recovery,
+            probeIfUnscheduled,
             runCheckNow,
             scheduler: inactiveUsageLimitRecoveryScheduler,
           });
@@ -1591,6 +1594,12 @@ export async function bootstrapMachineSyncRuntime(
         },
         ...(params.cancelConnectedServiceRuntimeAuthRecovery
           ? { cancelConnectedServiceRuntimeAuthRecovery: params.cancelConnectedServiceRuntimeAuthRecovery }
+          : {}),
+        ...(params.settleLostRuntimeAuthUsageLimitWait
+          ? { settleLostRuntimeAuthUsageLimitWait: params.settleLostRuntimeAuthUsageLimitWait }
+          : {}),
+        ...(params.ownsProtectedSessionUsageLimitRecovery
+          ? { ownsProtectedSessionUsageLimitRecovery: params.ownsProtectedSessionUsageLimitRecovery }
           : {}),
         ...(params.checkRuntimeAuthUsageLimitRecovery
           ? { checkRuntimeAuthUsageLimitRecovery: params.checkRuntimeAuthUsageLimitRecovery }
@@ -2082,6 +2091,8 @@ export async function bootstrapMachineSyncRuntime(
           readWait: readExactUsageLimitWait,
           runInAccount: run => runWithServerHttpBaseUrl(followHome.serverUrl, run),
           runCheckNow: machineRpcLifecycleRegistration.probeInactiveUsageLimitRecovery,
+          ...(params.settleLostRuntimeAuthUsageLimitWait
+            ? { settleLostRuntimeAuthUsageLimitWait: params.settleLostRuntimeAuthUsageLimitWait } : {}),
         });
       const recoverUsageLimitWaits = async (): Promise<void> => {
         let cursor: string | undefined;

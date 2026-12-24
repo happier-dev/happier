@@ -375,7 +375,8 @@ export type PendingQueueWriteBody = Readonly<(
 ) & Readonly<{
     usageTimingV1?: UsageTimingBoundsV1 | null;
     targetMachineId?: string;
-    deliveryMode?: 'continuation_if_no_queued_user_input';
+    /** After an interruption: the queued message goes first. `queued_user_input_only` starts that one and stores nothing itself. */
+    deliveryMode?: 'continuation_if_no_queued_user_input' | 'queued_user_input_only';
     /** Host-derived only. Account/plugin authors never receive this value. */
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     followSources?: SessionPendingEnqueueByMachineRequestV1['followSources'];

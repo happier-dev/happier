@@ -1,4 +1,3 @@
-import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY,
@@ -11,7 +10,7 @@ import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } 
 import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
-import { resolveUsageLimitRecoverySelectedAuthFromIssue } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
+import { matchesCurrentBinding, resolveUsageLimitRecoverySelectedAuthFromIssue } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
@@ -70,24 +69,6 @@ function matchesAuth(left: SessionUsageLimitRecoveryV1['selectedAuth'], right: S
     && left.groupId === right.groupId && left.profileId === right.profileId;
 }
 
-function matchesCurrentBinding(metadata: Record<string, unknown>, auth: SessionUsageLimitRecoveryV1['selectedAuth']): boolean {
-  if (metadata.connectedServices === undefined) return auth.kind === 'native';
-  const parsed = createStoredReadSchema(ConnectedServiceBindingsV2IngressSchema).safeParse(metadata.connectedServices);
-  if (!parsed.success) return false;
-  if (auth.kind === 'native') {
-    const binding = auth.serviceId ? parsed.data.bindingsByServiceId[auth.serviceId] : undefined;
-    return auth.serviceId
-      ? !binding || binding.source === 'native'
-      : !Object.values(parsed.data.bindingsByServiceId).some((binding) => binding.source !== 'native');
-  }
-  const binding = parsed.data.bindingsByServiceId[auth.serviceId];
-  if (binding?.source !== 'connected') return false;
-  return auth.kind === 'profile'
-    ? binding.selection === 'profile' && binding.profileId === auth.profileId
-    : binding.selection === 'group' && binding.groupId === auth.groupId
-      && (binding.profileId === undefined || binding.profileId === auth.profileId);
-}
-
 function isTerminal(recovery: SessionUsageLimitRecoveryV1): boolean {
   // Unowned backoff controls project ready as paused; daemon-owned paused means recovered.
   return recovery.status === 'cancelled' || recovery.status === 'exhausted'
@@ -117,9 +98,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     const current = currentParsed.data;
     if (isTerminal(current) || !hasSameUsageLimitRecoveryIdentity(current, recovery) || current.resetAtMs !== recovery.resetAtMs
       || !matchesAuth(current.selectedAuth, recovery.selectedAuth)) return { status: 'superseded' };
-    if (current.resumePromptMode === 'off') return { status: 'disabled' };
   }
-  if (!input.resolveResumePromptMode && recovery.resumePromptMode === 'off') return { status: 'disabled' };
 
   const issue = input.rawSession.latestTurnStatus === 'failed'
     ? readLatestUsageLimitFailureIssue(input.rawSession) : null;
@@ -144,8 +123,9 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) return { status: 'not_ready' };
   // The wait may outlive a policy change. A failed policy read remains retryable
   // through the recovery scheduler rather than silently enabling continuation.
-  const resumePromptMode = await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode;
-  if (resumePromptMode === 'off') return { status: 'disabled' };
+  // Off adds no prompt; the message that is already queued still starts a stopped Session.
+  const resumePromptMode = currentParsed.success && currentParsed.data.resumePromptMode === 'off' ? 'off'
+    : await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode;
   const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials: input.credentials,
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}) });
   const enqueued = await dispatcher.enqueueInterruptedOriginContinuation({
@@ -169,7 +149,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
         || source?.groupId !== freshSource?.groupId) return false;
       const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
       return (!current.success && metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] === undefined)
-        || (current.success && !isTerminal(current.data) && current.data.resumePromptMode !== 'off'
+        || (current.success && !isTerminal(current.data) && (resumePromptMode === 'off' || current.data.resumePromptMode !== 'off')
         && current.data.armedAtMs <= recovery.armedAtMs
         && (!current.data.runtimeAuthRecoveryAttemptId || current.data.runtimeAuthRecoveryAttemptId === recovery.runtimeAuthRecoveryAttemptId));
     },

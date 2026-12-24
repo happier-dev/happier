@@ -405,6 +405,8 @@ export type MachineRpcHandlerDeps = Readonly<{
   cancelInactiveSessionUsageLimitRecoveryCheck?: CancelInactiveSessionUsageLimitRecoveryCheck;
   readInactiveSessionUsageLimitRecovery?: ReadInactiveSessionUsageLimitRecovery;
   cancelConnectedServiceRuntimeAuthRecovery?: CancelConnectedServiceRuntimeAuthRecovery;
+  settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
+  ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
   currentMachineId?: string;
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
@@ -593,6 +595,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       cancelInactiveSessionUsageLimitRecoveryCheck: params.deps?.cancelInactiveSessionUsageLimitRecoveryCheck,
       readInactiveSessionUsageLimitRecovery: params.deps?.readInactiveSessionUsageLimitRecovery,
       cancelConnectedServiceRuntimeAuthRecovery: params.deps?.cancelConnectedServiceRuntimeAuthRecovery,
+      settleLostRuntimeAuthUsageLimitWait: params.deps?.settleLostRuntimeAuthUsageLimitWait,
+      ownsProtectedSessionUsageLimitRecovery: params.deps?.ownsProtectedSessionUsageLimitRecovery,
       retryTemporaryThrottleNow: params.deps?.retryTemporaryThrottleNow,
       currentMachineId: params.deps?.currentMachineId,
       ...(params.deps?.currentMachineId ? { machineActionDirectTargetTransport: {

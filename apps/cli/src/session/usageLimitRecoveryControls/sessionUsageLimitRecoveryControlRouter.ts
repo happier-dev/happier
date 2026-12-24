@@ -610,25 +610,27 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     const waitingForProvider = operation === 'check_now' && normalizedProbe.ok && normalizedProbe.status === 'waiting'
       && resultMetadataFromProbe === null;
     const nowMs = Date.now();
+    // Off sends no prompt, but a queued message may still have to start a stopped Session first.
+    const pausesNow = normalizedProbe.ok && normalizedProbe.status === 'ready' && resumePromptMode === 'off' && !params.resumeInactiveSessionWhenReady;
     const retryAtMs = retryAfterMs === null ? null : nowMs + retryAfterMs;
     const preparedResult = normalizedProbe.ok && probeRecovery
       && (normalizedProbe.status === 'ready' || normalizedProbe.status === 'waiting')
       ? { ...normalizedProbe, metadata: { ...probeMetadata,
         [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...probeRecovery, resumePromptMode,
-          status: normalizedProbe.status === 'ready' && resumePromptMode === 'off' ? 'paused' : 'waiting',
+          status: pausesNow ? 'paused' : 'waiting',
           resetAtMs: waitingForProvider ? retryAtMs
             : normalizedProbe.status === 'waiting' && probeRecovery.resetAtMs === null ? retryAtMs
             : probeRecovery.resetAtMs,
           nextCheckAtMs: normalizedProbe.status === 'ready'
-            ? resumePromptMode === 'off' ? null : nowMs
+            ? pausesNow ? null : nowMs
             : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
         } } }
       : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
     const result = await applyAdapterMetadataResult(params, preparedResult);
     const resultMetadata = readMetadataResult(result);
     const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
-    if (normalizedResult.ok && normalizedResult.status === 'ready' && resumePromptMode !== 'off'
-      && params.resumeInactiveSessionWhenReady) {
+    if (normalizedResult.ok && normalizedResult.status === 'ready' && params.resumeInactiveSessionWhenReady
+      && (resumePromptMode !== 'off' || probeRecovery)) {
       const supersededBeforeResume = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent);
       if (supersededBeforeResume?.ok === false) {
         return operation === 'consume_reset_credit'
@@ -639,20 +641,21 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
         rawSession: params.rawSession, metadata: resultMetadata ?? context.metadata,
         ...(!timedAdapter || liveProbeResult ? { readiness: 'provider_ready' as const } : {}) });
       const continuationStatus = typeof resumed === 'boolean'
-        ? resumed ? 'continued' : 'runtime_unavailable' : resumed.status;
+        ? resumed ? 'continued' : resumePromptMode === 'off' ? 'disabled' : 'runtime_unavailable' : resumed.status;
       if (continuationStatus === 'superseded' && operation === 'consume_reset_credit') {
         return reportResetLifecycleChange(normalizedResult, 'session_usage_limit_recovery_control_issue_mismatch');
       }
-      if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded') {
+      if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded'
+        || continuationStatus === 'disabled') {
+        const settledStatus = continuationStatus === 'disabled' ? 'paused' : 'cancelled';
         const settledMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
           const currentRecovery = parseRecoveryIntent(currentMetadata) ?? (resultMetadata ? parseRecoveryIntent(resultMetadata) : null);
           return !currentRecovery ? currentMetadata : { ...currentMetadata,
-            [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...currentRecovery, status: 'cancelled', nextCheckAtMs: null } };
+            [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...currentRecovery, status: settledStatus, nextCheckAtMs: null } };
         });
-        return { ...normalizedResult, status: continuationStatus === 'continued' ? 'resumed' : 'cancelled',
+        return { ...normalizedResult, status: continuationStatus === 'continued' ? 'resumed' : settledStatus === 'paused' ? 'ready' : 'cancelled',
           metadata: settledMetadata ?? resultMetadata };
       }
-      if (continuationStatus === 'disabled') return result;
       const retryMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
         const current = parseRecoveryIntent(currentMetadata);
         return !current || current.status === 'cancelled' || current.status === 'exhausted' ? currentMetadata : {

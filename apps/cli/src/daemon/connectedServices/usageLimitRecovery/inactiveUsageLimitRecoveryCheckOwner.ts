@@ -39,6 +39,8 @@ type RestoreSessionCommonInput = Readonly<{
   getServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
   isCurrent: () => boolean;
   runCheckNow: (sessionId: string) => Promise<unknown>;
+  /** A connected account's recovery owns its wait; its owner ends one that this computer has lost. */
+  settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
 }>;
 
 type RestoreSessionInput = RestoreSessionCommonInput & Readonly<{ sessionId: string; signal?: AbortSignal }>;
@@ -48,18 +50,18 @@ async function readRestorableSessionRecord(
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse,
 ): Promise<
   | Readonly<{ status: 'ready'; recovery: SessionUsageLimitRecoveryV1; active: boolean; interrupted: boolean }>
-  | Readonly<{ status: 'stale' | 'unavailable' }>
+  | Readonly<{ status: 'stale' | 'unavailable' | 'linked' }>
 > {
   if (!input.isCurrent()) return { status: 'stale' };
   if (rawSession.id !== input.sessionId
-    || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null
-    || rawSession.latestTurnStatus === 'completed' || rawSession.latestTurnStatus === 'cancelled') return { status: 'stale' };
+    || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null) return { status: 'stale' };
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode });
   if (!metadata) return { status: 'unavailable' };
   const recovery = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
-  if (!recovery.success || !isPendingUsageLimitRecoveryStatus(recovery.data.status)
-    || recovery.data.runtimeAuthRecoveryAttemptId) return { status: 'stale' };
+  if (!recovery.success || !isPendingUsageLimitRecoveryStatus(recovery.data.status)) return { status: 'stale' };
+  if (recovery.data.runtimeAuthRecoveryAttemptId) return { status: 'linked' };
+  if (rawSession.latestTurnStatus === 'completed' || rawSession.latestTurnStatus === 'cancelled') return { status: 'stale' };
   const locality = readSessionOwnerLocality({ metadata, rawSession });
   if (!locality || !await resolveMachineControlLocalityProof({ credentials: input.credentials,
     sessionMachineId: locality.machineId, sessionHost: locality.host, sessionHomeDir: locality.homeDir,
@@ -75,7 +77,7 @@ async function readRestorableSessionRecord(
 
 async function readRestorableSession(input: RestoreSessionInput): Promise<
   | Readonly<{ status: 'ready'; recovery: SessionUsageLimitRecoveryV1; active: boolean; interrupted: boolean }>
-  | Readonly<{ status: 'stale' | 'unavailable' }>
+  | Readonly<{ status: 'stale' | 'unavailable' | 'linked' }>
 > {
   if (!input.isCurrent()) return { status: 'stale' };
   const serverFeaturesSnapshot = input.getServerFeaturesSnapshot();
@@ -111,6 +113,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
   const schedule = async (input: Readonly<{
     sessionId: string;
     recovery: SessionUsageLimitRecoveryV1;
+    probeIfUnscheduled?: boolean;
     runCheckNow: () => Promise<unknown>;
     scheduler: UsageLimitRecoveryScheduler;
   }>): Promise<void> => {
@@ -141,6 +144,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
     if (!currentRunner || currentRunner.mutationSequence <= mutationSequence) {
       runnersBySessionId.set(input.sessionId, runner);
     }
+    if (input.probeIfUnscheduled && fresh.nextCheckAtMs === null) await input.scheduler.checkNow({ sessionId: input.sessionId });
   };
 
   const restoreReadySession = async (input: RestoreSessionInput & Readonly<{ runInAccount: <T>(run: () => T) => T }>, initial: Extract<Awaited<ReturnType<typeof readRestorableSession>>, { status: 'ready' }>): Promise<void> => {
@@ -242,6 +246,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
             return;
           }
           if (initial.status === 'unavailable') throw new Error('usage_limit_recovery_context_unavailable');
+          if (initial.status === 'linked') await input.settleLostRuntimeAuthUsageLimitWait?.(watch.sessionId);
           if (initial.status === 'ready') await restoreReadySession({ ...target, signal: lifetimeSignal }, initial);
         } catch (error) {
           if (projectedWaits.get(watch.sessionId) === tracked) clearProjectedWait(watch.sessionId, scheduler);

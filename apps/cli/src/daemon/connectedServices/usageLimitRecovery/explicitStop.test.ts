@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from './explicitStop';
+import { cancelStoredSessionUsageLimitWait } from './explicitStop';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -11,7 +11,7 @@ it('waits for the Stop requester authorization before reading the encryption mod
     ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
     : { status: 404, data: { error: 'Session not found' } });
   const stage = vi.fn(async () => {});
-  const stop = (headers: Record<string, string> | null) => persistExplicitSessionStopUsageLimitRecoveryCancellation({
+  const stop = (headers: Record<string, string> | null) => cancelStoredSessionUsageLimitWait({
     credentials: { token: 'token', encryption: null },
     sessionId: 'session-1',
     mutationCustody: { stage },

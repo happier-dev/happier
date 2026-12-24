@@ -18,6 +18,7 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { resolvePendingMessagesPresentationByRecipient } from './pendingMessageVisualState';
 import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClipping';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -2961,6 +2962,28 @@ describe('PendingMessagesTranscriptBlock', () => {
             .toBe('Queued. Waiting for the current work to finish');
         expect(screen.findByTestId('pendingMessages.pendingAffordance:later')?.props.accessibilityLabel)
             .toBe('Queued. Waiting for an earlier message');
+    });
+
+    it.each(['native', 'connected', 'failed check'] as const)('says a message waits for the Session limit and when it resets (%s)', async kind => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const resetAtMs = Date.now() + 2 * 60 * 60_000;
+        sessionValue = { active: false, presence: 'offline', thinking: false, metadata: { sessionUsageLimitRecoveryV1: {
+            v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:codex:turn-1:1:no-reset', armedAtMs: 1,
+            resetAtMs, nextCheckAtMs: kind === 'failed check' ? null : resetAtMs, attemptCount: 0, maxAttempts: 3, lastProbeError: null, selectedAuth: { kind: 'native' },
+            // The Home does not hold messages once no check is due.
+            ...(kind === 'connected' ? { runtimeAuthRecoveryAttemptId: 'attempt-1' } : {}) } } };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [queuedMessage('head', 0), queuedMessage('later', 1),
+                { ...queuedMessage('urgent', 2), pendingRequestedAction: { v: 1, kind: 'send_now' } }],
+            discardedMessages: [],
+        }));
+        const label = (id: string) => screen.findByTestId(`pendingMessages.pendingAffordanceLabel:${id}`)?.props.children;
+
+        expect(label('head')).toBe(kind === 'failed check' ? 'Queued'
+            : `Waiting for usage limit reset · resets ${formatMoment(resetAtMs, Date.now())}`);
+        expect(label('later')).toBe('Queued');
+        expect(label('urgent')).not.toContain('usage limit');
     });
 
     it.each([false, true])('keeps queue-wide blocked context for assistive tech (split transcript rows: %s)', async (splitRows) => {

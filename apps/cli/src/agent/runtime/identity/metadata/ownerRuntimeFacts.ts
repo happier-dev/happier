@@ -35,7 +35,14 @@ import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionStateUsageLimitRecoveryValueSchema,
+  readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryFieldIntoMetadata';
+import { isPendingUsageLimitRecoveryStatus } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { matchesCurrentBinding } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 import { clearTerminalControlServiceabilityProjection } from '@/daemon/startup/terminalControlServiceabilityProjection';
 import { TERMINAL_MODES } from '@/terminal/runtime/terminalConfig';
 import type { Metadata } from '@/api/types';
@@ -89,6 +96,15 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     truncation: z.optional(asHostProtocolZod(SessionWorkStateTruncationV1Schema)),
     transcriptSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   })),
+  /** The wait this runner's limit started, or the new turn that ends one; the daemon keeps the wait. */
+  usageLimitRecovery: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('set'), value: asHostProtocolZod(SessionStateUsageLimitRecoveryValueSchema) }),
+    z.strictObject({
+      kind: z.literal('supersede'),
+      turnId: asHostProtocolZod(TurnIdSchema),
+      observedAt: z.number().check(z.int(), z.nonnegative()),
+    }),
+  ])),
   /** The Agent's compact activity headlines; both keys are replaced together. */
   activityHeadline: z.optional(asHostProtocolZod(SessionActivityHeadlineBundleV1Schema)),
   /** Ranges a conversation rollback just removed; the daemon appends them. */
@@ -198,7 +214,36 @@ export function applySessionNativeResumeIdentity(
   return applyProviderSessionIdSessionMetadata(metadata, { metadataKey, value: identity.providerSessionId });
 }
 
-export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionOwnerRuntimeFacts): Metadata {
+type PublishedTurn = Pick<RawSessionRecord, 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt'>;
+
+/** The runner holds no owner key, so the wait it reports is compared with the Session's stored accounts and Home's own turn here. */
+function applyUsageLimitRecoveryFact(
+  metadata: Metadata,
+  fact: NonNullable<SessionOwnerRuntimeFacts['usageLimitRecovery']>,
+  publishedTurn: PublishedTurn | undefined,
+): Metadata {
+  const key = SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY;
+  if (fact.kind === 'set') {
+    // A connected account's own recovery keeps that account's wait.
+    if (!matchesCurrentBinding(metadata, fact.value.selectedAuth)) return metadata;
+    return mergeUsageLimitRecoveryFieldIntoMetadata({ latestMetadata: metadata, candidateMetadata: { [key]: fact.value } }) as Metadata;
+  }
+  const status = publishedTurn?.latestTurnStatus;
+  if (publishedTurn?.latestTurnId !== fact.turnId
+    || status !== 'in_progress' && status !== 'completed' && status !== 'cancelled'
+    || (publishedTurn.latestTurnStatusObservedAt ?? -1) < fact.observedAt) return metadata;
+  const wait = readSessionUsageLimitRecoveryFromMetadata(metadata);
+  if (!wait || wait.runtimeAuthRecoveryAttemptId || !isPendingUsageLimitRecoveryStatus(wait.status)
+    || wait.armedAtMs >= fact.observedAt) return metadata;
+  return mergeUsageLimitRecoveryFieldIntoMetadata({ latestMetadata: metadata, baseMetadata: metadata, mode: 'cancel',
+    candidateMetadata: { [key]: { ...wait, status: 'cancelled', nextCheckAtMs: null } } }) as Metadata;
+}
+
+export function applySessionOwnerRuntimeFacts(
+  current: Metadata,
+  facts: SessionOwnerRuntimeFacts,
+  publishedTurn?: PublishedTurn,
+): Metadata {
   let metadata = current;
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
@@ -222,6 +267,7 @@ export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionO
   if (sessionConfigOptionsV1) next = applySessionControlsMetadata(next, { sessionConfigOptionsState: sessionConfigOptionsV1 });
   if (facts.nativeModes) next = applySessionRuntimeModes(next, facts.nativeModes.agentId, facts.nativeModes);
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
+  if (facts.usageLimitRecovery) next = applyUsageLimitRecoveryFact(next, facts.usageLimitRecovery, publishedTurn);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
   if (facts.activityHeadline) next = applySessionActivityHeadlines(next, facts.activityHeadline);
   if (facts.capabilitySelectionApply) next = applyCapabilitySelectionApply(next, facts.capabilitySelectionApply);

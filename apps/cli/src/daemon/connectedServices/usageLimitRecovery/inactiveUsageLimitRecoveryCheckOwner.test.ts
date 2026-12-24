@@ -54,6 +54,19 @@ it('cancels the session-wide active recovery generation and retires its runner a
   expect(owner.hasRunner('session-stop')).toBe(false);
 });
 
+it('asks once at once about a limit without a reset time only for a running Session whose wait the daemon keeps', async () => {
+  const owner = createInactiveUsageLimitRecoveryCheckOwner();
+  const scheduler = owner.createScheduler({ nowMs: () => 1_000 });
+  const unknown = { ...recovery('unknown-reset', 900), resetAtMs: null, nextCheckAtMs: null };
+  const parked = vi.fn(async () => ({ status: 'waiting' }));
+  await owner.schedule({ sessionId: 'stopped', recovery: unknown, runCheckNow: parked, scheduler });
+  const asked = vi.fn(async () => ({ status: 'waiting' }));
+  await owner.schedule({ sessionId: 'running', recovery: { ...unknown, issueFingerprint: 'running' }, probeIfUnscheduled: true, runCheckNow: asked, scheduler });
+  scheduler.dispose();
+  expect(parked).not.toHaveBeenCalled();
+  expect(asked).toHaveBeenCalledOnce();
+});
+
 it('preserves B runner when B commits after A observation and removes it only after exact B cancellation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-inactive-usage-cancel-cas-'));
   try {

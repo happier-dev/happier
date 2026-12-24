@@ -4,10 +4,11 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import {
   SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY,
   SessionUsageLimitRecoveryV1Schema,
+  isPendingUsageLimitRecoveryStatus,
   type SessionUsageLimitWaitStateV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
-import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus } from './mergeUsageLimitRecoveryIntent';
+import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryIntent';
 
 const recoverySchema = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema);
 
@@ -15,7 +16,7 @@ export function projectUsageLimitWait(value: unknown): SessionUsageLimitWaitStat
   if (value == null) return { status: 'cleared', dueAtMs: null };
   const recovery = recoverySchema.safeParse(value);
   if (!recovery.success) return undefined;
-  return !recovery.data.runtimeAuthRecoveryAttemptId && isPendingUsageLimitRecoveryStatus(recovery.data.status)
+  return isPendingUsageLimitRecoveryStatus(recovery.data.status)
     ? { status: 'armed', dueAtMs: recovery.data.nextCheckAtMs } : { status: 'cleared', dueAtMs: null };
 }
 

@@ -983,6 +983,12 @@ export class ApiMachineClient {
 
     getLiveWorkProducer() { return this.liveWorkProducer; }
 
+    /** Schedule the wait a running Session just had saved at its Home, as this computer does at its start. */
+    async restoreSessionAccountUsageLimitRecovery(sessionId: string): Promise<void> {
+        if (this.projectionSchedulingClosed) return;
+        await this.rpcLifecycleRegistrations.at(-1)?.restoreSessionAccountUsageLimitRecovery(sessionId);
+    }
+
     /** Borrow the requester already held by this installed Workflow controller. */
     captureExecutionRunWorkflowRequester(runId: string): ReturnType<NonNullable<MachineRpcLifecycleRegistration['captureExecutionRunWorkflowRequester']>> {
         if (this.projectionSchedulingClosed) return null;

@@ -1448,6 +1448,9 @@ async function runHostedSessionRuntime(
         runtimeActivityProjection = null;
       }
     }
+    if (ownerRuntimeFactsPublisher && previousSession?.sessionId === newSession.sessionId) {
+      newSession.bindOwnerRuntimeFactsPublisher?.(ownerRuntimeFactsPublisher);
+    }
     await newSession.activateDurableMutationDelivery();
     if (previousSession && previousSession.sessionId !== newSession.sessionId) {
       currentSessionPresentationHost?.retire();
@@ -3679,6 +3682,7 @@ async function runHostedSessionRuntime(
     skillsDelivered,
   } = resolveHostSessionRuntimeFactoryResult(createdRuntime);
   ownerRuntimeFactsPublisher = publishOwnerRuntimeFacts;
+  if (publishOwnerRuntimeFacts) session.bindOwnerRuntimeFactsPublisher?.(publishOwnerRuntimeFacts);
   const hookRuntime = (nativeRuntime ?? runtime) as HostSessionRuntimeHookRuntime;
   const idleCompactionCapability = hookRuntime.readSessionCompactionCapability?.()?.idle;
   const idleCompactionPreference = resolveSessionIdleCompactionSeed({
