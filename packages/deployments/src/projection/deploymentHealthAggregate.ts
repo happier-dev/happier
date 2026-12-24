@@ -169,6 +169,8 @@ type ProjectionInput = Readonly<{
     observations: readonly Observation[];
     savedChecks?: readonly DeploymentSavedCheckObservationV1[];
     savedChecksUnavailable?: boolean;
+    /** The platform's own answer that the serving version is no longer running. It has no Machine members. */
+    platformDown?: boolean;
 }>;
 
 export function projectDeploymentHealthAggregateV1(input: ProjectionInput,
@@ -188,7 +190,7 @@ export function deploymentHealthSavedCheckCauseV1(aggregate: DeploymentEnvironme
  * finite re-observation before it can recover, whereas order/carrier edits
  * preserve the same admitted member facts.
  */
-export function projectDeploymentHealthFactsV1({ environment, targetLink, observations, savedChecks, savedChecksUnavailable }: ProjectionInput,
+export function projectDeploymentHealthFactsV1({ environment, targetLink, observations, savedChecks, savedChecksUnavailable, platformDown }: ProjectionInput,
     previous?: DeploymentEnvironmentHealthAggregateV1): Readonly<{
         aggregate: DeploymentEnvironmentHealthAggregateV1;
         leadingCause: DeploymentHealthLeadingCauseV1 | null;
@@ -288,7 +290,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     const edgeUnreachable = edge.some(value => value.expectedDown !== 'stop' && value.status === 'down');
     const expectedStop = rows.some(member => member.evidence.some(value => value.expectedDown === 'stop'));
     const n = rows.length;
-    const runtimeStatus: DeploymentHealthStatusV1 = n === 0 ? 'unknown'
+    const runtimeStatus: DeploymentHealthStatusV1 = n === 0 ? platformDown ? 'down' : 'unknown'
         : edgeUnreachable || down === n ? 'down'
             : down > 0 || degraded > 0 || expectedStop ? 'degraded' : unknown > 0 ? 'unknown' : 'up';
     const environmentSavedChecks = savedChecks?.flatMap(({ environmentId, ...check }): DeploymentSavedCheckSummaryV1[] =>

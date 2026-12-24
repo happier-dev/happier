@@ -2203,6 +2203,12 @@ native settlement stays with the rollout owner. Reassigned controllers cannot bo
 installation's receipt custody; that retained-operation recovery boundary remains
 separate from future-controller selection.
 
+`deployments.observation.get` with `deploymentId` and `live: true` asks a platform
+once what that deployment is doing now and returns it as `receipt.liveState`; the
+settled receipt is never rewritten. The App asks when an Environment page opens and
+when its serving version changes, and shows a failed answer as health **Down**.
+Nothing watches a platform between those reads, so an alert needs a saved check.
+
 An admitted Pages or Vercel Deploy Action returns its accepted operation address
 and consumes the exact committed terminal Receipt on the existing host invalidation
 stream. After a daemon restart, adoption of the saved source opens retained

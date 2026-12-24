@@ -19,7 +19,9 @@ export function deploymentEnvironmentHealthBasisV1(detail: DeploymentEnvironment
         detail.environment.ingress?.kind === 'edgeCaddy' ? [link?.revision, detail.environment.controllerMachineId,
             detail.environment.ingress.edgeMachineId] : null,
         link?.members.filter(member => member.state === 'active')
-        .map(member => JSON.stringify([member.machineId, member.installationId])).sort() ?? []]);
+        .map(member => JSON.stringify([member.machineId, member.installationId])).sort() ?? [],
+        // A platform has no members: the version it serves is what its health was read for.
+        link && link.targetKind !== 'ownServer' ? link.activeDeploymentId : null]);
 }
 
 export function stopDeploymentEnvironmentHealthObservationV1(entry: Entry): void {

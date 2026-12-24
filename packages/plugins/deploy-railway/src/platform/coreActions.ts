@@ -178,9 +178,9 @@ async function inspect(value: JsonValue, context: RailwayAccountIo) {
   }
 }
 
-function statusOf(status: unknown, cancelling: boolean): DeploymentTargetRoleResultV1['state'] {
+function statusOf(status: unknown, withdrawn: boolean): DeploymentTargetRoleResultV1['state'] {
   // Railway marks aborted attempts REMOVED. Normal deployments also move to REMOVED when superseded.
-  if (cancelling && status === 'REMOVED') return 'cancelled';
+  if (withdrawn && status === 'REMOVED') return 'cancelled';
   switch (status) {
     case 'INITIALIZING': case 'QUEUED': case 'WAITING': case 'NEEDS_APPROVAL': return 'queued';
     case 'BUILDING': case 'DEPLOYING': case 'REMOVING': return 'running';
@@ -191,10 +191,10 @@ function statusOf(status: unknown, cancelling: boolean): DeploymentTargetRoleRes
 }
 
 function projectDeployment(deployment: Record<string, unknown>, deploymentId: string,
-  options: Readonly<{ cancelling?: boolean; urls?: string[]; observedAtMs?: number }> = {}): DeploymentTargetRoleResultV1 {
+  options: Readonly<{ withdrawn?: boolean; urls?: string[]; observedAtMs?: number }> = {}): DeploymentTargetRoleResultV1 {
   const builtSha = object(deployment.meta)?.commitHash;
   const status = deployment.status;
-  const state = statusOf(status, options.cancelling === true);
+  const state = statusOf(status, options.withdrawn === true);
   return {
     v: 1, state,
     ...(state === 'failed' && typeof status === 'string' ? { failureCause: {
@@ -234,7 +234,9 @@ async function observe(input: DeploymentTargetObserveInputV1, context: RailwayAc
           ? ['https://' + domain.domain] : [];
       })
       : [];
-    return projectDeployment(deployment, id, { urls, observedAtMs: context.now?.() });
+    // Another version serves in its place, so this one did not fail.
+    const withdrawn = activeDeployments.some(entry => object(entry)?.id !== id);
+    return projectDeployment(deployment, id, { withdrawn, urls, observedAtMs: context.now?.() });
   } catch (error) {
     return projectRailwayFailure(error, context, 'observe');
   }
@@ -327,7 +329,7 @@ async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccou
       return { v: 1, state: 'cancelled', providerDeploymentId: id, observedAtMs: Date.now() };
     }
     const { deployment } = await graphql(readDeployment, { id });
-    return projectDeployment(exactDeployment(deployment, scope, id), id, { cancelling: true });
+    return projectDeployment(exactDeployment(deployment, scope, id), id, { withdrawn: true });
   } catch (error) {
     return projectRailwayFailure(error, context, 'cancel', true);
   }

@@ -865,13 +865,15 @@ export const DeploymentReceiptObserveInputV1Schema = lazyZodSchema(() => z.stric
 export const DeploymentObservationGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress, targetLinkId: DeploymentIdentifierV1Schema,
   deploymentId: z.optional(DeploymentIdentifierV1Schema), variables: z.optional(z.literal(true)),
+  /** Ask the platform once what this deployment is doing now. The receipt keeps its recorded outcome. */
+  live: z.optional(z.literal(true)),
 }));
 export const DeploymentObservationGetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: DeploymentEnvironmentHeaderV1Schema,
     targetLink: DeploymentTargetLinkHeaderV1Schema, credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerVariables: z.optional(DeploymentTargetVariablesReadResultV1Schema),
     receipt: z.optional(z.strictObject({ deployment: DeploymentReceiptHeaderV1Schema,
-      providerDeploymentId: DeploymentIdentifierV1Schema })) }), DeploymentActionFailureV1Schema,
+      providerDeploymentId: DeploymentIdentifierV1Schema, liveState: z.optional(DeploymentEffectStateV1Schema) })) }), DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: DeploymentEnvironmentHeaderV1Schema,

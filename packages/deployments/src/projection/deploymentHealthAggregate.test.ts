@@ -516,6 +516,14 @@ describe('Environment health aggregate', () => {
         expect(changed.members.find(member => member.machineId === 'm99')?.evidence[0].expectedOperationId).toBe('rollout');
     });
 
+    it('says a platform app is down when its platform reports the serving version failed', () => {
+        const platform = { ...targetLink, targetKind: 'railway', machines: [], members: [] };
+        expect(projectDeploymentHealthAggregateV1({ environment, targetLink: platform, observations: [], platformDown: true }))
+            .toMatchObject({ n: 0, status: 'down', authoritativeRecovery: false });
+        expect(projectDeploymentHealthAggregateV1({ environment, targetLink: platform, observations: [], platformDown: false }))
+            .toMatchObject({ n: 0, status: 'unknown', authoritativeRecovery: false });
+    });
+
     it('leaves an empty or foreign runtime scope explicitly unknown', () => {
         const joiningOnly = { ...targetLink, machines: ['joining'], members: [targetLink.members[2]] };
         expect(projectDeploymentHealthAggregateV1({ environment, targetLink: joiningOnly, observations: [] }))

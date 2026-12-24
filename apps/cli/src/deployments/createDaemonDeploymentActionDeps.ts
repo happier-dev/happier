@@ -2390,7 +2390,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             context: request.context });
                     }
                     const input = DeploymentActionInputSchemasV1[request.actionId].parse(request.input);
-                    return await platformVariables.prepareRead({ input, context: request.context });
+                    return input.live === true
+                        ? await contributedTarget.prepareLiveObservation({ input, context: request.context })
+                        : await platformVariables.prepareRead({ input, context: request.context });
                 } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (request.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {

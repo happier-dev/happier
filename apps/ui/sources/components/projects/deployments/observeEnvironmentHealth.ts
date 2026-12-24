@@ -17,6 +17,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { createMachineServiceResourceBinding } from '@/components/machines/resources/useMachineServiceResource';
 import { machineServicesListProjection } from '@/components/machines/services/machineServicesListProjection';
 import { observeDeploymentSavedChecks, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
+import { createDeploymentActions } from './deploymentActions';
 
 type CurrentEdge = ReturnType<typeof DeploymentHealthCurrentResultV1Schema.parse>;
 type MachineServicesList = ReturnType<typeof MachineServicesListResultV1Schema.parse>
@@ -357,6 +358,8 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
     let publishedSavedChecks: DeploymentSavedCheckSnapshot | undefined;
     let publishedSharedChecks: DeploymentSavedCheckSnapshot['shared'];
     let nativeObservations: readonly EnvironmentHealthObservation[] = [];
+    let platformRead: AbortController | undefined;
+    let platformDown = false;
     let feed: DeploymentEnvironmentHealthFeedV1 | undefined;
     let facts: ReturnType<typeof projectDeploymentHealthFactsV1> | undefined;
 
@@ -432,6 +435,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             facts = retainDeep(facts, projectDeploymentHealthFactsV1({
                 environment, targetLink: link, observations: nativeObservations, savedChecks: observations,
                 savedChecksUnavailable: sharedChecks?.kind === 'failed' || (shared?.unavailable.length ?? 0) > 0,
+                platformDown,
             }));
             publishedSavedChecks = savedChecks;
             publishedSharedChecks = sharedChecks;
@@ -443,6 +447,22 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                 borrower.publish(feed, facts?.aggregate);
             }
         }
+    }
+
+    /** A platform tells nobody when a version stops, so opening the page asks it once. A failed read says nothing. */
+    async function readPlatform() {
+        const deploymentId = link?.targetKind !== 'ownServer' ? link?.activeDeploymentId : undefined;
+        // Parts of one page share the read that is already running.
+        if (!link || !deploymentId || platformRead) return;
+        const controller = new AbortController();
+        platformRead = controller;
+        const result = await createDeploymentActions(lifetime, environment.projectSourceId).readObservation({
+            environmentId: environment.id, targetLinkId: link.id, deploymentId, live: true,
+        }, { signal: controller.signal }).catch(() => null);
+        platformRead = undefined;
+        if (controller.signal.aborted || !result?.ok || !result.receipt?.liveState) return;
+        platformDown = result.receipt.liveState === 'failed';
+        update();
     }
 
     function syncNative() {
@@ -471,6 +491,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                 }, { definitions: false, shared: 'observe' });
                 savedCheckWatch = observeDeploymentSavedChecks(lifetime, environment.id, next => { savedChecks = next; update(); });
             } else if (nativeChanged) update();
+            if (!borrower.collection) void readPlatform();
         },
         unsubscribe(borrower: HealthBorrower) {
             borrowers.delete(borrower);
@@ -479,6 +500,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                 return false;
             }
             stopEdge?.();
+            platformRead?.abort();
             savedCheckWatch?.dispose();
             sharedWatch?.dispose();
             for (const { owner } of bindings) owner.unsubscribe(update);
@@ -499,7 +521,8 @@ function subscribeEnvironmentHealth(lifetime: ServerAccountScopeLifetime, target
     const key = JSON.stringify([environment.id, environment.protection, link?.id,
         link && environment.ingress?.kind === 'edgeCaddy'
             ? [environment.controllerMachineId, environment.ingress.edgeMachineId, link.revision] : null,
-        activeMembers.map(member => JSON.stringify([member.machineId, member.installationId])).sort()]);
+        activeMembers.map(member => JSON.stringify([member.machineId, member.installationId])).sort(),
+        link && link.targetKind !== 'ownServer' ? link.activeDeploymentId : null]);
     const accountLifetime = readServerAccountScopeOwnerLifetime(lifetime);
     let observations = healthObservations.get(accountLifetime);
     if (!observations) {

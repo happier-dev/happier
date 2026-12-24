@@ -160,6 +160,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
     });
     const providerRequests: { method: string; path: string; body: unknown }[] = [];
     let settleConcurrentObservation: (() => void) | undefined;
+    let crashedAfterSettlement = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         const parsed = new URL(String(url));
         if (parsed.origin === origin) {
@@ -194,7 +195,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         }
         if (providerStop) return Response.json({ id: 'dpl_reviewed', projectId,
             readyState: scenario === 'provider stopped' ? 'CANCELED' : 'READY' });
-        return Response.json({ id: 'dpl_reviewed', projectId, readyState,
+        return Response.json({ id: 'dpl_reviewed', projectId, readyState: crashedAfterSettlement ? 'ERROR' : readyState,
             ...(readyState === 'ERROR' ? { errorCode: 'NOW_SANDBOX_WORKER_ROOTDIR_NOT_EXIST',
                 errorMessage: 'provider-private-output-must-not-escape' } : {}) });
     });
@@ -450,6 +451,16 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
             .toMatchObject({ ok: true, result: { state, deploymentRevision: settledRevision } });
         expect(transitions).toHaveLength(1);
         expect(providerRequests).toHaveLength(1);
+        if (scenario === 'READY') {
+            // The version was live and went down later: only the platform knows, and the receipt keeps its own history.
+            crashedAfterSettlement = true;
+            const live = await executor.execute('deployments.observation.get', { ...input, targetLinkId: row.targetLink.id, live: true }, context);
+            expect(live, JSON.stringify(live)).toMatchObject({ ok: true, result: { ok: true,
+                receipt: { deployment: { id: receipt.id, state: 'succeeded' }, liveState: 'failed' } } });
+            expect(providerRequests).toHaveLength(2);
+            expect(receipt).toMatchObject({ state: 'succeeded', revision: settledRevision });
+            expect(transitions).toHaveLength(1);
+        }
     } finally {
         try { await sourceSession?.stop(); await githubRuntime?.dispose(); await mounted.dispose(); }
         finally {

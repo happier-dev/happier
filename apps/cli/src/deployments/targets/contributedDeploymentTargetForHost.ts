@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
-import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
+import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentObservationGetInputV1Schema, DeploymentObservationGetResultV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
     type ActionExecutorContext } from '@happier-dev/protocol';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
@@ -651,6 +651,45 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } catch (error) { return projectDeploymentException(error, { signal: request.context.signal }); }
     }
 
+    /** One platform read of a deployment as it is now. It never settles or rewrites the receipt. */
+    async function prepareLiveObservation(request: Readonly<{
+        input: ReturnType<typeof DeploymentObservationGetInputV1Schema.parse>; context: ActionExecutorContext;
+    }>): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure> {
+        const { environmentId, targetLinkId, deploymentId } = request.input;
+        if (!deploymentId || request.input.variables) return failure('deployment_invalid');
+        if (request.input.serverId !== host.serverId) return failure('server_scope_mismatch');
+        const receipt = await host.readReceipt({ environmentId, deploymentId, context: request.context });
+        const environment = await host.readEnvironment({ environmentId, targetLinkId, context: request.context });
+        const row = environment.targetLinks.find(item => item.targetLink.id === targetLinkId);
+        const targetFailure = row && readDeploymentObservationTargetFailure(row.targetLink.targetKind);
+        if (targetFailure) return targetFailure;
+        if (!row || receipt.deployment.targetLinkId !== targetLinkId) return failure('target_mismatch');
+        const { platform } = readContributedReceiptContent(receipt.content);
+        const providerDeploymentId = platform.observation.providerDeploymentId;
+        if (!providerDeploymentId) return failure('deployment_content_unavailable');
+        return await withRole<HostReviewedChildrenPreparationV1>({ environmentId, targetLinkId, context: request.context },
+            environment, 'observe', async scope => {
+                const input = DeploymentTargetRoleInputSchemasV1.observe.parse({ ...scope.common,
+                    expectedTargetLinkRevision: platform.targetLinkRevision, deploymentId,
+                    expectedDeploymentRevision: receipt.deployment.revision,
+                    actionOperationId: receipt.deployment.actionOperationId,
+                    operation: receipt.deployment.operation, providerDeploymentId });
+                await scope.admit(input, 'execution', receipt);
+                const child = { action: scope.action, role: 'observe', input: normalizeStrictJsonValue(input) };
+                return { children: [child], executeAdmittedAction: async ({ context }) => {
+                    if (!context.hostReviewedChild) return failure('action_forbidden');
+                    const invoked = await context.hostReviewedChild.invoke(child);
+                    if (!invoked.ok) return invoked;
+                    const observation = readPlatformDeploymentProgress(invoked.result);
+                    if (!observation.success || observation.data.providerDeploymentId !== providerDeploymentId) return failure('outcome_unknown');
+                    return { ok: true, result: normalizeStrictJsonValue(DeploymentObservationGetResultV1Schema.parse({
+                        ok: true, environment: environment.environment, targetLink: row.targetLink,
+                        credentialPrincipal: row.content?.credentialPrincipal,
+                        receipt: { deployment: receipt.deployment, providerDeploymentId, liveState: observation.data.state } })) };
+                } };
+            });
+    }
+
     async function execute(request: DeploymentReceiptDispatchV1, observed: Readonly<{
         environment: EnvironmentMetadata['environment']; link: DeploymentTargetLinkHeaderV1; receipt?: DeploymentReceiptDetailV1;
     }>) {
@@ -1012,5 +1051,5 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             () => null,
         );
     }
-    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLogs, prepareFindPreview, execute };
+    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLiveObservation, prepareLogs, prepareFindPreview, execute };
 }

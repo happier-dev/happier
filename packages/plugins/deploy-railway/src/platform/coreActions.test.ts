@@ -149,6 +149,15 @@ it.each([true, false])('projects the service address only while this deployment 
   expect(requests).toHaveLength(1);
 }));
 
+it('never calls a version failed because Railway replaced it with another one', () => withVendor(() => ({ data: {
+  deployment: { ...providerObservation, status: 'REMOVED' },
+  serviceInstance: { ...railwayServiceInstance, activeDeployments: [{ id: 'different-deployment' }] },
+} }), async kit => {
+  const result = await kit.invokeAction('observe', { ...lifecycle, providerDeploymentId: nativeDeploymentId, operation: 'deploy' });
+  expect(result).toMatchObject({ state: 'cancelled', providerDeploymentId: nativeDeploymentId });
+  expect(result).not.toHaveProperty('failureCause');
+}));
+
 it.each(['FAILED', 'CRASHED', 'SKIPPED', 'REMOVED'])(
   'settles a retained Railway attempt with terminal status %s and its native reason', status => withVendor(() => ({ data: {
     deployment: { ...providerObservation, status },
