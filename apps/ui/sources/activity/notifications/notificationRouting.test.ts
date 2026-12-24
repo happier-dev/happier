@@ -255,6 +255,21 @@ describe('activity remote alert taps', () => {
     });
 });
 
+describe('a failing check of a Home', () => {
+    it('opens the check on the Home and Account that run it, never on the focused Home', async () => {
+        const shop = await serverProfiles.upsertServerProfile({ serverUrl: 'https://shop.example.test', name: 'Shop' });
+        const other = await serverProfiles.upsertServerProfile({ serverUrl: 'https://other-home.example.test', name: 'Other' });
+        await serverProfiles.setServerProfileIdentityForUrl(shop.serverUrl, 'srv_shop');
+        await serverProfiles.setActiveServerId(other.id, { scope: 'device' });
+        const data = { v: 1, topic: 'home_check', serverId: 'srv_shop', accountId: 'account-1', automationId: 'automation/a', triggerId: 'trigger-1' };
+        const tap = (change: object) => parseNotificationTap({ response: tapResponse({ ...data, ...change }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command;
+        expect(tap({})).toEqual({ kind: 'openNotice', serverId: shop.id, serverUrl: shop.serverUrl, accountId: 'account-1',
+            route: '/projects/deployments/check?automation=automation%2Fa&trigger=trigger-1' });
+        expect(tap({ serverId: 'srv_unknown' })).toEqual({ kind: 'ignore', reason: 'unknown_server' });
+        expect(tap({ triggerId: undefined })).toEqual({ kind: 'ignore', reason: 'malformed' });
+    });
+});
+
 describe('notification server URL safety', () => {
     it('rejects every loopback form that another device cannot reach', () => {
         expect(isUnsafeNotificationServerUrl('http://127.0.0.2:3005')).toBe(true);

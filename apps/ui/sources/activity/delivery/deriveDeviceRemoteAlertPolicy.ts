@@ -1,4 +1,5 @@
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { DeviceRemoteAlertPolicyV1Schema, readAccountRemoteAlertSettings, type DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 import {
@@ -78,9 +79,12 @@ export function readDeviceRemoteAlertPreferences(
  * controls (`localNotifications.*`, `sounds.enabled`, badges, widgets, Live
  * Activities, desktop overlay) stay local and never become remote switches.
  *
- * `null` means this device publishes no policy at all: either the Account has
- * not opted into limited policy disclosure, or this build ships no native alert
- * consumer that could present an enriched alert.
+ * While the Account has not opted into limited policy disclosure, a device that
+ * is switched off publishes that alone: a Home tells about its own checks unasked.
+ *
+ * `null` means this device publishes no policy at all: either it is on and the
+ * Account has not opted in, or this build ships no native alert consumer that
+ * could present an enriched alert.
  */
 export function deriveDeviceRemoteAlertPolicyV1(params: Readonly<{
     accountSettings: Partial<AccountSettings> | Readonly<Record<string, unknown>> | null | undefined;
@@ -89,9 +93,11 @@ export function deriveDeviceRemoteAlertPolicyV1(params: Readonly<{
 }>): DeviceRemoteAlertPolicyV1 | null {
     if (!params.nativeSupport) return null;
     const account = readAccountRemoteAlertSettings(params.accountSettings);
-    if (account.sessionRemoteAlertsEnabled !== true && account.machineOfflineAlertsV1.machineIds.length === 0) return null;
-
-    const device = readDeviceRemoteAlertPreferences(localSettingsParse(params.localSettings ?? {}));
+    const shared = account.sessionRemoteAlertsEnabled === true || account.machineOfflineAlertsV1.machineIds.length > 0;
+    const chosen = readDeviceRemoteAlertPreferences(localSettingsParse(params.localSettings ?? {}));
+    if (!shared && chosen.enabled) return null;
+    const device: DeviceRemoteAlertPreferences = shared ? chosen : { enabled: false, quietHoursOverride: { mode: 'account' },
+        foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: DEFAULT_ATTENTION_DELIVERY_POLICY_V1.sounds.volume };
 
     const parsed = DeviceRemoteAlertPolicyV1Schema.safeParse({
         ...device,

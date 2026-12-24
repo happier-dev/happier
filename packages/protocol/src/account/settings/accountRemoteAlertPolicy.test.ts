@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { applyNotificationChannelPreferencePatchToRawSettings } from '../../actions/settings/notificationPreferenceMutations.js';
 import { accountSettingsParse } from './accountSettings.js';
 import { REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS } from './attentionDeliveryPolicy.js';
 import { resolveAttentionDeliveryPolicyDecision } from './attentionDeliveryPolicyDecision.js';
@@ -62,13 +63,47 @@ describe('remote alert policy projection', () => {
     expect(remote.resolveAccountRemoteAlertPolicyCurrentness({ settingsVersion: 4, policy: retained }, 5))
       .toEqual({ status: 'stale', policy: null });
   });
+  it.each([
+    ['service alerts', { events: { service_health: { enabled: false } } }],
+    ['push notifications', { channels: { expo_push: { enabled: false } } }],
+    ['service alerts on the phone', { channels: { expo_push: { events: { service_health: { enabled: false } } } } }],
+  ])('tells the Home that %s are off, and nothing else the person chose', (_name, off) => {
+    const choice = { ...off, foregroundBehavior: 'silent',
+      quietHours: { enabled: true, timezone: 'Europe/Zurich', windows: [{ startLocalTime: '22:00', endLocalTime: '07:00' }] },
+      sounds: { defaultSoundId: 'urgent' } };
+    const policy = remote.deriveAccountRemoteAlertPolicyV1({ attentionDeliveryPolicyV1: choice });
+    expect(policy).toEqual(remote.deriveAccountRemoteAlertPolicyV1({ attentionDeliveryPolicyV1: { events: { service_health: { enabled: false } } } }));
+    expect(policy?.quietHours).toEqual({ enabled: false, timezone: 'UTC', windows: [] });
+    expect(resolveAttentionDeliveryPolicyDecision({ policy, event: 'service_health', channel: 'expo_push', now: new Date(0) }).delivery).toBe('suppress');
+    // Back on: the fact goes away with it.
+    expect(remote.deriveAccountRemoteAlertPolicyV1({ attentionDeliveryPolicyV1: { quietHours: choice.quietHours } })).toBeNull();
+  });
+  it.each([
+    ['session alerts', { sessionRemoteAlertsEnabled: true }],
+    ['offline alerts', { machineOfflineAlertsV1: { machineIds: ['machine-one'] } }],
+    ['focus muting', { attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: true } }],
+  ])('keeps service alerts on in the choice published for %s', (_name, settings) => {
+    const policy = remote.deriveAccountRemoteAlertPolicyV1(settings);
+    expect(resolveAttentionDeliveryPolicyDecision({ policy, event: 'service_health', channel: 'expo_push', now: new Date(0) }).delivery).toBe('deliver');
+  });
+  it('tells the Home that the Machines alerts of the phone are off, and takes it back', () => {
+    const off = applyNotificationChannelPreferencePatchToRawSettings({}, { topics: { machines: false } });
+    expect(remote.deriveAccountRemoteAlertPolicyV1(off))
+      .toEqual(remote.deriveAccountRemoteAlertPolicyV1({ attentionDeliveryPolicyV1: { events: { service_health: { enabled: false } } } }));
+    // The switch belongs to the phone; a webhook keeps its own.
+    expect(resolveAttentionDeliveryPolicyDecision({ policy: accountSettingsParse(off).attentionDeliveryPolicyV1,
+      event: 'service_health', channel: 'webhook', now: new Date(0) }).delivery).toBe('deliver');
+    expect(remote.deriveAccountRemoteAlertPolicyV1(applyNotificationChannelPreferencePatchToRawSettings(off, { topics: { machines: true } }))).toBeNull();
+  });
   it('carries focus muting without enabling opted-out Home OS alerts', () => {
     const policy = remote.deriveAccountRemoteAlertPolicyV1({
       sessionRemoteAlertsEnabled: false,
       attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: true },
     });
     expect(policy?.mutePhoneWhenComputerFocused).toBe(true);
-    expect(policy?.channels.expo_push.enabled).toBe(false);
+    for (const event of ['ready', 'permission_request', 'follow_update', 'machine_offline']) {
+      expect(resolveAttentionDeliveryPolicyDecision({ policy, event, channel: 'expo_push', now: new Date(0) }).delivery).toBe('suppress');
+    }
     expect(remote.deriveAccountRemoteAlertPolicyV1({
       attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: false },
     })).toBeNull();

@@ -6205,7 +6205,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             disclosure: "讓此 Home 在應用程式關閉時提醒你工作階段動態。它只讀取提醒類型、勿擾時段與時區、預覽限制和聲音，絕不讀取工作階段內容或加密金鑰。",
             footer: "即使不同意，現有的擁有者通知和前景更新仍可使用。遠端變更需要網路連線；已傳送的提醒無法收回。",
             deviceTitle: "在此裝置上接收",
-            deviceSubtitle: "僅適用於此裝置上的遠端工作階段提醒。",
+            deviceSubtitle: "適用於Home傳送到此裝置的提醒。",
             statusTitle: "Home上的原則",
             current: "上次檢查時為最新",
             disabled: "Home上未啟用",

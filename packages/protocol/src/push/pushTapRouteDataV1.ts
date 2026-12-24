@@ -1,8 +1,16 @@
-import type { z } from '../zodRuntimePolicy.js';
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { GuardStopWarningPushDataV1Schema } from '../activity/webhookPayload.js';
 import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1 } from './encryptedPushContentSchemaV1.js';
+
+const id = z.string().check(z.minLength(1));
+/** A check the Home runs is failing. The Home names itself, the Account and the check, and nothing the check holds. */
+export const HomeCheckPushDataV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), topic: z.literal('home_check'),
+  serverId: id, accountId: id, automationId: id, triggerId: id,
+}));
 
 /**
  * The push topics a tap routes from their exact data, and that data's schema.
@@ -17,6 +25,7 @@ const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   account_notice: AccountNoticePushDataV1Schema,
   plugin_session: PluginSessionPushDataV1Schema,
   guard_stop_warning: GuardStopWarningPushDataV1Schema,
+  home_check: HomeCheckPushDataV1Schema,
 } as const;
 type PushTapRouteTopicV1 = keyof typeof PUSH_TAP_ROUTE_SCHEMAS_V1;
 

@@ -123,6 +123,18 @@ describe('resolveForegroundNotificationBehavior', () => {
         expect(await resolveForegroundNotificationBehavior(arrival)).toBe('off');
     });
 
+    it.each([
+        ['shows it', {}, 'full'],
+        ['holds it back when service alerts are off', { events: { service_health: { enabled: false } } }, 'off'],
+        ['holds it back in quiet hours', { quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '10:00', endLocalTime: '14:00' }] } }, 'off'],
+    ] as const)('a failing check of a Home: %s', async (_name, choice, behavior) => {
+        const home = await enrollHome('check-home', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full', ...choice } });
+        const arrival = (accountId: string) => ({ content: { data: { v: 1, topic: 'home_check', serverId: home.portableId, accountId,
+            automationId: 'automation-1', triggerId: 'trigger-1' } }, localSettings: {}, isSessionVisible: nothingVisible, now: NOON });
+        expect(await resolveForegroundNotificationBehavior(arrival(home.scope.accountId))).toBe(behavior);
+        expect(await resolveForegroundNotificationBehavior(arrival('another-account'))).toBe('off');
+    });
+
     it('answers with the incoming alert Home policy, not the other enrolled Home', async () => {
         const homeA = await enrollHome('alpha', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'off' } });
         const homeB = await enrollHome('bravo', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });

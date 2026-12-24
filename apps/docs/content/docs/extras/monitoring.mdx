@@ -75,6 +75,15 @@ For the other kinds, your Home looks twice before it calls a failure one, and
 then starts one Run for it. When the address answers again, the check shows it
 and nothing else starts. You aren't sent a separate message about the recovery.
 
+When no Run starts, because you chose nothing or because it could not start,
+your Home sends one notification to your phone. It says that a check is
+failing, not which one, and opens the check's page. You get no more
+notifications while the check keeps failing. The notification is silent unless
+your Home knows your alert choices from
+[closed-app alerts](/extras/notifications-setup#closed-app-session-alerts). To
+stop these notifications, turn off **Machines** under **Settings →
+Notifications**.
+
 The check's page shows the last result and when your Home looked. Your Home
 keeps no history for these checks. If it can't start what you chose, the page
 says **Alert could not start** and why, and your Home tries again while the
@@ -84,10 +93,9 @@ the Workflow it started.
 To move a check you already have, open it and choose your Home under **Check
 from**. Only the check on that page moves. The computer keeps its other checks,
 and an Environment keeps alerting its people and channels about the checks that
-stay on the computer. On an encrypted Account, saving gives your Home the address, and the check's name if it has
-one, which only your devices could read before. The page says so above
-**Save**. A check that starts nothing can move too: its page shows a failure,
-but nobody is notified.
+stay on the computer. On an encrypted Account, saving gives your Home the
+address, and the check's name if it has one, which only your devices could read
+before. The page says so above **Save**.
 
 Choose your computer under **Check from** to move the check back. It returns to
 the computer it came from. If that computer is gone, add the check again from

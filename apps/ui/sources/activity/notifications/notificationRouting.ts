@@ -13,6 +13,8 @@ import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { parsePluginNotificationButtonId, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
+import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 
@@ -125,6 +127,14 @@ export function parseNotificationTap(params: Readonly<{
         return { command: resolveActivityInteractionCommand({ actionIdentifier, defaultActionIdentifier: params.defaultActionIdentifier,
             data: { ...warning.data, serverId: home.id, serverUrl: home.serverUrl }, requireKnownIdentity: false }),
             dedupeKey, accountId: warning.data.accountId };
+    }
+    if (route?.topic === 'home_check') {
+        const { serverId, accountId, automationId, triggerId } = route.data;
+        const home = resolveServerProfileForPortableIdentity(serverId);
+        if (home.kind !== 'resolved') return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        return { command: { kind: 'openNotice', serverId: home.profile.id, serverUrl: home.profile.serverUrl, accountId,
+            route: buildServiceCheckHref({ automationId, triggerId }) }, dedupeKey, accountId };
     }
 
     const machineAlert = resolveIncomingMachineRemoteAlert(data);

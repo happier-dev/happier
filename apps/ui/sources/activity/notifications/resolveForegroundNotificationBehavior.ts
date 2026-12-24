@@ -1,6 +1,8 @@
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertEventV2Schema, resolveActivityEventIdentityV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveActivityRequestEventIdentityV1, resolveActivityTranscriptLocalIdEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
+import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
+import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 
 import { localSettingsParse, type LocalSettings } from '@/sync/domains/settings/localSettings';
@@ -88,6 +90,21 @@ function resolveArrival(content: Readonly<{ data?: unknown; categoryIdentifier?:
     return home ? { serverId: home.id, sessionId, event, channel: 'expo_push', ...identity } : null;
 }
 
+/** A notice a Home sends about something it watches: only for the exact Account it names, as that Account chose. */
+async function resolveWatchedNoticeBehavior(params: Readonly<{
+    serverId: string; accountId: string; event: 'machine_offline' | 'service_health';
+    localSettings: Partial<LocalSettings> | null | undefined; now: Date;
+    asked?: (accountSettings: NonNullable<ReturnType<typeof readExactHomeAccountSettings>>) => boolean;
+}>): Promise<ForegroundNotificationBehavior> {
+    const scope = await resolveServerCredentialAccountScope(params.serverId);
+    if (scope.kind !== 'bound' || scope.scope.accountId !== params.accountId) return 'off';
+    const accountSettings = readExactHomeAccountSettings(scope.scope);
+    if (!accountSettings || params.asked?.(accountSettings) === false) return 'off';
+    const plan = resolveActivityAttentionDeliveryPlan({ localSettings: localSettingsParse(params.localSettings ?? {}), accountSettings,
+        event: params.event, channel: 'expo_push', foregroundState: 'foreground', now: params.now });
+    return plan.delivery === 'suppress' ? 'off' : plan.delivery === 'silent' && plan.foregroundBehavior === 'full' ? 'silent' : plan.foregroundBehavior;
+}
+
 /**
  * How an arriving notification may present while Happier is in the foreground.
  *
@@ -112,13 +129,17 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
         // Data-only recovery dismisses the offline notice. A requested return
         // carries the Home-approved visible body through the same presenter.
         if (machine.alert.phase === 'recovered' && !params.content.body?.trim()) return 'off';
-        const scope = await resolveServerCredentialAccountScope(machine.serverId);
-        if (scope.kind !== 'bound' || scope.scope.accountId !== machine.alert.accountId) return 'off';
-        const accountSettings = readExactHomeAccountSettings(scope.scope);
-        if (!accountSettings?.machineOfflineAlertsV1 || !readMachineOfflineAlertSetting({ machineOfflineAlertsV1: accountSettings.machineOfflineAlertsV1 }, machine.alert.machineId)) return 'off';
-        const plan = resolveActivityAttentionDeliveryPlan({ localSettings: localSettingsParse(params.localSettings ?? {}), accountSettings,
-            event: 'machine_offline', channel: 'expo_push', foregroundState: 'foreground', now: params.now });
-        return plan.delivery === 'suppress' ? 'off' : plan.delivery === 'silent' && plan.foregroundBehavior === 'full' ? 'silent' : plan.foregroundBehavior;
+        const { accountId, machineId } = machine.alert;
+        return await resolveWatchedNoticeBehavior({ serverId: machine.serverId, accountId, event: 'machine_offline',
+            localSettings: params.localSettings, now: params.now,
+            asked: ({ machineOfflineAlertsV1 }) => Boolean(machineOfflineAlertsV1
+                && readMachineOfflineAlertSetting({ machineOfflineAlertsV1 }, machineId)) });
+    }
+    const route = readPushTapRouteV1(params.content.data);
+    if (route !== 'malformed' && route?.topic === 'home_check') {
+        const home = resolveServerProfileForPortableIdentity(route.data.serverId);
+        return home.kind !== 'resolved' ? 'off' : await resolveWatchedNoticeBehavior({ serverId: home.profile.id,
+            accountId: route.data.accountId, event: 'service_health', localSettings: params.localSettings, now: params.now });
     }
     const remoteAlert = resolveRemoteAlertForegroundPresentation({
         data: params.content.data,

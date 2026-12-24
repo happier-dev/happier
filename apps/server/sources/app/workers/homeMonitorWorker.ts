@@ -4,6 +4,7 @@ import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/h
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
+import { submitHomeCheckAlert } from '@/app/activity/remoteAlerts/submitHomeCheckAlert';
 import { markAutomationChangedTx } from '@/app/automations/automationCrudService';
 import { admitHomeMonitorFailureInTx } from '@/app/automations/automationEventAdmissionService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
@@ -168,13 +169,15 @@ export function startHomeMonitorWorker(options: Readonly<{
         const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number) => {
             // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.
             const pending = { dueMs: due.getTime(), ...state.pending, status };
-            await inTx(async tx => {
+            // The person hears of a failure once, unless it started a Run that tells the rest.
+            const tellsPerson = await inTx(async tx => {
                 await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
                 const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
                 const retained = { ...state, pending, consecutiveFailures: failures };
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
-                if (updated.count === 0 || fence.status !== 'ready') return;
+                if (updated.count === 0) return false;
+                if (fence.status !== 'ready') return !state.pending;
                 const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 // A check that starts nothing keeps its result and has nothing to wait for.
@@ -186,10 +189,12 @@ export function startHomeMonitorWorker(options: Readonly<{
                     if (reason !== state.pending?.reason || status !== state.pending?.status) {
                         await saveChanged(tx, { ...retained, pending: { ...pending, reason } });
                     }
-                    return;
+                    return !state.pending;
                 }
                 await saveChanged(tx, { ...retained, previousStatus: pending.status, pending: undefined });
+                return observed && !state.pending;
             });
+            if (tellsPerson) await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id });
         };
         const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;

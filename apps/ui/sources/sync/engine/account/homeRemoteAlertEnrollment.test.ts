@@ -11,7 +11,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 
 const native = {
     getCapabilities: () => ({ v: 1, platform: platform.os, events: ['ready'] }),
-    prepareStorage: () => '/native/activity-alerts',
+    prepareStorage: vi.fn(() => '/native/activity-alerts'),
     prepareContext: vi.fn((_serialized: string) => true),
     removeContext: vi.fn((_serverId: string, _accountId: string | null, _registrationId: string | null) => true),
     clearContext: vi.fn(() => true),
@@ -149,6 +149,8 @@ function installHomeResponses(options: Readonly<{
     failPublish?: boolean;
     home?: EnrollmentHome;
     followingProjectionUnavailable?: boolean;
+    accountStatus?: 'current' | 'disabled' | 'stale';
+    devicePolicy?: Record<string, unknown>;
     encryptionCurrentness?: Record<string, unknown>;
     readMachines?: (init: RequestInit | undefined) => Response;
 }> = {}): {
@@ -172,8 +174,8 @@ function installHomeResponses(options: Readonly<{
             if (options.followingProjectionUnavailable) return Response.json({ tokens: [registration] });
             return Response.json({
                 v: 2,
-                accountRemoteAlerts: { settingsVersion: 1, status: 'current' },
-                tokens: [{ ...registration, remoteAlerts: null }],
+                accountRemoteAlerts: { settingsVersion: 1, status: options.accountStatus ?? 'current' },
+                tokens: [{ ...registration, remoteAlerts: options.devicePolicy ?? null }],
             });
         }
         if (url.endsWith('/v1/account/encryption/currentness')) {
@@ -232,6 +234,43 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         }]);
         expect(preparedPreviewCeilings()).toEqual(['include_preview']);
         expect(scheduleReconciliation).not.toHaveBeenCalled();
+    });
+
+    describe('a device switched off while the Account shares nothing', () => {
+        const off = { ...deviceSettings('status_only'), deviceRemoteAlertsEnabled: false };
+        const published = { v: 1, enabled: false, nativeConsumer: 'ios_service_extension_v1', quietHoursOverride: { mode: 'account' },
+            foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: 1 };
+        const run = (localSettings: unknown) => runEnrollment({ accountSettings: { sessionRemoteAlertsEnabled: false }, localSettings,
+            readCurrentPolicyInputs: async () => ({ accountSettings: { sessionRemoteAlertsEnabled: false }, localSettings }), scheduleReconciliation: vi.fn() });
+
+        it.each(['disabled', 'stale'] as const)('tells the Home it is off when the Account choice there is %s', async (accountStatus) => {
+            installHomeResponses({ accountStatus }).releaseEncryptionRead();
+            await run(off);
+            expect(publishedRemoteAlertBodies()).toEqual([{ token: HOME.token, remoteAlerts: { registrationId: HOME.registrationId, policy: published } }]);
+            // The device's own preview ceiling still reaches its native consumer.
+            expect(preparedPreviewCeilings()).toEqual(['status_only']);
+        });
+
+        it('keeps the Home told while this cycle cannot prepare the device', async () => {
+            installHomeResponses({ accountStatus: 'disabled', devicePolicy: published, encryptionCurrentness: { mode: 'e2ee', version: 1,
+                signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1 } }).releaseEncryptionRead();
+            await run(off);
+            expect(publishedRemoteAlertBodies()).toEqual([]);
+        });
+
+        it('tells the Home while the device cannot store anything', async () => {
+            native.prepareStorage.mockImplementationOnce(() => { throw new Error('storage locked'); });
+            installHomeResponses({ accountStatus: 'disabled' }).releaseEncryptionRead();
+            await run(off);
+            expect(publishedRemoteAlertBodies()).toEqual([{ token: HOME.token, remoteAlerts: { registrationId: HOME.registrationId, policy: published } }]);
+            expect(preparedPreviewCeilings()).toEqual([]);
+        });
+
+        it('takes it back once the device is on again', async () => {
+            installHomeResponses({ accountStatus: 'disabled', devicePolicy: published }).releaseEncryptionRead();
+            await run(deviceSettings('include_preview'));
+            expect(publishedRemoteAlertBodies()).toEqual([{ token: HOME.token, remoteAlerts: { registrationId: HOME.registrationId, policy: null } }]);
+        });
     });
 
     it('withdraws enrollment instead of crashing when a Home answers without recipient readiness', async () => {

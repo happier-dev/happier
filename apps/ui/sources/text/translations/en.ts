@@ -6696,7 +6696,7 @@ const enSettingsNotifications = {
     footer:
       'Without this consent, existing owner notifications and foreground updates remain available. Remote changes require a connection; alerts already sent cannot be recalled.',
     deviceTitle: 'Receive on this device',
-    deviceSubtitle: 'Applies only to remote session alerts on this device.',
+    deviceSubtitle: 'Applies to alerts your Home sends to this device.',
     statusTitle: 'Policy at Home',
     current: 'Current at last check',
     disabled: 'Not enabled at Home',

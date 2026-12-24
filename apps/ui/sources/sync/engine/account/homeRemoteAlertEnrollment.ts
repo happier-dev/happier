@@ -5,10 +5,12 @@ import { readAccountRemoteAlertSettings } from '@happier-dev/protocol/account/se
 import {
     areDeviceRemoteAlertPoliciesEqual,
     deriveDeviceRemoteAlertPolicyV1,
+    readDeviceRemoteAlertPreferences,
     readDeviceRemotePreviewCeiling,
     type DeviceRemoteAlertNativeSupport,
 } from '@/activity/delivery/deriveDeviceRemoteAlertPolicy';
 import { fetchPushTokenRegistrationProjection, registerPushToken } from '@/sync/api/session/apiPush';
+import { localSettingsParse } from '@/sync/domains/settings/localSettings';
 import { readLocalAttentionSettingsMutationToken } from '@/sync/domains/state/settingsPersistence';
 import { readAccountSettingsPersistenceMutationToken } from '@/sync/domains/state/accountSettingsPersistence';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -143,23 +145,28 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
         params.scheduleReconciliation();
     };
     const ordinaryPush = params.homeServerIdentityId !== undefined;
-    const remoteAlerts = remoteRow !== undefined && remoteProjection?.accountRemoteAlerts.status === 'current';
-    if (!storageReady || (Platform.OS !== 'ios' && Platform.OS !== 'android') || (!ordinaryPush && !remoteAlerts)) {
+    // Being switched off holds without an Account choice at the Home; everything else follows that choice.
+    const remoteAlerts = remoteRow !== undefined && (remoteProjection?.accountRemoteAlerts.status === 'current'
+        || !readDeviceRemoteAlertPreferences(localSettingsParse(params.localSettings ?? {})).enabled);
+    const provisionalSupport: DeviceRemoteAlertNativeSupport | null = Platform.OS === 'ios' || Platform.OS === 'android'
+        ? { platform: Platform.OS } : null;
+    const provisionalPolicy = remoteAlerts ? deriveDeviceRemoteAlertPolicyV1({
+        accountSettings: params.accountSettings as Readonly<Record<string, unknown>> | null | undefined,
+        localSettings: params.localSettings as Readonly<Record<string, unknown>> | null | undefined,
+        nativeSupport: provisionalSupport,
+    }) : null;
+    // A cycle that cannot prepare this device withdraws its enrollment, never the fact that it is switched off.
+    const withdrawn = provisionalPolicy?.enabled === false ? provisionalPolicy : null;
+    if (!storageReady || !provisionalSupport || (!ordinaryPush && !remoteAlerts)) {
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove',
             serverId,
             accountId,
             registrationId: row.id,
         });
-        await publishPolicy(null).catch(() => undefined);
+        await publishPolicy(withdrawn).catch(() => undefined);
         return;
     }
-    const provisionalSupport: DeviceRemoteAlertNativeSupport = { platform: Platform.OS };
-    const provisionalPolicy = remoteAlerts ? deriveDeviceRemoteAlertPolicyV1({
-        accountSettings: params.accountSettings as Readonly<Record<string, unknown>> | null | undefined,
-        localSettings: params.localSettings as Readonly<Record<string, unknown>> | null | undefined,
-        nativeSupport: provisionalSupport,
-    }) : null;
     if ((!provisionalPolicy && !ordinaryPush) || !await params.isStillCurrent()) {
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove',
@@ -172,7 +179,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
     }
     const accountEncryption = await fetchAccountEncryptionCurrentness(params.credentials, { request }).catch(() => null);
     const remoteSettings = provisionalPolicy?.enabled === true ? readAccountRemoteAlertSettings(params.accountSettings) : null;
-    const previewCeiling = provisionalPolicy?.previewCeiling ?? readDeviceRemotePreviewCeiling(params.localSettings);
+    const previewCeiling = readDeviceRemotePreviewCeiling(params.localSettings);
     const preparedCredential = accountEncryption
         ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption, {
             accountNotice: ordinaryPush,
@@ -187,7 +194,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove', serverId, accountId, registrationId: row.id,
         });
-        await publishPolicy(null).catch(() => undefined);
+        await publishPolicy(withdrawn).catch(() => undefined);
         return;
     }
     const machineIds = previewCeiling === 'status_only' ? [] : remoteSettings?.machineOfflineAlertsV1.machineIds ?? [];
@@ -251,7 +258,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
             previewCeiling: previewCeiling === 'account' ? 'include_preview' : previewCeiling,
         },
     })) {
-        await publishPolicy(null).catch(() => undefined);
+        await publishPolicy(withdrawn).catch(() => undefined);
         return;
     }
     // Credential/settings invalidation can run between the final pre-write
@@ -270,7 +277,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
             accountId,
             registrationId: row.id,
         });
-        await publishPolicy(null).catch(() => undefined);
+        await publishPolicy(withdrawn).catch(() => undefined);
         return;
     }
     const nativeSupport = readDeviceRemoteAlertNativeSupport();
@@ -278,7 +285,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove', serverId, accountId, registrationId: row.id,
         });
-        await publishPolicy(null).catch(() => undefined);
+        await publishPolicy(withdrawn).catch(() => undefined);
         return;
     }
     if (!remoteAlerts) {

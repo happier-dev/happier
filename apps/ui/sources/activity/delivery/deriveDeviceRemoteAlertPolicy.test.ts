@@ -28,6 +28,23 @@ describe('deriveDeviceRemoteAlertPolicyV1', () => {
         })).toBeNull();
     });
 
+    it('publishes only that this device is off while the Account shares nothing', () => {
+        expect(deriveDeviceRemoteAlertPolicyV1({
+            accountSettings: { attentionDeliveryPolicyV1: { v: 1, sounds: { volume: 0.4 } } },
+            localSettings: {
+                deviceRemoteAlertsEnabled: false,
+                attentionDeviceOverridesV1: {
+                    enabled: true, foregroundBehavior: 'silent', sounds: { volume: 0.5 }, privacy: { previewBehavior: 'title_only' },
+                    quietHoursOverride: { mode: 'custom', timezone: 'Europe/Zurich', windows: [{ startLocalTime: '22:00', endLocalTime: '07:00' }] },
+                },
+            },
+            nativeSupport: IOS,
+        })).toEqual({
+            v: 1, enabled: false, nativeConsumer: 'ios_service_extension_v1',
+            quietHoursOverride: { mode: 'account' }, foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: 1,
+        });
+    });
+
     it('publishes nothing when this build ships no native alert consumer', () => {
         expect(deriveDeviceRemoteAlertPolicyV1({
             accountSettings: { sessionRemoteAlertsEnabled: true },

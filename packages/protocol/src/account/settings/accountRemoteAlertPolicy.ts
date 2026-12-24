@@ -2,6 +2,7 @@ import {
   AttentionPreviewBehaviorSchema,
   REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS,
   AttentionDeliveryPolicyV1Schema,
+  DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
   DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
   composeAttentionDeliveryPolicyDeviceOverrides,
   type AttentionDeliveryEventConfig,
@@ -56,17 +57,25 @@ export function readAccountRemoteAlertSettings(settings: unknown): Pick<AccountS
   };
 }
 
+/**
+ * What a Home may read of the Account's alert choice. A person who asked this Home for no alert of its own shares
+ * nothing, except that service alerts are off once they turn them off: a Home tells about its own checks unasked.
+ */
 export function deriveAccountRemoteAlertPolicyV1(settings: unknown): AccountRemoteAlertPolicyV1 | null {
   const parsed = readAccountRemoteAlertSettings(settings);
-  const policy = parsed.attentionDeliveryPolicyV1;
+  const chosen = parsed.attentionDeliveryPolicyV1;
   const machineOfflineEnabled = parsed.machineOfflineAlertsV1.machineIds.length > 0;
   // Wake muting and machine enrollment do not grant remote session consent.
   // The shared projection keeps consent separate for each event family.
-  if (parsed.sessionRemoteAlertsEnabled !== true && !machineOfflineEnabled && policy.mutePhoneWhenComputerFocused !== true) return null;
+  const shared = parsed.sessionRemoteAlertsEnabled === true || machineOfflineEnabled || chosen.mutePhoneWhenComputerFocused === true;
+  const push = chosen.channels.expo_push;
+  if (!shared && push.enabled && chosen.events.service_health.enabled && push.events.service_health.enabled) return null;
+  const policy = shared ? chosen : DEFAULT_ATTENTION_DELIVERY_POLICY_V1;
   const projectEvents = (events: AttentionDeliveryPolicyV1['events']) => Object.fromEntries(
     REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS.map((event) => [event, {
       ...projectEvent(events[event]),
-      enabled: events[event].enabled && (event === 'machine_offline' ? machineOfflineEnabled : parsed.sessionRemoteAlertsEnabled === true),
+      enabled: events[event].enabled && (event === 'machine_offline' ? machineOfflineEnabled
+        : event === 'service_health' ? shared : parsed.sessionRemoteAlertsEnabled === true),
     }]),
   );
   const pushEvents = projectEvents(policy.channels.expo_push.events);
@@ -80,7 +89,7 @@ export function deriveAccountRemoteAlertPolicyV1(settings: unknown): AccountRemo
     machineOffline: parsed.machineOfflineAlertsV1,
     events: projectEvents(policy.events),
     channels: { expo_push: { ...projectEvent(policy.channels.expo_push),
-      enabled: (parsed.sessionRemoteAlertsEnabled === true || machineOfflineEnabled) && policy.channels.expo_push.enabled,
+      enabled: shared && policy.channels.expo_push.enabled,
       events: pushEvents } },
     quietHours: {
       enabled: policy.quietHours.enabled,

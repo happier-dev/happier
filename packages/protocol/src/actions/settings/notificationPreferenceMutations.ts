@@ -34,7 +34,7 @@ export function isNightlyQuietHoursWindowSet(windows: readonly QuietHoursWindow[
 }
 
 export type NotificationEventPreference = keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT
-    | 'connected_service_account_switch' | 'connected_service_quota_blocked' | 'connected_service_quota_recovered';
+    | 'connected_service_account_switch' | 'connected_service_quota_blocked' | 'connected_service_quota_recovered' | 'service_health';
 export type AccountNotificationPreference = NotificationEventPreference | 'pushEnabled' | 'mutePhoneWhenComputerFocused' | 'readyPreview' | 'requestPreview' | 'messageContent' | 'soundPreset' | 'quietHours'
     | 'encryptedContentOnly';
 /** Where a notify_me message carries its text by default: webhooks, and every email or chat channel. */
@@ -46,6 +46,8 @@ const NOTIFICATION_TOPIC_PREFERENCES = [
     ['connectedServiceAccountSwitch', 'connected_service_account_switch'],
     ['connectedServiceQuotaBlocked', 'connected_service_quota_blocked'],
     ['connectedServiceQuotaRecovered', 'connected_service_quota_recovered'],
+    // Only the phone's half: the Home reads it too, and a webhook keeps its own switch.
+    ['machines', 'service_health'],
 ] as const;
 
 export function editsAccountNotificationPreferences(patch: NotificationChannelConfigurationPatch): boolean {

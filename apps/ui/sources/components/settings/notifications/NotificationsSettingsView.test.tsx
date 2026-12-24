@@ -1489,6 +1489,7 @@ describe('NotificationsSettingsView', () => {
         const screen = await openNotificationsScreen('settings', false, false, ask);
         const channel = fixture!.readRecord().channels[0];
         expect(channel).toMatchObject({ kind: 'expo_push', topics: { machines: true } });
+        const policy = structuredClone(readPolicy());
         const row = () => requireRow(screen, 'settings-notifications-type-machines').props.rightElement;
         expect(row().props.value).toBe(true);
 
@@ -1507,8 +1508,10 @@ describe('NotificationsSettingsView', () => {
             ...channel, topics: { ...channel?.topics, machines: false },
         });
         expect(row().props.value).toBe(false);
-        expect(fixture!.readRaw()).toEqual(rawBeforeControl);
-        expect(fixture!.pairedWrites).toHaveLength(0);
+        // The Home reads the phone's half of this switch from the attention policy; nothing else changes there.
+        policy.channels.expo_push.events.service_health.enabled = false;
+        expect(fixture!.readRaw()).toEqual({ ...rawBeforeControl, attentionDeliveryPolicyV1: policy });
+        expect(fixture!.pairedWrites).toHaveLength(1);
     });
 
     it('hides and shows the text of agent messages on webhook, email and chat without touching phone alerts', async () => {

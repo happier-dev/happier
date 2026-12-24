@@ -1,8 +1,6 @@
 import { MachineRemoteAlertV1Schema, type MachineRemoteAlertV1 } from '@happier-dev/protocol/push/machineRemoteAlert';
 import { AccountRemoteAlertPolicyBindingV1Schema, resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision,
     type AccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId } from '@happier-dev/protocol/push/pushNotificationActions';
-import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -12,6 +10,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portab
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 import { sendAccountExpoPushMessages, type AccountPushDelivery } from '../accountPushTransport';
+import { buildRemoteAlertDelivery } from './remoteAlertMessage';
 
 const recoveryRequestPrefix = (accountId: string) => `machine-remote-alert:recovery:${JSON.stringify(accountId)}:`;
 const recoveryRequestKey = (accountId: string, machineId: string) => `${recoveryRequestPrefix(accountId)}${JSON.stringify(machineId)}`;
@@ -288,16 +287,10 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
                             message: { to: token.token, priority: 'normal', _contentAvailable: true, data } });
                         continue;
                     }
-                    const soundId = resolveAttentionPushSoundId(decision);
-                    const sound = resolveExpoNotificationSoundName(soundId);
-                    deliveries.push({ accountId, token: token.token, message: {
-                        to: token.token, title: 'Happier', body: params.phase === 'recovered'
-                            ? 'A machine you follow is back online.' : 'A machine you follow went offline.',
-                        ...(params.phase === 'recovered' ? { _contentAvailable: true } : {}),
-                        ...(sound === null ? {} : { sound }),
-                        channelId: resolvePushNotificationAndroidChannelId({ kind: 'ready', soundId }),
-                        priority: decision.delivery === 'silent' ? 'normal' : 'high', mutableContent: true, data,
-                    } });
+                    const delivery = buildRemoteAlertDelivery({ accountId, token: token.token, decision, data,
+                        body: params.phase === 'recovered' ? 'A machine you follow is back online.' : 'A machine you follow went offline.' });
+                    deliveries.push({ ...delivery, message: { ...delivery.message, mutableContent: true,
+                        ...(params.phase === 'recovered' ? { _contentAvailable: true } : {}) } });
                 }
             }
         }

@@ -132,6 +132,8 @@ Sessions you collaborate on can also alert you while the Happier app is closed, 
   client republishes it.
 - Turning either switch off clears the enrollment at your next reconciliation. Alerts already sent cannot be recalled.
 
+In 0.3 development builds, your Home also tells you when [a check it runs itself](/extras/monitoring#check-from-your-home) fails, without **Allow remote session alerts**. When you turn off push notifications, **Machines** alerts or **Receive on this device**, your Home can see that these alerts are off, also on an encrypted Account, and sends none. It learns nothing else about your settings from that. A Home that doesn't support closed-app alerts can't be told, so it sends none of these notifications.
+
 If the enrolled native consumer cannot enrich a permitted alert, it shows the safe generic Happier
 copy. Device-specific enrichment and terminated-process behavior remain subject to the installed
 iOS/Android build and its platform delivery rules; a build without that native consumer is not

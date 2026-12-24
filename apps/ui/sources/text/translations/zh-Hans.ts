@@ -6764,7 +6764,7 @@ export const zhHans: TranslationStructure = {
             disclosure: "让此 Home 在应用关闭时提醒你会话动态。它只读取提醒类型、勿扰时段与时区、预览限制和声音，绝不读取会话内容或加密密钥。",
             footer: "即使不同意，现有的所有者通知和前台更新仍可使用。远程更改需要网络连接；已发送的提醒无法撤回。",
             deviceTitle: "在此设备上接收",
-            deviceSubtitle: "仅适用于此设备上的远程会话提醒。",
+            deviceSubtitle: "适用于Home发送到此设备的提醒。",
             statusTitle: "Home上的策略",
             current: "上次检查时为最新",
             disabled: "Home上未启用",
