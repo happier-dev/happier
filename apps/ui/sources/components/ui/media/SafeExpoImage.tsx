@@ -78,7 +78,7 @@ export const SafeExpoImage = React.memo(function SafeExpoImage(props: SafeExpoIm
 });
 
 /** A Home behind a client certificate refuses the platform's own picture request, so the App reads it instead. */
-function PhoneRemoteImage(props: SafeExpoImageProps & Readonly<{ source: SafeExpoImageUriSource }>) {
+function PhoneRemoteImage(props: Omit<SafeExpoImageProps, 'source'> & Readonly<{ source: SafeExpoImageUriSource }>) {
     const { source, onError } = props;
     const uri = source.uri!;
     const [picture, setPicture] = React.useState<string | null | undefined>(() => needsHomeCertificateForImage(uri) ? undefined : null);
