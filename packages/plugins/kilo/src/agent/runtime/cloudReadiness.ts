@@ -33,7 +33,8 @@ export const detectKiloCloudReadiness: AgentCliAuthContributionV1['detectAuthSta
   const qualified = cloudSupport ? { cloudSupport } : {};
   const cloudPayerScope = profile.ok ? readPayerScope(profile.stdout) : undefined;
   if (cloudPayerScope) return { state: 'logged_in', method: 'oauth_cli', source: 'command', ...qualified, cloudPayerScope };
-  if (profile.stderr.includes('Not authenticated with Kilo Gateway')) {
+  // Kilo 7.11 says it in its own words; older versions named the gateway.
+  if (/Not signed in to Kilo|Not authenticated with Kilo Gateway/.test(profile.stderr)) {
     return { state: 'logged_out', reason: 'missing_credentials', source: 'command', ...qualified };
   }
   if (profile.stderr.includes('Your Kilo login has expired or was revoked.')) {

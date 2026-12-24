@@ -352,4 +352,16 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
       await activation.dispose();
     },
   );
+
+  it.each(['Not authenticated with Kilo Gateway', 'Error: Not signed in to Kilo. Run `kilo account login` to sign in.'])(
+    'asks a signed-out controller to sign in, whatever its Kilo version calls it (%s)', async stderr => {
+      const { activation, registration } = await fixture();
+      expect(await registration.cliAuth?.detectAuthStatus({ sessionSource: 'cloud',
+        runDeclaredSystemToolCommand: async ({ args }) => args.includes('profile')
+          ? { ok: false, exitCode: 1, stdout: '', stderr }
+          : { ok: true, exitCode: 0, stdout: '--repo --branch --prompt-stdin --stream', stderr: '' },
+      })).toEqual({ state: 'logged_out', reason: 'missing_credentials', source: 'command', cloudSupport: 'supported' });
+      await activation.dispose();
+    },
+  );
 });
