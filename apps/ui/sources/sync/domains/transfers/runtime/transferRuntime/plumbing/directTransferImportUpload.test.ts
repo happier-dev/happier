@@ -21,18 +21,24 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => 
     },
 }));
 
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { isTransferFinalizeRecoveryFailure } from './directTransferFinalizeRecovery';
 import { uploadBulkPayloadFromFileViaDirectImport as uploadAdmittedBytes } from './directTransferImportUpload';
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
 import {
-    createTransferRecipientKeyPair,
+    createFiniteTransferRecipient,
 } from './transferChunkEncryption';
+
+const { recipientPublicKeyBase64 } = await createFiniteTransferRecipient();
+const finiteAdmission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
+/** The admitted carrier every ordinary upload travels over. */
+const acquireFiniteCarrier = async () => ({ kind: 'browser_stream' as const, finiteAdmission, release: async () => {},
+    request: async (input: RequestInfo | URL, init?: RequestInit) => await runtimeFetch(input, init) });
 
 // These byte/transport vectors begin after containing Action admission, as the
 // export vectors do. Real UI admission is covered by workspaceFileSystem/actionAdmission.test.ts.
 const uploadBulkPayloadFromFileViaDirectImport = <TResponse>(params: Parameters<typeof uploadAdmittedBytes<TResponse>>[0]) =>
-    uploadAdmittedBytes<TResponse>({ ...params, callAdmittedAction: callAdmittedFilesystemTransferActionRpc });
+    uploadAdmittedBytes<TResponse>({ acquirePreparedCarrier: acquireFiniteCarrier, ...params, callAdmittedAction: callAdmittedFilesystemTransferActionRpc });
 
 describe('uploadBulkPayloadFromFileViaDirectImport', () => {
     afterEach(() => {
@@ -42,7 +48,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
 
     it('cleans failed filesystem byte custody through its actual prepared HTTP capability without another cancel Action', async () => {
         prepareImportSessionMock.mockResolvedValue({ success: true, uploadId: 'owned-import', destDisplayPath: '/repo/file',
-            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'), expiresAt: 5000,
+            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64, expiresAt: 5000,
             endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/owned-import', expiresAt: 5000 }] });
         const effects: string[] = [];
         setRuntimeFetch(async (request, init) => {
@@ -60,7 +66,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
 
     it('keeps the original upload failure when the best-effort cleanup of its prepared import also fails', async () => {
         prepareImportSessionMock.mockResolvedValue({ success: true, uploadId: 'owned-import', destDisplayPath: '/repo/file',
-            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'), expiresAt: 5000,
+            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64, expiresAt: 5000,
             endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/owned-import', expiresAt: 5000 }] });
         setRuntimeFetch(async () => { throw new Error('Abort request was aborted by the caller'); });
         await expect(uploadBulkPayloadFromFileViaDirectImport({ machineId: 'machine-1', serverId: 'server-1',
@@ -106,7 +112,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
         const acquirePreparedCarrier = vi.fn(async () => {
             order.push('lease');
             return {
-                kind: 'native_http' as const,
+                kind: 'native_http' as const, finiteAdmission,
                 localOrigin: 'http://127.0.0.1:48123',
                 release,
             };
@@ -125,7 +131,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 2,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [
                 {
@@ -240,7 +246,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/browser.bin',
             expectedSizeBytes: 1,
             chunkSizeBytes: 1,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -284,7 +290,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
                 sizeBytes: 1,
                 overwrite: true,
             },
-            acquirePreparedCarrier: async () => ({ kind: 'browser_stream', request, release }),
+            acquirePreparedCarrier: async () => ({ kind: 'browser_stream', finiteAdmission, request, release }),
         });
 
         expect(result).toMatchObject({ success: true, path: '/repo/browser.bin', sizeBytes: 1 });
@@ -310,7 +316,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/browser.bin',
             expectedSizeBytes: 1,
             chunkSizeBytes: 1,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -336,7 +342,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
                 overwrite: true,
             },
             acquirePreparedCarrier: async () => ({
-                kind: 'browser_stream',
+                kind: 'browser_stream', finiteAdmission,
                 request: async (input) => {
                     if (String(input).endsWith('/abort')) return Response.json({ success: true, aborted: true });
                     throw new TypeError('Failed to fetch');
@@ -362,7 +368,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: preparedExpiresAt,
             endpointCandidates: [{
                 kind: 'http',
@@ -438,7 +444,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             acquiredCount += 1;
             liveOrigins.add(localOrigin);
             return {
-                kind: 'native_http' as const,
+                kind: 'native_http' as const, finiteAdmission,
                 localOrigin,
                 release: async () => {
                     liveOrigins.delete(localOrigin);
@@ -452,7 +458,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -548,7 +554,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             const leaseNumber = acquiredCount;
             liveLeases.add(leaseNumber);
             return {
-                kind: 'browser_stream' as const,
+                kind: 'browser_stream' as const, finiteAdmission,
                 request: async (input: RequestInfo | URL, init?: RequestInit) => {
                     if (!liveLeases.has(leaseNumber)) {
                         throw new Error('released browser machine stream');
@@ -588,7 +594,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/browser.bin',
             expectedSizeBytes: 1,
             chunkSizeBytes: 1,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -656,7 +662,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             const localOrigin = 'http://127.0.0.1:48555';
             liveOrigins.add(localOrigin);
             return {
-                kind: 'native_http' as const,
+                kind: 'native_http' as const, finiteAdmission,
                 localOrigin,
                 release: async () => {
                     liveOrigins.delete(localOrigin);
@@ -670,7 +676,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -742,7 +748,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 2,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [
                 {
@@ -834,7 +840,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [
                 {
@@ -904,9 +910,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             payloadBase64: string;
             encryptedDataKeyEnvelopeBase64: string;
         }>>();
-        const recipientKeyPair = createTransferRecipientKeyPair({
-            randomBytes: (length) => new Uint8Array(length).fill(7),
-        });
+        const recipientKeyPair = await createFiniteTransferRecipient();
 
         prepareImportSessionMock.mockResolvedValue({
             success: true,
@@ -1018,9 +1022,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
 
     it('retries a transient endpoint status through the shared direct-transfer classifier', async () => {
         const requests: string[] = [];
-        const recipientKeyPair = createTransferRecipientKeyPair({
-            randomBytes: (length) => new Uint8Array(length).fill(8),
-        });
+        const recipientKeyPair = await createFiniteTransferRecipient();
         prepareImportSessionMock.mockResolvedValue({
             success: true,
             uploadId: 'upload-transient',
@@ -1099,7 +1101,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [
                 {
@@ -1150,7 +1152,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',
@@ -1192,7 +1194,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
                 overwrite: true,
             },
             acquirePreparedCarrier: async () => ({
-                kind: 'native_http' as const,
+                kind: 'native_http' as const, finiteAdmission,
                 localOrigin: 'http://127.0.0.1:48123',
                 release,
             }),
@@ -1214,7 +1216,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             destDisplayPath: '/repo/payload.bin',
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',

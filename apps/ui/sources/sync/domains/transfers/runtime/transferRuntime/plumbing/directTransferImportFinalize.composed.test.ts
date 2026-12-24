@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createDirectTransferImportSessionManager, type DirectTransferImportOpenRequest } from '../../../../../../../../cli/src/machines/transfer/directTransferImportSession';
 import { createDirectPeerTransferApp } from '../../../../../../../../cli/src/machines/transfer/directPeerTransport';
 import { expandHomeDirPath } from '../../../../../../../../cli/src/utils/path/expandHomeDirPath';
@@ -18,6 +18,13 @@ import { applyNewSessionDraftSeedV1 } from '@/components/sessions/new/newSession
 import { buildNewSessionAuthoringDraftFromPersistedDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { resolveNewSessionInitialPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { createMachineFixture } from '@/dev/testkit';
+
+const finiteAdmission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
+/** The verified carrier the transfer app reads a connection's admission from. */
+const readTransferEnvelope = () => ({ format: 'finite_manifest_v1' as const, admission: finiteAdmission });
+/** Seals a file that fits in one chunk for the import that prepared it. */
+const sealOnlyChunk = async (prepared: Parameters<typeof createFiniteUploadSender>[0], payload: Uint8Array) =>
+  await createFiniteUploadSender(prepared, finiteAdmission).prepareChunk(0, payload);
 
 const crossDeviceRoot = process.platform === 'linux' && existsSync('/dev/shm')
   && statSync('/dev/shm').dev !== statSync(tmpdir()).dev ? '/dev/shm' : null;
@@ -61,15 +68,14 @@ describe('import carrier deadline ownership', () => {
     'allows valid Home RPC %s work beyond the direct HTTP deadline', async phase => {
       const directory = await mkdtemp(join(tmpdir(), 'happier-import-carrier-deadline-'));
       const manager = createDirectTransferImportSessionManager();
-      const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+      const app = createDirectPeerTransferApp({ readTransferEnvelope, readPublishedTransfer: () => null, importSessionManager: manager });
       try {
         const opened = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
           path: 'file.bin', sizeBytes: 1, overwrite: false });
         if (!opened.success) throw new Error('Import was not prepared');
-        const chunk = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: 0,
-          payload: Buffer.from([1]), recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
+        const chunk = await sealOnlyChunk(opened.response, Buffer.from([1]));
         if (phase === 'finalize' || phase === 'recovery_finalize') {
-          expect(await manager.writeImportTransferChunk({ uploadId: opened.response.uploadId, index: 0, ...chunk }))
+          expect(await manager.writeImportTransferChunk({ uploadId: opened.response.uploadId, index: 0, admission: finiteAdmission, ...chunk }))
             .toEqual({ success: true });
         }
         const endpointUrl = `http://localhost/machine-transfers/direct/imports/${opened.response.uploadId}`;
@@ -78,7 +84,7 @@ describe('import carrier deadline ownership', () => {
         let networkSignal: AbortSignal | null | undefined;
         // Only the network and clock are substituted; the import handler, encrypted
         // chunk reader, deadline owner, preparation and recovery lifecycle stay real.
-        const carrier: MachineCarrierHttpLease = { kind: 'server_rpc', release: async () => {},
+        const carrier: MachineCarrierHttpLease = { kind: 'server_rpc', finiteAdmission, release: async () => {},
           request: async (url, init) => {
             networkSignal = init?.signal;
             requestStarted();
@@ -163,10 +169,10 @@ describe('attachment import finalization through HTTP and the UI client', () => 
         uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
         vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false });
       if (!opened.success) throw new Error('Attachment preparation failed');
-      const { uploadId, recipientPublicKeyBase64 } = opened.response;
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0, payload, recipientPublicKeyBase64 });
-      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, ...chunk })).toEqual({ success: true });
-      const result = await manager.finalizeImportTransferSession({ uploadId });
+      const { uploadId } = opened.response;
+      const chunk = await sealOnlyChunk(opened.response, payload);
+      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, admission: finiteAdmission, ...chunk })).toEqual({ success: true });
+      const result = await manager.finalizeImportTransferSession({ uploadId, admission: finiteAdmission });
       expect(result.success).toBe(true);
       if (!result.success) throw new Error('Attachment finalization failed');
       const file = join(workingDirectory, result.finalized.path);
@@ -187,7 +193,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
     if (kind === 'file') await writeFile(destination, 'existing');
     else await mkdir(destination);
     const manager = createDirectTransferImportSessionManager();
-    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+    const app = createDirectPeerTransferApp({ readTransferEnvelope, readPublishedTransfer: () => null, importSessionManager: manager });
     const finalizeResponses: { status: number; code?: string; keepSession?: boolean }[] = [];
     let aborts = 0;
     app.addHook('onSend', async (request, reply, body) => {
@@ -210,7 +216,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
       if (!receipt.success || receipt.status !== 'accepted') throw new Error('Upload was not prepared');
       const client = createPreparedFilesystemTransferClient({
         executeAction: async () => { throw new Error('Upload admission must not be repeated'); },
-        openMachineTunnel: async () => ({ localPort: Number(new URL(origin).port), observedPath: 'direct', close: async () => {} }),
+        openMachineTunnel: async () => ({ localPort: Number(new URL(origin).port), observedPath: 'direct', finiteAdmission, close: async () => {} }),
       });
       const result = await client.upload({ targetMachineId: 'destination', rootPath: directory,
         path: 'collision', sourcePath, source, overwrite: false, preparedAdmission: receipt });
@@ -237,7 +243,8 @@ describe('attachment import finalization through HTTP and the UI client', () => 
       const opened = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: workspace,
         path: 'file.bin', sizeBytes: 0, overwrite: true });
       if (!opened.success) throw new Error('Import was not prepared');
-      const result = await manager.finalizeImportTransferSession({ uploadId: opened.response.uploadId });
+      const result = await manager.finalizeImportTransferSession({ uploadId: opened.response.uploadId, admission: finiteAdmission,
+        ...await createFiniteUploadSender(opened.response, finiteAdmission).prepareFinalize() });
       expect(result).toMatchObject({ success: false, errorCode: 'file_replace_failed', keepSession: true });
       expect(JSON.stringify(result)).not.toContain(directory);
     } finally {
@@ -255,7 +262,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
     const payload = Buffer.alloc(36, 'a');
     await writeFile(sourcePath, payload);
     const manager = createDirectTransferImportSessionManager();
-    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+    const app = createDirectPeerTransferApp({ readTransferEnvelope, readPublishedTransfer: () => null, importSessionManager: manager });
     let finalizeAttempts = 0;
     app.addHook('onRequest', async request => {
       if (request.url.endsWith('/finalize')) finalizeAttempts += 1;
@@ -274,7 +281,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
       if (!receipt.success || receipt.status !== 'accepted') throw new Error('Upload was not prepared');
       const client = createPreparedFilesystemTransferClient({
         executeAction: async () => { throw new Error('Upload admission must not be repeated'); },
-        openMachineTunnel: async () => ({ localPort: Number(new URL(origin).port), observedPath: 'direct', close: async () => {} }),
+        openMachineTunnel: async () => ({ localPort: Number(new URL(origin).port), observedPath: 'direct', finiteAdmission, close: async () => {} }),
       });
       const result = await client.upload({ targetMachineId: 'destination', serverId: 'home', rootPath,
         path: 'blocked/attachment.txt', sourcePath, source, overwrite: false, preparedAdmission: receipt });
@@ -305,7 +312,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
         throw Object.assign(new Error(`copyfile private-token ${directory}`), { code });
       } }),
     });
-    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+    const app = createDirectPeerTransferApp({ readTransferEnvelope, readPublishedTransfer: () => null, importSessionManager: manager });
     try {
       const payload = Buffer.alloc(36, 'a');
       const input: DirectTransferImportOpenRequest = { t: 'session_attachment_upload_v1',
@@ -317,7 +324,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
       const opened = await app.inject({ method: 'POST', url: '/machine-transfers/direct/imports/open',
         headers: { authorization: `Bearer ${authorization.authorizationToken}` }, payload: input });
       expect(opened.statusCode).toBe(200);
-      const prepared = opened.json<{ uploadId: string; recipientPublicKeyBase64: string }>();
+      const prepared = opened.json<Parameters<typeof createFiniteUploadSender>[0]>();
       const baseUrl = `http://localhost/machine-transfers/direct/imports/${prepared.uploadId}`;
       const responses: number[] = [];
       // Substitute the network only; Fastify still runs the real handler and serializer.
@@ -333,8 +340,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
         return new Response(result.body, { status: result.statusCode,
           headers: { 'content-type': String(result.headers['content-type']) } });
       };
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: prepared.uploadId, sequence: 0,
-        payload, recipientPublicKeyBase64: prepared.recipientPublicKeyBase64 });
+      const chunk = await sealOnlyChunk(prepared, payload);
       expect(await sendDirectImportChunk({ baseUrl, index: 0, ...chunk, request })).toEqual({ success: true });
       const finalized = await finalizeDirectImportSession({ baseUrl, request });
       expect(finalized).toMatchObject({ success: false, errorCode: expectedCode });
@@ -367,10 +373,10 @@ describe('attachment import finalization through HTTP and the UI client', () => 
         vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false });
       expect(opened.success).toBe(true);
       if (!opened.success) throw new Error('Attachment preparation failed');
-      const { uploadId, recipientPublicKeyBase64 } = opened.response;
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0, payload, recipientPublicKeyBase64 });
-      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, ...chunk })).toEqual({ success: true });
-      const result = await manager.finalizeImportTransferSession({ uploadId });
+      const { uploadId } = opened.response;
+      const chunk = await sealOnlyChunk(opened.response, payload);
+      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, admission: finiteAdmission, ...chunk })).toEqual({ success: true });
+      const result = await manager.finalizeImportTransferSession({ uploadId, admission: finiteAdmission });
       expect(result.success).toBe(true);
       if (!result.success) throw new Error('Attachment finalization failed');
       expect(result.finalized.sizeBytes).toBe(36);
@@ -397,10 +403,10 @@ describe('attachment import finalization through HTTP and the UI client', () => 
         vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false });
       expect(opened.success).toBe(true);
       if (!opened.success) throw new Error('Attachment preparation failed');
-      const { uploadId, recipientPublicKeyBase64 } = opened.response;
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0, payload, recipientPublicKeyBase64 });
-      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, ...chunk })).toEqual({ success: true });
-      const result = await manager.finalizeImportTransferSession({ uploadId });
+      const { uploadId } = opened.response;
+      const chunk = await sealOnlyChunk(opened.response, payload);
+      expect(await manager.writeImportTransferChunk({ uploadId, index: 0, admission: finiteAdmission, ...chunk })).toEqual({ success: true });
+      const result = await manager.finalizeImportTransferSession({ uploadId, admission: finiteAdmission });
       expect(result).toMatchObject({ success: false, errorCode: 'EACCES' });
       expect(classifyTransferFailure(result.success === false ? result : {})).toBe('permission');
       expect(JSON.stringify(result)).not.toContain(directory);

@@ -4,33 +4,66 @@ import type { FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesys
 import { RegistrySkillFilesPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-import { createEncryptedTransferChunkEnvelope, startFiniteTransfer } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from './transferChunkEncryption';
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
-import { downloadBulkPayloadViaDirectExportToDestination as downloadAdmittedBytes, downloadBulkJsonPayloadViaDirectExport } from './directTransferExportDownload';
+import { downloadBulkPayloadViaDirectExportToDestination as downloadAdmittedBytes, downloadBulkJsonPayloadViaDirectExport as downloadJsonBytes } from './directTransferExportDownload';
 import { copyPreparedFilesystemFile as copyAdmittedBytes } from './preparedFilesystemCopy';
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
-import { createTransferRecipientKeyPair } from './transferChunkEncryption';
-import { decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
 import { MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from './machineCarrierHttpLease';
 
 
 const callGuardedMachineRpcWithPolicyMock = vi.hoisted(() => vi.fn());
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 const convertedWorkspaceFixtures = vi.hoisted(() => new Set<string>());
+const preparedSizes = vi.hoisted(() => new Map<string, number>());
 const workspaceCompletionRequests = vi.hoisted(() => new Map<string, unknown>());
 
 // These transport tests start after containing Action admission; UI policy is
 // exercised with real Home/Account composition in workspaceFileSystem/actionAdmission.test.ts.
 const downloadBulkPayloadViaDirectExportToDestination = (params: Parameters<typeof downloadAdmittedBytes>[0]) =>
-    downloadAdmittedBytes({ ...params, callAdmittedAction: callAdmittedFilesystemTransferActionRpc });
+    downloadAdmittedBytes({ acquirePreparedCarrier: acquireFiniteCarrier, ...params, callAdmittedAction: callAdmittedFilesystemTransferActionRpc });
+const downloadBulkJsonPayloadViaDirectExport: typeof downloadJsonBytes = params =>
+    downloadJsonBytes({ acquirePreparedCarrier: acquireFiniteCarrier, ...params });
 const copyPreparedFilesystemFile = (params: Parameters<typeof copyAdmittedBytes>[0]) =>
     copyAdmittedBytes({ ...params, callAdmittedAction: callAdmittedFilesystemTransferActionRpc });
+
+const finiteAdmission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
+type ExportRequest = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+/** What a case's own endpoint says about one chunk, before the daemon seals it. */
+const exportChunk = (params: Readonly<{ transferId: string; sequence: number; payload: Uint8Array; recipientPublicKeyBase64?: string | null }>) =>
+    ({ payloadBase64: encodeBase64(params.payload, 'base64'), encryptedDataKeyEnvelopeBase64: undefined });
+
+/** Seals a case's plain manifest and chunks the way the exporting daemon does. */
+function sealedExportRequest(respond: ExportRequest): ExportRequest {
+    let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
+    return async (input, init) => {
+        const response = await respond(input, init);
+        const { pathname } = new URL(String(input));
+        if (!response.ok || pathname.includes('/imports/') || !/\/(?:open|chunks\/\d+)$/u.test(pathname)) return response;
+        const body = await response.json();
+        if (pathname.endsWith('/open')) {
+            sender = await startFiniteTransfer({ context: { ...finiteAdmission, transferId: body.transferId, direction: 'download' },
+                manifest: { transferId: body.transferId, totalChunks: body.totalChunks, sizeBytes: body.sizeBytes ?? preparedSizes.get(body.transferId), manifestHash: body.manifestHash },
+                recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '' });
+            return Response.json({ ...body, ...sender.manifest });
+        }
+        if (!sender) throw new Error('A chunk was requested before its manifest');
+        return Response.json({ ...body, payloadBase64: await sender.sealChunk(body.sequence, decodeBase64(body.payloadBase64, 'base64')) });
+    };
+}
+
+/** The admitted carrier every ordinary export travels over. */
+const acquireFiniteCarrier = async () => ({ kind: 'browser_stream' as const, finiteAdmission, release: async () => {},
+    request: sealedExportRequest(async (input, init) => await runtimeFetch(input, init)) });
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => ({
     callGuardedMachineRpcWithPolicy: async (params: { method: string; payload: { input?: { destination?: { destinationId: string } } } }) => {
         const result = await callGuardedMachineRpcWithPolicyMock(params);
+        if (typeof result?.transferId === 'string') preparedSizes.set(result.transferId, result.sizeBytes);
         if (params.method === 'daemon.filesystem.download' && result?.success === true && typeof result.transferId === 'string') {
             const { success: _success, ...prepared } = result;
             convertedWorkspaceFixtures.add(prepared.transferId);
@@ -176,13 +209,13 @@ describe('directTransferExportDownload', () => {
             const cancellation = new AbortController();
             const events: string[] = [];
             const written: number[] = [];
-            let encrypted: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
+            let encrypted: Awaited<ReturnType<typeof exportChunk>>;
             const receipt = { success: true, status: 'accepted', operationId: 'provider-operation', destinationId: 'held-destination',
                 prepared: { transferId: 'provider-export', name: 'logs.zip', sizeBytes: bytes.length, manifestHash, expiresAt,
                     endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/provider-export',
                         authorizationToken: 'held-token', expiresAt }] } } satisfies Extract<FileDownloadResultV1, { status: 'accepted' }>;
-            const acquire = async () => ({ kind: 'browser_stream' as const, release: async () => { events.push('release'); },
-                request: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const acquire = async () => ({ kind: 'browser_stream' as const, finiteAdmission, release: async () => { events.push('release'); },
+                request: sealedExportRequest(async (input, init) => {
                     const url = new URL(String(input));
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer held-token');
                     if (url.pathname.endsWith('/complete')) {
@@ -193,13 +226,13 @@ describe('directTransferExportDownload', () => {
                         return Response.json({ success: true });
                     }
                     if (url.pathname.endsWith('/open')) {
-                        encrypted = await createEncryptedTransferChunkEnvelope({ transferId: receipt.prepared.transferId, sequence: 0,
+                        encrypted = await exportChunk({ transferId: receipt.prepared.transferId, sequence: 0,
                             payload: bytes, recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
                         return Response.json({ transferId: receipt.prepared.transferId, totalChunks: 1, sizeBytes: bytes.length,
                             manifestHash: outcome === 'integrity' ? `sha256:${'0'.repeat(64)}` : manifestHash });
                     }
                     return Response.json({ transferId: receipt.prepared.transferId, kind: 'chunk', sequence: 0, ...encrypted! });
-                } });
+                }) });
             if (outcome === 'cancelled') cancellation.abort();
             const result = await downloadAdmittedBytes({ machineId: 'exact-machine', acceptedReceipt: receipt,
                 destination: { writeBytes: async chunk => { written.push(...chunk); }, close: async () => { events.push('close'); },
@@ -240,7 +273,7 @@ describe('directTransferExportDownload', () => {
         const cancellation = new AbortController();
         const bytes = new Uint8Array([0, 255, 128, 10]);
         const manifestHash = await createManifestHash(bytes);
-        const recipient = createTransferRecipientKeyPair();
+        const recipient = await createFiniteTransferRecipient();
         const expiresAt = Date.now() + 60_000;
         let transferred: Uint8Array | undefined;
         let sourceClosed = false; let destinationAborted = false;
@@ -258,22 +291,23 @@ describe('directTransferExportDownload', () => {
         });
         const acquire = async (prepared: Readonly<{ signal?: AbortSignal }>) => {
             prepared.signal?.throwIfAborted();
-            let encrypted: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
-            return { kind: 'browser_stream' as const, release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
+            let encrypted: Awaited<ReturnType<typeof exportChunk>>;
+            return { kind: 'browser_stream' as const, finiteAdmission, release: async () => {}, request: sealedExportRequest(async (input, init) => {
                 prepared.signal?.throwIfAborted();
                 const url = new URL(String(input));
                 let response: unknown;
                 if (url.pathname.endsWith('/open')) {
-                    encrypted = await createEncryptedTransferChunkEnvelope({ transferId: 'file-export', sequence: 0, payload: bytes,
+                    encrypted = await exportChunk({ transferId: 'file-export', sequence: 0, payload: bytes,
                         recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
                     response = { transferId: 'file-export', totalChunks: 1, sizeBytes: bytes.length, manifestHash };
                 } else if (url.pathname.includes('/imports/') && url.pathname.endsWith('/chunks/0')) {
                     const body: unknown = JSON.parse(String(init?.body));
                     if (!body || typeof body !== 'object' || !('payloadBase64' in body) || typeof body.payloadBase64 !== 'string'
                         || !('encryptedDataKeyEnvelopeBase64' in body) || typeof body.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid byte envelope');
-                    transferred = await decryptEncryptedTransferChunkEnvelope({ ...body, payloadBase64: body.payloadBase64,
-                        encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64, transferId: 'file-import', sequence: 0,
-                        recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+                    const opened = await openFiniteTransfer({ context: { ...finiteAdmission, transferId: 'file-import', direction: 'upload' },
+                        manifest: { transferId: 'file-import', totalChunks: 1, sizeBytes: bytes.length,
+                            encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64 }, recipient });
+                    transferred = await opened.openChunk(0, body.payloadBase64);
                     cancellation.abort(); response = { success: true };
                 } else if (url.pathname.endsWith('/chunks/0')) response = { transferId: 'file-export', kind: 'chunk', sequence: 0, ...encrypted! };
                 else if (url.pathname.endsWith('/abort')) { destinationAborted = true; response = { success: true, aborted: true }; }
@@ -282,7 +316,7 @@ describe('directTransferExportDownload', () => {
                     expect(JSON.parse(String(init?.body))).toMatchObject({ success: false }); sourceClosed = true; response = { success: true };
                 } else throw new Error('Cancelled file copy must not finalize');
                 return Response.json(response);
-            } };
+            }) };
         };
         expect(await copyPreparedFilesystemFile({ input: { kind: 'prepared_transfer',
             source: { kind: 'file', serverId: 'source-home', machineId: 'source', rootPath: '/source', path: 'binary',
@@ -295,7 +329,7 @@ describe('directTransferExportDownload', () => {
     });
     it('closes the original tree export and every prepared import capability after user cancellation without a second Action', async () => {
         const cancellation = new AbortController();
-        const recipient = createTransferRecipientKeyPair();
+        const recipient = await createFiniteTransferRecipient();
         const expiresAt = Date.now() + 60_000;
         const imports = ['manifest-import', 'blob-import'];
         const aborted: string[] = [];
@@ -318,7 +352,7 @@ describe('directTransferExportDownload', () => {
         });
         const acquire = async (prepared: Readonly<{ signal?: AbortSignal }>) => {
             prepared.signal?.throwIfAborted();
-            return { kind: 'browser_stream' as const, release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
+            return { kind: 'browser_stream' as const, finiteAdmission, release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
                 const url = new URL(String(input));
                 if (url.pathname.endsWith('/complete')) {
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer original-export-token');
@@ -352,11 +386,11 @@ describe('directTransferExportDownload', () => {
                 endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/YmluYXJ5LXRyYW5zZmVy',
                     authorizationToken: 'export-token', expiresAt: 5000 }] },
         }));
-        let encrypted: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
+        let encrypted: Awaited<ReturnType<typeof exportChunk>>;
         runtimeFetchMock.mockImplementation(async (url: string, init: RequestInit) => {
             if (url.includes('/open')) {
                 const publicKey = new Headers(init.headers).get('x-happier-transfer-recipient-public-key')!;
-                encrypted = await createEncryptedTransferChunkEnvelope({ transferId: 'binary-transfer', sequence: 0, payload: bytes, recipientPublicKeyBase64: publicKey });
+                encrypted = await exportChunk({ transferId: 'binary-transfer', sequence: 0, payload: bytes, recipientPublicKeyBase64: publicKey });
                 return new Response(JSON.stringify({ transferId: 'binary-transfer', sizeBytes: bytes.length, totalChunks: 1,
                     manifestHash: sourceRejected ? `sha256:${'0'.repeat(64)}` : manifestHash }),
                     { headers: { 'content-type': 'application/json' } });
@@ -413,6 +447,7 @@ describe('directTransferExportDownload', () => {
             success: true,
             transferId: 'transfer-1',
             expiresAt: 5_000,
+            sizeBytes: payloadBytes.byteLength,
             endpointCandidates: [
                 {
                     kind: 'http',
@@ -431,7 +466,7 @@ describe('directTransferExportDownload', () => {
             });
             expect(init?.body).toBeUndefined();
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-1',
                 sequence: 0,
                 payload: payloadBytes,
@@ -442,7 +477,6 @@ describe('directTransferExportDownload', () => {
                 expect(chunkUrl).toBe('http://127.0.0.1:48126/machine-transfers/direct/transfer-1/chunks/0?grant=kept');
                 expect(chunkInit?.headers).toMatchObject({
                     authorization: 'Bearer token-1',
-                    'x-happier-transfer-recipient-public-key': expect.any(String),
                 });
                 return new Response(JSON.stringify({
                     transferId: 'transfer-1',
@@ -466,7 +500,6 @@ describe('directTransferExportDownload', () => {
             });
         });
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -518,7 +551,7 @@ describe('directTransferExportDownload', () => {
                 }), { status: 200, headers: { 'content-type': 'application/json' } });
             }
             const headers = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'browser-transfer-1',
                 sequence: 0,
                 payload: payloadBytes,
@@ -534,7 +567,6 @@ describe('directTransferExportDownload', () => {
         });
         const release = vi.fn(async () => undefined);
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -543,7 +575,7 @@ describe('directTransferExportDownload', () => {
                 path: '/native/skills/browser',
             },
             parsePayload: (value) => value as typeof payload,
-            acquirePreparedCarrier: async () => ({ kind: 'browser_stream', request, release }),
+            acquirePreparedCarrier: async () => ({ kind: 'browser_stream', finiteAdmission, request: sealedExportRequest(request), release }),
         });
 
         expect(result).toEqual({ ok: true, payload });
@@ -580,7 +612,7 @@ describe('directTransferExportDownload', () => {
                     })]);
                     return Response.json({ transferId, manifestHash, totalChunks: 1, sizeBytes: bytes.length });
                 }
-                const encrypted = await createEncryptedTransferChunkEnvelope({ transferId, sequence: 0, payload: bytes,
+                const encrypted = await exportChunk({ transferId, sequence: 0, payload: bytes,
                     recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '' });
                 return Response.json({ transferId, kind: 'chunk', sequence: 0, payloadBase64: encrypted.payloadBase64,
                     encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 });
@@ -589,7 +621,7 @@ describe('directTransferExportDownload', () => {
             const common = { machineId: 'machine-1', serverId: 'server-a', signal: caller.signal,
                 request: { t: 'prompt_asset_download_v1' as const, path: '/owned/helper' },
                 acquirePreparedCarrier: async () => ({ kind: mode === 'direct' ? 'browser_stream' as const : 'server_rpc' as const,
-                    request, release }) };
+                    finiteAdmission, request: sealedExportRequest(request), release }) };
             const destination = createBufferedTransferDestination(bytes.length);
             vi.useFakeTimers();
             const result = mode === 'json' ? downloadBulkJsonPayloadViaDirectExport({ ...common,
@@ -642,6 +674,7 @@ describe('directTransferExportDownload', () => {
             destination: destination.destination,
             acquirePreparedCarrier: async () => ({
                 kind: 'browser_stream',
+                finiteAdmission,
                 request: async () => { throw new TypeError('Failed to fetch'); },
                 release,
             }),
@@ -655,7 +688,7 @@ describe('directTransferExportDownload', () => {
         expect(release).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps standard-route null and untyped acquisition failures eligible for fallback', async () => {
+    it('names the missing carrier for a null route and keeps an untyped acquisition failure as it was', async () => {
         const prepare = {
             success: true,
             transferId: 'standard-transfer-failed',
@@ -695,7 +728,8 @@ describe('directTransferExportDownload', () => {
             acquirePreparedCarrier: async () => { throw new Error('route resolution unavailable'); },
         });
 
-        expect(nullCarrier).toEqual({ ok: false, error: 'direct endpoint unavailable' });
+        expect(nullCarrier).toEqual({ ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE });
+        expect(runtimeFetchMock).not.toHaveBeenCalled();
         expect(untypedAcquisitionFailure).toEqual({ ok: false, error: 'route resolution unavailable' });
     });
 
@@ -713,7 +747,6 @@ describe('directTransferExportDownload', () => {
         });
         const release = vi.fn(async () => undefined);
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -724,6 +757,7 @@ describe('directTransferExportDownload', () => {
             parsePayload: (value) => value,
             acquirePreparedCarrier: async () => ({
                 kind: 'browser_stream',
+                finiteAdmission,
                 request: async () => { throw new TypeError('Failed to fetch'); },
                 release,
             }),
@@ -760,15 +794,17 @@ describe('directTransferExportDownload', () => {
             ],
         });
 
-        runtimeFetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+        const respond = vi.fn<ExportRequest>();
+        runtimeFetchMock.mockImplementation(sealedExportRequest(respond));
+        respond.mockImplementationOnce(async (_url, init?: RequestInit) => {
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-cleanup-failure',
                 sequence: 0,
                 payload: payloadBytes,
                 recipientPublicKeyBase64: openHeaders.get('x-happier-transfer-recipient-public-key') ?? '',
             });
-            runtimeFetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
+            respond.mockImplementationOnce(async () => new Response(JSON.stringify({
                 transferId: 'transfer-cleanup-failure',
                 kind: 'chunk',
                 sequence: 0,
@@ -782,7 +818,6 @@ describe('directTransferExportDownload', () => {
             }), { status: 200, headers: { 'content-type': 'application/json' } });
         });
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -793,6 +828,7 @@ describe('directTransferExportDownload', () => {
             parsePayload: (value) => value as typeof payload,
             acquirePreparedCarrier: async () => ({
                 kind: 'native_http' as const,
+                finiteAdmission,
                 localOrigin: 'http://127.0.0.1:48126',
                 release,
             }),
@@ -814,6 +850,7 @@ describe('directTransferExportDownload', () => {
             success: true,
             transferId: 'transfer-https',
             expiresAt: 5_000,
+            sizeBytes: payloadBytes.byteLength,
             endpointCandidates: [
                 {
                     kind: 'https',
@@ -832,7 +869,7 @@ describe('directTransferExportDownload', () => {
             });
             expect(init?.body).toBeUndefined();
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-https',
                 sequence: 0,
                 payload: payloadBytes,
@@ -843,7 +880,6 @@ describe('directTransferExportDownload', () => {
                 expect(chunkUrl).toBe('https://example.ts.net/__happier/transfer/machine-transfers/direct/transfer-https/chunks/0');
                 expect(chunkInit?.headers).toMatchObject({
                     authorization: 'Bearer token-https',
-                    'x-happier-transfer-recipient-public-key': expect.any(String),
                 });
                 return new Response(JSON.stringify({
                     transferId: 'transfer-https',
@@ -867,7 +903,6 @@ describe('directTransferExportDownload', () => {
             });
         });
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -896,6 +931,7 @@ describe('directTransferExportDownload', () => {
             success: true,
             transferId: 'transfer-safe-candidate',
             expiresAt: 5_000,
+            sizeBytes: payloadBytes.byteLength,
             endpointCandidates: [
                 {
                     kind: 'http',
@@ -915,7 +951,7 @@ describe('directTransferExportDownload', () => {
         runtimeFetchMock.mockImplementationOnce(async (url: string, init?: RequestInit) => {
             expect(url).toBe('https://machine.example.test/machine-transfers/direct/transfer-safe-candidate/open');
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-safe-candidate',
                 sequence: 0,
                 payload: payloadBytes,
@@ -938,7 +974,6 @@ describe('directTransferExportDownload', () => {
             }), { status: 200, headers: { 'content-type': 'application/json' } });
         });
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             request: {
@@ -982,7 +1017,7 @@ describe('directTransferExportDownload', () => {
             });
             expect(init?.body).toBeUndefined();
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-2',
                 sequence: 0,
                 payload: payloadBytes,
@@ -993,7 +1028,6 @@ describe('directTransferExportDownload', () => {
                 expect(chunkUrl).toBe('http://127.0.0.1:46001/machine-transfers/direct/transfer-2/chunks/0');
                 expect(chunkInit?.headers).toMatchObject({
                     authorization: 'Bearer token-2',
-                    'x-happier-transfer-recipient-public-key': expect.any(String),
                 });
                 return new Response(JSON.stringify({
                     transferId: 'transfer-2',
@@ -1050,7 +1084,7 @@ describe('directTransferExportDownload', () => {
         const badPayload = new TextEncoder().encode('bad');
         const goodPayload = new TextEncoder().encode('good');
         const goodManifestHash = await createManifestHash(goodPayload);
-        const envelopes = new Map<string, Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>>();
+        const envelopes = new Map<string, Awaited<ReturnType<typeof exportChunk>>>();
 
         callGuardedMachineRpcWithPolicyMock.mockResolvedValueOnce({
             success: true,
@@ -1080,7 +1114,7 @@ describe('directTransferExportDownload', () => {
             if (url.endsWith('/open')) {
                 const headers = new Headers(init?.headers);
                 const payload = host === 'first.example' ? badPayload : goodPayload;
-                envelopes.set(host, await createEncryptedTransferChunkEnvelope({
+                envelopes.set(host, await exportChunk({
                     transferId: 'transfer-candidate-reset',
                     sequence: 0,
                     payload,
@@ -1276,7 +1310,7 @@ describe('directTransferExportDownload', () => {
         runtimeFetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
             expect(init?.body).toBeUndefined();
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-3',
                 sequence: 0,
                 payload: payloadBytes,
@@ -1373,7 +1407,6 @@ describe('directTransferExportDownload', () => {
             RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         ));
 
-        const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
         const result = await downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine-1',
             serverId: 'server-a',
@@ -1521,7 +1554,7 @@ describe('directTransferExportDownload', () => {
                 });
                 expect(init?.body).toBeUndefined();
                 const openHeaders = new Headers(init?.headers);
-                const envelope = await createEncryptedTransferChunkEnvelope({
+                const envelope = await exportChunk({
                     transferId: 'transfer-timeout',
                     sequence: 0,
                     payload: payloadBytes,
@@ -1532,7 +1565,6 @@ describe('directTransferExportDownload', () => {
                     expect(chunkUrl).toBe('http://127.0.0.1:46002/machine-transfers/direct/transfer-timeout/chunks/0');
                     expect(chunkInit?.headers).toMatchObject({
                         authorization: 'Bearer token-fallback',
-                        'x-happier-transfer-recipient-public-key': expect.any(String),
                     });
                     return new Response(JSON.stringify({
                         transferId: 'transfer-timeout',
@@ -1705,7 +1737,7 @@ describe('directTransferExportDownload', () => {
             });
             expect(init?.body).toBeUndefined();
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-open-500',
                 sequence: 0,
                 payload: payloadBytes,
@@ -1716,7 +1748,6 @@ describe('directTransferExportDownload', () => {
                 expect(chunkUrl).toBe('http://127.0.0.1:46002/machine-transfers/direct/transfer-open-500/chunks/0');
                 expect(chunkInit?.headers).toMatchObject({
                     authorization: 'Bearer token-good',
-                    'x-happier-transfer-recipient-public-key': expect.any(String),
                 });
                 return new Response(JSON.stringify({
                     transferId: 'transfer-open-500',
@@ -1793,7 +1824,7 @@ describe('directTransferExportDownload', () => {
         });
         runtimeFetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
             const openHeaders = new Headers(init?.headers);
-            const envelope = await createEncryptedTransferChunkEnvelope({
+            const envelope = await exportChunk({
                 transferId: 'transfer-prewrite-bound',
                 sequence: 0,
                 payload: payloadBytes,
@@ -1848,6 +1879,8 @@ describe('directTransferExportDownload', () => {
             callGuardedMachineRpcWithPolicyMock.mockResolvedValueOnce({
                 success: true,
                 transferId: 'transfer-json-aggregate',
+                // The computer understates the size when it prepares the export.
+                sizeBytes: 1,
                 expiresAt: 5_000,
                 endpointCandidates: [{
                     kind: 'http',
@@ -1866,7 +1899,6 @@ describe('directTransferExportDownload', () => {
                 headers: { 'content-type': 'application/json' },
             }));
 
-            const { downloadBulkJsonPayloadViaDirectExport } = await import('./directTransferExportDownload');
             const result = await downloadBulkJsonPayloadViaDirectExport({
                 machineId: 'machine-1',
                 request: {
