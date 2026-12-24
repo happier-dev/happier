@@ -4657,7 +4657,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // The computer that signed a start read them already. A Run's admission reads only where its steps' Agents start.
     if (decidesReach && !sessionTargetGroup && (!admittedStart || ctx.actionCaller?.kind === 'workflowRun') && isUnapprovedWorkForAnotherPersonV1(ctx)
       && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
-      for (const named of readAgentDriveNamedMachinesV1(actionId, admittedInput, ctx)) {
+      // An Ask for such an Action could only be decided by the person it was made for, and their yes doesn't reach there.
+      const asked = actionId === 'approval.request.create' ? readRecord(admittedInput) : undefined;
+      for (const named of readAgentDriveNamedMachinesV1(readNonEmptyString(asked?.actionId) ?? actionId, asked ? asked.actionArgs : admittedInput, ctx)) {
         const reach = await admitActionAgentMachineReachV1(deps, ctx, named);
         if (!reach.ok) return reach;
       }

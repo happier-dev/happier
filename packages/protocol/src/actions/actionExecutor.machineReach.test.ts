@@ -6,6 +6,7 @@ import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.te
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from './actionRequestAttributionV1.js';
 import { AiLaunchProfileV1Schema } from '../profiles/read.js';
 import type { MachineReachV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -161,6 +162,29 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(reached).toEqual(['other']);
   });
 
+  it('files no Ask for another person\u2019s request on another computer', async () => {
+    const asked: string[] = [];
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'ask' }; },
+    });
+    const ask = (accountId: string, machineId: string) => executor.execute('approval.request.create', {
+      actionId: 'machines.terminal.write', summary: 'Type', createdBy: { surface: 'agent' },
+      actionArgs: { machineId, serverId: 'home', terminalId: 'terminal', event: { t: 'text', text: 'pwd' } } }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
+      defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: { kind: 'any' },
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId: source }, origin: null },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+    });
+
+    const refused = await ask('guest', 'other');
+    expect(refused).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', error: OTHER_PERSON_MACHINE_REACH_ERROR_V1 });
+    // Only the person it was made for could decide such an Ask, so the text names no approval by the owner.
+    expect(OTHER_PERSON_MACHINE_REACH_ERROR_V1).not.toMatch(/approve/);
+    expect(asked).toEqual([]);
+    for (const other of [await ask('guest', 'own'), await ask('owner', 'other')]) expect(other).not.toMatchObject({ errorCode: 'machine_reach_denied' });
+  });
+
   it.each([
     { names: 'a managed Machine', actionId: 'machines.managed.exec', input: { homeId: 'home', managedId: 'managed', argv: ['id'] } },
     { names: 'an Environment', actionId: 'deployments.deploy', input: { serverId: 'home', environmentId: 'environment',
@@ -195,9 +219,8 @@ describe('Machine reach through existing Session Action targets', () => {
     }).then(result => result.ok ? 'ok' : result.errorCode, error => String(error));
 
     expect(await run('guest')).toBe('machine_reach_denied');
-    // Only the owner's own yes opens it.
+    // Their own yes doesn't open it, and the owner is never asked.
     expect(await run('guest', 'guest')).toBe('machine_reach_denied');
-    expect(await run('guest', 'owner')).not.toBe('machine_reach_denied');
     expect(await run('owner')).not.toBe('machine_reach_denied');
     // A step goes as far as its Run was admitted for: the owner's saved Workflow further than another person's.
     if ('project' in named) return;

@@ -159,8 +159,8 @@ mode, the owner metadata tuple, stays owner-only.
 An Agent acts with the owner's sign-in, so work that names another person (their turn, or a Workflow it
 started) never changes what belongs to the owner's Account. Each Action declares this as
 [`changesAccount`](actions.md), and the core executor refuses before anyone is asked; the refusal tells
-the person to ask the Session owner to send the request. Only the owner's approval of that Action admits
-it. The same work reaches no other Session of the owner, only this one and those it leads
+the person to ask the Session owner to send the request. An Ask made for another person is theirs to decide, so there is
+none the owner could approve instead, and one the Agent files itself is refused the same way. The same work reaches no other Session of the owner, only this one and those it leads
 ([Session scope](actions.md)), and reads none of the owner's private Account content from outside it
 ([Reads for another person](actions.md)). It drives only the computer this Session runs on, whatever reach the owner
 gives their own Agents (`withRequesterMachineReach` in `agentStartAdmission.ts`). That holds

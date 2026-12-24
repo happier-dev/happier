@@ -127,8 +127,8 @@ export function readHostingAccountRefusalV1(context: RequesterContext | undefine
   } : null;
 }
 
-/** Why another person's turn reaches no computer beside the Session's own; the owner's approval of that Action does. */
-export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the computer this Session runs on for you. Another computer, cloud computer or deployment here belongs to the Session owner. Ask them to send this request, or to approve it.';
+/** Why another person's turn reaches no computer beside the Session's own. An Ask made for them is theirs to decide, so the owner has nothing to approve. */
+export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the computer this Session runs on for you. Another computer, cloud computer or deployment here belongs to the Session owner. Ask them to send this request.';
 
 /** Whether a failure says why another person's work stops here and whom to ask. Its code alone doesn't, so a view shows this sentence. */
 export function isOtherPersonRefusalErrorV1(error: unknown): error is string {

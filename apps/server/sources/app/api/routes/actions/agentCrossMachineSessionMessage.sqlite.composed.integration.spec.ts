@@ -17,6 +17,7 @@ import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -53,6 +54,7 @@ import { registerAccountSettingsRoutes } from '../account/registerAccountSetting
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { featuresRoutes } from '../features/featuresRoutes';
+import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
 import { sessionPendingRoutes } from '../session/pendingRoutes';
@@ -70,6 +72,7 @@ import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/
 import { readMachineSelectorIds } from '../../../../../../cli/src/daemon/externalActions/reconcileExternalActionTarget';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
 import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/sessionMetadata';
@@ -225,6 +228,7 @@ describe('Agent Session message to a Session on another Machine', () => {
     registerAccountSettingsRoutes(app);
     registerAccountProfileRoute(app);
     machinesRoutes(app);
+    artifactsRoutes(app);
     sessionRoutes(app);
     sessionPendingRoutes(app);
     featuresRoutes(app);
@@ -618,6 +622,23 @@ describe('Agent Session message to a Session on another Machine', () => {
             externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
           }));
       },
+      /** The Asks this Home holds, and the owner's own signed-in decision about one, as their App sends it. */
+      connectOwnerApprovals: async () => {
+        const signedIn = { token: await auth.createToken(account.id, undefined, {
+          signIn: 'new', kind: 'account', authority: 'present_user' }), encryption: null };
+        const store = createCliApprovalsArtifactStore({ credentials: signedIn, credentialsServerId: serverId, serverHttpBaseUrl });
+        const executor = createCliActionExecutorFromCredentials({ credentials: signedIn, machineId: m1.id, serverId,
+          serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, pluginActionExecutionOwner: 'current_process',
+          externalActionMachineRequestPrivateKey: m1.keys.secretKey, externalActionMachineInstallationId: m1.installationId,
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({}) }) });
+        return {
+          list: async () => (await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.approvalsList({ serverId }))).items,
+          read: (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.approvalsGet({ artifactId, serverId })),
+          approve: (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute('approval.request.decide',
+            { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+              serverId, serverIdentityId: homeId, runtimeAccountId: account.id })),
+        };
+      },
       setMachineReach: (rule: MachineReachV1) =>
         db.machine.update({ where: { id: m1.id }, data: { driveReach: rule } }),
       close: async () => {
@@ -911,6 +932,35 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(f.mintedMachines.slice(mintedBefore), JSON.stringify(owners)).toEqual([f.m2.id]);
         expect(rpc.received.map(request => request.method.startsWith(`${f.m2.id}:`)), JSON.stringify({ owners,
           refused: f.requests.filter(request => request.status >= 400) })).toEqual([true]);
+      } finally {
+        await rpc.close();
+        await f.close();
+      }
+    });
+  }, 300_000);
+  it('files no Ask for a guest\u2019s request on another Machine, because the owner\u2019s yes couldn\u2019t run it', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-cross-machine-ask-' }, async () => {
+      const f = await journey();
+      const rpc = await f.connectHomeMachineRpc();
+      try {
+        await f.setMachineReach({ kind: 'any' });
+        const owner = await f.connectOwnerApprovals();
+        const actionArgs = { machineId: f.m2.id, serverId: 'cross-machine-profile', terminalId: 'terminal-1', event: { t: 'text', text: 'pwd' } };
+        const ask = (accountId: string) => f.callForPerson(accountId, 'approval.request.create', {
+          actionId: 'machines.terminal.write', actionArgs, summary: 'Type into the terminal', createdBy: { surface: 'agent' } });
+        const refusal = { ok: false, errorCode: 'machine_reach_denied', error: OTHER_PERSON_MACHINE_REACH_ERROR_V1 };
+        expect(await f.callForPerson(f.foreign.accountId, 'machines.terminal.write', actionArgs)).toMatchObject(refusal);
+        const asked = await ask(f.foreign.accountId);
+        expect(asked, JSON.stringify(asked)).toMatchObject(refusal);
+        expect(await owner.list()).toEqual([]);
+
+        // The owner's own request still waits for their yes, and the Home takes it.
+        const own = await ask(f.account.id);
+        const [waiting] = await owner.list();
+        expect(waiting, JSON.stringify(own)).toMatchObject({ actionId: 'machines.terminal.write', status: 'open' });
+        await owner.approve(waiting!.artifactId);
+        expect(await owner.read(waiting!.artifactId)).not.toMatchObject({ status: 'open' });
+        expect(rpc.received).toEqual([]);
       } finally {
         await rpc.close();
         await f.close();
