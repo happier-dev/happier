@@ -551,6 +551,21 @@ describe('workflow composer admission', () => {
         expect(home.requests.filter(request => request.path === route)).toHaveLength(reads + 1);
         expect(onChangeDraft).not.toHaveBeenCalled();
     });
+    it('says a folder still to choose in the one readiness row, after a missing input', async () => {
+        const request: WorkflowInputDefinition = { name: 'request', valueType: 'string', required: true };
+        const render = (values: Record<string, string>, startNeedsFolder: boolean) => <WorkflowRunComposer sourceArtifactId={null}
+            definition={createWorkflowDefinitionFixture({ inputs: [request], defaults: STARTABLE_DEFAULTS })} inputs={[request]} values={values}
+            startNeedsFolder={startNeedsFolder} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />;
+        const reasonText = () => screen.findByTestId('workflow-run-inputs-reason-text')?.props.children;
+        const screen = await renderScreen(render({}, true));
+        expect(reasonText()).toBe('workflows.start.addToStart:{"name":"Request and newSession.wizardSection.folder"}');
+        await screen.update(render({ request: 'Plan the release' }, true));
+        await waitForHomeGovernance(() => expect(reasonText()).toBe('workflows.start.addToStart:{"name":"newSession.wizardSection.folder"}'));
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.update(render({ request: 'Plan the release' }, false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.unmount();
+    });
     it('says a Team still to choose in the one readiness row, after a missing input (M2)', async () => {
         await offerTeams(['team-a', 'team-b']);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',

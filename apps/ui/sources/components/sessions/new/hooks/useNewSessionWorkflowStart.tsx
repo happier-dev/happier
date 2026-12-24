@@ -337,8 +337,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         retainedRequest={retained}
         serverId={props.targetServerId} onRun={(inputs, roleOverrides, _visibleTeamId, directory) => { void submit(inputs, roleOverrides, undefined, directory); }} onCancel={remove}
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
-            ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId || !props.selectedPath)) || props.isCreating
+            ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId)) || props.isCreating
             || !targetIsCurrent || workflowDecision?.state !== 'enabled'}
+        startNeedsFolder={!selection.repositoryProject && !props.managedMachineDraft?.selection && Boolean(props.selectedMachineId) && !props.selectedPath}
         pending={managedBusy || runNow.isPending(pendingRunId.current ?? '')}
         reconciling={runNow.stateFor(pendingRunId.current ?? '') === 'reconciling'}
         // A creation's failure is said once, by the run above the composer.

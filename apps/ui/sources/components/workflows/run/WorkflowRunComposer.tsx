@@ -247,6 +247,8 @@ export type WorkflowRunComposerProps = Readonly<{
    */
   startProblem?: Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink'> | null;
   startDisabled?: boolean;
+  /** No folder is chosen where this start needs one: said in the readiness line, beside a missing input or Team. */
+  startNeedsFolder?: boolean;
   /**
    * The request this surface already sent while its admission is unsettled
    * (`WorkflowRunNowController.retainedRequest`). Start re-sends exactly it,
@@ -562,6 +564,7 @@ export function WorkflowRunComposer(
     props.pending === true ||
     (retained === null &&
       (props.startDisabled === true ||
+        props.startNeedsFolder === true ||
         canChooseOwnMachine ||
         agentReadinessCause !== null ||
         blocked !== null ||
@@ -608,10 +611,12 @@ export function WorkflowRunComposer(
   const teamUnavailable = retained === null && visibility.selectionUnavailable;
   const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
+  const placeTitles = [
+    ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
+    ...(teamTitle === null ? [] : [teamTitle]),
+  ];
   const missingInput = blocked?.errorCode === 'missing_required_input' ? resolveWorkflowInputTitle(blocked.definition) : null;
-  const neededToStart = missingInput !== null
-    ? joinList(teamTitle === null ? [missingInput] : [missingInput, teamTitle])
-    : null;
+  const neededToStart = missingInput !== null ? joinList([missingInput, ...placeTitles]) : null;
   const earlierReason =
     !acceptedRepeat && roleDraft.status !== 'ready'
       ? roleDraft.status === 'failed'
@@ -623,7 +628,7 @@ export function WorkflowRunComposer(
             blockingIssue: definitionIssue,
           })
         : agentReadinessCause;
-  const needed = neededToStart ?? (blocked === null && earlierReason === null ? teamTitle : null);
+  const needed = neededToStart ?? (blocked === null && earlierReason === null && placeTitles.length > 0 ? joinList(placeTitles) : null);
   const reason =
     retained !== null
       ? retainedLine
