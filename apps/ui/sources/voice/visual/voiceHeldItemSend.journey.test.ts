@@ -460,6 +460,12 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.received).toEqual([]);
     });
 
+    it('says what is missing when a recording was meant and the picture has no marks', async () => {
+        await held.record();
+        expect(await held.send({ kind: 'picture' })).toMatchObject({ ok: false, details: { reason: 'held_item_unavailable',
+            explanation: expect.stringContaining('last recording') } });
+    });
+
     it('offers Voice the held item and no attachment field that every Voice send refuses', async () => {
         const described = JSON.stringify(await held.call('getActionSpec', { id: 'session.message.send' }));
         expect(described).toContain('heldItem');

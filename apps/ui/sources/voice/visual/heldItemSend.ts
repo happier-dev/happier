@@ -26,15 +26,18 @@ type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source'];
 // The bare code sounds like an unreachable Session; the reason says what is missing.
 const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
     details: { reason: 'held_item_unavailable' } } as const;
+const noMarkedPicture = { ...unavailable, details: { ...unavailable.details,
+    explanation: "I haven't sent anything, because no picture is marked. If you mean the last recording, say so and I'll send that." } } as const;
 
 /** The still as the person sees it: cropped, their marks drawn in, covers opaque. */
 async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldFile | ActionExecuteFailure> {
     const privateEntry = readPrivateEntryMediaSignal();
     const held = share.marks.read();
     const uri = held?.picture.uri;
-    if (!held || !uri || privateEntry.aborted) return unavailable;
+    if (privateEntry.aborted) return unavailable;
+    if (!held || !uri) return noMarkedPicture;
     const marks = [...held.person.marks, ...held.voice.marks];
-    if (!marks.length && !held.person.crop) return unavailable;
+    if (!marks.length && !held.person.crop) return noMarkedPicture;
     const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, { ...held.person, marks }, { opaqueRedaction: true });
     if (!image.ok) return unavailable;
     // The marks of the question leave the screen once it is answered; this picture has them. Only what the person covers meanwhile counts.
