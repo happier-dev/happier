@@ -61,7 +61,7 @@ it('renders three source-produced MCP History rows as neutral Events with time a
     try {
         await act(async () => root.render(<WorkflowEventsRows feed={feed} scope={null} filter="all"
             selectedKey={null} onSelect={() => {}} surface="page" active={false} testID="mcp-history" />));
-        const title = t('automations.detail.runMeta.cause.pluginEvent');
+        const title = t('workflows.events.mcpEvent');
         const times = fixtures.map(fixture => formatRelativeTimeShort(fixture.observed.occurredAt, Date.now()));
         const layout = await measureWebLayout(host, { viewport: { width: 390, height: 360 },
             texts: [title, ...times], settle: replay => act(replay),

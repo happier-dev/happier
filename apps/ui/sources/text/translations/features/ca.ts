@@ -24894,6 +24894,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         openSession: 'Obre la sessió',
         openRun: 'Obre l’execució',
         someMachine: 'Una màquina',
+        mcpEvent: 'Esdeveniment MCP',
         someWorkflow: 'Un flux de treball',
         liveEvents: 'Esdeveniments en directe',
         addToWorkflow: 'Afegeix a aquest flux de treball',

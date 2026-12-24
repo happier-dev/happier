@@ -24753,6 +24753,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         openSession: '打开会话',
         openRun: '打开运行',
         someMachine: '某台机器',
+        mcpEvent: 'MCP 事件',
         someWorkflow: '某个工作流',
         liveEvents: '实时事件',
         addToWorkflow: '添加到此工作流',

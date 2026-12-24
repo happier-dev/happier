@@ -24916,6 +24916,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         openSession: 'Открыть сессию',
         openRun: 'Открыть запуск',
         someMachine: 'Машина',
+        mcpEvent: 'Событие MCP',
         someWorkflow: 'Процесс',
         liveEvents: 'События в реальном времени',
         addToWorkflow: 'Добавить в этот процесс',

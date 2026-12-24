@@ -174,8 +174,8 @@ export function useWorkflowEventPresentation(
     areServerAccountScopesEqual(scope, lifetime?.scope) ? lifetime : null,
     active && showDetails,
   );
-  const runId = readWorkflowEventWorkflowRunId(fact);
-  const run = useWorkflowRun(runId, {
+  // A plugin Event only names the Workflow it started, so its row never reads the Run.
+  const run = useWorkflowRun(fact?.kind === 'pluginEvent' ? null : readWorkflowEventWorkflowRunId(fact), {
     scope,
   });
   const runState = fact?.kind === 'run' && fact.coverage !== 'retained_cause' ? fact.state : run?.summary?.state;
@@ -189,7 +189,7 @@ export function useWorkflowEventPresentation(
         return {
           fact, runsStarted, glyph: 'lightning', agentId: null, rowTitle: null, needsYou: false,
           title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef, eventName),
-          subtitle: pluginSource.kind === 'ready' ? pluginSource.label : null,
+          subtitle: showDetails ? pluginSource.kind === 'ready' ? pluginSource.label : null : workflowName,
           lines: showDetails ? [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'),
             value: pluginSource.kind === 'ready' ? pluginSource.label
               : t(pluginSource.kind === 'loading' ? 'common.loading' : 'automations.form.trigger.sourceUnavailable') }] : [],

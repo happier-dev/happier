@@ -32,9 +32,10 @@ import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSee
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
 
-/** Native execution Events have their own title owner. */
+/** The Workflow Run an Event is about or started. Native execution Events have their own title owner. */
 export function readWorkflowEventWorkflowRunId(fact: WorkflowActivityFact | undefined): string | null {
-  return fact?.kind === 'run' && !(fact.coverage === 'retained_cause' && fact.evidence.source.kind === 'execution_run')
+  return fact?.kind === 'pluginEvent'
+    || fact?.kind === 'run' && !(fact.coverage === 'retained_cause' && fact.evidence.source.kind === 'execution_run')
     ? fact.runId : null;
 }
 

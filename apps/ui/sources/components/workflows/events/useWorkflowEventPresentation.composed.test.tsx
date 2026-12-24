@@ -132,7 +132,7 @@ it('names retained History rows and the selected event from the same Workflow la
   }
 });
 
-it('keeps source-produced MCP rows neutral without private reads', async () => {
+it('names MCP rows by their kind and the Workflow they started, without private reads', async () => {
   const fixtures = await Promise.all(['incident', 'deployment', 'support'].map(serverId =>
     createSourceProducedMcpEventFixture({ serverId, serverTitle: `${serverId} desk` })));
   const summaries = fixtures.map((fixture, index) => {
@@ -146,6 +146,10 @@ it('keeps source-produced MCP rows neutral without private reads', async () => {
   workflowResponse = async actionId => actionId === 'workflow.trigger.list'
     ? { ok: true, result: { sets: [] } }
     : { ok: true, result: { runs: summaries, metadataByRunId: {}, projection: 'activity' } };
+  const definitions = AutomationDefinitionListResponseSchema.parse({ automations: [{ id: pluginFact.automationId, name: 'Incident intake',
+    description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+    createdAt: 1, updatedAt: 1, assignments: [], triggers: [] }], nextCursor: null });
+  sessionRequest = async url => new URL(String(url)).pathname === '/v3/automations/query' ? Response.json(definitions) : undefined;
   const { sync } = await import('@/sync/sync');
   const sourceReads = vi.spyOn(sync, 'getAutomationPluginEventEditSeeds');
   function Events() {
@@ -154,10 +158,10 @@ it('keeps source-produced MCP rows neutral without private reads', async () => {
       surface="plane" active testID="source-produced-events" />;
   }
   const screen = await renderScreen(<Events />);
-  await expect.poll(() => screen.findAllByType(CollectionNavigationRow).length).toBe(3);
+  await expect.poll(() => screen.findAllByType(CollectionNavigationRow).map(row => row.props.subtitle))
+    .toEqual(['Incident intake', 'Incident intake', 'Incident intake']);
   for (const row of screen.findAllByType(CollectionNavigationRow)) {
-    expect(row.props.title).toBe(t('automations.detail.runMeta.cause.pluginEvent'));
-    expect(row.props.subtitle).toBeUndefined();
+    expect(row.props.title).toBe(t('workflows.events.mcpEvent'));
   }
   for (const fixture of fixtures) expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
   expect(sourceReads).not.toHaveBeenCalled();
@@ -198,7 +202,7 @@ it('names a source-produced selected MCP Event from its one private occurrence r
   try {
     await detailRequested.promise;
     const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'workflow-events:detail:header')?.props.title;
-    expect(header()).toBe(t('automations.detail.runMeta.cause.pluginEvent'));
+    expect(header()).toBe(t('workflows.events.mcpEvent'));
     expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
     await act(async () => { releaseDetail.resolve(); });
     await expect.poll(header).toBe('incident.opened');

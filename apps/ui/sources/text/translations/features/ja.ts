@@ -24813,6 +24813,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         openSession: 'セッションを開く',
         openRun: '実行を開く',
         someMachine: 'マシン',
+        mcpEvent: 'MCP イベント',
         someWorkflow: 'ワークフロー',
         liveEvents: 'ライブイベント',
         addToWorkflow: 'このワークフローに追加',

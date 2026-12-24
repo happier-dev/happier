@@ -24374,6 +24374,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         openSession: 'Session öffnen',
         openRun: 'Lauf öffnen',
         someMachine: 'Ein Rechner',
+        mcpEvent: 'MCP-Ereignis',
         someWorkflow: 'Ein Workflow',
         liveEvents: 'Live-Ereignisse',
         addToWorkflow: 'Zu diesem Workflow hinzufügen',

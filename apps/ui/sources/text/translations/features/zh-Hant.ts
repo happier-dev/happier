@@ -24773,6 +24773,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         openSession: '開啟工作階段',
         openRun: '開啟執行',
         someMachine: '某台機器',
+        mcpEvent: 'MCP 事件',
         someWorkflow: '某個工作流程',
         liveEvents: '即時事件',
         addToWorkflow: '加入此工作流程',

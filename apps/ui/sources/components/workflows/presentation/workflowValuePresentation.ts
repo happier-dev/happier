@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReferenceScope, WorkflowStepFailureReferenceV1, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -45,7 +46,8 @@ export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope)
 export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1, name?: string | null): string {
     if ('kind' in event) return humanizeIdentifier(`${event.phase}Action`);
     return name === undefined ? humanizeIdentifier(event.localId)
-        : readOfflineTriggerEventName(event) ?? (name?.trim() || t('automations.detail.runMeta.cause.pluginEvent'));
+        : readOfflineTriggerEventName(event) ?? (name?.trim() || t(event.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+            ? 'workflows.events.mcpEvent' : 'automations.detail.runMeta.cause.pluginEvent'));
 }
 
 /** A step's workspace field in words: its folder, or the project folder its checkout starts at. */

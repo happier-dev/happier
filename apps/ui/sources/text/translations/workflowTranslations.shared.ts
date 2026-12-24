@@ -519,6 +519,7 @@ export const en = {
         openSession: 'Open session',
         openRun: 'Open run',
         someMachine: 'A Machine',
+        mcpEvent: 'MCP event',
         someWorkflow: 'A workflow',
         liveEvents: 'Live events',
         addToWorkflow: 'Add to this workflow',
