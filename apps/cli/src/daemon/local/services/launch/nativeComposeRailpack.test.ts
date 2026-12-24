@@ -53,18 +53,22 @@ describe('admitted Railpack source builds', () => {
             stageOutput: { appendRedacted: (_stream, chunk) => log.push(Buffer.from(chunk).toString()), assertWritten() {} } });
     });
 
-    it.each([
-        [{ railpack: { root: 'application', port: 3000 }, railpackMissingStart: true }, 'railpack_missing_start'],
-        [{ railpack: { root: 'application' } }, 'railpack_missing_port'],
-    ] as const)('settles a typed recovery before starting Buildx when the planned runtime input is missing', async (fixture, code) => {
+    it('serves an app on port 3000 when neither the person nor its plan names a port', async () => {
+        await withBuilder(async ({ project }) => {
+            const result = await admitted(project, context => project.prepareImages({ context, platforms, build }));
+            expect(result.railpackBuilds).toMatchObject(platforms.map(platform => ({ platform, port: 3000 })));
+        }, { railpack: { root: 'application' } });
+    });
+
+    it('settles a typed recovery before starting Buildx when the planned start command is missing', async () => {
         await withBuilder(async ({ project, requests }) => {
             const error = await admitted(project, context => project.prepareImages({ context, platforms, build })).catch((failure: unknown) => failure);
             const failure = projectDeploymentException(error, { phase: 'deployment.native.railpack.prepare' });
-            expect(failure).toMatchObject({ errorCode: code });
+            expect(failure).toMatchObject({ errorCode: 'railpack_missing_start' });
             expect(requests.filter(request => request.args[0] === 'prepare')).toHaveLength(1);
             expect(requests.some(request => request.args[0] === 'buildx' && request.args[1] === 'build')).toBe(false);
             expect(JSON.stringify(failure)).not.toContain('PRIVATE_PROCESS_SENTINEL');
-        }, fixture);
+        }, { railpack: { root: 'application', port: 3000 }, railpackMissingStart: true });
     });
 
     it('renders the port from the retained plan for the selected runtime image', async () => {

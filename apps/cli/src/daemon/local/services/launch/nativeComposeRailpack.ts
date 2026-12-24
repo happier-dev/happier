@@ -150,8 +150,8 @@ export async function createNativeRailpackBuilder(input: Readonly<{
     if (typeof framework !== 'string' || !framework || input.overrides.framework && framework !== input.overrides.framework) return invalidPlan();
     const start = buildPlan.deploy.startCommand;
     if (typeof start !== 'string' || !start.trim()) return refuse('railpack_missing_start', 'Review a start command for the Railpack service');
-    const port = input.overrides.port ?? readPort(record(buildPlan.deploy.variables) ? buildPlan.deploy.variables.PORT : undefined);
-    if (port === undefined) return refuse('railpack_missing_port', 'Review a runtime port for the Railpack service');
+    // Railpack leaves the port to its platform, and its apps listen on PORT, which the generated service sets to this.
+    const port = input.overrides.port ?? readPort(record(buildPlan.deploy.variables) ? buildPlan.deploy.variables.PORT : undefined) ?? 3000;
     const plan = { steps: steps.map(step => {
         if (!record(step) || typeof step.name !== 'string' || !step.name) return invalidPlan();
         return { name: step.name, secretNames: planNames(step.secrets) };
