@@ -7,6 +7,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1, createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
     prepareExternalActionResponseEnvelopeV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -48,6 +49,8 @@ describe('requester handoff placement and exact signed ingress', () => {
         const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: bob.id, authentication: principal.authentication,
             serverIdentityId: await getOrCreateServerIdentityId(), machineId: source.id, actionId: 'session.handoff',
             requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            // The Home mint route binds the Action's runtime demand, so a sleeping source can be woken for it.
+            machineRuntimeDemand: readExternalActionMachineRuntimeDemandV1('session.handoff', envelope),
             target: envelope.target, handoffAdmission: { ...envelope.handoffAdmission,
                 sourceInstallationId: source.installationId!, targetInstallationId: target.installationId! } }, { input: envelope.input });
         const compatibility = evaluateAccountStoredContentSocketCompatibility(currentAccountStoredContentCompatibilitySocketAuth).evaluation;
@@ -63,8 +66,9 @@ describe('requester handoff placement and exact signed ingress', () => {
         const daemon = { id: 'fx14-source', data: { clientType: 'machine-scoped', userId: alice.id,
             machineId: source.id, verifiedMachineInstallationId: source.installationId, accountStoredContentCompatibility: compatibility },
             timeout: () => ({ emitWithAck: effect }) };
-        const discovery: { duringLatest?: () => Promise<unknown> } = {};
+        const discovery: { duringLatest?: () => Promise<unknown>; disconnected?: boolean } = {};
         const read = async (room: string) => {
+            if (discovery.disconnected) return [];
             const matchesDaemon = room === daemon.id || room.startsWith(`rpc:${alice.id}:${source.id}:`);
             if (matchesDaemon && discovery.duringLatest) { const mutate = discovery.duringLatest; discovery.duringLatest = undefined; await mutate(); }
             return matchesDaemon ? [daemon] : [];
@@ -178,13 +182,16 @@ describe('requester handoff placement and exact signed ingress', () => {
     });
 
     it('refuses offline signed handoff delivery while preserving live retained operation reads', async () => {
-        const { source, effect, relay, listOperations } = await fixture();
+        const { source, discovery, effect, relay, listOperations } = await fixture();
         expect(await relay()).toMatchObject({ kind: 'response', prepared: { response: { execution: { ok: true } } } });
         effect.mockClear();
         await db.machine.update({ where: { id: source.id }, data: { active: false } });
+        // The computer's live connection decides whether it can be reached (799838c144e).
+        discovery.disconnected = true;
         expect(await relay()).toMatchObject({ kind: 'placement_error', code: 'target_unavailable',
             machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
         expect(effect).not.toHaveBeenCalled();
+        discovery.disconnected = false;
         // Retained operation controls use the actual selected socket, even when
         // persistent daemon presence lags; they do not begin new native work.
         expect(await listOperations()).toMatchObject({ kind: 'response',
