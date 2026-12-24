@@ -32,6 +32,7 @@ import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execu
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
+import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
@@ -292,6 +293,8 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   }>;
   text: string;
   displayText?: string;
+  /** Set when the Session reviews: its answer is this Review's findings. */
+  review?: SessionReviewInput;
   mentions?: readonly MentionRefV1[];
   attachments?: readonly PortableComposerAttachmentV1[];
   /** Coordinator-resolved authoring selection; Session owns validation/application. */
@@ -347,6 +350,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   const attachments = params.attachments ?? [];
   const messageMeta = {
     ...(displayText ? { displayText } : {}),
+    ...(params.review ? { [SESSION_REVIEW_INPUT_META_KEY]: params.review } : {}),
     ...(mentions.length > 0 || attachments.length > 0
       ? {
           [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {

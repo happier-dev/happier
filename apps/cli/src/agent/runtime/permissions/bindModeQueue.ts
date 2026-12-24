@@ -35,6 +35,7 @@ import type {
 import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
+import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { normalizePermissionModeToIntent } from './modeCanonical';
 import { resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
@@ -289,6 +290,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const actionRequestAttributionV1 = message.actionRequestAttributionV1
       ? materializeActionRequestAttributionV1(message.actionRequestAttributionV1) : undefined;
     const inputProvenance = readSessionMessageProvenance(message.meta, 'stored') ?? undefined;
+    const reviewInput = readSessionReviewInput(message.meta);
     const authority = readSessionInputAuthority(message.meta, 'stored');
     const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
     const discussionAddressing = authority?.discussionAddressing;
@@ -442,6 +444,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
       ...(inputContextBlock ? { inputContextBlock } : {}),
       ...(inputProvenance ? { inputProvenance } : {}),
+      ...(reviewInput ? { reviewInput } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
       ...(followDelivery && admittedFollow && localId ? { followDeliveries: [{ delivery: followDelivery, localInputId: localId, userMessageSeq,
         ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [

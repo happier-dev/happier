@@ -136,6 +136,7 @@ import type {
   HostSessionTerminalRemoteHandoffResult,
   HostSessionTerminalRemoteModeLoop,
 } from './terminalRemoteModeRuntime';
+import { createSessionReviewAnswerDescriber } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
@@ -335,6 +336,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const hookRuntime = params.hookRuntime;
   const hookRuntimeForCallbacks = hookRuntime;
   let preparedTurnFacts: SessionTurnFactsV1 | null = null;
+  let describeAnswer: ReturnType<typeof createSessionReviewAnswerDescriber>;
   type HostReadyCapture = {
     turnId: string | null;
     snapshotScope: AssistantTextSnapshotTurnScope | null;
@@ -734,7 +736,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       });
     },
     onTurnFactsChanged: (input) => {
-      params.session.observeHostTurnFacts?.(input);
+      params.session.observeHostTurnFacts?.({ ...input, ...(describeAnswer ? { describeAnswer } : {}) });
       if (input.facts === null) {
         preparedTurnFacts = null;
         lastCapabilitySettledTurnId = input.turnId;
@@ -1784,6 +1786,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const capture: HostReadyCapture = { turnId: null, snapshotScope };
         hostReadyCapture = capture;
         const contextOnly = input.hostContextOnly;
+        describeAnswer = createSessionReviewAnswerDescriber({ review: input.reviewInput, provenance: input.inputProvenance,
+          localInputId: input.localId, agentId: params.policyAgentId });
         preparedTurnFacts = stampTurnFacts({
           sessionWorkDepth: params.session.getWorkDepth?.() ?? 0,
           provenance: input.inputProvenance,

@@ -41,12 +41,13 @@ export type ReviewRunCommentsTarget = Readonly<{
 } & ({ reviewId: string } | { sessionId: string } | { projectId: string }
     | { workspace: NonNullable<ReviewCommentScopeV1['workspace']> } | { workspaceId: string })>;
 
-/** The materializer's typed comment reference supplies native Review identity; old runs remain unbound. */
+/** The answered Review, or the materializer's typed comment reference, supplies native Review identity; old runs remain unbound. */
 export function reviewRunCommentsTargetFromFindings(payload: Readonly<{
     runRef: Readonly<{ runId: string }>;
+    sessionReview?: Readonly<{ reviewId: string }> | null;
     findings: readonly Readonly<{ comment?: Readonly<{ reviewId?: string }> }>[];
 }>): Readonly<{ runId: string; reviewId?: string }> {
-    const reviewId = payload.findings.find(finding => finding.comment?.reviewId)?.comment?.reviewId;
+    const reviewId = payload.sessionReview?.reviewId ?? payload.findings.find(finding => finding.comment?.reviewId)?.comment?.reviewId;
     return { runId: payload.runRef.runId, ...(reviewId ? { reviewId } : {}) };
 }
 

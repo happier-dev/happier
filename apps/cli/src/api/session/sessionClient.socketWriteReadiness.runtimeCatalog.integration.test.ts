@@ -1363,6 +1363,36 @@ describe('ApiSessionClient socket write readiness', () => {
     expect(socket.emitWithAck.mock.calls.filter(([event]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)).toEqual([]);
   });
 
+  it("commits what its own turn's answer is beside the answer's untouched text", async () => {
+    const committed = new Map<string, unknown>();
+    const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
+    const transcript = createSessionTranscriptHomeStub();
+    const client = createClient(createPlainSessionFixture({ id: 's-described-answer' }), [createApiSessionSocketStub({ emitWithAck: (event, payload) => {
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        const request = SessionTranscriptObservationInputSchema.parse(payload);
+        committed.set(request.localId, openSessionStoredContent({ mode: 'plain', ctx: null,
+          content: SessionStoredMessageContentSchema.parse(request.content) }));
+      }
+      return activity.answer(event, payload) ?? transcript.answer(event, payload) ?? { result: 'success' };
+    } })]);
+    const card = { kind: 'review_findings.v2', payload: { summary: 'One defect.' } };
+    client.observeHostTurnFacts({ turnId: 'review-turn', facts: { initiator: 'user', workDepth: 0 },
+      describeAnswer: text => text === '{"answer":1}' ? card : null });
+    // The Session settles its turn before the last answer row is written.
+    client.observeHostTurnFacts({ turnId: 'review-turn', facts: null });
+    const commit = (localId: string, message: string, runtimeTurnId: string, sidechainId?: string) =>
+      client.enqueueAgentMessageCommitted('claude', { type: 'message', message, ...(sidechainId ? { sidechainId } : {}) },
+        { localId, provenance: { kind: 'non_dependent', source: 'external' }, meta: { runtimeTurnId } });
+    await commit('answer', '{"answer":1}', 'review-turn');
+    await commit('narration', 'Reading the files.', 'review-turn');
+    await commit('subagent', '{"answer":1}', 'review-turn', 'side-1');
+    client.observeHostTurnFacts({ turnId: 'next-turn', facts: { initiator: 'user', workDepth: 0 } });
+    await commit('next', '{"answer":1}', 'next-turn');
+    await vi.waitFor(() => expect(committed.size).toBe(4), { timeout: 10_000 });
+    expect(committed.get('answer')).toMatchObject({ content: { data: { message: '{"answer":1}' } }, meta: { happier: card } });
+    for (const other of ['narration', 'subagent', 'next']) expect(committed.get(other)).not.toHaveProperty('meta.happier');
+  });
+
   it.each(['plain', 'e2ee'] as const)('notifies the original semantic agent message after an append retry (%s)', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'message-owner' })).toString('base64url')}.signature`;
     const initialSession = mode === 'plain' ? createPlainSessionFixture({ id: 's-message-retry' })

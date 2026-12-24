@@ -81,7 +81,7 @@ import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
-import { projectWorkflowSessionReviewResult, type WorkflowSessionReviewInput } from './reviewSessionStep';
+import { projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -1115,6 +1115,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
       : undefined);
     const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
+    const review = readWorkflowSessionReviewStep(params.input);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
@@ -1127,6 +1128,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ...(inputDepth === undefined ? {} : { workDepth: inputDepth }),
       text,
       ...(params.input.displayText === undefined ? {} : { displayText: params.input.displayText }),
+      ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),
       mentions: params.input.references,
       attachments: params.input.attachments,
       machineAdmissionTransport: conversation.machineAdmissionTransport,

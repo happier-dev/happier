@@ -625,6 +625,9 @@ export type ApiSessionClientOptions = Readonly<{
     installSessionFollowWakeReceiver?: () => () => void;
 }>;
 
+/** What an answer of this turn is, as the transcript's structured meta; null leaves it plain text. */
+type DescribeTurnAnswer = (text: string) => Readonly<{ kind: string; payload: unknown }> | null;
+
 export class ApiSessionClient extends EventEmitter {
 
     private readonly token: string;
@@ -633,6 +636,8 @@ export class ApiSessionClient extends EventEmitter {
     private projectKey: Session['projectKey'];
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
+    /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
+    private hostTurnAnswer: Readonly<{ turnId: string; describe: DescribeTurnAnswer }> | null = null;
     private questionWaitTurnId: string | null = null;
     /** This Session's transcript masker, in the hosted scope its writer uses. */
     private readonly redactOwnTranscriptSecrets = bindToHostedSessionScope((text: string) => redactTranscriptSecrets(text));
@@ -3610,7 +3615,9 @@ export class ApiSessionClient extends EventEmitter {
         const nativeForegroundAssistant = body.type === 'message'
             && readSidechainId(body.sidechainId) === null
             && typeof metadata.runtimeTurnId === 'string' && metadata.runtimeTurnId.trim().length > 0;
-        const sourceOptions = { ...opts, meta: { ...metadata,
+        const answer = nativeForegroundAssistant && metadata.runtimeTurnId === this.hostTurnAnswer?.turnId
+            ? this.hostTurnAnswer?.describe(body.message) : null;
+        const sourceOptions = { ...opts, meta: { ...metadata, ...(answer ? { happier: answer } : {}),
             ...(evidence ? { [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: projectSessionFollowRuleSharedSourceEvidenceV1(evidence) } : {}) },
             // Terminal Turn anchors need Home's sequence, not journal-only
             // custody. Reuse this Session's delivery/cancellation lifetime.
@@ -4448,8 +4455,10 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Projection of the host lifecycle's exact begin facts for Action/MCP callers. */
-    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 | null }>): void {
+    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 | null;
+        describeAnswer?: DescribeTurnAnswer }>): void {
         if (input.facts) {
+            this.hostTurnAnswer = input.describeAnswer ? { turnId: input.turnId, describe: input.describeAnswer } : null;
             this.questionWaitTurnId = null;
             this.hostCurrentTurnFacts = { turnId: input.turnId, facts: input.facts };
         }

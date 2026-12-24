@@ -4248,7 +4248,14 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('completes a fresh Workflow Agent step through real spawn, Session runtime and exact input observation', async () => {
+  it.each(['text', 'review'] as const)('completes a fresh Workflow Agent step through real spawn, Session runtime and exact input observation (%s)', async step => {
+    // A reviewer's step names its Review; its Session's answer must then arrive as that Review's findings.
+    const reviewValues = step === 'review' ? [
+      { reviewRound: { reviewId: 'review-1', roundOrdinal: 1 } }, { kind: 'review_session.v1', reviewerId: 'reviewer-1' },
+    ] : [];
+    const reply = step === 'text' ? 'QA_FIN21_REPLY' : JSON.stringify({ reviewOutcome: 'complete', summary: 'One defect.',
+      overviewMarkdown: 'One defect.', findings: [{ id: 'N1', title: 'Discount raises the total', severity: 'high',
+        category: 'correctness', summary: 'The sign is inverted.' }], questions: [], assumptions: [] });
     const [{ createLightSqliteHarness }, { db }, { inTx }, { createAuthenticatedTestApp },
       { registerSessionMessageRoutes }, { registerSessionTurnMutationRoute }, { sessionPendingRoutes },
       { createSessionInputReplyProgressInTx }, { SKILL_SESSION_DIR_PATH, SkillSessionDirControlRequestSchema }] = await Promise.all([
@@ -4299,6 +4306,8 @@ describe('runHostSessionRuntime', () => {
     harness.session.hasPendingProviderInput = (localId?: string) => localId !== undefined && localId === inputLocalId;
     harness.session.getCommittedUserMessageSeq = (localId: string) => localId === inputLocalId ? inputSeq : null;
     harness.session.getLastObservedMessageSeq = () => messageSequence;
+    const hostTurns: Parameters<SessionClient['observeHostTurnFacts']>[0][] = [];
+    harness.session.observeHostTurnFacts = (turn: (typeof hostTurns)[number]) => { hostTurns.push(turn); };
     harness.session.enqueueSessionTurnMutation = vi.fn(async (value: unknown) => {
       const mutation = SessionTurnMutationV1Schema.parse(value);
       const response = await app.inject({ method: 'POST', url: `/v1/sessions/${mutation.sessionId}/turns/mutations`,
@@ -4342,7 +4351,7 @@ describe('runHostSessionRuntime', () => {
         inputIds: [meta.localId], delivery: { kind: 'newTurn', turnId } });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-start', sequence: 2, startedBy: 'host' });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'transcript-message-committed', sequence: 3,
-        messageId: 'workflow-answer', role: 'assistant', text: 'QA_FIN21_REPLY' });
+        messageId: 'workflow-answer', role: 'assistant', text: reply });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-complete', sequence: 4 });
     };
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
@@ -4499,7 +4508,7 @@ describe('runHostSessionRuntime', () => {
       const params = { runId: 'workflow-composed-run', invocationRecordId: 'workflow-composed-invocation',
         step: { kind: 'step', id: 'agent', document: { text: 'Reply exactly QA_FIN21_REPLY.', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
         invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'agent', scope: [] }, attempt: '0', logicalInvocationRecordId: 'workflow-composed-invocation' },
-        input: { text: 'Reply exactly QA_FIN21_REPLY.', references: [], attachments: [], values: [] },
+        input: { text: 'Reply exactly QA_FIN21_REPLY.', references: [], attachments: [], values: reviewValues },
         execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
           connectedServices: { v: 2, bindingsByServiceId: {} } }, executionTarget: { kind: 'session' },
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
@@ -4513,7 +4522,18 @@ describe('runHostSessionRuntime', () => {
           finalAssistantMessageSeq: expect.any(Number) }),
       }));
       const answer = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: harness.session.sessionId, messageRole: 'agent' } });
-      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: 'QA_FIN21_REPLY',
+      const started = hostTurns.find(turn => turn.turnId === turnId && turn.facts !== null);
+      if (step === 'text') expect(started?.describeAnswer).toBeUndefined();
+      else {
+        expect(started?.describeAnswer?.('Reading the changed files.')).toBeNull();
+        expect(started?.describeAnswer?.(reply)).toMatchObject({ kind: 'review_findings.v2', payload: {
+          sessionReview: { reviewId: 'review-1' }, summary: 'One defect.',
+          runRef: { runId: 'workflow-composed-run', callId: inputLocalId, backendId: 'claude' },
+          findings: [{ id: 'N1', title: 'Discount raises the total' }],
+        } });
+      }
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed',
+        ...(step === 'text' ? { result: reply } : {}),
         replyOutcome: { kind: 'answer', result: { sessionId: harness.session.sessionId, messageId: answer.id } },
       });
       expect(authRequests).toEqual([expect.objectContaining({ agentId: 'claude', sessionId: harness.session.sessionId })]);

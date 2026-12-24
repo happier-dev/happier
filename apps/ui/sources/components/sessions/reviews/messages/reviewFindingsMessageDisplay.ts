@@ -25,6 +25,7 @@ export type ReviewFindingsMessageDisplayOptions = Readonly<{
 
 export type NormalizedReviewFindingsMessagePayload = Readonly<{
     runRef: ReviewFindingsV2['runRef'];
+    sessionReview: ReviewFindingsV2['sessionReview'] | null;
     comparisonId: string | null;
     fileCount: number | null;
     summary: string;
@@ -41,6 +42,7 @@ export function normalizeReviewFindingsMessagePayload(payload: ReviewFindingsV1 
     const version2 = typeof candidateOverviewMarkdown === 'string';
     return {
         runRef: payload.runRef,
+        sessionReview: version2 && 'sessionReview' in payload ? (payload as ReviewFindingsV2).sessionReview ?? null : null,
         comparisonId: version2 && 'comparisonId' in payload && typeof payload.comparisonId === 'string' ? payload.comparisonId : null,
         fileCount: version2 && 'fileCount' in payload && typeof payload.fileCount === 'number' ? payload.fileCount : null,
         summary: payload.summary,

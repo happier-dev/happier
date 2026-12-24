@@ -1,3 +1,4 @@
+import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
@@ -76,6 +77,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Host-rendered descriptive block applied only at the provider boundary. */
   inputContextBlock?: string;
   inputProvenance?: SessionMessageProvenance;
+  /** The Review this input asks the Session to answer; its own Workflow invocation keeps it unbatched. */
+  reviewInput?: SessionReviewInput;
   returnedAnswer?: SessionInputReturnedAnswerV1;
   /** Retained information joins this real input without adopting its authority. */
   returnedAnswerContext?: readonly Readonly<{
@@ -180,6 +183,7 @@ export function combinePermissionModeQueuedPrompts(
       ? { inputContextBlock: first.inputContextBlock }
       : {}),
     ...(first?.inputProvenance ? { inputProvenance: first.inputProvenance } : {}),
+    ...(first?.reviewInput ? { reviewInput: first.reviewInput } : {}),
     ...(first?.returnedAnswer ? { returnedAnswer: first.returnedAnswer } : {}),
     ...(first?.fileReviewNote ? { fileReviewNote: first.fileReviewNote } : {}),
     ...(prompts.some(prompt => prompt.fileReviewNoteContext?.length)

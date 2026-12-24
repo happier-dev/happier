@@ -22,6 +22,13 @@ export type WorkflowSessionReviewInput = Readonly<{
   rawText: string;
 }>;
 
+/** The Review round and reviewer an input was prepared for, when it is a reviewer's. */
+export function readWorkflowSessionReviewStep(input: Parameters<WorkflowStepExecutor>[0]['input']) {
+  const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
+  const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
+  return selection?.success && prepared?.success ? { reviewerId: selection.data.reviewerId, prepared: prepared.data } : null;
+}
+
 /** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
 export function projectWorkflowSessionReviewResult(
   params: Parameters<WorkflowStepExecutor>[0],
@@ -29,16 +36,13 @@ export function projectWorkflowSessionReviewResult(
 ): WorkflowStepExecutionResult {
   if (result.kind !== 'failed' && result.kind !== 'cancelled') return result;
   if (result.kind === 'cancelled' && params.signal?.aborted) return result;
-  const selection = params.input.values.map(value => ReviewSessionInputV1Schema.safeParse(value))
-    .find(value => value.success);
-  const prepared = params.input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value))
-    .find(value => value.success);
-  if (!selection?.success || !prepared?.success) return result;
+  const step = readWorkflowSessionReviewStep(params.input);
+  if (!step) return result;
   return { kind: 'completed', resultEncoding: 'typed',
     ...(result.usage ? { usage: result.usage } : {}),
     ...(result.replyOutcome ? { replyOutcome: result.replyOutcome } : {}),
-    result: projectNativeJsonValueForTransport({ reviewRound: prepared.data.reviewRound,
-      reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: selection.data.reviewerId,
+    result: projectNativeJsonValueForTransport({ reviewRound: step.prepared.reviewRound,
+      reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: step.reviewerId,
         outcome: result.kind,
         ...(result.kind === 'failed' ? { errorCode: result.code } : {}),
         ...(result.kind === 'failed' && result.failureCause ? { failureCause: result.failureCause } : {}),
@@ -57,12 +61,9 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
   agentId: string;
   serverId: string;
 }>): Promise<WorkflowStepExecutionResult> {
-  const selection = input.params.input.values.map(value => ReviewSessionInputV1Schema.safeParse(value))
-    .find(result => result.success);
-  const prepared = input.params.input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value))
-    .find(result => result.success);
-  if (!selection?.success || !prepared?.success) return { kind: 'failed', code: 'invalid_parameters' };
-  const { reviewRound, comparisonId, comparison, inlineThreshold } = prepared.data;
+  const step = readWorkflowSessionReviewStep(input.params.input);
+  if (!step) return { kind: 'failed', code: 'invalid_parameters' };
+  const { reviewRound, comparisonId, comparison, inlineThreshold } = step.prepared;
   const { executeCapturedFile } = input;
   const originSessionId = input.params.originSessionId;
   const readCapturedFile = executeCapturedFile && comparison && comparison.id === comparisonId
@@ -89,7 +90,7 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
   const materialized = await service.materialize({ session: {
     sessionId: input.sessionId, localInputId: input.localInputId, workflowRunId: input.params.runId,
     stepId: input.params.step.id, invocationId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
-    reviewerId: selection.data.reviewerId, agentId: input.agentId, cwd: input.workspace.path, intentInput,
+    reviewerId: step.reviewerId, agentId: input.agentId, cwd: input.workspace.path, intentInput,
   }, findings: content.findings, reviewedFingerprint: null, review: reviewRound,
     ...(comparison ? { comparison } : {}),
     ...(readCapturedFile ? { readCapturedFile } : {}),
@@ -104,7 +105,7 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
     : { kind: materialized.status, errorCode: materialized.failures[0]?.errorCode ?? 'review_comment_request_failed' };
   return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport({
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
-    perEngineOutcome: [{ key: selection.data.reviewerId, outcome: content.reviewOutcome === 'failed' ? 'failed' : 'completed',
+    perEngineOutcome: [{ key: step.reviewerId, outcome: content.reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome: content.reviewOutcome, quality: content.quality, materialization, finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

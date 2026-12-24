@@ -693,6 +693,28 @@ describe('ReviewFindingsMessageCard', () => {
         expect(page.findByTestId('review-findings-publish-accepted')).not.toBeNull();
     });
 
+    it('opens the Review from a reviewer Session\'s answer without findings, and offers no walkthrough of a Run it doesn\'t have', async () => {
+        homeRoute.current = (request: ServedHomeRequest) => request.path === '/v1/reviews/get' ? Response.json({
+            review: { reviewId: 'review-9', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+                counts: { total: 0, needsDecision: 0 } },
+            human: { reviewId: 'review-9', roundOrdinal: 1, requests: [], verdicts: [],
+                needsYou: { reviewId: 'review-9', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+        }) : undefined;
+        const navigate = vi.fn();
+        const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, workspacePath: '/repo', navigate,
+            authorship: { viewerScope: { serverId: home.serverId, accountId: 'account-1' }, hasOtherNamedCollaborator: false } });
+        const card = await renderWithSessionTranscriptSource(
+            <ReviewFindingsMessageCard serverId={home.serverId} payload={{ ...payloadFor([]), sessionReview: { reviewId: 'review-9' } }}
+                sessionId="sess_1" canSendMessages />, source);
+        await flush();
+        await vi.waitFor(() => expect(card.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceNoFindings')));
+        expect(card.findByTestId('review-findings-walk-me-through')).toBeNull();
+        await act(async () => { await card.pressByTestIdAsync('review-summary:open'); });
+        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('review-9'));
+    });
+
     it('indexes only visible text in the shared compact Review summary', async () => {
         serveComments([]);
         const payload = payloadFor([finding('f1', 'high')]);

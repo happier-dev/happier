@@ -22,6 +22,8 @@ export type ReviewPublicationOverlay = z.infer<typeof ReviewPublicationOverlaySc
 
 export const ReviewFindingsV2Schema = lazyZodSchema(() => z.looseObject({
   runRef: ExecutionRunStructuredRunRefSchema,
+  /** A Session gave this answer as a reviewer. It has no Execution Run of its own; its Review is the way on. */
+  sessionReview: z.optional(z.object({ reviewId: z.string().check(z.minLength(1)) })),
   comparisonId: z.optional(z.string().check(z.minLength(1))),
   /** Number of files in the host's verified captured comparison inventory, when known. */
   fileCount: z.optional(z.number().check(z.int(), z.nonnegative())),
