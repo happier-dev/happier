@@ -16,20 +16,24 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
 import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
+import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { act } from 'react-test-renderer';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+    deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1,
     ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -38,6 +42,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { encodeTerminalStreamBytes } from '@happier-dev/protocol/terminal/stream';
+import { teamSetupRepositoryRequestIdV1 } from '@happier-dev/protocol/teams/setupBatchV1';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -48,8 +53,9 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 const clipboard = vi.hoisted(() => ({ write: vi.fn(async (_text: string) => {}) }));
-// System clipboard only; Copy retains the real UI, Action policy, scope check and byte decoder.
-vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard.write }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => { throw new Error('A browser copy uses the browser clipboard'); }) }));
+// The virtual list measures a live DOM. Keep every row and its real contents without that geometry.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 
 const foreignDisclosure = vi.hoisted(() => vi.fn(async (_title: string, _body: string) => true));
 vi.mock('@/modal', async () => {
@@ -67,24 +73,20 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const calls: Array<{ serverUrl: string | undefined; token: unknown; request: SocketRpcRequestPayload }> = [];
-const cancellations: unknown[] = [];
 let response: unknown;
 let consumeAcknowledgement: (() => void) | undefined;
 let rejectOpenJson = false;
 let restoreHttpReplyDecoder: (() => void) | undefined;
 const rpcResponses = new Map<string, unknown>();
 let workerStatusReply: (() => Promise<unknown>) | undefined;
+const workerStatusReads: Array<{ machineId: string; input: unknown; signal: AbortSignal | null | undefined }> = [];
 const configureRelay: NonNullable<Parameters<typeof installDisconnectedServerSocketBoundary>[0]> = (socket, serverUrl) => {
     socket.connected = true;
-    socket.emit = vi.fn<typeof socket.emit>((event, ...args: unknown[]) => {
-        if (event === SOCKET_RPC_EVENTS.CANCEL) cancellations.push(args[0]);
-        return socket;
-    });
+    socket.emit = vi.fn<typeof socket.emit>(() => socket);
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
         if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected relay event: ${event}`);
         calls.push({ serverUrl, token: socket.auth && typeof socket.auth === 'object' ? Reflect.get(socket.auth, 'token') : undefined, request });
-        return { ok: true, result: request.method === 'selected-worker:projects.worker.status' && workerStatusReply
-            ? await workerStatusReply() : rpcResponses.get(request.method) ?? response };
+        return { ok: true, result: rpcResponses.get(request.method) ?? response };
     });
 };
 installDisconnectedServerSocketBoundary(configureRelay);
@@ -100,35 +102,60 @@ function omitRunnerClaim<T extends { runnerClaim?: unknown }>(row: T): Omit<T, '
     const { runnerClaim: _runnerClaim, ...published } = row;
     return published;
 }
-function answerOwnMachineActions(homeId: string, accountId: string, serverIdentityId = 'srv_finite_requester'): void {
-    const machines = ['source', 'selected-worker'].map(id => ({
+/** The key each of the person's own computers published at its installation. */
+function ownInstallation(machineId: string) {
+    return tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(machineId === 'source' ? 11 : 12));
+}
+function answerOwnMachineActions(homeId: string, accountId: string, serverIdentityId = 'srv_finite_requester',
+    machineIds: readonly string[] = ['source', 'selected-worker']): void {
+    const machines = machineIds.map(id => ({
         ...createPlainMachineRowFixture({ id, accountId }),
         // The strict published Machine row has no runner claim; the Action bootstrap schema defaults one.
         ...omitRunnerClaim(ExternalActionMachineBootstrapV1Schema.parse({
         id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
         installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId, displayName: accountId }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-    })) }));
+    })), installationPublicKey: encodeBase64(ownInstallation(id).publicKey) }));
     homes.answer(homeId, '/v1/machines', { body: machines });
     for (const machine of machines) homes.answer(homeId, `GET /v1/machines/${machine.id}`, { body: { machine } });
-    for (const actionId of ['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'projects.inspect'] as const) {
+    for (const actionId of ['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'projects.inspect', 'projects.worker.status'] as const) {
         homes.answer(homeId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const machine = machines.find(candidate => candidate.id === request.machineId);
             if (!machine) throw new Error('Unknown own finite Machine');
+            // A Run on another computer than its Project's Source is admitted for exactly that Source.
+            const { envelope } = request;
+            const sync = 'input' in envelope ? projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input) : undefined;
+            const source = sync && machines.find(candidate => candidate.id === sync.sourceMachineId);
+            if (sync && !source?.installationId) throw new Error('Unknown own finite Source');
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `own-finite-root-${actionId}`, binding: {
                 accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
                 machineId: machine.id, installationId: machine.installationId, custodianAccountId: accountId,
                 accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
+                ...(sync && source ? { workspaceSyncAdmission: {
+                    relationshipId: sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(envelope.requestId),
+                    sourceWorkspaceRefId: sync.sourceWorkspaceRefId,
+                    source: { actorAccountId: accountId, custodianAccountId: accountId, machineId: source.id,
+                        installationId: source.installationId, role: 'manage', encryptionMode: 'plain' },
+                } } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
             } }) };
         } });
-        homes.answer(homeId, `/v1/actions/${actionId}`, { select: body => {
+        homes.answer(homeId, `/v1/actions/${actionId}`, { select: async (body, { signal }) => {
             const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
             const request = admitted.success ? admitted.data.envelope : ExternalActionRequestEnvelopeV1Schema.parse(body);
+            const machineId = request.target?.kind === 'machine' ? request.target.machineId : 'source';
+            const readReply = () => rpcResponses.get(`${machineId}:${getActionSpec(actionId).bindings!.rpcMethod}`) ?? response;
+            if (actionId === 'projects.worker.status') {
+                workerStatusReads.push({ machineId, input: request.input, signal });
+                const result = machineId === 'selected-worker' && workerStatusReply
+                    ? await waitForNetworkResponseForTests(workerStatusReply(), signal) : readReply();
+                return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
+                    execution: { ok: true, result } }) };
+            }
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
                 execution: actionId === 'projects.inspect'
-                    ? { ok: true, result: rpcResponses.get(`${request.target?.kind === 'machine' ? request.target.machineId : 'source'}:${getActionSpec(actionId).bindings!.rpcMethod}`) ?? response }
+                    ? { ok: true, result: readReply() }
                     : response && typeof response === 'object' && 'ok' in response
                         ? response : { ok: true, result: response },
             }) };
@@ -170,8 +197,8 @@ function answerExplicitScriptWorkerPlacement(): void {
 beforeEach(async () => {
     clipboard.write.mockClear();
     installDisconnectedServerSocketBoundary(configureRelay);
-    await homes.reset(); await loadSyncSingletonForTests(); calls.length = 0; cancellations.length = 0; rpcResponses.clear(); consumeAcknowledgement = undefined;
-    rejectOpenJson = false; workerStatusReply = undefined;
+    await homes.reset(); await loadSyncSingletonForTests(); calls.length = 0; rpcResponses.clear(); consumeAcknowledgement = undefined;
+    rejectOpenJson = false; workerStatusReply = undefined; workerStatusReads.length = 0;
     foreignDisclosure.mockReset().mockResolvedValue(true);
     requesterHomeId = await homes.addHome({ name: 'Finite requester', serverUrl, serverIdentityId: 'srv_finite_requester',
         accountId: 'requester', currentAccount: true, active: false, machinePoolsEnabled: true });
@@ -184,16 +211,19 @@ beforeEach(async () => {
     homes.answer(requesterHomeId, '/v1/account/encryption', { body: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) });
     homes.answer(requesterHomeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     answerOwnMachineActions(requesterHomeId, 'requester');
-    const decodeHttpReply = Response.prototype.json;
-    const replyDecoder = vi.spyOn(Response.prototype, 'json').mockImplementation(async function (this: Response) {
-        const payload: unknown = await decodeHttpReply.call(this);
+    const readHttpReply = Response.prototype.text;
+    const replyDecoder = vi.spyOn(Response.prototype, 'text').mockImplementation(async function (this: Response) {
+        const body = await readHttpReply.call(this);
+        let payload: unknown;
+        try { payload = JSON.parse(body); } catch { return body; }
+        // The connection drops before the last bytes of the receipt arrive.
         if (rejectOpenJson && payload && typeof payload === 'object' && 'actionId' in payload && payload.actionId === 'projects.open') {
-            throw new SyntaxError('Incomplete Action HTTP response');
+            return body.slice(0, -1);
         }
-        // Native HTTP reply decoding is the real boundary. Abort only after a
+        // Reading an effect's receipt off the wire is the real boundary. Abort only after a
         // complete Action ACK exists, not during issuance or discovery reads.
         if (ExternalActionResponseEnvelopeV1Schema.safeParse(payload).success) consumeAcknowledgement?.();
-        return payload;
+        return body;
     });
     restoreHttpReplyDecoder = () => replyDecoder.mockRestore();
 });
@@ -285,9 +315,13 @@ describe('Project finite delivery through the default UI Action host', () => {
             await act(async () => { setup = await setupPromise; });
             expect(setup).toMatchObject({ completed: false, machine: null, machineSettlement: null, repositories: [
                 { id: 'first', result: { ok: true, result: opened } },
-                { id: 'second', result: { ok: false, errorCode: 'project_setup_review_unavailable', requestId: issuedRequestIds[1] } },
+                { id: 'second', result: { ok: false, errorCode: 'project_setup_review_unavailable' } },
                 { id: 'third', result: { ok: true, result: opened } },
             ] });
+            // A failed repository names the setup it belongs to; the setup's own derivation leads to the request that failed.
+            const refusedRepository = setup.repositories[1]!.result;
+            if (refusedRepository.ok || !refusedRepository.requestId) throw new Error('Expected the refused repository to name its setup');
+            expect(teamSetupRepositoryRequestIdV1(refusedRepository.requestId, 1)).toBe(issuedRequestIds[1]);
             expect(homes.requestsFor('/v1/actions/projects.open')).toHaveLength(3);
             expect(issuedRequestIds).toEqual(selected?.selection.repositories.map(repository => repository.requestId));
             expect(controller.getCurrent().batch).toMatchObject({ running: false, settlement: setup });
@@ -381,7 +415,8 @@ describe('Project finite delivery through the default UI Action host', () => {
             const requestId = 'agent-remember-request';
             const caller = { kind: 'session' as const, sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 };
             const target = { kind: 'machine' as const, machineId: 'source' };
-            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+            let sourceComputer: Awaited<ReturnType<typeof answerExternalActionAccountForHome>> | undefined;
+            const deliveries: unknown[] = [];
             const signed = outcome === 'approve' && surface !== 'cli' ? ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1, token: 'signed-setup-request', binding: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
                     serverIdentityId: account.serverIdentityId, machineId: 'source', installationId: 'source-installation',
@@ -392,12 +427,19 @@ describe('Project finite delivery through the default UI Action host', () => {
                 },
             }) : undefined;
             if (signed) {
-                const machine = { ...createPlainMachineRowFixture({ id: 'source', accountId: 'requester' }), installationId: 'source-installation',
-                    installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null };
-                homes.answer(requesterHomeId, '/v1/machines', { body: [machine] });
-                homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
-                // Deferred agent approval returns its receipt to the originating Session.
-                // Keep that cold Home read and Pending delivery real beneath the HTTP boundary.
+                // The deferred approval returns its receipt to the asking Session. That Session's own computer is
+                // online: it says what a Session accepts, then receives the result.
+                const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+                for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
+                    sourceComputer = await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId: 'source',
+                        installationId: 'source-installation', tokenEpoch: 0, execute: value => {
+                            if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(
+                                getActionSpec('session.message.send'), { surface: 'ui', includeOutputSchema: false }) };
+                            deliveries.push(value);
+                            return { status: 'accepted', localId: String(Reflect.get(Object(value), 'localId')) };
+                        } });
+                }
+                homes.answer(requesterHomeId, '/v1/machines', { body: [sourceComputer!.machine] });
                 const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
                 const sessionAnswer = { body: { session: createPlainSessionWithDisplayRecordFixture({ id: caller.sessionId,
                     active: true, metadata: { machineId: 'source', path: '/repo', host: 'tester.local' } }) } };
@@ -425,8 +467,8 @@ describe('Project finite delivery through the default UI Action host', () => {
                     : { defaultSessionId: caller.sessionId, defaultSessionMachineId: 'source' }),
                 ...(signed ? { actionCaller: caller, externalActionTarget: target, externalActionExecutionAuthorization: signed,
                     callerPermissionMode: null, sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn-1', via: 'action' as const },
-                    signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
-                        actionId: args.actionId, input: args.input, target: args.target, privateKey: installation.secretKey }) } : {}),
+                    signExternalActionApprovalInput: args => sourceComputer!.signApprovalInput({ authorizationToken: args.authorization.token,
+                        actionId: args.actionId, input: args.input, target: args.target }) } : {}),
             });
             expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
             if (!requested.ok) throw new Error(requested.errorCode);
@@ -458,10 +500,6 @@ describe('Project finite delivery through the default UI Action host', () => {
                 await homes.switchAccount(requesterHomeId, 'requester', { token: requesterToken });
                 account = await captureLazyActionAccountContext(serverId);
             }
-            if (signed) homes.answer(requesterHomeId, `/v2/sessions/${caller.sessionId}/pending`, { select: input => {
-                expect(input).toMatchObject({ localId: `approval-result:${created.artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } });
-                return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: `approval-result:${created.artifactId}` } } };
-            } });
             const decided = await decideApprovalAsInbox(serverId, created.artifactId,
                 outcome === 'changed' || outcome === 'retired' ? 'approve' : outcome);
             expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: {
@@ -475,7 +513,11 @@ describe('Project finite delivery through the default UI Action host', () => {
                 if (typeof settled?.body !== 'string') throw new Error('Expected a persisted approval execution receipt');
                 expect(ApprovalRequestV2Schema.parse(JSON.parse(settled.body))).toMatchObject({ status: 'executed', execution: { ok: true } });
             }
-            if (signed) expect(homes.requestsFor(`/v2/sessions/${caller.sessionId}/pending`)).toHaveLength(1);
+            if (signed) {
+                expect(deliveries).toEqual([expect.objectContaining({ sessionId: caller.sessionId,
+                    localId: `approval-result:${created.artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
+                expect(homes.requestsFor(`/v2/sessions/${caller.sessionId}/pending`)).toEqual([]);
+            }
             expect(reviewReads()).toHaveLength(outcome === 'approve' ? 4 : outcome === 'changed' ? 3 : outcome === 'retired' ? 2 : 1);
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
             expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
@@ -500,14 +542,15 @@ describe('Project finite delivery through the default UI Action host', () => {
             .then(value => { settled = value; }, error => { settled = error; });
         try {
             await vi.waitFor(() => expect(issued).toBe(true));
-            expect(userRequestLeaseOwner.hasActiveLease()).toBe(true);
-            const request = calls.find(call => call.request.method === 'selected-worker:projects.worker.status')!.request;
+            expect(workerStatusReads).toHaveLength(1);
+            expect(workerStatusReads[0]!.signal?.aborted).toBe(false);
             if (retirement === 'caller') controller.abort();
             else await homes.switchAccount(requesterHomeId, 'replacement-requester', { currentAccount: true });
             await vi.waitFor(() => expect(settled, 'issued RPC must settle when invoking custody retires').toBeDefined());
             expect(settled).toMatchObject(retirement === 'caller'
                 ? { name: 'AbortError' } : { ok: false, errorCode: 'action_account_scope_changed' });
-            expect(cancellations).toEqual([{ requestId: request.requestId }]);
+            expect(workerStatusReads[0]!.signal?.aborted).toBe(true);
+            expect(workerStatusReads).toHaveLength(1);
             expect(userRequestLeaseOwner.hasActiveLease()).toBe(false);
         } finally {
             release(rpcResponses.get('selected-worker:projects.worker.status'));
@@ -547,7 +590,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(ownFiniteRelayRequests('projects.script.run')[0]?.input).toMatchObject({
                 requestId: 'delayed-status-script', target: { kind: 'machine', machineId: 'selected-worker' },
             });
-            expect(cancellations).toEqual([]);
+            expect(workerStatusReads[0]!.signal?.aborted).toBe(false);
             expect(userRequestLeaseOwner.hasActiveLease()).toBe(false);
         } finally {
             release(rpcResponses.get('selected-worker:projects.worker.status'));
@@ -855,6 +898,8 @@ describe('Project finite delivery through the default UI Action host', () => {
     });
 
     it('copies retained output from the toolbar through the registered Action and actual execution target', async () => {
+        // System clipboard only; Copy retains the real UI, Action policy, scope check and byte decoder.
+        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText: clipboard.write } });
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const { ProjectCommandOutputPane } = await import('@/components/inbox/actionOperations/ProjectCommandOutputPane');
         const operation = ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: {
@@ -884,7 +929,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(calls.find(call => call.request.method === `selected-worker:${RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES}`)?.request.params)
                 .toMatchObject({ terminalId: 'retained-terminal', byteOffset: 0 });
             expect(calls.some(call => /terminal\.(ensure|close)/.test(call.request.method))).toBe(false);
-        } finally { await screen.unmount(); disposeExecutor(); }
+        } finally { await screen.unmount(); disposeExecutor(); vi.unstubAllGlobals(); }
     });
     it.each([true, false])('projects the named override and effective declared demand into the Script row (workspace enabled: %s)', async enabled => {
         const disposeExecutor = await installRealActionExecutorModuleLoader();
@@ -922,8 +967,7 @@ describe('Project finite delivery through the default UI Action host', () => {
                 await screen.pressByTestIdAsync('scripts.script:check.run');
                 await vi.waitFor(() => expect(screen.findAllByType(ProjectScriptRow)[0]?.props.workerRefusal)
                     .toMatchObject({ reason: 'memory_insufficient' }));
-                expect(calls.find(call => call.request.method === 'selected-worker:projects.worker.status')?.request.params)
-                    .toMatchObject({ memoryDemand: workspaceDemand });
+                expect(workerStatusReads.at(-1)).toMatchObject({ machineId: 'selected-worker', input: { memoryDemand: workspaceDemand } });
                 expect(ownFiniteRelayRequests('projects.script.run')).toEqual([]);
             }
         } finally { await act(async () => screen.unmount()); disposeExecutor(); }
@@ -940,7 +984,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(screen.findByTestId('scripts.script:check.run')).toBeNull();
             expect(screen.findByTestId('scripts.script:check.run.target')).toBeNull();
             expect(ownFiniteRelayRequests('projects.script.run')).toEqual([]);
-            expect(calls.some(call => call.request.method === 'selected-worker:projects.worker.status')).toBe(false);
+            expect(workerStatusReads).toEqual([]);
         } finally { await screen.unmount(); disposeExecutor(); }
     });
 
@@ -963,6 +1007,8 @@ describe('Project finite delivery through the default UI Action host', () => {
         } } } });
         response = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'exact-current-effect' };
         const exact = { kind: 'workers', destination: { kind: 'machine', machineId: 'selected-worker' } } as const;
+        publishMachineActivityForTest([worker]);
+        observeMachinePresenceForTest({ serverId, accountId: 'requester' }, [worker.id]);
         const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation, testID: 'scripts' }), {
             // Native/browser layout is absent in Test Renderer; the picker and activation remain real.
             createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 20, top: 20, width: 300, height: 30 }) }),
@@ -1058,13 +1104,13 @@ describe('Project finite delivery through the default UI Action host', () => {
         } finally { await act(async () => screen.unmount()); disposeExecutor(); }
     }));
 
-    it('opens the real required setup approval from the reviewed This time control and releases a rejected decision', async () => {
+    it('asks for the required setup approval in place from the reviewed This time control and releases a declined answer', async () => {
         await homes.requireUiApproval(requesterHomeId, 'projects.prepare');
         const { useProjectScriptsController } = await import('@/components/projects/projectSetup/useProjectScriptsController');
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
-        const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
         const { router } = await import('expo-router');
-        const { buildApprovalHref } = await import('@/components/approvals/approvalNavigation');
+        vi.mocked(router.push).mockClear();
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const workspace = { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
         const requestedHomes = [serverId];
@@ -1074,20 +1120,24 @@ describe('Project finite delivery through the default UI Action host', () => {
         let settled = false;
         try {
             await vi.waitFor(() => expect(controller.getCurrent().ready).toBe(true));
+            const question = holdNativeConfirmation();
             act(() => { deciding = controller.getCurrent().prepare('reviewed-setup-effect', 'thisTime').then(result => {
                 settled = true;
                 return result;
             }); });
-            await vi.waitFor(() => expect(controller.getCurrent().approvalId).not.toBeNull());
-            const artifactId = controller.getCurrent().approvalId!;
-            await vi.waitFor(() => expect(router.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId)));
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+            expect(settled).toBe(false);
+            expect(controller.getCurrent().pendingKeys).not.toEqual({});
+            // The person answers where they pressed: no stored request and no trip to the Inbox.
+            expect(controller.getCurrent().approvalId).toBeNull();
+            expect(homes.artifacts(requesterHomeId).list()).toEqual([]);
+            expect(router.push).not.toHaveBeenCalled();
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
-            expect(await decideApprovalAsInbox(serverId, artifactId, 'reject'))
-                .toMatchObject({ ok: true, result: { status: 'rejected' } });
+            question.settle(false);
             await vi.waitFor(() => expect(settled).toBe(true));
             await act(async () => { await deciding; });
             expect(controller.getCurrent().pendingKeys).toEqual({});
-            expect(controller.getCurrent().failure).toMatchObject({ code: 'approval_rejected' });
+            expect(controller.getCurrent().failure).toMatchObject({ code: 'approval_canceled' });
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
         } finally { await controller.unmount(); disposeExecutor(); }
     });
@@ -1095,10 +1145,10 @@ describe('Project finite delivery through the default UI Action host', () => {
     it.each((['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'action.operations.cancel'] as const).flatMap(actionId =>
         (actionId === 'projects.script.run' || actionId === 'projects.compute.exec' ? ['source', 'selected-worker'] : ['source'])
             .map(machineId => ({ actionId, machineId }))))('routes unsigned UI $actionId approval to $machineId with the captured Home', async ({ actionId, machineId }) => {
-        const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+        // An ordinary press asks in place; a proposal that waits in the Inbox is made explicitly.
+        const { createUiApprovalRequest, decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
         await homes.requireUiApproval(requesterHomeId, actionId);
         const account = await captureLazyActionAccountContext(serverId);
         // A fresh root arriving at Home applies the real policy again. Local
@@ -1127,14 +1177,13 @@ describe('Project finite delivery through the default UI Action host', () => {
                 : actionId === 'projects.script.run' ? { workspace, selection: { kind: 'named', name: 'check' }, choice }
                 : actionId === 'projects.compute.exec' ? { workspace, executable: 'echo', argv: ['checked'], cwd: '.', choice }
                 : { serverId, machineId: 'source', operationId: 'held-script' };
-            const result = await createDefaultActionExecutor().execute(actionId, input, { surface: 'ui', serverId, authority: 'present_user' });
-            if (!result.ok) throw new Error(result.errorCode);
-            const created = ActionApprovalRequestCreatedResultSchema.parse(result.result);
-            const artifact = await account.fetchArtifact(created.artifactId);
+            const artifactId = await createUiApprovalRequest({ serverId, actionId, actionInput: input, actionRequestId: `proposed-${actionId}`,
+                externalActionTarget: { kind: 'machine', machineId } });
+            const artifact = await account.fetchArtifact(artifactId);
             if (typeof artifact?.body !== 'string') throw new Error('Expected inline approval Artifact body');
             const proposal = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
             const prepareAdmissions = ownFiniteRelayRequests('projects.prepare').length;
-            expect(await decideApprovalAsInbox(serverId, created.artifactId, 'approve'))
+            expect(await decideApprovalAsInbox(serverId, artifactId, 'approve'))
                 .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'fixture_machine_refusal' });
             expect(proposal.actionArgs).toEqual(input);
             expect(proposal.executionOriginV1).toMatchObject({ serverIdentityId: account.serverIdentityId, machineId });
@@ -1142,7 +1191,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(requests).toHaveLength(1);
             expect(requests[0].serverUrl).toBe(serverUrl);
             expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[0].input)).toMatchObject({ target: { kind: 'machine', machineId },
-                input: { artifactId: created.artifactId, serverIdentityId: account.serverIdentityId, originServerId: proposal.executionOriginV1.serverId } });
+                input: { artifactId, serverIdentityId: account.serverIdentityId, originServerId: proposal.executionOriginV1.serverId } });
             expect(getActionSpec('approval.request.decide').inputSchema.safeParse(ExternalActionRequestEnvelopeV1Schema.parse(requests[0].input).input).success).toBe(true);
             expect(ownFiniteRelayRequests('projects.prepare')).toHaveLength(prepareAdmissions);
         } finally { account.dispose(); }
@@ -1150,22 +1199,20 @@ describe('Project finite delivery through the default UI Action host', () => {
 
     it('refuses an approved Stop when current Home discovery no longer binds its exact Machine', async () => {
         await homes.requireUiApproval(requesterHomeId, 'action.operations.cancel');
-        const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
-        const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
-        const requested = await createDefaultActionExecutor().execute('action.operations.cancel', {
-            serverId, machineId: 'source', operationId: 'held-script',
-        }, { surface: 'ui', serverId, authority: 'present_user' });
-        if (!requested.ok) throw new Error(requested.errorCode);
-        const approval = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
+        const { createUiApprovalRequest, decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'action.operations.cancel',
+            actionInput: { serverId, machineId: 'source', operationId: 'held-script' }, actionRequestId: 'proposed-stop',
+            externalActionTarget: { kind: 'machine', machineId: 'source' } });
         // Mis-bound current Machine discovery is a Home boundary condition;
         // no internal approval or replay collaborator is replaced.
         homes.answer(requesterHomeId, '/v1/machines', { body: [] });
         // The exact Machine read is the same Home discovery (a532f4a1e0), so it no longer binds the Machine either.
         homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine: null } });
-        expect(await decideApprovalAsInbox(serverId, approval.artifactId, 'approve'))
-            .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'admission_unavailable' });
-        const retained = JSON.parse(homes.artifacts(requesterHomeId).readPlainBody(approval.artifactId) ?? 'null');
-        expect(retained).toMatchObject({ status: 'approved' });
+        expect(await decideApprovalAsInbox(serverId, artifactId, 'approve'))
+            .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'access_denied' });
+        // Nobody received the decision, so the question stays open for another try.
+        const retained = JSON.parse(homes.artifacts(requesterHomeId).readPlainBody(artifactId) ?? 'null');
+        expect(retained).toMatchObject({ status: 'open' });
         expect(retained.execution).toBeUndefined();
         expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
         expect(calls).toEqual([]);
@@ -1181,7 +1228,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         { actionId: 'projects.prepare', managedWake: true, guestOwned: false },
         { actionId: 'projects.prepare', managedWake: true, guestOwned: true },
         { actionId: 'projects.prepare', managedWake: true, guestOwned: true, controllerChanged: true },
-    ] as const)('uses the same private public Action root for $actionId (controller wake: $managedWake, own guest: $guestOwned, retired: $controllerChanged) without fabricating a Session', async scenario => {
+    ] as const)('uses the same private public Action root for $actionId (controller wake: $managedWake, own guest: $guestOwned, controller replaced after admission: $controllerChanged) without fabricating a Session', async scenario => {
         const { actionId, managedWake, guestOwned } = scenario;
         const controllerChanged = 'controllerChanged' in scenario && scenario.controllerChanged;
         const homeId = 'srv_foreign_project_requester';
@@ -1210,9 +1257,12 @@ describe('Project finite delivery through the default UI Action host', () => {
             access: { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         homes.answer(exactHome, `/v1/machines/${machineId}`, { body: { machine } });
         // The controller is replaced once Home has minted the authorization naming it, so every later
-        // discovery read (the census or the exact read by id, a532f4a1e0) sees the replacement.
+        // discovery read (the census or the exact read by id, a532f4a1e0) sees the replacement. Home's one
+        // admission names the controller; the App sends to that one and does not decide it again (1535ed8a3b1).
+        const replacementInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
         const currentController = () => controllerChanged && mintedEnvelope !== undefined
-            ? { ...controller, installationId: 'replacement-controller-installation' } : controller;
+            ? { ...controller, installationId: 'replacement-controller-installation',
+                installationPublicKey: encodeBase64(replacementInstallation.publicKey) } : controller;
         homes.answer(exactHome, '/v1/machines', { select: () => ({ body: managedWake ? [machine, currentController()] : [machine] }) });
         if (managedWake) homes.answer(exactHome, `/v1/machines/${controller.id}`, { select: () => ({ body: { machine: currentController() } }) });
         foreignDisclosure.mockResolvedValue(false);
@@ -1272,6 +1322,10 @@ describe('Project finite delivery through the default UI Action host', () => {
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,
                     installationPrivateKey: installation.secretKey })).toBeNull();
+                expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                    purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
+                    installationId: controller.installationId, serverIdentityId: homeId,
+                    installationPrivateKey: replacementInstallation.secretKey })).toBeNull();
             }
             return { body: { v: 1, actionId, requestId, execution: { ok: true, result: approval } } };
         } });
@@ -1287,14 +1341,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             : { ok: true, terminalId: 'unsealed-bypass', reused: false };
         const result = await createDefaultActionExecutor().execute(actionId, input, { serverId: capturedServerId,
             expectedAccountId: 'bob', surface: 'ui', authority: 'present_user', actionRequestId: requestId });
-        if (controllerChanged) {
-            expect(foreignDisclosure).not.toHaveBeenCalled();
-            expect(mintedEnvelope).toBeDefined();
-            expect(forwarded).toBe(0);
-            expect(calls).toEqual([]);
-            expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-            return;
-        }
+        expect(forwarded).toBe(1);
         expect(foreignDisclosure).not.toHaveBeenCalled();
         expect(calls).toEqual([]);
         const privateRequests = homes.requests.filter(request => request.path.startsWith(`/v1/actions/${actionId}`));
@@ -1565,15 +1612,24 @@ describe('Project finite delivery through the default UI Action host', () => {
 
     it('honors configured Ask first before any finite dispatch', async () => {
         await homes.requireUiApproval(requesterHomeId, 'projects.compute.exec');
-        const result = await createDefaultActionExecutor().execute('projects.compute.exec', {
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const question = holdNativeConfirmation();
+        const pending = createDefaultActionExecutor().execute('projects.compute.exec', {
             workspace: { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' }, executable: '/bin/echo', argv: ['reviewed'], cwd: '/repo',
             choice: { kind: 'primary' },
         }, { serverId, expectedAccountId: 'requester', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
-        expect(result, JSON.stringify({ result, requests: homes.requests.map(row => ({ serverId: row.serverId, path: row.path })) }))
-            .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'projects.compute.exec' } });
-        expect(calls).toEqual([]);
-        expect(homes.requestsFor('/v1/actions/projects.compute.exec')).toEqual([]);
-        expect(homes.requests.some(row => row.path.startsWith('/v1/machines/'))).toBe(false);
+        const expectNothingSent = () => {
+            expect(calls).toEqual([]);
+            expect(homes.requestsFor('/v1/actions/projects.compute.exec/execution-authorization')).toEqual([]);
+            expect(homes.requestsFor('/v1/actions/projects.compute.exec')).toEqual([]);
+            expect(homes.requests.some(row => row.path.startsWith('/v1/machines/'))).toBe(false);
+            expect(homes.artifacts(requesterHomeId).list()).toEqual([]);
+        };
+        await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+        expectNothingSent();
+        question.settle(false);
+        expect(await pending).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expectNothingSent();
     });
 
     it('preserves immutable SOURCE input while enforcing an explicit external target restriction', async () => {
@@ -1612,15 +1668,9 @@ describe('Project finite delivery through the default UI Action host', () => {
         homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { enabled: true, destination, unavailable: 'fail', allowAdHoc: false, scriptOverrides: {}, services: {} } },
         } });
-        homes.answer(requesterHomeId, '/v1/machines/pools/get', { body: {
-            pool: { id: poolId, name: 'Workers', description: null, revision: 1, createdAt: 1, updatedAt: 1,
-                members: [{ machineId: 'ineligible-first-member', priorityTier: 0, enabled: true, state: 'connected' },
-                    { machineId: 'selected-worker', priorityTier: 0, enabled: true, state: 'connected' }] },
-            availability: { state: 'known', connectedCount: 2, enabledCount: 2 },
-        } });
-        homes.answer(requesterHomeId, 'GET /v1/machines/ineligible-first-member', { body: {
-            machine: createPlainMachineRowFixture({ id: 'ineligible-first-member', accountId: 'requester' }),
-        } });
+        homes.answer(requesterHomeId, '/v1/machines/pools/get', { body: createMachinePoolPrivateViewFixture(createMachinePoolViewFixture({
+            id: poolId, name: 'Workers', memberMachineIds: ['ineligible-first-member', 'selected-worker'] })) });
+        answerOwnMachineActions(requesterHomeId, 'requester', undefined, ['source', 'ineligible-first-member', 'selected-worker']);
         rpcResponses.set(`ineligible-first-member:${statusMethod}`, {
             eligible: false, candidate: null, load: { kind: 'unknown' }, explanation: 'not_accepting',
         });
@@ -1639,8 +1689,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             .toEqual([expect.objectContaining({ serverUrl, token: requesterToken,
                 input: { v: 1, target: { kind: 'machine', machineId: 'selected-worker' }, input, requestId: 'original-default-script' },
             })]);
-        const candidateRequests = calls.filter(row => row.request.method.endsWith(`:${statusMethod}`));
-        expect(candidateRequests.map(row => row.request.params)).toContainEqual({
+        expect(workerStatusReads.map(row => row.input)).toContainEqual({
             workspace: { serverId, refId: workspace.workspaceId }, destination: { kind: 'machine', machineId: 'selected-worker' },
             purpose: 'finite', memoryDemand,
         });
