@@ -188,7 +188,11 @@ describe('useNewSessionActionOperationReconciliation', () => {
             await expect(acquireSpawnAttemptCustody({ scope: draftScope, machineId: 'machine-a',
                 targetFingerprint: 'retained-after-reload', userAttemptId: 'request-1', submissionState: 'submitted' }))
                 .resolves.toMatchObject({ status: 'acquired' });
-            writeNewSessionDraftToRepository({ scope: draftScope, draftId: 'draft-a', draft: { input: 'Persisted first turn' } });
+            writeNewSessionDraftToRepository({ scope: draftScope, draftId: 'draft-a', draft: {
+                input: 'Persisted first turn', composerAttachments: [], selectedMachineId: 'machine-a', selectedPath: '/repo',
+                entryIntent: 'session', selectedProfileId: null, selectedSecretId: null, agentType: 'codex',
+                permissionMode: 'default', acpSessionModeId: null, updatedAt: 10,
+            } });
             captureNewSessionDraftLaunchCurrentness({ scope: draftScope, draftId: 'draft-a', launchUserAttemptId: 'request-1' });
             const savedDraft = () => readNewSessionDraftFromRepository({ scope: draftScope, draftId: 'draft-a' });
             expect(savedDraft()?.launchUserAttemptId).toBe('request-1');
