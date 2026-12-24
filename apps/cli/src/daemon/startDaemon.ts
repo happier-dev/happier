@@ -1585,7 +1585,7 @@ export async function startDaemon(
     const sessionMachineControlRecovery = createRecoveredSessionMachineControlReconciler({
       credentials, machineId,
       withSessionAccountContext: async (sessionId, operation) =>
-        readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId, requesterRuntimeServerId)?.accountId === externalActionAccountId
+        sessionId !== null && readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId, requesterRuntimeServerId)?.accountId === externalActionAccountId
           ? await operation(null) : await withSessionAccountContext(sessionId, operation),
       recoveredSessionIds: startupReattachResult.recoveredLiveSessionIds ?? [],
       getLiveSessions: () => trackedSessionsByKey.values(),

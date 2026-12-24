@@ -72,9 +72,10 @@ describe('a scoped Session whose runner is gone', () => {
     const { createRequesterSessionRuntimeContextResolver, resolveRequesterSessionBootstrapFromCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
     const serverId = configuration.activeServerId;
     const attribution = { serverId, accountId: 'guest', machineId: 'machine', installationId: readInstallationIdentityIfExistsSync()!.installationId };
+    const trackingKey = legacyPidSessionTrackingKey(12_351);
     // As the daemon wires it. Nobody's sign-in is kept for the guest's Session, and the owner's must not stand in for it.
     const resolve = createRequesterSessionRuntimeContextResolver({
-      trackedSessions: new Map([[legacyPidSessionTrackingKey(12_351), { startedBy: 'daemon', pid: 12_351, happySessionId: guestSession,
+      trackedSessions: new Map([[trackingKey, { trackingKey, startedBy: 'daemon', pid: 12_351, happySessionId: guestSession,
         requesterWorkAttributionV1: attribution }]]),
       getCreateRuntime: () => async () => { throw new Error('A sign-in was found where none is kept'); },
       recoverBootstrap: request => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: configuration.happyHomeDir, serverId,
