@@ -41,11 +41,11 @@ export const OPENCODE_AGENT_SETTINGS_CONTRIBUTION: PluginSettingsContribution = 
     {
       id: 'opencodeCliGeneration',
       title: {
-        key: 'settingsAgents.plugins.opencode.fields.opencodeCliGeneration.title',
+        key: 'bundledPlugins.opencode.settings.fields.opencodeCliGeneration.title',
         fallback: 'OpenCode version',
       },
       description: {
-        key: 'settingsAgents.plugins.opencode.fields.opencodeCliGeneration.subtitle',
+        key: 'bundledPlugins.opencode.settings.fields.opencodeCliGeneration.subtitle',
         fallback: 'Choose which installed OpenCode command Happier launches.',
       },
       schema: {
@@ -149,7 +149,7 @@ export const OPENCODE_AGENT_SETTINGS_CONTRIBUTION: PluginSettingsContribution = 
     },
     {
       id: 'opencodeServerBaseUrlByServerIdV1',
-      title: 'Per-server OpenCode server URLs',
+      title: { key: 'bundledPlugins.opencode.text.perServerOpencodeServerUrls', fallback: 'Per-server OpenCode server URLs' },
       schema: {
         type: 'object',
         description: 'Per-server overrides for user-managed OpenCode server URLs',
@@ -166,11 +166,11 @@ export const OPENCODE_AGENT_SETTINGS_CONTRIBUTION: PluginSettingsContribution = 
       {
         id: 'opencode-cli-generation',
         title: {
-          key: 'settingsAgents.plugins.opencode.sections.cliGeneration.title',
+          key: 'bundledPlugins.opencode.settings.sections.cliGeneration.title',
           fallback: 'OpenCode version',
         },
         description: {
-          key: 'settingsAgents.plugins.opencode.sections.cliGeneration.footer',
+          key: 'bundledPlugins.opencode.settings.sections.cliGeneration.footer',
           fallback: 'Auto prefers stable OpenCode. V2 selects the V2 API even when the released command is named opencode. Happier MCP tools work in ACP mode; the V2 server API does not expose dynamic registration.',
         },
         fields: ['opencodeCliGeneration'],
@@ -182,7 +182,7 @@ export const OPENCODE_AGENT_SETTINGS_CONTRIBUTION: PluginSettingsContribution = 
           fallback: 'Backend mode',
         },
         description: {
-          key: 'settingsAgents.plugins.opencode.sections.backendMode.footer',
+          key: 'bundledPlugins.opencode.settings.sections.backendMode.footer',
           fallback: 'Server mode unlocks questions. Native forking is offered only when the connected server supports it; ACP mode is a legacy fallback.',
         },
         fields: ['opencodeBackendMode'],

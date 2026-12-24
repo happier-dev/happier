@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Audio for transcription is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Reply text for speech synthesis is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
   "plugin.openaiCompat.name": "OpenAI-compatible Speech",
-  "plugin.openaiCompat.description": "Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint."
+  "plugin.openaiCompat.description": "Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "OpenAI-compatible Speech-to-Text",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "OpenAI-compatible STT API key",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Transcription endpoint",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Confirmed insecure local origin",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Confirmed insecure local machine",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "OpenAI-compatible Text-to-Speech",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "OpenAI-compatible TTS API key",
+  "plugins.openaiCompat.text.speechEndpoint": "Speech endpoint",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Endpoint input limit (characters)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit."
 }

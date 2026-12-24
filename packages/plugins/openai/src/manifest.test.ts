@@ -14,7 +14,7 @@ describe('OpenAI Voice plugin manifest', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toMatchObject([{
       id: 'openai',
-      title: 'OpenAI API key',
+      title: expect.objectContaining({ fallback: 'OpenAI API key' }),
       authentication: {
         defaultModeId: 'api-key',
         modes: [{
@@ -26,7 +26,7 @@ describe('OpenAI Voice plugin manifest', () => {
           outcomeReconciliation: 'none',
           fields: [{
             id: 'token',
-            title: 'OpenAI API key',
+            title: expect.objectContaining({ fallback: 'OpenAI API key' }),
             schema: { type: 'string', minLength: 1 },
             secret: true,
           }],

@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "用于转录的音频会从所选执行计算机发送到您配置的 OpenAI 兼容端点。端点运营商可能会根据其自身条款保留收到的数据。",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "用于语音合成的回复文本会从所选执行计算机发送到您配置的 OpenAI 兼容端点。端点运营商可能会根据其自身条款保留收到的数据。",
   "plugin.openaiCompat.name": "兼容 OpenAI 的语音",
-  "plugin.openaiCompat.description": "通过所选机器上兼容 OpenAI 的端点进行语音转文字和文字转语音。"
+  "plugin.openaiCompat.description": "通过所选机器上兼容 OpenAI 的端点进行语音转文字和文字转语音。",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "兼容 OpenAI 的语音转文字",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "兼容 OpenAI 的 STT API 密钥",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "转录端点",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "已确认的不安全本地源",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "已确认的不安全本地机器",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "兼容 OpenAI 的文字转语音",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "兼容 OpenAI 的 TTS API 密钥",
+  "plugins.openaiCompat.text.speechEndpoint": "语音端点",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "端点输入上限（字符数）",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI 接受 4,096 个字符。对于自定义端点，请使用其文档中记载的输入上限。"
 }

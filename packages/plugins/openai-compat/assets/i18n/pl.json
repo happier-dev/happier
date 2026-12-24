@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Dźwięk do transkrypcji jest wysyłany z wybranej maszyny wykonawczej do skonfigurowanego punktu końcowego zgodnego z OpenAI. Operator punktu końcowego może przechowywać otrzymane dane zgodnie z własnymi warunkami.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Tekst odpowiedzi do syntezy mowy jest wysyłany z wybranej maszyny wykonawczej do skonfigurowanego punktu końcowego zgodnego z OpenAI. Operator punktu końcowego może przechowywać otrzymane dane zgodnie z własnymi warunkami.",
   "plugin.openaiCompat.name": "Mowa zgodna z OpenAI",
-  "plugin.openaiCompat.description": "Rozpoznawanie i synteza mowy przez punkt dostępu zgodny z OpenAI na wybranej maszynie."
+  "plugin.openaiCompat.description": "Rozpoznawanie i synteza mowy przez punkt dostępu zgodny z OpenAI na wybranej maszynie.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Zamiana mowy na tekst zgodna z OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Klucz API STT zgodnego z OpenAI",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Punkt końcowy transkrypcji",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Potwierdzone niezabezpieczone źródło lokalne",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Potwierdzona niezabezpieczona maszyna lokalna",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "Zamiana tekstu na mowę zgodna z OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "Klucz API TTS zgodnego z OpenAI",
+  "plugins.openaiCompat.text.speechEndpoint": "Punkt końcowy mowy",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Limit wejścia punktu końcowego (znaki)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI akceptuje 4096 znaków. Dla własnego punktu końcowego użyj limitu wejścia z jego dokumentacji."
 }

@@ -1,4 +1,12 @@
 {
   "settingsVoice.realtimeProviders.openai.description": "Nutzt dein OpenAI-Konto oder deinen API-Schlüssel",
-  "plugin.openai.name": "OpenAI Realtime Voice"
+  "plugin.openai.name": "OpenAI Realtime Voice",
+  "plugins.openai.text.openaiApiKey": "OpenAI-API-Schlüssel",
+  "plugins.openai.text.openaiRealtimeVoice": "OpenAI Realtime Voice",
+  "plugins.openai.text.openaiCredential": "OpenAI-Zugangsdaten",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai": "Zugangsdaten zum Ausstellen kurzlebiger Client-Anmeldungen für OpenAI Realtime.",
+  "plugins.openai.text.myOpenaiAccount": "Mein OpenAI-Konto",
+  "plugins.openai.text.customEndpoint": "Eigener Endpunkt",
+  "plugins.openai.text.providerConnection": "Provider-Verbindung",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Mit deinem eigenen OpenAI-Konto gehen Audio und Gesprächsinhalte über WebRTC direkt an OpenAI, gemäß den Einstellungen und Bedingungen dieses Kontos. Ein eigener Endpunkt sendet Audio und Gesprächsinhalte direkt an die ausgewählte Anbieterverbindung. In jedem Modus können aktivierter Sprachkontext, Tool-Definitionen und Tool-Ergebnisse an die verarbeitenden Dienste weitergegeben werden."
 }

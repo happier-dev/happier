@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’audio per la trascrizione viene inviato dalla macchina di esecuzione selezionata all’endpoint compatibile con OpenAI configurato. Il gestore dell’endpoint può conservare i dati ricevuti secondo le proprie condizioni.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Il testo della risposta per la sintesi vocale viene inviato dalla macchina di esecuzione selezionata all’endpoint compatibile con OpenAI configurato. Il gestore dell’endpoint può conservare i dati ricevuti secondo le proprie condizioni.",
   "plugin.openaiCompat.name": "Voce compatibile con OpenAI",
-  "plugin.openaiCompat.description": "Trascrizione e sintesi vocale tramite un endpoint compatibile con OpenAI sulla macchina selezionata."
+  "plugin.openaiCompat.description": "Trascrizione e sintesi vocale tramite un endpoint compatibile con OpenAI sulla macchina selezionata.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Riconoscimento vocale compatibile con OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Chiave API per riconoscimento vocale compatibile con OpenAI",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Endpoint di trascrizione",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Indirizzo locale non sicuro confermato",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Macchina locale non sicura confermata",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "Sintesi vocale compatibile con OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "Chiave API per sintesi vocale compatibile con OpenAI",
+  "plugins.openaiCompat.text.speechEndpoint": "Endpoint di sintesi vocale",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Limite di input dell’endpoint (caratteri)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI accetta 4.096 caratteri. Per un endpoint personalizzato, usa il limite di input indicato nella sua documentazione."
 }

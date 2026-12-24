@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "文字起こし用の音声は、選択した実行マシンから設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "音声合成用の応答テキストは、選択した実行マシンから設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
   "plugin.openaiCompat.name": "OpenAI 互換の音声",
-  "plugin.openaiCompat.description": "選んだマシンの OpenAI 互換エンドポイントで音声認識と音声合成を行います。"
+  "plugin.openaiCompat.description": "選んだマシンの OpenAI 互換エンドポイントで音声認識と音声合成を行います。",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "OpenAI互換の音声認識",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "OpenAI互換のSTT APIキー",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "文字起こしのエンドポイント",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "確認済みの安全でないローカルオリジン",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "確認済みの安全でないローカルマシン",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "OpenAI互換の音声合成",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "OpenAI互換のTTS APIキー",
+  "plugins.openaiCompat.text.speechEndpoint": "音声のエンドポイント",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "エンドポイントの入力上限（文字数）",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAIは4,096文字まで受け付けます。カスタムエンドポイントでは、そのドキュメントに記載された入力上限を使ってください。"
 }

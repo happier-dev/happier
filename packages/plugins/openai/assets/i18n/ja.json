@@ -1,4 +1,12 @@
 {
   "settingsVoice.realtimeProviders.openai.description": "OpenAIアカウントまたはAPIキーを使用",
-  "plugin.openai.name": "OpenAI Realtime 音声"
+  "plugin.openai.name": "OpenAI Realtime 音声",
+  "plugins.openai.text.openaiApiKey": "OpenAI API キー",
+  "plugins.openai.text.openaiRealtimeVoice": "OpenAI Realtime 音声",
+  "plugins.openai.text.openaiCredential": "OpenAIの認証情報",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai": "短時間有効なOpenAIリアルタイムのクライアント認証を発行するための認証情報。",
+  "plugins.openai.text.myOpenaiAccount": "自分のOpenAIアカウント",
+  "plugins.openai.text.customEndpoint": "カスタムエンドポイント",
+  "plugins.openai.text.providerConnection": "プロバイダー接続",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "ご自身のOpenAIアカウントを使う場合、音声と会話の内容は、そのアカウントの設定と規約に従い、WebRTCでOpenAIに直接送られます。カスタムエンドポイントを使う場合は、選択したプロバイダー接続に直接送られます。どのモードでも、有効な音声コンテキスト、ツール定義、ツールの結果が、処理を行う事業者と共有される場合があります。"
 }

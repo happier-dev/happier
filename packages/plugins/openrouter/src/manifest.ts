@@ -26,13 +26,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   connectedAccountDescriptors: {
     [OPENROUTER_CONNECTED_ACCOUNT_ID]: {
       declaration: {
-        title: 'OpenRouter API key',
+        title: { key: 'bundledPlugins.openrouter.text.openrouterApiKey', fallback: 'OpenRouter API key' },
         ui: { iconResourceId: 'service-mark', shortName: 'OpenRouter' },
         authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
           id: 'token', kind: 'manual', apiKey: true, outcomeReconciliation: 'none',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: OPENROUTER_PROVIDER_CONTRIBUTION.credential.keyUrl, checklist: ['Create an inference API key in OpenRouter.'] },
-          fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+          fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           credentialFieldKeys: { token: 'token' },
         }] },
       },

@@ -1,4 +1,12 @@
 {
   "settingsVoice.realtimeProviders.openai.description": "使用你的 OpenAI 账户或 API 密钥",
-  "plugin.openai.name": "OpenAI Realtime 语音"
+  "plugin.openai.name": "OpenAI Realtime 语音",
+  "plugins.openai.text.openaiApiKey": "OpenAI API 密钥",
+  "plugins.openai.text.openaiRealtimeVoice": "OpenAI Realtime 语音",
+  "plugins.openai.text.openaiCredential": "OpenAI 凭据",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai": "用于签发短期有效的 OpenAI Realtime 客户端认证的凭据。",
+  "plugins.openai.text.myOpenaiAccount": "我的 OpenAI 账户",
+  "plugins.openai.text.customEndpoint": "自定义端点",
+  "plugins.openai.text.providerConnection": "提供商连接",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "使用你自己的 OpenAI 账户时，音频和对话内容会按该账户的设置和条款，通过 WebRTC 直接发送给 OpenAI。自定义端点会将音频和对话内容直接发送到所选的提供商连接。无论哪种模式，都可能把已启用的语音上下文、工具定义和工具结果分享给处理方。"
 }

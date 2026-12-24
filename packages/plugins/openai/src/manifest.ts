@@ -36,7 +36,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   connectedAccountDescriptors: {
     [OPENAI_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
-        title: 'OpenAI API key',
+        title: { key: 'plugins.openai.text.openaiApiKey', fallback: 'OpenAI API key' },
         ui: { iconResourceId: 'service-mark', shortName: 'OpenAI', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
@@ -55,7 +55,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             outcomeReconciliation: 'none',
             fields: [{
               id: 'token',
-              title: 'OpenAI API key',
+              title: { key: 'plugins.openai.text.openaiApiKey', fallback: 'OpenAI API key' },
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],
@@ -85,7 +85,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   voiceProviders: {
     [OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID]: {
       declaration: {
-      title: 'OpenAI Realtime Voice',
+      title: { key: 'plugins.openai.text.openaiRealtimeVoice', fallback: 'OpenAI Realtime Voice' },
       description: { key: 'settingsVoice.realtimeProviders.openai.description', fallback: 'Uses your OpenAI account or API key' },
       mark: { kind: 'connected_service', serviceId: 'openai' },
       kind: 'conversation',
@@ -99,8 +99,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         slot: {
           id: OPENAI_API_KEY_CREDENTIAL_SLOT_ID,
           purpose: 'voice.client-auth',
-          title: 'OpenAI credential',
-          description: 'Credential used to mint short-lived OpenAI Realtime client authentication.',
+          title: { key: 'plugins.openai.text.openaiCredential', fallback: 'OpenAI credential' },
+          description: { key: 'plugins.openai.text.credentialUsedToMintShortLivedOpenai', fallback: 'Credential used to mint short-lived OpenAI Realtime client authentication.' },
         },
         requirement: { kind: 'when_setting_equals', settingId: 'billingMode', value: 'byo' },
         sources: [{
@@ -184,19 +184,19 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         presentation: JSON.parse(JSON.stringify(OPENAI_REALTIME_SETTINGS_SECTION)),
         fields: [{
           id: 'billingMode',
-          title: 'Billing mode',
+          title: { key: 'bundledPlugins.shared.billingMode', fallback: 'Billing mode' },
           schema: { type: 'string', enum: ['byo', 'custom'] },
           default: 'byo',
           presentation: {
             control: 'select',
             options: [
-              { value: 'byo', title: 'My OpenAI account' },
-              { value: 'custom', title: 'Custom endpoint' },
+              { value: 'byo', title: { key: 'plugins.openai.text.myOpenaiAccount', fallback: 'My OpenAI account' } },
+              { value: 'custom', title: { key: 'plugins.openai.text.customEndpoint', fallback: 'Custom endpoint' } },
             ],
           },
         }, {
           id: 'providerConnectionId',
-          title: 'Provider connection',
+          title: { key: 'plugins.openai.text.providerConnection', fallback: 'Provider connection' },
           schema: { type: 'string', maxLength: 256 },
           default: '',
           presentation: { control: 'text' },

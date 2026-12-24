@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’audio destiné à la transcription est envoyé depuis la machine d’exécution sélectionnée vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Le texte de la réponse destiné à la synthèse vocale est envoyé depuis la machine d’exécution sélectionnée vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
   "plugin.openaiCompat.name": "Voix compatible OpenAI",
-  "plugin.openaiCompat.description": "Transcription et synthèse vocale via un point d’accès compatible OpenAI sur la machine sélectionnée."
+  "plugin.openaiCompat.description": "Transcription et synthèse vocale via un point d’accès compatible OpenAI sur la machine sélectionnée.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Reconnaissance vocale compatible OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Clé API de reconnaissance vocale compatible OpenAI",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Point d’accès de transcription",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Adresse locale non sécurisée confirmée",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Machine locale non sécurisée confirmée",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "Synthèse vocale compatible OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "Clé API de synthèse vocale compatible OpenAI",
+  "plugins.openaiCompat.text.speechEndpoint": "Point d’accès de synthèse vocale",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Limite d’entrée du point d’accès (caractères)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI accepte 4 096 caractères. Pour un point d’accès personnalisé, utilise sa limite d’entrée documentée."
 }

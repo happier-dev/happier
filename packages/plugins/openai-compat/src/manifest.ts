@@ -60,7 +60,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   voiceProviders: {
     stt: {
       declaration: {
-        title: 'OpenAI-compatible Speech-to-Text',
+        title: { key: 'plugins.openaiCompat.text.openaiCompatibleSpeechToText', fallback: 'OpenAI-compatible Speech-to-Text' },
         kind: 'speech',
         roles: ['dictation_stt', 'conversation_stt'],
         platforms: ['web', 'ios', 'android'],
@@ -68,7 +68,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           slot: {
             id: OPENAI_COMPAT_API_KEY_CREDENTIAL_SLOT_ID,
             purpose: 'voice.speech.transcribe',
-            title: 'OpenAI-compatible STT API key',
+            title: { key: 'plugins.openaiCompat.text.openaiCompatibleSttApiKey', fallback: 'OpenAI-compatible STT API key' },
           },
           requirement: { kind: 'optional' },
           sources: [{
@@ -93,40 +93,40 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           privacyFacts: {
             audioDestination: { key: 'settingsVoice.pages.privacy.yourEndpoint', fallback: 'Your configured endpoint' },
             processor: { key: 'settingsVoice.pages.privacy.endpointOperator', fallback: 'Your endpoint operator' },
-            retention: { key: 'settingsVoice.pages.privacy.endpointPolicy', fallback: 'Follows your endpoint operator’s policy.' },
+            retention: { key: 'settingsVoice.pages.privacy.endpointPolicy', fallback: 'Follows your endpoint’s retention policy.' },
           },
           fields: [
             {
               id: 'baseUrl',
-              title: 'Transcription endpoint',
+              title: { key: 'plugins.openaiCompat.text.transcriptionEndpoint', fallback: 'Transcription endpoint' },
               schema: { type: 'string', minLength: 0, maxLength: 2048 },
               default: '',
               presentation: { control: 'text' },
             },
             {
               id: 'insecureLocalOriginConsent',
-              title: 'Confirmed insecure local origin',
+              title: { key: 'plugins.openaiCompat.text.confirmedInsecureLocalOrigin', fallback: 'Confirmed insecure local origin' },
               schema: { type: 'string', minLength: 0, maxLength: 512 },
               default: '',
               presentation: { control: 'text', hidden: true },
             },
             {
               id: 'insecureLocalConsentMachineId',
-              title: 'Confirmed insecure local machine',
+              title: { key: 'plugins.openaiCompat.text.confirmedInsecureLocalMachine', fallback: 'Confirmed insecure local machine' },
               schema: { type: 'string', minLength: 0, maxLength: 512 },
               default: '',
               presentation: { control: 'text', hidden: true },
             },
             {
               id: 'model',
-              title: 'Model',
+              title: { key: 'bundledPlugins.shared.model', fallback: 'Model' },
               schema: { type: 'string', minLength: 1, maxLength: 256 },
               default: 'whisper-1',
               presentation: { control: 'text' },
             },
             {
               id: 'language',
-              title: 'Language',
+              title: { key: 'bundledPlugins.shared.language', fallback: 'Language' },
               schema: { type: 'string', minLength: 0, maxLength: 64 },
               default: '',
               presentation: { control: 'text' },
@@ -140,7 +140,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     },
     tts: {
       declaration: {
-        title: 'OpenAI-compatible Text-to-Speech',
+        title: { key: 'plugins.openaiCompat.text.openaiCompatibleTextToSpeech', fallback: 'OpenAI-compatible Text-to-Speech' },
         kind: 'speech',
         roles: ['conversation_tts'],
         platforms: ['web', 'ios', 'android'],
@@ -148,7 +148,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           slot: {
             id: OPENAI_COMPAT_API_KEY_CREDENTIAL_SLOT_ID,
             purpose: 'voice.speech.synthesize',
-            title: 'OpenAI-compatible TTS API key',
+            title: { key: 'plugins.openaiCompat.text.openaiCompatibleTtsApiKey', fallback: 'OpenAI-compatible TTS API key' },
           },
           requirement: { kind: 'optional' },
           sources: [{
@@ -173,55 +173,55 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           privacyFacts: {
             audioDestination: { key: 'settingsVoice.pages.privacy.noMicrophoneAudio', fallback: 'No microphone audio; reply text only.' },
             processor: { key: 'settingsVoice.pages.privacy.endpointOperator', fallback: 'Your endpoint operator' },
-            retention: { key: 'settingsVoice.pages.privacy.endpointPolicy', fallback: 'Follows your endpoint operator’s policy.' },
+            retention: { key: 'settingsVoice.pages.privacy.endpointPolicy', fallback: 'Follows your endpoint’s retention policy.' },
           },
           fields: [
             {
               id: 'baseUrl',
-              title: 'Speech endpoint',
+              title: { key: 'plugins.openaiCompat.text.speechEndpoint', fallback: 'Speech endpoint' },
               schema: { type: 'string', minLength: 0, maxLength: 2048 },
               default: '',
               presentation: { control: 'text' },
             },
             {
               id: 'insecureLocalOriginConsent',
-              title: 'Confirmed insecure local origin',
+              title: { key: 'plugins.openaiCompat.text.confirmedInsecureLocalOrigin', fallback: 'Confirmed insecure local origin' },
               schema: { type: 'string', minLength: 0, maxLength: 512 },
               default: '',
               presentation: { control: 'text', hidden: true },
             },
             {
               id: 'insecureLocalConsentMachineId',
-              title: 'Confirmed insecure local machine',
+              title: { key: 'plugins.openaiCompat.text.confirmedInsecureLocalMachine', fallback: 'Confirmed insecure local machine' },
               schema: { type: 'string', minLength: 0, maxLength: 512 },
               default: '',
               presentation: { control: 'text', hidden: true },
             },
             {
               id: 'maxInputCharacters',
-              title: 'Endpoint input limit (characters)',
-              description: 'OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.',
+              title: { key: 'plugins.openaiCompat.text.endpointInputLimitCharacters', fallback: 'Endpoint input limit (characters)' },
+              description: { key: 'plugins.openaiCompat.text.openaiAccepts4096CharactersForA', fallback: 'OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.' },
               schema: { type: 'integer', minimum: 1, maximum: 200_000 },
               default: 4_096,
               presentation: { control: 'number', step: 1 },
             },
             {
               id: 'model',
-              title: 'Model',
+              title: { key: 'bundledPlugins.shared.model', fallback: 'Model' },
               schema: { type: 'string', minLength: 1, maxLength: 256 },
               default: 'tts-1',
               presentation: { control: 'text' },
             },
             {
               id: 'voiceName',
-              title: 'Voice',
+              title: { key: 'bundledPlugins.shared.voice', fallback: 'Voice' },
               schema: { type: 'string', minLength: 1, maxLength: 256 },
               default: 'alloy',
               presentation: { control: 'text' },
             },
             {
               id: 'format',
-              title: 'Audio format',
+              title: { key: 'bundledPlugins.shared.audioFormat', fallback: 'Audio format' },
               schema: { type: 'string', enum: ['mp3', 'wav'] },
               default: 'mp3',
               presentation: {

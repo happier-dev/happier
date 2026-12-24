@@ -106,7 +106,7 @@ export const OPENCODE_PLUGIN = definePlugin({
             id: 'token', kind: 'manual', title: 'OpenCode Go API key', apiKey: true,
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
-            fields: [{ id: 'token', title: 'OpenCode Go API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: 'token', title: { key: 'bundledPlugins.opencode.text.opencodeGoApiKey', fallback: 'OpenCode Go API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }],
         },
       },
@@ -342,18 +342,18 @@ export const OPENCODE_PLUGIN = definePlugin({
   },
   systemTools: {
     [OPEN_CODE_SYSTEM_TOOL_ID]: {
-      title: 'OpenCode CLI',
+      title: { key: 'bundledPlugins.opencode.text.opencodeCli', fallback: 'OpenCode CLI' },
       // Released OpenCode V2 publishes both `opencode` and `opencode2` aliases
       // for the same binary. Keep both supported names without inferring an API
       // generation from the alias alone; the explicit setting remains authoritative.
       executableNames: ['opencode', 'opencode2'],
     },
     [OPEN_CODE_STABLE_SYSTEM_TOOL_ID]: {
-      title: 'OpenCode CLI (stable)',
+      title: { key: 'bundledPlugins.opencode.text.opencodeCliStable', fallback: 'OpenCode CLI (stable)' },
       executableNames: ['opencode'],
     },
     [OPEN_CODE_V2_SYSTEM_TOOL_ID]: {
-      title: 'OpenCode CLI (V2)',
+      title: { key: 'bundledPlugins.opencode.text.opencodeCliV2', fallback: 'OpenCode CLI (V2)' },
       executableNames: ['opencode2', 'opencode'],
     },
   },

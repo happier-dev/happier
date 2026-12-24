@@ -1,4 +1,12 @@
 {
   "settingsVoice.realtimeProviders.openai.description": "Использует ваш аккаунт OpenAI или API-ключ",
-  "plugin.openai.name": "Голос OpenAI Realtime"
+  "plugin.openai.name": "Голос OpenAI Realtime",
+  "plugins.openai.text.openaiApiKey": "Ключ API OpenAI",
+  "plugins.openai.text.openaiRealtimeVoice": "Голос OpenAI Realtime",
+  "plugins.openai.text.openaiCredential": "Учётные данные OpenAI",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai": "Учётные данные для выпуска краткоживущей клиентской аутентификации OpenAI Realtime.",
+  "plugins.openai.text.myOpenaiAccount": "Мой аккаунт OpenAI",
+  "plugins.openai.text.customEndpoint": "Свой эндпоинт",
+  "plugins.openai.text.providerConnection": "Подключение провайдера",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "С вашим собственным аккаунтом OpenAI аудио и содержимое разговора передаются напрямую в OpenAI по WebRTC согласно настройкам и условиям этого аккаунта. Свой адрес отправляет аудио и содержимое разговора напрямую в выбранное подключение к провайдеру. В любом режиме включённый контекст голоса, определения инструментов и их результаты могут передаваться обработчикам."
 }

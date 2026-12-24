@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "El audio para la transcripción se envía desde la máquina de ejecución seleccionada al punto de conexión compatible con OpenAI que configures. Su operador puede conservar los datos recibidos según sus propias condiciones.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "El texto de la respuesta para la síntesis de voz se envía desde la máquina de ejecución seleccionada al punto de conexión compatible con OpenAI que configures. Su operador puede conservar los datos recibidos según sus propias condiciones.",
   "plugin.openaiCompat.name": "Voz compatible con OpenAI",
-  "plugin.openaiCompat.description": "Transcripción y síntesis de voz mediante un punto de acceso compatible con OpenAI en la máquina seleccionada."
+  "plugin.openaiCompat.description": "Transcripción y síntesis de voz mediante un punto de acceso compatible con OpenAI en la máquina seleccionada.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Voz a texto compatible con OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Clave de API de STT compatible con OpenAI",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Punto de acceso de transcripción",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Origen local no seguro confirmado",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Máquina local no segura confirmada",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "Texto a voz compatible con OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "Clave de API de TTS compatible con OpenAI",
+  "plugins.openaiCompat.text.speechEndpoint": "Punto de acceso de voz",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Límite de entrada del punto de acceso (caracteres)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI acepta 4096 caracteres. Para un punto de acceso personalizado, usa el límite de entrada documentado."
 }

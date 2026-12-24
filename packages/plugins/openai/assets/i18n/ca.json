@@ -1,4 +1,12 @@
 {
   "settingsVoice.realtimeProviders.openai.description": "Fa servir el teu compte d’OpenAI o la teva clau API",
-  "plugin.openai.name": "Veu OpenAI Realtime"
+  "plugin.openai.name": "Veu OpenAI Realtime",
+  "plugins.openai.text.openaiApiKey": "Clau API d'OpenAI",
+  "plugins.openai.text.openaiRealtimeVoice": "Veu OpenAI Realtime",
+  "plugins.openai.text.openaiCredential": "Credencial d’OpenAI",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai": "Credencial que s’usa per generar l’autenticació de client de curta durada d’OpenAI Realtime.",
+  "plugins.openai.text.myOpenaiAccount": "El meu compte d’OpenAI",
+  "plugins.openai.text.customEndpoint": "Endpoint personalitzat",
+  "plugins.openai.text.providerConnection": "Connexió del proveïdor",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Amb el teu propi compte d’OpenAI, l’àudio i el contingut de la conversa van directament a OpenAI per WebRTC, segons la configuració i els termes d’aquest compte. Un punt d’accés personalitzat envia l’àudio i el contingut de la conversa directament a la connexió de proveïdor seleccionada. En qualsevol mode es pot compartir amb els processadors el context de veu activat, les definicions d’eines i els resultats d’eines."
 }

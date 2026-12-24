@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Аудио для распознавания речи отправляется с выбранной машины выполнения на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Текст ответа для синтеза речи отправляется с выбранной машины выполнения на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
   "plugin.openaiCompat.name": "Речь, совместимая с OpenAI",
-  "plugin.openaiCompat.description": "Распознавание и синтез речи через адрес, совместимый с OpenAI, на выбранной машине."
+  "plugin.openaiCompat.description": "Распознавание и синтез речи через адрес, совместимый с OpenAI, на выбранной машине.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Распознавание речи, совместимое с OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Ключ API STT, совместимого с OpenAI",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Адрес транскрибации",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Подтверждённый небезопасный локальный источник",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Подтверждённая небезопасная локальная машина",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "Синтез речи, совместимый с OpenAI",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "Ключ API TTS, совместимого с OpenAI",
+  "plugins.openaiCompat.text.speechEndpoint": "Адрес синтеза речи",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Предел ввода адреса (символы)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI принимает 4096 символов. Для своего адреса используйте предел ввода из его документации."
 }

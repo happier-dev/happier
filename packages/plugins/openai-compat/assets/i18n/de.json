@@ -2,5 +2,15 @@
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Audio für die Transkription wird vom gewählten Ausführungsrechner an den von dir konfigurierten OpenAI-kompatiblen Endpunkt gesendet. Der Betreiber des Endpunkts kann empfangene Daten gemäß seinen eigenen Bedingungen aufbewahren.",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Antworttext für die Sprachsynthese wird vom gewählten Ausführungsrechner an den von dir konfigurierten OpenAI-kompatiblen Endpunkt gesendet. Der Betreiber des Endpunkts kann empfangene Daten gemäß seinen eigenen Bedingungen aufbewahren.",
   "plugin.openaiCompat.name": "OpenAI-kompatible Sprache",
-  "plugin.openaiCompat.description": "Spracherkennung und Sprachausgabe über einen OpenAI-kompatiblen Endpunkt auf dem ausgewählten Rechner."
+  "plugin.openaiCompat.description": "Spracherkennung und Sprachausgabe über einen OpenAI-kompatiblen Endpunkt auf dem ausgewählten Rechner.",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "OpenAI-kompatible Spracherkennung",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "API-Schlüssel für OpenAI-kompatible Spracherkennung",
+  "plugins.openaiCompat.text.transcriptionEndpoint": "Endpunkt für die Transkription",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin": "Bestätigte unsichere lokale Adresse",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine": "Bestätigter unsicherer lokaler Rechner",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech": "OpenAI-kompatible Sprachausgabe",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey": "API-Schlüssel für OpenAI-kompatible Sprachausgabe",
+  "plugins.openaiCompat.text.speechEndpoint": "Endpunkt für die Sprachausgabe",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters": "Eingabelimit des Endpunkts (Zeichen)",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA": "OpenAI akzeptiert 4.096 Zeichen. Verwende bei einem eigenen Endpunkt dessen dokumentiertes Eingabelimit."
 }
