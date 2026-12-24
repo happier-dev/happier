@@ -144,6 +144,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -3157,14 +3158,16 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
         return await (projectMachineReadCustody.isCustodyCurrent ?? projectMachineReadCustody.isCurrent)() && await isCurrent(request.signal)
           ? { Authorization: `Bearer ${projectMachineReadCustody.credentials.token}` } : null;
       }
+      // The Account mode record and its currentness projection are one read of the requester's own mode.
+      const accountModeRead = request.method.toUpperCase() === 'GET'
+        && (request.path === '/v1/account/encryption' || request.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
       if (forwardedProjectFilesSource) {
         const method = request.method.toUpperCase();
         const receivingMachinePath = input.forwardedMove?.machineId
           ? `/v1/machines/${encodeURIComponent(input.forwardedMove.machineId)}` : null;
         const allowed = request.effectActionId === 'projects.open' && (
-          method === 'GET' && (request.path === '/v1/account/encryption'
-            || request.path === '/v1/account/encryption/currentness'
-            || receivingMachinePath !== null && request.path === receivingMachinePath)
+          accountModeRead
+          || method === 'GET' && receivingMachinePath !== null && request.path === receivingMachinePath
           || method === 'POST' && ['/v1/account/project-rows/read', '/v1/account/project-rows/list',
             '/v1/account/project-rows/mutate', '/v1/account/project-trust/read', '/v1/account/project-trust/list',
             '/v1/projects/execution/config/read'].includes(request.path)
@@ -3180,11 +3183,11 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
         // read ports, as SOURCE Sync does. No bearer is put on the RPC carrier.
         const stopChildRead = isSessionStopChildRootV1(authorization.binding.actionId);
         const read = stopChildRead ? request.effectActionId === 'session.stop' && request.method === 'GET'
-          && (request.path === '/v1/account/encryption' || request.path === '/v1/account/encryption/currentness'
-            || input.target.kind === 'session' && (request.path === `/v2/sessions/${encodeURIComponent(input.target.sessionId)}`
+          && (accountModeRead || input.target.kind === 'session' && (request.path === `/v2/sessions/${encodeURIComponent(input.target.sessionId)}`
               || request.path === `/v2/sessions/${encodeURIComponent(input.target.sessionId)}?accessProjectionVersion=1`))
-          : request.method === 'GET' && (request.path === '/v1/account/encryption'
-            || /^\/v1\/machines\/[^/]+$/u.test(request.path))
+          // A forwarded receiver cannot sign its own read. Elsewhere currentness stays signed: Home answers it more fully.
+          : accountModeRead && (Boolean(input.forwardedMove) || request.path === '/v1/account/encryption')
+          || request.method === 'GET' && /^\/v1\/machines\/[^/]+$/u.test(request.path)
           || request.method === 'POST' && ['/v1/account/project-rows/read', '/v1/account/project-rows/list',
             '/v1/account/project-trust/read', '/v1/account/project-trust/list', '/v1/projects/execution/config/read'].includes(request.path);
         if (read) return await nativePreparationReadCustody.isCurrent() && await isCurrent(request.signal)
