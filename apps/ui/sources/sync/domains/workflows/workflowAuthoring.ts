@@ -163,6 +163,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
   name: string;
   definition: WorkflowDefinitionV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
+  storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
   editability?: WorkflowEditorDraft['editability'];
 }>): WorkflowEditorDraft {
   const base = createWorkflowEditorDraft({
@@ -176,6 +177,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
     ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
     ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
+    ...(params.storeCopy === undefined ? {} : { storeCopy: params.storeCopy }),
     ...(params.definition.roles === undefined ? {} : { roles: params.definition.roles }),
     ...(params.definition.observationFingerprint === undefined ? {} : { observationFingerprint: params.definition.observationFingerprint }),
   };

@@ -130,6 +130,29 @@ describe('portable Store Workflow payloads', () => {
       .toMatchObject({ ok: true, value: [engine, { ...person, principal: { kind: 'account', accountId: 'recipient-account' } }] });
   });
 
+  it('leaves out an Agent the publisher set up for themselves, wherever a step names it', () => {
+    const own = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'publisher-agent' };
+    const shared = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const input = RegistryWorkflowFreezeInputV1Schema.parse({ version: portable.version, definition: { ...portable.definition,
+      defaults: { agentTarget: own }, blocks: [
+        { kind: 'action', id: 'start', actionId: 'session.spawn_new', input: { agentTarget: literal(own), initialMessage: literal('Go') } },
+        { kind: 'action', id: 'start-shared', actionId: 'session.spawn_new', input: { agentTarget: literal(shared) } },
+        { kind: 'action', id: 'delegate', actionId: 'subagents.delegate.start', input: { instructions: literal('Go'),
+          backendTargetKeys: literal(['agent:codex', 'acpBackend:publisher-agent']) } },
+        { kind: 'loop', id: 'each', repetition: { kind: 'items', items: literal([{ name: 'mine', agentTarget: own }, { name: 'codex', agentTarget: shared }]),
+          execution: 'sequential', failurePolicy: 'fail_stop' }, body: portable.definition.blocks },
+      ] } });
+    const frozen = freezeRegistryWorkflowV1(input);
+    expect(JSON.stringify(frozen)).not.toContain('publisher-agent');
+    expect(frozen?.definition.blocks).toMatchObject([
+      { input: { initialMessage: literal('Go') } },
+      { input: { agentTarget: literal(shared) } },
+      { input: { instructions: literal('Go') } },
+      { repetition: { items: literal([{ name: 'mine' }, { name: 'codex', agentTarget: shared }]) } },
+    ]);
+  });
+
   it('refuses launch operands in failure handlers and active trigger fields in a public payload', () => {
     expect(RegistryItemPayloadV1Schema.safeParse(portable).success).toBe(true);
     const step = portable.definition.blocks[0]!;

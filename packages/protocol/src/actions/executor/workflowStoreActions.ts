@@ -1,7 +1,7 @@
 import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
 import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
-import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
@@ -9,6 +9,7 @@ import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinit
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
@@ -243,6 +244,14 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   };
 }
 
+/** A publication never carries its author's own Agent. Where it leaves the Agent open, the person's choice stays,
+ *  and stays their own change: the copy remembers the published content, so a later update asks first. */
+function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  const { agentTarget } = copy.defaults;
+  return !agentTarget || validateWorkflowDefinition(published).valid ? published
+    : { ...published, defaults: { ...published.defaults, agentTarget } };
+}
+
 /**
  * Applies a Store update to a copied Workflow either by replacing the unedited copy in place (keeping bundled
  * Automation recipes inert with `intendedTriggers: []`) or by creating a separate copy when locally modified.
@@ -262,7 +271,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
   const nextSource = requireStoreWorkflowNextSource(lineage, input.latestVersion);
   if (input.mode === 'copy_separate') {
-    const definitionId = await adoptStoreWorkflow(nextSource, input.ports);
+    const definitionId = await adoptStoreWorkflow(nextSource, input.ports, saved.definition);
     return { kind: 'separate', definitionId, version: input.latestVersion };
   }
   if (input.mode === 'replace_unedited') {
@@ -282,6 +291,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
   if (!bundle) throw new Error('invalid_payload');
+  const definition = keepRecipientAgent(bundle.definition, saved.definition);
 
   return withStoreWorkflowCopyCleanup(input.ports, async (createMember, writeRoot) => {
     await Promise.all(
@@ -293,16 +303,8 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
           intendedTriggers: [],
           metadata: {
             title: member.title,
-            storeCopy: {
-              lineage: {
-                source: nextSource,
-                baseContentHash: hashRegistryCopyContentV1(member.definition),
-                memberKey: member.key,
-              },
-              automations: bundle.automations
-                .filter(recipe => recipe.memberKey === member.key)
-                .map(({ name, triggers }) => ({ name, triggers })),
-            },
+            storeCopy: buildStoreWorkflowCopyMetadataV1({ source: nextSource, definition: member.definition,
+              automations: bundle.automations, memberKey: member.key }),
           },
           ...(input.signal ? { signal: input.signal } : {}),
         }),
@@ -312,20 +314,12 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
     const receipt = await writeRoot(() => input.ports.updateWorkflowDefinition({
       definitionId: input.definitionId,
       expectedRevision: saved.revision,
-      definition: bundle.definition,
+      definition,
 
       intendedTriggers: [],
       metadata: {
         ...saved.metadata,
-        storeCopy: {
-          lineage: {
-            source: nextSource,
-            baseContentHash: hashRegistryCopyContentV1(bundle.definition),
-          },
-          automations: bundle.automations
-            .filter(recipe => recipe.memberKey === undefined)
-            .map(({ name, triggers }) => ({ name, triggers })),
-        },
+        storeCopy: buildStoreWorkflowCopyMetadataV1({ source: nextSource, definition: bundle.definition, automations: bundle.automations }),
       },
       ...(input.signal ? { signal: input.signal } : {}),
     }));
@@ -337,6 +331,8 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
 export async function adoptStoreWorkflow(
   source: RegistryItemPointerV1,
   ports: WorkflowStorePorts,
+  /** The copy this one follows, when the person takes a newer version beside it. */
+  previous?: WorkflowDefinitionV1,
 ): Promise<string> {
   const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await ports.executeRegistry(actionId, { kind: 'workflow', ...source });
@@ -351,26 +347,20 @@ export async function adoptStoreWorkflow(
   if (!bundle) throw new Error('invalid_payload');
 
   return withStoreWorkflowCopyCleanup(ports, async (createMember, writeRoot) => {
-    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, definition: WorkflowDefinitionV1, memberKey?: string) =>
+    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, memberKey?: string, definition = published) =>
       create({
         definitionId, definition, intendedTriggers: [],
         metadata: {
           title,
-          storeCopy: {
-            lineage: {
-              source, baseContentHash: hashRegistryCopyContentV1(definition),
-              ...(memberKey ? { memberKey } : {}),
-            },
-            automations: bundle.automations.filter(recipe => recipe.memberKey === memberKey)
-              .map(({ name, triggers }) => ({ name, triggers })),
-          },
+          storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: published, automations: bundle.automations, memberKey }),
         },
       });
 
     await Promise.all(
       bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member.key)),
     );
-    const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition));
+    const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition,
+      undefined, previous && keepRecipientAgent(bundle.definition, previous)));
     return definitionId;
   });
 }

@@ -1,6 +1,7 @@
 import { loadActionSpecsModuleFromNodeSync, readLoadedActionSpecLookup } from '../actions/lazyActionSpecValue.js';
 import { readActionInputLocalKinds } from '../actions/schemaInputHints.js';
 import { normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
+import { isConfiguredBackendTargetV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { hasFixedWorkflowActionTextV1, mapWorkflowActionJsonTextLiteralsV1, readWorkflowActionFieldTextEncodingV1 } from './workflowActionTextV1.js';
 import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
@@ -36,6 +37,22 @@ function isContextualSessionTarget(value: JsonValue): boolean {
   }
 }
 
+const agentTargetField = /^(?:agentTarget|backendTarget|backendTargetKeys?)$/u;
+
+/** A key such as `acpBackend:mine` is an Agent only in a field that takes one; an Agent object says so itself. */
+function namesAuthorsAgent(value: unknown, path: readonly string[]): boolean {
+  if (typeof value !== 'string') return isConfiguredBackendTargetV2(value);
+  return agentTargetField.test(path.filter(segment => !/^\d+$/u.test(segment)).at(-1) ?? '') && isConfiguredBackendTargetV2(value.trim());
+}
+
+/** A fixed list keeps every item; only the Agent its author set up for themselves is left out of it. */
+export function omitAuthorsAgentsV1(value: JsonValue): JsonValue {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => namesAuthorsAgent(item, []) ? null : omitAuthorsAgentsV1(item));
+  return Object.fromEntries(Object.entries(value).flatMap(([key, child]) =>
+    namesAuthorsAgent(child, [key]) ? [] : [[key, omitAuthorsAgentsV1(child)] as const]));
+}
+
 /** Keep recipient references and portable siblings. An omitted local field is left for its recipient to bind. */
 export function projectWorkflowActionLocalInputsV1(
   actionId: string,
@@ -46,6 +63,7 @@ export function projectWorkflowActionLocalInputsV1(
   const local = readActionInputLocalKinds(resolveActionSpecLookupSync()(actionId));
   function projectJson(value: JsonValue, path: readonly string[], isReference: (value: JsonValue) => boolean): JsonValue | undefined {
     if (isReference(value)) return value;
+    if (namesAuthorsAgent(value, path)) return undefined;
     const kind = local.read(path);
     if (kind) return kind === 'session' && local.isSessionTarget(path) && isContextualSessionTarget(value) ? value : undefined;
     if (value === null || typeof value !== 'object') return value;
@@ -56,6 +74,7 @@ export function projectWorkflowActionLocalInputsV1(
     }
     let changed = false;
     const entries = Object.entries(value).flatMap(([key, child]) => {
+      if (path.at(-1)?.endsWith('ByBackendTargetKey') && isConfiguredBackendTargetV2(key)) { changed = true; return []; }
       const projected = projectJson(child, [...path, key], isReference);
       changed ||= projected !== child;
       return projected === undefined ? [] : [[key, projected] as const];
@@ -87,6 +106,7 @@ export function projectWorkflowActionLocalInputsV1(
     }
     if (binding.kind !== 'text') return projectReference(binding, path);
     if (local.read(path)) return hasFixedWorkflowActionTextV1(binding) ? undefined : binding;
+    if (namesAuthorsAgent(binding.document.text, path)) return undefined;
     return readWorkflowActionFieldTextEncodingV1(local.schema, path.join('.')) === 'json'
       ? mapWorkflowActionJsonTextLiteralsV1(binding, (value, isReference) => projectJson(value, path, isReference), serializeForPublication)
       : binding;

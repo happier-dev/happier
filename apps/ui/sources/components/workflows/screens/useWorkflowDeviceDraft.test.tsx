@@ -48,3 +48,14 @@ it('clears the draft a first Save moved, before the editor has rendered under it
     expect(editor.getCurrent().recovered?.snapshot.draft.name).toBe('Different New Workflow');
     await editor.unmount();
 });
+
+it('reopens an unsaved Store copy still knowing the listing it came from', async () => {
+    const draft = deviceDraft('Custom review');
+    const storeCopy = { lineage: { source: { sourceId: 'community', itemId: 'custom-review', version: '1' }, baseContentHash: 'a'.repeat(64) }, automations: [] };
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    editor.getCurrent().write({ ...draft, snapshot: { ...draft.snapshot, draft: { ...draft.snapshot.draft, storeCopy } } });
+    await editor.unmount();
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    expect(reopened.getCurrent().recovered?.snapshot.draft.storeCopy).toEqual(storeCopy);
+    await reopened.unmount();
+});

@@ -6,10 +6,11 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
 import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
-import { projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
+import { omitAuthorsAgentsV1, projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
-import { RegistryCopyMemberKeyV1Schema } from './registryCopyLineageV1.js';
+import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
+import { RegistryCopyMemberKeyV1Schema, hashRegistryCopyContentV1 } from './registryCopyLineageV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from './storeWorkflowAutomationRecipeV1.js';
 export { StoreWorkflowAutomationRecipeV1Schema } from './storeWorkflowAutomationRecipeV1.js';
 
@@ -82,6 +83,9 @@ function projectPortableDefinition(
       block.document = { ...portableDocument(block.document), attachments: [] };
       if (block.kind === 'step') delete block.discussionReplyTo;
       else delete block.links;
+    }
+    if (block.kind === 'loop' && block.repetition.kind === 'items' && block.repetition.items.kind === 'literal') {
+      block.repetition.items.value = omitAuthorsAgentsV1(block.repetition.items.value);
     }
     if (block.kind === 'action') {
       block.input = projectWorkflowActionLocalInputsV1(block.actionId, block.input, true) ?? block.input;
@@ -208,4 +212,18 @@ export function materializeRegistryWorkflowV1(
   const rebind = (current: WorkflowDefinitionV1) => remapWorkflowReferences(current, key => idsByMember.get(key));
   if (!rebind(definition) || members.some(member => !rebind(member.definition))) return null;
   return { definition, members, automations: publication.automations };
+}
+
+/** What a saved copy remembers of the listing: which version it came from, its accepted content and its inert recipes. */
+export function buildStoreWorkflowCopyMetadataV1(input: Readonly<{
+  source: RegistryItemPointerV1;
+  definition: WorkflowDefinitionV1;
+  automations: RegistryWorkflowPublicationV1['automations'];
+  memberKey?: string;
+}>) {
+  const { source, definition, automations, memberKey } = input;
+  return {
+    lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition), ...(memberKey === undefined ? {} : { memberKey }) },
+    automations: automations.filter(recipe => recipe.memberKey === memberKey).map(({ name, triggers }) => ({ name, triggers })),
+  };
 }

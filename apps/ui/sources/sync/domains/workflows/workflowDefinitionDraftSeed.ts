@@ -3,6 +3,7 @@ import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/aut
 import type { AutomationEventTestInputV1 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import type { WorkflowDraftSettingsPatchV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
@@ -62,6 +63,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     sessionTarget?: WorkflowStarterSessionTarget;
     /** Attribution stays out of the executable graph and never confers source access. */
     captureProvenance?: WorkflowDefinitionCaptureResultV1['provenance'];
+    /** A Store listing that names no Agent opens unsaved, so the person chooses one first. */
+    storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
 }>;
 
 const WORKFLOW_DEFINITION_DRAFT_SEED_KIND = 'workflow-definition-draft-seed';

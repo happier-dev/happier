@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -27,6 +27,7 @@ const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: tru
     alwaysAtEnd: z.optional(z.array(WorkflowDraftBlockSchema)),
     editability: z.optional(WorkflowDefinitionEditabilityV1Schema),
     captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+    storeCopy: WorkflowDefinitionMetadataV1Schema.shape.storeCopy,
 });
 
 const recordSchema = z.object({

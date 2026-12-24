@@ -166,6 +166,8 @@ export type StoreCommunityTranslation = Readonly<{
     useAddsPack: string;
     /** Under Use on a Workflow listing: the one caution line (lab store:detail). */
     useWorkflowCaution: string;
+    useWorkflowFillIn: string;
+    workflowNeedsMoreThanCopy: string;
     /** The Like toggle beside Use, when the index sent no count to show on it. */
     like: string;
   }>;
@@ -344,6 +346,8 @@ const en: StoreCommunityTranslation = {
     copiesTitle: 'Copied from the Store',
     useAddsPack: 'Adds the pack to your emoji and sticker picker.',
     useWorkflowCaution: 'Saves your own copy. It runs with your own connections and Machines, so read each step first.',
+    useWorkflowFillIn: 'Something only its author has, such as their own Agent, isn’t included. Fill in yours in the editor, then save your copy.',
+    workflowNeedsMoreThanCopy: 'This Workflow comes with others, and one of them needs something only its author has, such as their own Agent. It can’t be added.',
     like: 'Like',
   },
 };
@@ -520,6 +524,8 @@ const ca: StoreCommunityTranslation = {
     copiesTitle: 'Copiat de la botiga',
     useAddsPack: 'Afegeix el paquet al teu selector d’emojis i adhesius.',
     useWorkflowCaution: 'Desa la teva pròpia còpia. S’executa amb les teves connexions i Machines, així que llegeix cada pas abans.',
+    useWorkflowFillIn: 'No s’hi inclou allò que només té l’autor, com ara el seu propi Agent. Completa-ho a l’editor i desa la teva còpia.',
+    workflowNeedsMoreThanCopy: 'Aquest Workflow en porta d’altres, i algun necessita una cosa que només té l’autor, com ara el seu propi Agent. No es pot afegir.',
     like: 'M’agrada',
   },
 };
@@ -696,6 +702,8 @@ const de: StoreCommunityTranslation = {
     copiesTitle: 'Aus dem Store kopiert',
     useAddsPack: 'Fügt das Paket deiner Emoji- und Sticker-Auswahl hinzu.',
     useWorkflowCaution: 'Speichert deine eigene Kopie. Sie läuft mit deinen eigenen Verbindungen und Rechnern, lies also zuerst jeden Schritt.',
+    useWorkflowFillIn: 'Was nur der Autor hat, etwa sein eigener Agent, ist nicht enthalten. Ergänze es im Editor und speichere dann deine Kopie.',
+    workflowNeedsMoreThanCopy: 'Zu diesem Workflow gehören weitere, und einer davon braucht etwas, das nur der Autor hat, etwa seinen eigenen Agent. Er kann nicht hinzugefügt werden.',
     like: 'Gefällt mir',
   },
 };
@@ -872,6 +880,8 @@ const es: StoreCommunityTranslation = {
     copiesTitle: 'Copiado de la tienda',
     useAddsPack: 'Añade el paquete a tu selector de emojis y stickers.',
     useWorkflowCaution: 'Guarda tu propia copia. Se ejecuta con tus propias conexiones y Machines, así que lee cada paso antes.',
+    useWorkflowFillIn: 'No incluye lo que solo tiene su autor, como su propio Agent. Complétalo en el editor y guarda tu copia.',
+    workflowNeedsMoreThanCopy: 'Este Workflow incluye otros, y alguno necesita algo que solo tiene su autor, como su propio Agent. No se puede añadir.',
     like: 'Me gusta',
   },
 };
@@ -1048,6 +1058,8 @@ const fr: StoreCommunityTranslation = {
     copiesTitle: 'Copié depuis le Store',
     useAddsPack: 'Ajoute le pack à votre sélecteur d’emojis et d’autocollants.',
     useWorkflowCaution: 'Enregistre votre propre copie. Elle s’exécute avec vos propres connexions et Machines : lisez d’abord chaque étape.',
+    useWorkflowFillIn: 'Ce que seul l’auteur possède, comme son propre Agent, n’est pas inclus. Complétez-le dans l’éditeur, puis enregistrez votre copie.',
+    workflowNeedsMoreThanCopy: 'Ce Workflow en contient d’autres, et l’un d’eux a besoin de quelque chose que seul l’auteur possède, comme son propre Agent. Impossible de l’ajouter.',
     like: 'J’aime',
   },
 };
@@ -1224,6 +1236,8 @@ const it: StoreCommunityTranslation = {
     copiesTitle: 'Copiati dallo Store',
     useAddsPack: 'Aggiunge il pacchetto al tuo selettore di emoji e adesivi.',
     useWorkflowCaution: 'Salva una tua copia. Viene eseguita con le tue connessioni e Machines, quindi leggi prima ogni passaggio.',
+    useWorkflowFillIn: 'Ciò che ha solo l’autore, come il suo Agent, non è incluso. Completalo nell’editor, poi salva la tua copia.',
+    workflowNeedsMoreThanCopy: 'Questo Workflow ne include altri, e uno richiede qualcosa che ha solo l’autore, come il suo Agent. Non si può aggiungere.',
     like: 'Mi piace',
   },
 };
@@ -1400,6 +1414,8 @@ const ja: StoreCommunityTranslation = {
     copiesTitle: 'ストアからコピー',
     useAddsPack: '絵文字とステッカーのピッカーにパックを追加します。',
     useWorkflowCaution: '自分用のコピーを保存します。自分の接続と Machine で実行されるため、各ステップを先に確認してください。',
+    useWorkflowFillIn: '作者だけが持つもの（独自の Agent など）は含まれていません。エディターで自分のものを設定してからコピーを保存してください。',
+    workflowNeedsMoreThanCopy: 'この Workflow には別の Workflow が含まれ、そのいずれかに作者だけが持つもの（独自の Agent など）が必要です。追加できません。',
     like: 'いいね',
   },
 };
@@ -1604,6 +1620,8 @@ const pl: StoreCommunityTranslation = {
     copiesTitle: 'Skopiowane ze Sklepu',
     useAddsPack: 'Dodaje pakiet do twojego wyboru emoji i naklejek.',
     useWorkflowCaution: 'Zapisuje twoją własną kopię. Działa z twoimi połączeniami i Machines, więc najpierw przeczytaj każdy krok.',
+    useWorkflowFillIn: 'Nie zawiera tego, co ma tylko autor, na przykład jego własnego Agenta. Uzupełnij to w edytorze, a potem zapisz kopię.',
+    workflowNeedsMoreThanCopy: 'Ten Workflow zawiera inne, a jeden z nich wymaga czegoś, co ma tylko autor, na przykład jego własnego Agenta. Nie można go dodać.',
     like: 'Lubię to',
   },
 };
@@ -1780,6 +1798,8 @@ const pt: StoreCommunityTranslation = {
     copiesTitle: 'Copiados da Loja',
     useAddsPack: 'Adiciona o pacote ao seu seletor de emojis e figurinhas.',
     useWorkflowCaution: 'Salva sua própria cópia. Ela roda com suas próprias conexões e Machines, então leia cada etapa antes.',
+    useWorkflowFillIn: 'O que só o autor tem, como o próprio Agent, não está incluído. Complete no editor e salve sua cópia.',
+    workflowNeedsMoreThanCopy: 'Este Workflow traz outros, e um deles precisa de algo que só o autor tem, como o próprio Agent. Não pode ser adicionado.',
     like: 'Curtir',
   },
 };
@@ -1980,6 +2000,8 @@ const ru: StoreCommunityTranslation = {
     copiesTitle: 'Скопировано из Магазина',
     useAddsPack: 'Добавляет набор в вашу панель эмодзи и стикеров.',
     useWorkflowCaution: 'Сохраняет вашу собственную копию. Она работает с вашими подключениями и Machines, поэтому сначала прочитайте каждый шаг.',
+    useWorkflowFillIn: 'То, что есть только у автора, например его собственный Agent, не входит в комплект. Укажите своё в редакторе и сохраните копию.',
+    workflowNeedsMoreThanCopy: 'Этот Workflow включает другие, и одному из них нужно то, что есть только у автора, например его собственный Agent. Добавить его нельзя.',
     like: 'Нравится',
   },
 };
@@ -2146,6 +2168,8 @@ const zhHans: StoreCommunityTranslation = {
     copiesTitle: '从商店复制',
     useAddsPack: '将此包添加到你的表情与贴纸选择器。',
     useWorkflowCaution: '保存你自己的副本。它会使用你自己的连接和 Machine 运行，请先阅读每个步骤。',
+    useWorkflowFillIn: '不包含只有作者才有的内容，例如作者自己的 Agent。请在编辑器中填入你自己的，然后保存副本。',
+    workflowNeedsMoreThanCopy: '此 Workflow 还包含其他 Workflow，其中有的需要只有作者才有的内容，例如作者自己的 Agent。无法添加。',
     like: '赞',
   },
 };
@@ -2312,6 +2336,8 @@ const zhHant: StoreCommunityTranslation = {
     copiesTitle: '從商店複製',
     useAddsPack: '將此套件加入你的表情與貼圖選擇器。',
     useWorkflowCaution: '儲存你自己的副本。它會使用你自己的連線和 Machine 執行，請先閱讀每個步驟。',
+    useWorkflowFillIn: '不包含只有作者才有的內容，例如作者自己的 Agent。請在編輯器中填入你自己的，然後儲存副本。',
+    workflowNeedsMoreThanCopy: '此 Workflow 還包含其他 Workflow，其中有的需要只有作者才有的內容，例如作者自己的 Agent。無法新增。',
     like: '讚',
   },
 };

@@ -73,7 +73,8 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     let saved = params.saved;
     let baseline = params.baseline;
     if (params.copying || saved === null || params.pendingCreate !== null) {
-        const retained = params.pendingCreate ?? { input: { definitionId: randomUUID(), definition, metadata, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
+        const retained = params.pendingCreate ?? { input: { definitionId: randomUUID(), definition,
+            metadata: { ...metadata, ...(draft.storeCopy === undefined || saved !== null ? {} : { storeCopy: draft.storeCopy }) }, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
         params.retainCreate(retained);
         const result = await createWorkflowDefinition({ ...retained.input, ...options });
         if (!params.isCurrent()) return null;

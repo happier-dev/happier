@@ -11,6 +11,8 @@ export type WorkflowEditorDraft = WorkflowDefinitionDraftV1 & Readonly<{
   draftId: string;
   editability?: WorkflowDefinitionEditabilityV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
+  /** Where an unsaved Store copy came from; its first Save writes it, later ones leave the saved record alone. */
+  storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
 }>;
 
 /** Every editor Add entry point uses the same scope-aware creation and previous-result default. */

@@ -51,6 +51,8 @@ import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
+import { HappyError } from '@/utils/errors/errors';
+import { openStoreWorkflowDraft, storeWorkflowNeedsChoices } from './community/storeWorkflowDraft';
 import { useHeldStoreCopy } from './community/useHeldStoreCopy';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
@@ -292,7 +294,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
             provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
                 ? t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
                 ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
-                    ? 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
+                    ? storeWorkflowNeedsChoices(item.payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'
+                        : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
             ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
                 likes={item.summary.adoption?.likes ?? null} /> } : {}),
             primary: { label: content?.actionLabel ?? t(heldCopy ? 'common.update' : 'common.use'), onPress: async () => {
@@ -303,6 +306,12 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 if (!lifetime || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
                 if (content) {
                     await content.adopt(source, lifetime, reportScope);
+                    return null;
+                }
+                if (storeWorkflowNeedsChoices(payload)) {
+                    const draft = openStoreWorkflowDraft(item, source, lifetime);
+                    if (!draft) throw new HappyError(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'), false);
+                    openRoute(draft);
                     return null;
                 }
                 const adoption = await import('./community/adoptStoreItem');

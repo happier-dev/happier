@@ -262,6 +262,15 @@ export function readBackendTargetRefV2(input: BackendTargetRefV2Input): BackendT
   return convertBackendTargetRefV1ToV2(BackendTargetRefSchema.parse(input));
 }
 
+/** An Agent somebody set up on their own Account; nobody else has it. */
+export function isConfiguredBackendTargetV2(value: unknown): boolean {
+  try {
+    return readBackendTargetRefV2(value as BackendTargetRefV2Input).sourceKind === 'configured';
+  } catch {
+    return false;
+  }
+}
+
 export function writePersistedBackendTargetRefV2(
   target: BackendTargetRefV2,
 ): PersistedBackendTargetRefV2 {
