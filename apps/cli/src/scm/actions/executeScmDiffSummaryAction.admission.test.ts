@@ -520,6 +520,7 @@ describe('SCM generation through real host admission', () => {
                                 if (outcome.kind === 'rejected_before_effect') durableAcceptance.set(outcome.localId, 'not_accepted');
                                 return true;
                             },
+                            readHomeConnection: () => 1,
                             readDurableProviderInputAcceptanceV1: async localId => durableAcceptance.get(localId) ?? 'unknown',
                             dispose: () => { session.off('metadata-updated', onPendingUpdate); },
                         };

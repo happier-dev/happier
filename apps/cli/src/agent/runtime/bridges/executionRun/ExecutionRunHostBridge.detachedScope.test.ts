@@ -255,6 +255,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
               return { type: 'materialized', localId: 'widget-pending', seq: null, content: null };
             },
             observeProviderInputSettlement: async () => true,
+            readHomeConnection: () => 1,
             readDurableProviderInputAcceptanceV1: async () => 'unknown', dispose() {},
           }),
         },

@@ -134,6 +134,7 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
               if (outcome.kind === 'rejected_before_effect') rejectedInputs.add(outcome.localId);
               return true;
             },
+            readHomeConnection: () => 1,
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const
               : rejectedInputs.has(localId) ? 'not_accepted' as const : 'unknown' as const,
             dispose() {} };

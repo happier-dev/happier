@@ -140,6 +140,7 @@ describe('ExecutionRunHostBridge retained structured input', () => {
                                 return { type: 'materialized' as const, localId: input.localId, seq: null, content: null };
                             },
                             observeProviderInputSettlement: async () => true,
+                            readHomeConnection: () => 1,
                             readDurableProviderInputAcceptanceV1: async () => 'unknown' as const,
                             dispose: () => undefined,
                         };

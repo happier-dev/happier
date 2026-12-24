@@ -157,6 +157,8 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'subscribeExecutionRunPendingTarget'
         | 'listExecutionRunPendingDeliveryStatuses'
         | 'blockExecutionRunPendingDelivery'
+        | 'hasPendingProviderInput'
+        | 'repeatUntilHomeAnswers'
         | 'getCommittedUserMessageSeq'
         | 'mutateSessionMessageReply'
         | 'readCommittedTranscriptMessageByLocalId'

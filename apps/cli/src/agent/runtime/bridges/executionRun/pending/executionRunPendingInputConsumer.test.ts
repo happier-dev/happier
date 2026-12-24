@@ -70,6 +70,7 @@ function createPortFake(rows: QueuedRow[], options: { commitDurableAnchorOnSettl
             }
             return true;
         },
+        readHomeConnection: () => 1,
         readDurableProviderInputAcceptanceV1: async (localId) => durable.get(localId) ?? 'unknown',
         dispose: () => {
             disposed = true;

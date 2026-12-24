@@ -1079,6 +1079,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    * The parent Session client owns custody, claim ordering and settlement.
    */
   private attachRetainedRunSessionInput(params: Readonly<{
+    /** The one-shot Run began in this process, so every message it took is known here. */
+    startedHere?: boolean;
     runId: string;
     sidechainId: string;
     controller: ExecutionRunBackendController;
@@ -1092,7 +1094,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const bindPendingInput = host?.session.bindExecutionRunPendingInput;
     if (!host || typeof bindPendingInput !== 'function') return null;
     const profileCatalog = controller.profileCatalog ?? this.executionRunProfileCatalog;
-    const isCurrent = (): boolean => isExecutionRunControllerCurrent({
+    // A one-shot Run stops taking messages as soon as its loop has decided to end.
+    const isCurrent = (): boolean => (!bounded || controller.boundedInput === bounded) && isExecutionRunControllerCurrent({
       runId,
       controller,
       controllers: this.controllers,
@@ -1275,8 +1278,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       release: async () => {
         runInput.dispose();
         await consumer.dispose();
-        // Nobody reads what still waits for a finished one-shot Run, so its sender is told now.
-        if (bounded) void this.reconcilePendingExecutionRunTarget(runId).catch(() => {
+        // Nobody reads what still waits for a finished one-shot Run, so its sender is told: now, or once the Home is back.
+        if (!bounded) return;
+        const giveBack = () => this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims: params.startedHere });
+        void (host.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, giveBack) ?? giveBack()).catch(() => {
           logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
         });
       },
@@ -1284,10 +1289,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   /** Connects a one-shot Run that takes further messages to its Session's queue for as long as it works. */
-  private attachBoundedRunSessionInput(runId: string, controller: ExecutionRunBackendController): void {
+  private attachBoundedRunSessionInput(runId: string, controller: ExecutionRunBackendController, startedHere: boolean): void {
     const run = this.runs.get(runId);
     if (!run || run.sessionId === null || !controller.backend.interaction) return;
-    const attachment = this.attachRetainedRunSessionInput({ runId, sidechainId: run.sidechainId, controller });
+    const attachment = this.attachRetainedRunSessionInput({ runId, sidechainId: run.sidechainId, controller, startedHere });
     if (!attachment || !controller.boundedInput) return;
     controller.boundedInput.attachment = attachment;
     const releaseOccurrence = controller.releaseSessionInputAttachment;
@@ -3667,7 +3672,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return executeBoundedBackendRun({
       ...(publishInputReply ? { publishInputReply } : {}),
       ...(controller?.kind === 'backend'
-        ? { attachFollowUpInput: () => this.attachBoundedRunSessionInput(runId, controller) } : {}),
+        ? { attachFollowUpInput: () => this.attachBoundedRunSessionInput(runId, controller, true) } : {}),
       ...args,
       profileCatalog,
       controllers: this.controllers,
@@ -4153,8 +4158,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    * Reconciles one exact Pending target named by the parent Session's durable
    * pending-version update. The Run registry is the only classification
    * authority: absence or a transient resume failure leaves the rows queued.
+   *
+   * `returnLostClaims` also gives back what the Home handed out but this host never received. Only a Run whose
+   * whole life was in this process may ask for it: after a restart the Agent may have taken such a message.
    */
-  async reconcilePendingExecutionRunTarget(runId: string): Promise<void> {
+  async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
     await this.recoverRetainedRun(runId);
     const host = this.sessionInteractionHost?.session;
     if (
@@ -4164,7 +4172,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     const statuses = await host.listExecutionRunPendingDeliveryStatuses(runId);
     const queuedLocalIds = statuses
-      .filter((entry) => entry.status === 'queued')
+      .filter((entry) => entry.status === 'queued'
+        || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false)
       .map((entry) => entry.localId);
     if (queuedLocalIds.length === 0) return;
 
@@ -4292,7 +4301,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             // The recovered Run works again and takes further messages like any other.
             const controller = this.controllers.get(runId);
             if (controller?.kind === 'backend' && controller.boundedInput && !controller.cancelled) {
-              this.attachBoundedRunSessionInput(runId, controller);
+              this.attachBoundedRunSessionInput(runId, controller, false);
             }
           });
           const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');

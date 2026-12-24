@@ -254,6 +254,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       if (!turnId) return;
       const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId
         && segment.sawText && segment.meta?.runtimeTurnId === turnId);
+      // A second look at the same turn finds nothing new to end; it keeps the answer it already delivered.
+      if (!answer && streamedAnswer?.turnId === turnId) return;
       const stored = answer !== undefined && isCommittedTranscriptAdmissionSatisfied(admission,
         { persisted: answer.didDurablyFlush, delivered: answer.didDeliver });
       streamedAnswer = answer ? { turnId, localId: stored ? answer.localId : null,
@@ -320,6 +322,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
         if (raced.t === 'error' && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
         const completed = raced.t !== 'external';
         if (completed && drainSessionInput) {
+          // Ending the visible answer can wait for the Home. The last look for messages comes after it, so
+          // nothing is handed to the Agent between that look and the end of the Run.
+          if (raced.t === 'complete') {
+            await raceExecutionRunControllerFailure(backendCtrl, Promise.race([flushEndedTurn(), backendCtrl.terminalPromise]));
+          }
           await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
             drainSessionInput(), backendCtrl.terminalPromise,
           ]));
@@ -635,6 +642,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}),
       });
     }
+
+    // The Run is over from here on: a message that comes now goes back to its sender instead of to the Agent.
+    backendCtrl.boundedInput = undefined;
 
     const sidechainMessage = describeAnswer(rawText, completion);
 

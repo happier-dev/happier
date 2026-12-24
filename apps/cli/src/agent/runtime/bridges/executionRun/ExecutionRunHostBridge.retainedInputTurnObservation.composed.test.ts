@@ -204,6 +204,7 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
                     reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
                     materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
                     observeProviderInputSettlement: async () => true,
+                    readHomeConnection: () => 1,
                     readDurableProviderInputAcceptanceV1: async () => 'unknown' as const,
                     dispose: () => undefined,
                 }),
@@ -959,6 +960,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                         return { type: 'materialized' as const, localId: input.localId!, seq: null, content: null };
                     },
                     observeProviderInputSettlement: async outcome => { if (outcome.kind === 'accepted') accepted.add(outcome.localId); return true; },
+                    readHomeConnection: () => 1,
                     readDurableProviderInputAcceptanceV1: async localId => accepted.has(localId) ? 'accepted' as const : 'unknown' as const,
                     dispose() {},
                 }; },
@@ -1021,6 +1023,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
                     materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
                     observeProviderInputSettlement: async () => true,
+                    readHomeConnection: () => 1,
                     readDurableProviderInputAcceptanceV1: async () => 'unknown',
                     dispose() {},
                 };
@@ -1131,6 +1134,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                         return { type: 'materialized', localId: input.localId!, seq: null, content: null };
                     },
                     observeProviderInputSettlement: async () => true,
+                    readHomeConnection: () => 1,
                     readDurableProviderInputAcceptanceV1: async () => 'unknown',
                     dispose: () => undefined,
                 }),

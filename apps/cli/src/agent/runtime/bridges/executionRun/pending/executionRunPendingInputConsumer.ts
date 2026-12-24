@@ -12,6 +12,8 @@ import type {
 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+import { waitForSessionMetadataRetryBackoff } from '@/agent/runtime/session/metadataWaitRetryBackoff';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { logger } from '@/ui/logger';
 
 /**
@@ -23,6 +25,8 @@ import { logger } from '@/ui/logger';
 export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSession & Readonly<{
     observeProviderInputSettlement: (outcome: SessionProviderInputOutcome) => Promise<boolean>;
     readDurableProviderInputAcceptanceV1: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
+    /** The live connection to the Home, or null while there is none. */
+    readHomeConnection: () => number | null;
     dispose: () => void;
 }>;
 
@@ -198,10 +202,18 @@ export function createExecutionRunPendingInputConsumer(
 
     const deliverClaimed = async (): Promise<void> => {
         while (claimed.length > 0) {
-            if (disposed || !options.isCurrent()) return;
             const input = claimed.shift()!;
             const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
             if (localId.length === 0) continue;
+            if (disposed || !options.isCurrent()) {
+                // The Run ended between the claim and the Agent, so its sender gets this message back.
+                await settleAcceptance(localId, {
+                    kind: 'rejected_before_effect', localId, userMessageSeq: null,
+                    reason: 'provider_unavailable_before_acceptance',
+                    diagnostic: { code: 'execution_run_not_provisioned', severity: 'error' }, retryable: true,
+                });
+                continue;
+            }
             let outcome: ExecutionRunRuntimeDeliveryOutcome;
             try {
                 outcome = await options.delivery.deliver(input);
@@ -281,7 +293,16 @@ export function createExecutionRunPendingInputConsumer(
         },
         drain: async () => {
             if (disposed || !options.isCurrent()) return;
-            await drainAdapter.drainPending();
+            // Only the Home knows whether a message still waits. A look that lost its connection, or that a new
+            // connection wasn't ready for (it names no retry time), is not an empty queue.
+            for (;;) {
+                const connection = port.readHomeConnection();
+                const pass = await drainAdapter.drainPending();
+                if (pass.stoppedReason !== 'error' || disposed || !options.isCurrent()
+                    || pass.retryAfterMs !== undefined && connection !== null && port.readHomeConnection() === connection) break;
+                await waitForSessionMetadataRetryBackoff({ abortSignal: abortController.signal,
+                    backoffMs: pass.retryAfterMs ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs });
+            }
             // The pump may have claimed the same message first and still be handing it over.
             await Promise.all(deliveries);
         },

@@ -276,7 +276,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     async (input) => ({ status: 'accepted', localId: input.localId }));
   let observeFirstEnqueuedInput: () => void = () => undefined;
   const firstEnqueuedInput = new Promise<void>(resolve => { observeFirstEnqueuedInput = resolve; });
-  const listExecutionRunPendingDeliveryStatuses = vi.fn(async () => [
+  type PendingSession = NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'];
+  const listExecutionRunPendingDeliveryStatuses = vi.fn<NonNullable<PendingSession['listExecutionRunPendingDeliveryStatuses']>>(async () => [
     { localId: 'queued-1', status: 'queued' as const, deliveryStatus: { status: 'queued' as const } },
     { localId: 'blocked-1', status: 'blocked' as const, deliveryStatus: { status: 'blocked' as const, reason: 'session_input_target_unavailable' as const } },
   ]);
@@ -339,11 +340,14 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
               if (outcome.kind === 'accepted') acceptedInputs.add(outcome.localId);
               return true;
             },
+            readHomeConnection: () => 1,
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const : 'unknown' as const,
             dispose() {} };
         },
         listExecutionRunPendingDeliveryStatuses,
         blockExecutionRunPendingDelivery,
+        // A new process holds no message from before.
+        hasPendingProviderInput: () => false,
       },
       machineId: 'machine-1',
       permissionHandler: parentSession
@@ -396,6 +400,17 @@ async function createNarrationHarness(detached: boolean, sendAcp?: ExecutionRunT
 }
 
 describe('ExecutionRunHostBridge pending target recovery', () => {
+  it('does not give back a message of a Run that ended before a restart when its Agent may have taken it', async () => {
+    const harness = createHarness();
+    harness.runs.set('run-1', runState({ runClass: 'bounded', status: 'cancelled', resumeHandle: null }));
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
+      { localId: 'maybe-answered', status: 'delivering', deliveryStatus: { status: 'delivering' } },
+      { localId: 'never-taken', status: 'queued', deliveryStatus: { status: 'queued' } },
+    ]);
+    await harness.notifyPendingTarget('run-1');
+    expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual([['run-1', 'never-taken']]);
+  });
+
   it('retains a typed pre-effect refusal for explicit recovery of an unavailable bounded Run', async () => {
     const harness = createHarness();
     harness.runs.set('run-1', runState({ runClass: 'bounded', status: 'failed', resumeHandle: null,

@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -399,6 +400,8 @@ function serializeAcceptedPendingSettlementErrorForLog(error: unknown): Record<s
 export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession & Readonly<{
     observeProviderInputSettlement: (outcome: SessionProviderInputOutcome) => Promise<boolean>;
     readDurableProviderInputAcceptanceV1: (localId: string, runId?: string) => Promise<DurableProviderInputAcceptanceV1>;
+    /** The live connection to the Home, or null while there is none. */
+    readHomeConnection: () => number | null;
     dispose: () => void;
 }>;
 
@@ -6043,6 +6046,7 @@ export class ApiSessionClient extends EventEmitter {
             // after an acknowledgement loss or process restart.
             readDurableProviderInputAcceptanceV1: (localId) => binding.isCurrent()
                 ? this.readDurableProviderInputAcceptanceV1(localId, runId) : Promise.resolve('unknown'),
+            readHomeConnection: () => this.socket?.connected === true ? this.sessionConnectionEpoch : null,
             dispose: () => {
                 disposed = true;
                 if (this.executionRunPendingBindings.get(runId) === binding) this.executionRunPendingBindings.delete(runId);
@@ -6097,6 +6101,27 @@ export class ApiSessionClient extends EventEmitter {
             this.emit('metadata-updated');
         }
         return result.didUpdate;
+    }
+
+    /** Runs one exchange with the Home in the Session's publication order, again after each lost connection. */
+    async repeatUntilHomeAnswers(id: string, exchange: () => Promise<void>): Promise<void> {
+        await this.durableMutationOutbox.enqueueAcceptedPendingSettlement({
+            localId: id,
+            signal: this.terminalPendingSettlementOperationAbortController.signal,
+            readPrerequisite: () => this.socket.connected ? null : 'connection',
+            deliver: async () => {
+                const socket = this.socket;
+                try {
+                    await exchange();
+                    return { status: 'finished' };
+                } catch (error) {
+                    const answered = isAxiosError(error) ? (error.response?.status ?? 500) < 500
+                        : socket === this.socket && socket.connected;
+                    if (answered) throw error;
+                    return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
+                }
+            },
+        });
     }
 
     hasPendingProviderInput(localId: string): boolean {

@@ -10,7 +10,7 @@ vi.mock('node:fs', async importOriginal => {
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
-import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
 type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
@@ -59,7 +59,8 @@ async function withHandedOffTask(
                 actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'srv_admitted_home', accountId: options.startedBy ?? 'alice' },
                     persona: { serverId: 'srv_admitted_home', sessionId: fixture.session.sessionId }, origin: null } });
             const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${fixture.session.sessionId}/execution-runs/${runId}/pending`;
-            const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+            const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json',
+                [OTHER_DEVICE_HEADER]: '1' };
             try {
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
                 await run({ native, fixture, runId, published,
@@ -254,6 +255,67 @@ it('tells an App that is already open that the started task takes messages', { t
     await withHandedOffTask({}, async task => {
         await vi.waitFor(() => expect(resolveExecutionRunInteractionAffordances(task.readRun())).toMatchObject({ canSend: true }));
         expect(resolveExecutionRunInteractionAffordances(task.published.at(-1)!)).toMatchObject({ canSend: true });
+    });
+});
+
+it.each(['before', 'while'] as const)('answers a message sent %s the computer has lost its Home, though the first answer ends meanwhile', { timeout: 180_000 }, async sent => {
+    await withHandedOffTask({}, async task => {
+        if (sent === 'before') await task.send('also check the links');
+        const reconnect = task.fixture.loseHome();
+        if (sent === 'while') await task.send('also check the links');
+        task.native.complete(answer('First draft.'));
+        await new Promise(resolve => setTimeout(resolve, 3_000));
+        expect(task.readRun()).toMatchObject({ status: 'running' });
+        expect(task.native.inputs).toHaveLength(1);
+        reconnect();
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 90_000 });
+        expect(task.native.inputs[1]).toMatchObject({ inputIds: ['also check the links'] });
+        // The Run is not over while the Agent works on the message.
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        expect(task.readRun()).toMatchObject({ status: 'running' });
+        await task.accepted('also check the links');
+        task.native.complete(answer('Links checked.'));
+        await task.waitForEnd();
+        expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.' });
+        expect(await task.rows()).toEqual([]);
+    });
+});
+
+it('answers a message when the connection broke while the Home handed it out, though the first answer had ended', { timeout: 180_000 }, async () => {
+    await withHandedOffTask({}, async task => {
+        await task.send('also check the links');
+        const reconnect = task.fixture.loseHome('onClaim');
+        task.native.complete(answer('First draft.'));
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'delivering' } }]));
+        reconnect();
+        // The Home hands the same message out again.
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 90_000 });
+        expect(task.native.inputs[1]).toMatchObject({ inputIds: ['also check the links'] });
+        await task.accepted('also check the links');
+        task.native.complete(answer('Links checked.'));
+        await task.waitForEnd();
+        expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.' });
+        expect(await task.rows()).toEqual([]);
+    });
+});
+
+it.each([
+    { cut: 'before the Home handed it out', when: undefined },
+    { cut: 'while the Home handed it out', when: 'onClaim' as const },
+])('gives a message back once the Home answers again, when the task was stopped meanwhile (cut $cut)', { timeout: 180_000 }, async ({ when }) => {
+    await withHandedOffTask({}, async task => {
+        await task.send('also check the links');
+        const reconnect = task.fixture.loseHome(when);
+        if (when) {
+            task.native.complete(answer('First draft.'));
+            await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'delivering' } }]));
+        }
+        await task.fixture.bridge!.stop(task.runId);
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'cancelled' }), { timeout: 30_000 });
+        reconnect();
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 90_000 });
+        expect(task.native.inputs).toHaveLength(1);
     });
 });
 

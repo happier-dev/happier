@@ -100,6 +100,7 @@ import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgen
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
+import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { createRetainedPendingHome } from './retainedPendingHome';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
@@ -184,6 +185,9 @@ type AdmittedSessionRunOptions = Readonly<{
   run(fixture: AdmittedSessionRunFixture): Promise<void>;
 }>;
 
+/** Marks a request of the person's own device, which keeps reaching the Home while this computer can't. */
+export const OTHER_DEVICE_HEADER = 'x-fixture-other-device';
+
 export type AdmittedSessionRunFixture = Readonly<{
   credentials: import('@/persistence').StoredCredentials;
   serverHttpBaseUrl: string;
@@ -197,6 +201,11 @@ export type AdmittedSessionRunFixture = Readonly<{
   nativeDetachedOpen: typeof nativeConversationOpen;
   daemonObservations: readonly Readonly<{ operation: string; status: number; errorCode?: string; schemaIssuePaths?: readonly string[] }>[];
   readHomeBoundary(): readonly Readonly<{ operation: string; count: number }>[];
+  /**
+   * Cuts this computer off from its Home until the returned call; other devices still reach the Home.
+   * `onClaim` cuts it while the Home hands out the next Run message, so that answer is lost.
+   */
+  loseHome(when?: 'onClaim'): () => void;
   bridge?: ExecutionRunHostBridge;
   lifecycleEvents: readonly HookEventEnvelopeV1[];
   activationDisposals: readonly string[];
@@ -369,6 +378,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     return { success: true, eventId: 'fixture-usage-event', createdAt: Date.now() };
   });
   const unansweredHomeEvents = new Set<string>();
+  let homeAway: boolean | 'onClaim' = false;
+  home.addHook('onRequest', async (request, reply) => {
+    if (homeAway === true && !request.headers[OTHER_DEVICE_HEADER]) return reply.code(503).send({ error: 'fixture_home_away' });
+  });
   home.addHook('onResponse', async (request, reply) => {
     const operation = `${request.method} ${new URL(request.url, origin).pathname} ${reply.statusCode}`;
     homeBoundary.set(operation, (homeBoundary.get(operation) ?? 0) + 1);
@@ -403,7 +416,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const sessionMethodHosts = new Map<string, import('socket.io').Socket>();
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
-  socketHome.use((socket, next) => next(socket.handshake.auth.token === token
+  socketHome.use((socket, next) => next(homeAway !== true && socket.handshake.auth.token === token
     || (options?.replayTranscript && socket.handshake.auth.token === options.replayTranscript.guestToken)
     ? undefined : new Error('Unauthorized fixture socket')));
   socketHome.on('connection', socket => {
@@ -437,6 +450,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (event === SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT && typeof callback === 'function') {
         const declaration = SessionHumanPresenceVisibleReplaceV1Schema.parse(args[0]);
         callback({ v: 1, ok: true, admittedSessionIds: declaration.sessionIds });
+        return;
+      }
+      if (homeAway === 'onClaim' && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+        homeAway = true;
+        pendingHome.answer(event, args[0]);
+        socketHome?.disconnectSockets(true);
         return;
       }
       if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
@@ -1158,6 +1177,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (!session) throw new Error('The composed Session Run fixture requires a real Session');
       await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
+        loseHome(when) {
+          homeAway = when ?? true;
+          if (!when) socketHome?.disconnectSockets(true);
+          return () => { homeAway = false; };
+        },
         get admittedRuntime() { return admittedRuntimeFixture!; },
         async restartDaemon() {
           await daemon?.close();
