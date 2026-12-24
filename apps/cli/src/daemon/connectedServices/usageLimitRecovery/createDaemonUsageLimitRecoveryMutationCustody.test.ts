@@ -248,6 +248,30 @@ describe('createDaemonSessionMutationCustody', () => {
     });
   });
 
+  it('writes no notice into a Session whose conversation the Home does not keep', async () => {
+    const custody = createDaemonSessionMutationCustody({
+      credentials,
+      resolveSessionTransportContext: async () => ({
+        ok: true as const,
+        sessionId: 'session-1',
+        rawSession: { ...createSessionRecordFixture({ id: 'session-1', metadata: '{}', encryptionMode: 'plain',
+          machineId: 'machine-1' }), currentStorageState: 'machine_only' as const },
+        ctx: null,
+        mode: 'plain' as const,
+        accountEncryptionCurrentness: {
+          mode: 'plain' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const },
+        },
+      }),
+    });
+
+    await expect(custody.stageTranscriptEvent({ sessionId: 'session-1', eventId: 'usage-limit:one',
+      data: { type: 'usage-limit' }, usageLimitRecovery: mutation.op.value as never })).resolves.toEqual({ persisted: true, delivered: true });
+    expect(mocks.enqueueTranscriptMessage).not.toHaveBeenCalled();
+    // The wait itself belongs to the Session, not to its conversation.
+    expect(mocks.enqueueUsageLimitRecovery).toHaveBeenCalledTimes(1);
+  });
+
   it('builds canonical plaintext transcript content and awaits durable admission through the same session custody', async () => {
     const rawSession = createSessionRecordFixture({
       id: 'session-1',

@@ -155,6 +155,22 @@ describe('resolveExistingSessionAttachContext', () => {
     expect(session.workDepth).toBe(2);
   });
 
+  it('hands the runner where the conversation of its Session is kept', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce({ ...createSessionRecordFixture({
+      id: 'sess_outside', encryptionMode: 'plain', metadata: JSON.stringify({ flavor: 'codex', path: '/tmp' }),
+      dataEncryptionKey: null,
+    }), currentStorageState: 'machine_only' });
+    const out = await resolveExistingSessionAttachContext({ token: 't', sessionId: 'sess_outside', credentials: null });
+    if (!out.ok || out.attachPayload.encryptionMode !== 'plain') throw new Error('The plain Session did not attach');
+    const attach = SessionAttachPayloadSchema.parse(JSON.parse(JSON.stringify(out.attachPayload)));
+    if (attach.v !== 2 || attach.encryptionMode !== 'plain') throw new Error('The attach handoff did not survive its file');
+    const session = await createBaseSessionForAttach({
+      existingSessionId: 'sess_outside', metadata: createTestMetadata({ flavor: 'codex' }), state: { controlledByUser: false },
+      sessionAttachSecret: attach as SessionAttachSecret,
+    });
+    expect(session.currentStorageState).toBe('machine_only');
+  });
+
   it('does not project a nested customAcp flavor placeholder as a configured backend target', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(
       createSessionRecordFixture({

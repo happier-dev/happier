@@ -20,6 +20,7 @@ export type SessionAttachSnapshot = Readonly<{
   sessionCreationOutcome?: import('@/api/types').SessionCreationOutcome;
   committedLaunchTuple?: CommittedLaunchTuple;
   projectKey?: string | null;
+  currentStorageState?: import('@happier-dev/protocol/sessions/external/operationV1').ExternalSessionStorageStateV1;
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   origin?: import('@happier-dev/protocol').SessionAwarenessOriginV1;

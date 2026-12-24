@@ -1,3 +1,4 @@
+import { ExternalSessionStorageStateV1Schema, type ExternalSessionStorageStateV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { createHash } from 'node:crypto';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -127,6 +128,7 @@ type AttachSnapshotPayload = Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
   committedLaunchTuple?: CommittedLaunchTuple;
   projectKey?: string | null;
+  currentStorageState?: ExternalSessionStorageStateV1;
   acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
   manager?: SessionManagerV1;
   origin?: SessionAwarenessOriginV1;
@@ -182,6 +184,7 @@ const AttachSnapshotSchema = lazyZodSchema(() => z.object({
     organizationPlacement: SessionOrganizationPlacementV1Schema,
   })),
   projectKey: z.optional(z.nullable(z.string())),
+  currentStorageState: z.optional(ExternalSessionStorageStateV1Schema),
   acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
   manager: z.optional(SessionManagerV1Schema),
   origin: z.optional(SessionAwarenessOriginV1Schema),

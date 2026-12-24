@@ -1,3 +1,4 @@
+import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -195,6 +196,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     content: SessionStoredMessageContent;
     observedAt?: number;
   }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
+    if (isSessionTranscriptKeptOutsideHomeV1(custody.rawSession.currentStorageState)) return { persisted: true, delivered: true };
     const result = await custody.outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
       sessionId: input.sessionId,
       localId: input.localId,

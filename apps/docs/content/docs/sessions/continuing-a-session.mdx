@@ -33,6 +33,21 @@ Which kind new sessions start as is up to you:
   feel first.
 </Callout>
 
+### What your Home stores for a direct session
+
+In 0.3 development builds, your Home stores no messages of a conversation that
+stays with the agent. It stores the session's title and state, as for any other
+session.
+
+A message you send waits on your Home until the agent has it; if your account is
+encrypted, it waits there sealed. Then its text is removed. A fingerprint of it
+stays, so the same message is never delivered twice. On an account without
+encryption, someone who can read the Home's database could use that fingerprint
+to confirm a guess of a short message.
+
+Sessions started as **Direct** in released 0.2 did store messages. See
+[Delete the messages released 0.2 stored on your Home](/sessions/direct-sessions#delete-the-messages-released-02-stored-on-your-home).
+
 ## Finding a session the agent already has
 
 Happier can list the conversations that already exist on a connected machine, so

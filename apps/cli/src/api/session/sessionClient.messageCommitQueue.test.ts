@@ -179,6 +179,37 @@ describe('ApiSessionClient message commit queue', () => {
     expect((client as any).getCommittedUserMessageSeq('echo-local-1')).toBe(57);
   });
 
+  it('shows output live and stores none of it when the Home keeps no conversation', async () => {
+    vi.resetModules();
+    const sent: Array<Readonly<{ event: string; body: string }>> = [];
+    const record = (event: string, body: unknown) => { sent.push({ event, body: JSON.stringify(body) ?? '' }); };
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emit: record,
+      emitWithAck: async (event: string, payload: unknown) => { record(event, payload); return { ok: false, error: 'internal' }; } });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok',
+      createPlainSessionFixture({ id: 's1', currentStorageState: 'machine_only' })));
+    const options = { provenance: { kind: 'non_dependent', source: 'external' }, awaitDelivery: false } as const;
+
+    const results = [
+      await client.enqueueAgentMessageCommitted('codex', { type: 'message', message: 'AGENT_WORDS' }, { ...options, localId: 'reply' }),
+      await client.enqueueUserTextMessageCommitted('PERSON_WORDS', { ...options, localId: 'asked' }),
+      await client.enqueueSessionEventCommitted({ type: 'ready' }, 'ready-event', { awaitDelivery: false }),
+      await client.enqueueVoiceAgentTranscriptTurnCommitted('codex', { turnId: 'voice',
+        user: { text: 'PERSON_WORDS', localId: 'voice-asked', meta: {} }, assistant: { text: 'AGENT_WORDS', localId: 'voice-reply', meta: {} } }),
+    ];
+    // Nothing is owed, and nothing has a place in a stored conversation.
+    for (const result of results) {
+      expect(result).toMatchObject({ persisted: true, delivered: true });
+      expect(result).not.toHaveProperty('committedSequence');
+    }
+    expect(client.isTranscriptKeptOutsideHome()).toBe(true);
+    expect(sent.filter(({ body }) => /AGENT_WORDS|PERSON_WORDS|ready-event/.test(body))).toEqual([]);
+
+    await client.sendAgentMessageEphemeral('codex', { type: 'message', message: 'LIVE_WORDS' }, { localId: 'reply', createdAt: 1 });
+    expect(sent.filter(({ body }) => body.includes('LIVE_WORDS')).map(({ event }) => event)).toEqual(['transcript-stream-segment']);
+  });
+
   it('flush waits for queued session turn mutation writes', async () => {
     vi.resetModules();
     const originalSocketAckTimeoutMs = process.env.HAPPIER_SESSION_SOCKET_ACK_TIMEOUT_MS;

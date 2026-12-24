@@ -1079,7 +1079,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ) {
         const state = readTurnTranscriptState(projectionTurnId);
         if (message.kind === 'turn-complete' && state.hasAssistantText
-          && state.finalAssistantMessageSeq === undefined) {
+          && state.finalAssistantMessageSeq === undefined && !params.session.isTranscriptKeptOutsideHome?.()) {
           transcriptProjectionError ??= new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', message.kind);
         }
       }

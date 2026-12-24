@@ -193,6 +193,7 @@ function buildAttachSnapshot(params: Readonly<{
     ...(params.rawSession.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding } : {}),
     ...(projectKey !== undefined ? { projectKey } : {}),
+    ...(params.rawSession.currentStorageState ? { currentStorageState: params.rawSession.currentStorageState } : {}),
     ...(params.rawSession.manager ? { manager: params.rawSession.manager } : {}),
     ...(params.rawSession.origin ? { origin: params.rawSession.origin } : {}),
     ...(params.rawSession.workDepth !== undefined ? { workDepth: params.rawSession.workDepth } : {}),

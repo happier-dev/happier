@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -645,6 +646,8 @@ export class ApiSessionClient extends EventEmitter {
     readonly sessionId: string;
     private readonly workDepth: number;
     private projectKey: Session['projectKey'];
+    /** Read once, at the start: no flow changes where a running Session's conversation is kept. */
+    private readonly transcriptKeptOutsideHome: boolean;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
@@ -1319,6 +1322,7 @@ export class ApiSessionClient extends EventEmitter {
             this.archivedAt = session.archivedAt;
             this.workDepth = session.workDepth ?? 0;
             this.projectKey = session.projectKey;
+            this.transcriptKeptOutsideHome = isSessionTranscriptKeptOutsideHomeV1(session.currentStorageState);
             this.hasCommittedLaunchSnapshot = session.sessionCreationOutcome?.disposition === 'created'
                 && session.committedLaunchTuple?.rawSession.id === session.id;
             this.createdHere = session.sessionCreationOutcome?.disposition === 'created';
@@ -1714,8 +1718,11 @@ export class ApiSessionClient extends EventEmitter {
             updateAgentState: (handler) => this.updateAgentState(handler),
             getAgentStateRequestStore: () => this.getAgentStateRequestStore(),
             updateMetadata: (handler) => this.updateMetadata(handler),
-            enqueueCommittedTranscriptMessage: (params) =>
-                this.durableMutationOutbox.enqueueTranscriptMessage(
+            // The one place that decides whether a message needs a row on the Home. Without one it is settled here:
+            // nothing is owed, and it has no position.
+            enqueueCommittedTranscriptMessage: (params) => this.transcriptKeptOutsideHome
+                ? Promise.resolve({ persisted: true, delivered: true, localId: params.localId })
+                : this.durableMutationOutbox.enqueueTranscriptMessage(
                     createTranscriptMessageAppendMutation({
                         sessionId: this.sessionId,
                         localId: params.localId,
@@ -1741,6 +1748,7 @@ export class ApiSessionClient extends EventEmitter {
                     },
                 ),
             enqueueCommittedVoiceAgentTranscriptTurn: (params) => {
+                if (this.transcriptKeptOutsideHome) return Promise.resolve({ persisted: true, delivered: true });
                 const user = createTranscriptMessageAppendMutation({
                     sessionId: this.sessionId,
                     localId: params.user.localId,
@@ -4528,6 +4536,11 @@ export class ApiSessionClient extends EventEmitter {
 
     getWorkDepth(): number {
         return this.workDepth;
+    }
+
+    /** The Home keeps no conversation of this Session, so no message of it has a position. */
+    isTranscriptKeptOutsideHome(): boolean {
+        return this.transcriptKeptOutsideHome;
     }
 
     /** Accepted Home-local Project identity from this Session's server projection. */

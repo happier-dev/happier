@@ -341,6 +341,7 @@ type SessionSharedFields = Readonly<{
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   id: string;
   projectKey?: string | null;
+  currentStorageState?: import('@happier-dev/protocol/sessions/external/operationV1').ExternalSessionStorageStateV1;
   archivedAt?: number | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   origin?: import('@happier-dev/protocol').SessionAwarenessOriginV1;

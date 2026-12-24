@@ -78,7 +78,8 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'workers' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'failed_lead', failure: 'native' },
     { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true },
-  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver)', async (scenario) => {
+    { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, keptOutsideHome: true },
+  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver, kept outside the Home=$keptOutsideHome)', async (scenario) => {
     const { hostAnswer, eagerStartup, retirePreview, omitReceipt, combinedCard, rejectDiff } = scenario;
     const failure = 'failure' in scenario && scenario.failure;
     // The computer's own account details of a failure can arrive after the next turn has begun to answer.
@@ -87,6 +88,8 @@ describe('host ready after a provider successor starts', () => {
     const finishedHold = 'finishedHold' in scenario && scenario.finishedHold;
     // This runner took over an Agent that was still answering its crashed predecessor's turn.
     const takenOver = 'takenOver' in scenario && scenario.takenOver;
+    // The Home keeps no conversation: nothing the person or the Agent says has a row.
+    const keptOutsideHome = 'keptOutsideHome' in scenario && scenario.keptOutsideHome;
     if (takenOver) vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'taken-over-turn');
     const scheduledWake = { pendingUntil: Date.now() + 120_000 };
     const checkpointRoot = combinedCard ? await mkdtemp(join(tmpdir(), 'happier-host-turn-card-')) : null;
@@ -253,7 +256,8 @@ describe('host ready after a provider successor starts', () => {
         observedSeq += 1;
         return { persisted: true as const, delivered: true as const };
       },
-      getCommittedUserMessageSeq: (localId: string) => acceptedUserSeqs.get(localId) ?? null,
+      getCommittedUserMessageSeq: (localId: string) => keptOutsideHome ? null : acceptedUserSeqs.get(localId) ?? null,
+      isTranscriptKeptOutsideHome: () => keptOutsideHome,
       enqueueSessionTurnMutation: async (mutation: unknown) => {
         const parsed = SessionTurnMutationV1Schema.parse(mutation);
         if (parsed.action === 'append_transcript_anchors') inputAnchors.set(parsed.turnId, parsed.transcriptAnchors);
@@ -294,7 +298,7 @@ describe('host ready after a provider successor starts', () => {
           }
         }
         return { persisted: true as const, delivered: true as const,
-          ...(!omitReceipt && extracted ? { committedSequence: committedAssistantSeqs.get(extracted.text) } : {}) };
+          ...(!omitReceipt && !keptOutsideHome && extracted ? { committedSequence: committedAssistantSeqs.get(extracted.text) } : {}) };
       },
     });
     const inputBinding = createSessionProviderInputOutcomeBinding({ getTarget: () => ({ sessionId,
@@ -512,6 +516,13 @@ describe('host ready after a provider successor starts', () => {
         expect(terminalMutations).toContainEqual(expect.objectContaining({ action: 'fail', turnId: hostTurnIds[0],
           issue: expect.objectContaining({ code: 'runtime_transcript_required_admission_failed' }) }));
         expect(terminalMutations).not.toContainEqual(expect.objectContaining({ action: 'complete', turnId: hostTurnIds[0] }));
+        return;
+      }
+      if (keptOutsideHome) {
+        // Both turns finish and name no message, because none is stored.
+        expect(terminalMutations.filter(mutation => hostTurnIds.includes(mutation.turnId))).toEqual(hostTurnIds.map(turnId =>
+          expect.objectContaining({ action: 'complete', turnId, transcriptAnchors: expect.objectContaining({ finalAssistantMessageSeq: null }) })));
+        expect(readyPreviews).toEqual([hostAnswer, secondHostAnswer]);
         return;
       }
       if (combinedCard) {

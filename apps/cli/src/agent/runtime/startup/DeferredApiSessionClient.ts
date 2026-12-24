@@ -48,6 +48,7 @@ export type DeferredApiSessionTarget = Readonly<{
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
   getProjectKey?: () => Session['projectKey'];
+  isTranscriptKeptOutsideHome?: () => boolean;
   getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
   getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot: () => AgentState | null;
@@ -502,6 +503,10 @@ export class DeferredApiSessionClient {
     const target = this.target;
     if (!target) return null;
     return target.getMetadataSnapshot();
+  }
+
+  isTranscriptKeptOutsideHome(): boolean {
+    return this.target?.isTranscriptKeptOutsideHome?.() ?? false;
   }
 
   getProjectKey(): Session['projectKey'] {

@@ -104,6 +104,14 @@ export type ExternalSessionStorageStateV1 = z.infer<
   typeof ExternalSessionStorageStateV1Schema
 >;
 
+/**
+ * The conversation is kept only outside the Home, and the Session can still run: its messages and turns are
+ * delivered and counted without message rows. A finished copy of an outside conversation takes neither.
+ */
+export function isSessionTranscriptKeptOutsideHomeV1(currentStorageState: string | undefined): boolean {
+  return currentStorageState === 'machine_only';
+}
+
 const ExternalSessionOperationSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: OperationIdSchema,
   remoteSessionId: NonBlankOpaqueIdentifierSchema.check(z.maxLength(2_000)),
