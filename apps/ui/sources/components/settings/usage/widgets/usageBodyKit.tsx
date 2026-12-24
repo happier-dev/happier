@@ -520,6 +520,11 @@ export function isUsageReadOutstanding(slice: UsageQueryResultSlice, sources: re
 
 const USAGE_ACCOUNTING_SOURCES = ['accounting'] as const;
 
+/** Zero rows while a source is not read to its end: nothing was found yet, which is not a period without usage. */
+export function isUsageNothingFoundYet(accounting: UsageQueryResultSlice['accounting']): boolean {
+  return accounting?.totals.eventCount === 0 && accounting.coverage?.reasons.includes('incomplete_history') === true;
+}
+
 /** "No usage in this period" only once the usage read answered; until then the body is loading. */
 export function UsageBodyNoUsage(props: Readonly<{
   slice: UsageQueryResultSlice;
@@ -548,17 +553,19 @@ export function UsageBodyNoUsageLine(props: Readonly<{
   scene?: React.ComponentProps<typeof SurfaceStateCard>['scene'];
 }>) {
   const onUsagePage = useUsageWidgetPageHasCoverageDetail();
-  const reasonKey: TranslationKeyNoParams = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
-    ? 'usage.board.page.noAppCallsReason'
+  const unread = isUsageNothingFoundYet(props.slice.accounting);
+  const titleKey: TranslationKeyNoParams = unread ? 'usage.board.page.nothingYetTitle' : 'usage.board.page.noUsageTitle';
+  const reasonKey: TranslationKeyNoParams = unread ? 'usage.board.page.coverageReason_incomplete_history'
+    : readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null ? 'usage.board.page.noAppCallsReason'
     : 'usage.board.page.noUsageReason';
   // The page already said "No usage in this period" and its next step: this card only holds its quiet line.
   if (useUsageWidgetPageNothingRecorded()) return <UsageBodyNothingYet testID={props.testID} />;
   if (props.scene && !onUsagePage) return <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" replacesContent scene={props.scene}
-    title={t('usage.board.page.noUsageTitle')} reason={t(reasonKey)} />;
+    title={t(titleKey)} reason={t(reasonKey)} />;
   return (
     <UsageBodyInsufficient
       testID={`${props.testID}.empty`}
-      title={t('usage.board.page.noUsageTitle')}
+      title={t(titleKey)}
       reason={t(reasonKey)}
       {...(props.replacesContent === false ? { replacesContent: false } : {})}
     />

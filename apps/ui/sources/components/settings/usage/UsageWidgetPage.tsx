@@ -89,7 +89,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -757,6 +757,7 @@ function readUsagePageReading(slices: readonly UsageQueryResultSlice[], visible 
     // lists these reasons, so no card repeats them (design clarity 1203 §3.1).
     historyReasons: readUsagePageHistoryReasons(slices),
     nothingRecorded,
+    nothingFoundYet: nothingRecorded && slices.some(slice => isUsageNothingFoundYet(slice.accounting)),
   };
 }
 
@@ -863,6 +864,11 @@ function resolveHeadline(
   }
   // Nothing was recorded in the period (a first-use Account, a quiet week): the page says it once, with the next step,
   // and every card holds one quiet line (`UsageBodyNothingYet`) instead of the same sentence again.
+  // While a source is still unread, that is the cause, and starting a session is not the next step.
+  if (facts.nothingFoundYet) {
+    return { testID: 'usage-page.header.nothingRecorded', tone: 'neutral',
+      reason: `${t('usage.board.page.nothingYetTitle')} · ${t('usage.board.page.coverageReason_incomplete_history')}` };
+  }
   if (facts.nothingRecorded) {
     return { testID: 'usage-page.header.nothingRecorded', tone: 'neutral',
       // The title alone fits a phone's one header line; Start a session is the reason's next step.

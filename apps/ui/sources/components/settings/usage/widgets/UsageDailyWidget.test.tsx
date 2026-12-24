@@ -722,7 +722,9 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
       const screen = await renderScreen(<UsageWidgetPageHeaderContext.Provider value={page}>{body}</UsageWidgetPageHeaderContext.Provider>);
       expect(screen.findByTestId('daily.empty')).not.toBeNull();
       expect(screen.findByTestId('daily.empty-scene') !== null).toBe(scene);
-      expect(screen.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
+      // A source that is not read to its end: nothing was found yet, never "no usage".
+      expect(screen.getTextContent()).not.toContain(t('usage.board.page.noUsageTitle'));
+      expect(screen.getTextContent()).toContain(t('usage.board.page.coverageReason_incomplete_history'));
     });
   it('asks its frame to measure spare room only while it draws its chart, a flat zero week included (ui-refinements r13 P3)', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);

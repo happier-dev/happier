@@ -76,7 +76,8 @@ afterEach(async () => {
 
 describe('a period with nothing recorded', () => {
   // A Session's own page has no period to widen and starting another Session is not its next step (acceptance r230 #83).
-  it.each([[undefined, true], ['session-1', false]] as const)('says so once for the page (Session %s: Start a session %s), and the bodies do not repeat it (C first use)', async (sessionId, startOffered) => {
+  // Zero rows while an allowed source is still unread is not a period without usage: the page says that instead.
+  it.each([[undefined, true, false], ['session-1', false, false], [undefined, false, true]] as const)('says so once for the page (Session %s: Start a session %s; a source unread %s), and the bodies do not repeat it (C first use)', async (sessionId, startOffered, unread) => {
     const artifacts = createArtifactStoreBoundary({
       ownerAccountId: () => 'account-a',
       encryptionMode: 'plain',
@@ -96,7 +97,8 @@ describe('a period with nothing recorded', () => {
           : request.path === '/v1/kv/bulk'
             ? Response.json({ values: [] })
             : request.path === '/v2/usage/query'
-              ? Response.json(nothing)
+              ? Response.json(unread ? { ...nothing, coverage: { status: 'partial', sources: [], reasons: ['incomplete_history'],
+                missingDimensions: [], ranked: [], range: { complete: false } } } : nothing)
               : request.path === '/v2/usage/query-batch'
                 ? undefined
                 : (artifacts.handle(request.url.toString(), {
@@ -161,7 +163,8 @@ describe('a period with nothing recorded', () => {
     ).toBe(startOffered);
     // The cause is said once, by the page, short enough for a phone's one header line; each card holds one quiet line.
     const text = screen.getTextContent();
-    expect(text.split(t('usage.board.page.noUsageTitle')).length - 1).toBe(1);
+    expect(text.split(t('usage.board.page.noUsageTitle')).length - 1).toBe(unread ? 0 : 1);
+    expect(text.split(t('usage.board.page.coverageReason_incomplete_history')).length - 1).toBe(unread ? 1 : 0);
     expect(text).not.toContain(t('usage.board.page.noUsageReason'));
     expect(text).not.toContain(t('usage.board.work.emptyReason'));
   });
