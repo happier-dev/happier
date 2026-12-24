@@ -589,8 +589,8 @@ export function PerformanceFacts(
     <Stack gap="small" testID="social.performance">
       <FactStrip layout="columns" narrow={props.narrow} facts={facts} />
       {site.status === 'measured' && site.observedEntries !== undefined ? (
-        <Text variant="meta" tone="secondary" value={t('plugins.social.metric.site.coverage',
-          '{count} site entries observed · {date}', {
+        <Text variant="meta" tone="secondary" value={t(site.observedEntries === 1 ? 'plugins.social.metric.site.coverageOne' : 'plugins.social.metric.site.coverage',
+          site.observedEntries === 1 ? '1 site entry observed · {date}' : '{count} site entries observed · {date}', {
             count: compactNumber(site.observedEntries, clock.locale),
             date: formatSocialDateTime(clock.locale, clock.timeZone, 'siteVisits', { dateStyle: 'medium' }, site.asOf),
           })} />

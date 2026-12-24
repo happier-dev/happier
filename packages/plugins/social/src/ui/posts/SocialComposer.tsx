@@ -545,9 +545,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const primary =
     when === 'now'
       ? settled.size > 0
-        ? t('plugins.social.compose.retry', 'Retry {count} accounts', { count: chosen.length })
-        : t('plugins.social.compose.postNow', 'Post to {count} accounts', { count: chosen.length })
-      : t('plugins.social.compose.schedule', 'Schedule {count} posts', {
+        ? chosen.length === 1 ? t('plugins.social.compose.retryOne', 'Retry 1 account')
+          : t('plugins.social.compose.retry', 'Retry {count} accounts', { count: chosen.length })
+        : chosen.length === 1 ? t('plugins.social.compose.postNowOne', 'Post to 1 account')
+          : t('plugins.social.compose.postNow', 'Post to {count} accounts', { count: chosen.length })
+      : chosen.length === 1 ? t('plugins.social.compose.scheduleOne', 'Schedule 1 post') : t('plugins.social.compose.schedule', 'Schedule {count} posts', {
           count: chosen.length,
         });
 
@@ -814,7 +816,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         {tag && attachedKeywordLists.length > 0 ? (
           <Row gap="xsmall" align="center" testID="social.compose.keywords">
             <Badge>
-              {t('plugins.social.compose.keywords', '{count} Keyword Lists', {
+              {attachedKeywordLists.length === 1 ? t('plugins.social.compose.keywordsOne', '1 Keyword List') : t('plugins.social.compose.keywords', '{count} Keyword Lists', {
                 count: attachedKeywordLists.length,
               })}
             </Badge>

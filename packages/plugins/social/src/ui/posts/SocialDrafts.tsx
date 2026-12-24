@@ -50,6 +50,7 @@ export function SocialDrafts(props: Readonly<{
             ].filter(Boolean).join(' · ')}
             subtitleNumberOfLines={1}
             onPress={() => props.onOpen(entry)}
+            accessoryOutsidePressable
             accessory={<Row gap="small" align="center">
               {failed ? <Button title={t('plugins.social.drafts.retry', 'Retry')} variant="secondary" size="small" disabled={busy}
                 onPress={() => run(() => props.write(slot, work === 'saveFailed' ? draft : null), null)}

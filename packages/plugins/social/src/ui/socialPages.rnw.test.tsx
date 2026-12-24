@@ -668,7 +668,7 @@ describe('Social native surfaces', () => {
         throw new Error('Unexpected Social Settings Action');
       },
     });
-    expect(document.body.textContent).toContain('1 need you');
+    expect(document.body.textContent).toContain('1 needs you');
   });
 
   it('shows the retained Settings attention while connected inventory is pending and retries only failed inventory', async () => {
@@ -696,12 +696,12 @@ describe('Social native surfaces', () => {
         throw new Error('Unexpected Social Settings Action');
       },
     });
-    expect(document.body.textContent).toContain('1 need you');
+    expect(document.body.textContent).toContain('1 needs you');
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     await act(async () => { inventory.reject(new Error('Account read failed')); });
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
-    expect(document.body.textContent).toContain('1 need you');
+    expect(document.body.textContent).toContain('1 needs you');
     expect(accountReads).toBe(2);
     expect(summaryReads).toBe(1);
     expect(catalogReads).toBe(1);
@@ -765,7 +765,7 @@ describe('Social native surfaces', () => {
       },
       openSurface: ({ view }) => { calls.push(['openSurface', view]); },
     });
-    expect(document.body.textContent).toContain('1 need you');
+    expect(document.body.textContent).toContain('1 needs you');
     const posts = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Queue, published posts and replies'));
     if (!posts) throw new Error('Posts navigation is missing');
     await page.press(posts);
@@ -1486,7 +1486,7 @@ describe('Growth → Social → Campaigns', () => {
     expect(detail?.textContent).toContain('Scheduled');
     expect(byTestId('social.campaign.post.launch-thread')).not.toBeNull();
     expect(byTestId('social.campaign.post.webhook-retries')).not.toBeNull();
-    expect(byTestId('social.campaign.keywords')?.textContent).toContain('1 Keyword Lists attached');
+    expect(byTestId('social.campaign.keywords')?.textContent).toContain('1 Keyword List attached.');
     // Nothing in this campaign has gone out, so site numbers are unknown, never 0.
     expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('Not measured');
     expect(byTestId('social.campaign.siteClicks')?.textContent).not.toMatch(/\b0\b/);
@@ -1494,6 +1494,21 @@ describe('Growth → Social → Campaigns', () => {
     const drafts = await page.getAllByRole('button', { name: 'Draft with agent' });
     await page.press(drafts[drafts.length - 1]!);
     expect(calls).toContainEqual(['draftForCampaign', 'launch-1-43']);
+  });
+
+  it('counts one post, reply, view, like and site click as one', async () => {
+    const [post] = PUBLISHED;
+    const [reply] = post!.replies;
+    const published = (replies: typeof post.replies) => [{ ...post!, replies, metrics: { asOf: NOW, counts: { views: 1, likes: 1 } },
+      site: { status: 'measured' as const, siteClicks: 1, signUps: 0, asOf: NOW, observedEntries: 1 } }];
+    const { page } = await postsPage({ tab: 'published', posts: [], published: published([{ ...reply!, answered: true }]) });
+    expect(byTestId('social.published.pricing-thread:chrome')?.textContent).toContain('1 view · 1 like · 1 reply');
+    await page.press(await page.getByRole('tab', { name: 'Campaigns' }));
+    expect(byTestId('social.campaigns')?.textContent).toMatch(/1 post(?!s)/);
+    await page.press(await buttonNamed(page, 'pricing-1-41'));
+    expect(byTestId('social.campaign.published.pricing-out')?.textContent).toMatch(/1 site click(?!s)/);
+    await postsPage({ tab: 'published', posts: [], published: published([reply!]) });
+    expect(document.body.textContent).toContain('1 new reply');
   });
 
   it('sums only measured site clicks and says when SEO is not installed', async () => {
@@ -1514,7 +1529,7 @@ describe('Growth → Social → New post', () => {
     expect(body?.contains(footer)).toBe(false);
     expect(footer?.contains(byTestId('social.compose.submit'))).toBe(true);
     await enterText('Post text', 'Lumen ships today.');
-    const buttons = await page.getAllByRole('button', { name: 'Post to 1 accounts' });
+    const buttons = await page.getAllByRole('button', { name: 'Post to 1 account' });
     expect(buttons).toHaveLength(1);
     await page.press(buttons[0]!);
     expect(calls.filter(([kind]) => kind === 'submit')).toHaveLength(1);
@@ -1625,7 +1640,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Post to 4 accounts'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
-    await page.press(await buttonNamed(page, 'Retry 1 accounts'));
+    await page.press(await buttonNamed(page, 'Retry 1 account'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
   });
@@ -1636,7 +1651,7 @@ describe('Growth → Social → New post', () => {
     { name: 'a refused account posted on retry', networks: ['x', 'bluesky'], replies: ['partial', 'published'],
       said: 'Posted to 2 accounts.', not: 'Awaiting', view: 'View posts' },
     { name: 'a refused account held for approval on retry', networks: ['x', 'bluesky'], replies: ['partial', 'approval'],
-      said: 'Posted to 1 accounts. Awaiting approval for 1 accounts.', not: 'Scheduled', view: 'View posts' },
+      said: 'Posted to 1 account. Awaiting approval for 1 account.', not: 'Scheduled', view: 'View posts' },
   ])('confirms what the Composer settled after $name', async ({ networks, replies, said, not, view }) => {
     const pending = [...replies];
     const page = await liveComposer(networks, () => null, {}, {
@@ -1651,7 +1666,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Post to 2 accounts'));
     if (replies.length > 1) {
       expect(byTestId('social.posted')).toBeNull();
-      await page.press(await buttonNamed(page, 'Retry 1 accounts'));
+      await page.press(await buttonNamed(page, 'Retry 1 account'));
     }
     expect(byTestId('social.compose')).toBeNull();
     const row = byTestId('social.posted');
@@ -1669,7 +1684,7 @@ describe('Growth → Social → New post', () => {
       },
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
-    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(sends).toEqual([]);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toContain('post-schedule');
@@ -1872,7 +1887,7 @@ describe('Growth → Social → New post', () => {
     expect(prepared).toEqual([{ path: 'assets/launch-card.png', project: { machineId: 'machine-1', directory } }]);
     expect(media.fromFile).toMatchObject([{ path: 'assets/launch-card.png', workspace: { machineId: 'machine-1', rootPath: directory } }]);
     expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [{
       path: 'assets/launch-card.png', artifactId: 'artifact-1', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
       sha256: sha256(PNG), size: PNG.byteLength, mimeType: 'image/png',
@@ -1925,7 +1940,7 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.png');
     expect(byTestId('social.compose.media.1')?.textContent).toContain('attachment.jpg');
     expect(prepared).toEqual([{ artifactId: 'artifact-card' }, { artifactId: 'artifact-photo' }]);
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
       { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
         sha256: sha256(PNG), size: PNG.byteLength, mimeType: 'image/png' },
@@ -1962,7 +1977,7 @@ describe('Growth → Social → New post', () => {
     ]);
     expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
     await enterText('Alt text for launch-card.png', 'Launch card');
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
       { path: 'assets/launch-card.png', altText: 'Launch card', ...digest },
       { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 2 }, ...digest },
@@ -1978,7 +1993,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     await enterText('Public link for launch-card.png', 'https://cdn.lumen.dev/launch-card.png');
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('instagram'), parts: [{ text: 'Lumen ships today.', media: [
       { path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png', mediaDeliveryUrl: 'https://cdn.lumen.dev/launch-card.png' },
     ] }] }]);
@@ -2122,7 +2137,7 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.hint')?.textContent).toContain('Instagram needs a public image link');
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     await page.press(await page.getByRole('switch', { name: 'Include @lumen.studio' }));
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
     expect(draft).toMatchObject({ accounts: [{ accountId: 'x-lumendev' }], media: [LAUNCH_CARD] });
   });
@@ -2226,7 +2241,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.getByRole('checkbox', { name: 'Release phrasing' }));
     expect(await page.queryByRole('checkbox', { name: 'Foreign phrasing' })).toBeUndefined();
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
-    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(approvalInputs).toEqual([expect.objectContaining({ campaign: 'new-campaign', keywordListIds: [saved.list.id] })]);
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [] });
@@ -2361,7 +2376,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.findByRole('checkbox', { name: 'Canonical copy' }));
     expect(await page.queryByRole('checkbox', { name: 'Release notes' })).toBeDefined();
     expect(byTestId('social.compose.keywordsMissing')).toBeNull();
-    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([expect.objectContaining({ campaign: 'lumen', keywordListIds: ['copy-list'] })]);
   });
 
@@ -2413,7 +2428,7 @@ describe('Growth → Social → New post', () => {
   it('carries a known campaign tag with its Keyword Lists', async () => {
     await postsPage({ compose: true, plugins: ALL_PLUGINS });
     await enterText('Campaign tag', 'launch-1-43');
-    expect(byTestId('social.compose.keywords')?.textContent).toContain('1 Keyword Lists');
+    expect(byTestId('social.compose.keywords')?.textContent).toMatch(/1 Keyword List(?!s)/);
   });
 });
 
@@ -2989,6 +3004,9 @@ describe('Social surface: drafts', () => {
     await first.press(await first.getByRole('switch', { name: 'Include alice' }));
     await first.press(await first.getByRole('button', { name: 'Back to posts' }));
     await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('Lumen ships today.'));
+    const remove = await first.getByRole('button', { name: 'Delete draft: Lumen ships today.' });
+    expect(remove).toBeDefined();
+    expect(byTestId('social.drafts')?.querySelector(':is(button, [role="button"]) :is(button, [role="button"])')).toBeNull();
     expect(await account.saved()).toEqual([expect.objectContaining({ text: 'Lumen ships today.', accounts: [bob], campaign: 'lumen',
       overridesByNetwork: { linkedin: [{ text: 'Longer for LinkedIn' }] } })]);
     await account.leave(first);
@@ -2998,7 +3016,7 @@ describe('Social surface: drafts', () => {
     expect(fieldValue('Post text')).toBe('Lumen ships today.');
     expect(fieldValue('Campaign tag')).toBe('lumen');
     expect(fieldValue('Text for LinkedIn')).toBe('Longer for LinkedIn');
-    expect(await second.getByRole('button', { name: 'Post to 1 accounts' })).toBeDefined();
+    expect(await second.getByRole('button', { name: 'Post to 1 account' })).toBeDefined();
     const writes = account.put.mock.calls.length;
     await second.press(await second.getByRole('button', { name: 'Back to posts' }));
     expect(account.put).toHaveBeenCalledTimes(writes);
@@ -3043,7 +3061,7 @@ describe('Social surface: drafts', () => {
     await vi.waitFor(async () => expect(await account.saved()).toEqual([{ id: 'd1', text: 'Going out', accounts: [bob] }]));
     failing = false;
     await page.press(await buttonNamed(page, 'Going out'));
-    await page.press(await page.getByRole('button', { name: 'Post to 1 accounts' }));
+    await page.press(await page.getByRole('button', { name: 'Post to 1 account' }));
     await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
     expect(await account.saved()).toEqual([]);
     expect(byTestId('social.drafts')).toBeNull();
@@ -3072,7 +3090,7 @@ describe('Social surface: drafts', () => {
     await account.put({ id: 'd1', text: 'Going out', accounts: [alice, accountOf('gone', 'x')] }, { expectedRevision: 'absent' });
     const page = await account.open();
     await page.press(await buttonNamed(page, 'Going out'));
-    await page.press(await page.getByRole('button', { name: 'Post to 1 accounts' }));
+    await page.press(await page.getByRole('button', { name: 'Post to 1 account' }));
     await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
     await account.leave(page);
     expect(await account.saved()).toEqual([]);

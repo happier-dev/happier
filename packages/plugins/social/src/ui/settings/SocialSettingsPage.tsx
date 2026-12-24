@@ -452,7 +452,7 @@ export function SocialSettingsPage(
           )}
           {...(props.needsYou > 0
             ? {
-                detail: t(
+                detail: props.needsYou === 1 ? t('plugins.social.settings.posts.needsYouOne', '1 needs you') : t(
                   'plugins.social.settings.posts.needsYou',
                   '{count} need you',
                   { count: props.needsYou },

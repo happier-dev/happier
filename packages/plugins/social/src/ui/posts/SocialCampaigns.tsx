@@ -64,6 +64,8 @@ function dateRange(campaign: SocialCampaign, clock: SocialClock): string {
 
 function postsLine(t: SocialTranslate, campaign: SocialCampaign): string {
   const total = campaign.scheduled.length + campaign.published.length;
+  if (total === 1) return campaign.scheduled.length === 0 ? t('plugins.social.campaign.posts.endedOne', '1 post')
+    : t('plugins.social.campaign.postsOne', '1 post · 1 scheduled');
   return campaign.scheduled.length === 0
     ? t('plugins.social.campaign.posts.ended', '{count} posts', {
         count: total,
@@ -232,7 +234,7 @@ function CampaignDetail(
             subtitle={accountTitle(post.account)}
             detail={
               post.site.status === 'measured'
-                ? t(
+                ? post.site.siteClicks === 1 ? t('plugins.social.campaign.post.clicksOne', '1 site click') : t(
                     'plugins.social.campaign.post.clicks',
                     '{count} site clicks',
                     {
@@ -258,6 +260,9 @@ function CampaignDetail(
                   'plugins.social.campaign.keywords.none',
                   'No Keyword List is attached. Agents draft for it without one.',
                 )
+              : campaign.keywordListIds.length === 1
+                ? t('plugins.social.campaign.keywords.attachedOne',
+                    '1 Keyword List attached. Agents drafting for this campaign use its words and site links.')
               : t(
                   'plugins.social.campaign.keywords.attached',
                   '{count} Keyword Lists attached. Agents drafting for this campaign use their words and site links.',

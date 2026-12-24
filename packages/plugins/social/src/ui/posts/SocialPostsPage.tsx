@@ -591,11 +591,15 @@ function publishedFacts(t: SocialTranslate, post: SocialPublishedPost, locale: s
   const waiting = post.replies.filter((reply) => reply.answered === false).length;
   const { views, likes } = post.metrics?.counts ?? {};
   const metrics = views === undefined || likes === undefined ? null
-    : t('plugins.social.published.metrics', '{views} views · {likes} likes', {
-        views: compactNumber(views, locale),
-        likes: compactNumber(likes, locale),
-      });
+    : [
+        views === 1 ? t('plugins.social.published.viewsOne', '1 view')
+          : t('plugins.social.published.views', '{count} views', { count: compactNumber(views, locale) }),
+        likes === 1 ? t('plugins.social.published.likesOne', '1 like')
+          : t('plugins.social.published.likes', '{count} likes', { count: compactNumber(likes, locale) }),
+      ].join(' · ');
   const replies = post.replies.length === 0 ? null
+    : post.replies.length === 1
+      ? waiting === 0 ? t('plugins.social.published.repliesOne', '1 reply') : t('plugins.social.published.repliesNewOne', '1 new reply')
     : waiting === 0
       ? t('plugins.social.published.replies', '{count} replies', { count: post.replies.length })
       : t('plugins.social.published.repliesNew', '{count} replies, {waiting} new', { count: post.replies.length, waiting });
@@ -1165,9 +1169,9 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           <Text
             variant="body"
             value={[
-              posted.published > 0 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
-              posted.scheduled > 0 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
-              posted.approvalRequested > 0
+              posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
+              posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
+              posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
                 ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
             ].filter(Boolean).join(' ')}
           />
