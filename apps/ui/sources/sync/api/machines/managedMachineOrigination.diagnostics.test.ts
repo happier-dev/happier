@@ -21,8 +21,18 @@ import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-verc
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installApprovalCommonModuleMocks();
+const machineRpc = vi.hoisted(() => ({ requests: [] as unknown[], answer: null as unknown }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    return createServerScopedMachineRpcBoundaryMock(async ({ serverId, accountId, machineId, method, payload }) => {
+        machineRpc.requests.push({ serverId, accountId, machineId, method, payload });
+        if (!machineRpc.answer) throw new Error('machine offline');
+        return machineRpc.answer;
+    });
+});
 const { executeManagedMachineNativeAction } = await import('./managedMachineOrigination');
 afterEach(standardCleanup);
+afterEach(() => { machineRpc.requests = []; machineRpc.answer = null; });
 
 it('reads installed guest diagnostics through the retained Account native Inspect path without allocation or pairing', async () => {
     const actionId = 'machines.managed.inspect';
@@ -145,4 +155,49 @@ it('reads installed guest diagnostics through the retained Account native Inspec
     expect(roles).not.toContain('acquire');
     expect(paths.some(path => /admit|submit|operations|execution-authorization/.test(path))).toBe(false);
     expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each(['its owner', 'its owner, computer offline', 'another person who may manage it'] as const)(
+    'reads the log of a computer made from a preset, which nothing manages, from that computer itself (%s)', async reader => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    const accountId = 'log-reader';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverUrl = 'https://preset-log.example.test';
+    const homeId = 'srv_preset_log';
+    const serverId = await homes.addHome({ name: 'Preset log', serverUrl, accountId, credentials,
+        serverIdentityId: homeId, accountEncryptionMode: 'plain' });
+    const provider = { pluginId: 'happier.machine.vercel', localId: 'sandbox' };
+    const foreign = reader === 'another person who may manage it';
+    const machine = ManagedMachineV1Schema.parse({ id: 'home-made', homeId, custodianAccountId: foreign ? 'someone-else' : accountId,
+        ...(foreign ? { guestActivityRole: 'manage' } : {}), homeStop: true, enrolledMachineId: 'cloud-computer',
+        preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
+        launch: { provider, schemaVersion: 1, name: 'Cloud computer', choices: {} },
+        allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
+        resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native' } },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (url, init) => new URL(String(url)).pathname.endsWith('/actions/get') ? Response.json(machine) : homes.request(url, init) });
+    onTestFinished(() => connection.dispose());
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    if (reader === 'its owner') machineRpc.answer = {
+        daemonState: { pid: 1, httpPort: 1, startedAt: 1, startedWithCliVersion: 'guest-version', machineId: 'cloud-computer',
+            hasControlToken: true, daemonLogPath: null }, daemonLogs: [], doctorSnapshot: null, stackContext: null,
+        runtime: { cwd: '', platform: 'linux', nodeVersion: '' },
+        sessionDiagnostics: { context: { sessionId: '', metadataStatus: 'unavailable' }, logs: [{ kind: 'daemon', status: 'collected',
+            artifact: { filename: 'daemon.log', sourceKind: 'daemon', contentType: 'text/plain', content: 'the computer says' } }] },
+    };
+    const result = await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.inspect',
+        input: { homeId, managedId: machine.id, includeGuestDiagnostics: true },
+        context: { surface: 'ui', authority: 'present_user', actionRequestId: 'read-log', runtimeAccountId: accountId } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { machine: { id: machine.id },
+        guestDiagnostics: reader === 'its owner' ? { status: 'collected', snapshot: { daemonState: { startedWithCliVersion: 'guest-version' },
+            sessionDiagnostics: { logs: [{ status: 'collected', artifact: { content: 'the computer says' } }] } } }
+            : { status: 'unavailable', code: foreign ? 'permission_denied' : 'machine_unreachable' } } });
+    // Only the daemon log is asked for, and nobody but its owner reaches the computer.
+    expect(machineRpc.requests).toEqual(foreign ? [] : [{ serverId: account.serverId, accountId, machineId: 'cloud-computer', method: 'bugreport.collectDiagnostics',
+        payload: { logSelection: { daemon: true, session: false, provider: false } } }]);
 });

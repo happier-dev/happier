@@ -3319,6 +3319,9 @@ SSH transport or an unavailable ambient guest namespace yields typed unavailable
 Unavailable diagnostics retain the failing phase and inspect request correlation;
 an absent `enrolledMachineId` is reported as `guest_not_enrolled` in `guest_identity`.
 Installer operation phase/failure facts remain separate from installed daemon logs.
+A Machine made from a preset without a controller offers the App no native exec.
+For its custodian the App reads the same collector through the enrolled daemon's
+bug report diagnostics; an unanswered read is reported as `machine_unreachable`.
 
 Managed enrollment supplies the retained launch name as the guest Machine's
 initial `displayName`. Both streaming SSH and buffered native request/wait

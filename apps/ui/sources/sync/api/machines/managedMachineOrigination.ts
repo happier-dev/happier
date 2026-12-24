@@ -13,6 +13,7 @@ import { ExternalActionRequesterInvocationV1Schema, isManagedControllerCodecActi
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listActionOperations } from '@/sync/ops/actionOperations';
+import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -293,6 +294,20 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (!controller && actionId === 'machines.managed.delete') {
         return await executeUiManagedAccountControl(params, { action: actionId,
             input: ManagedMachineActionInputSchemasV1[actionId].parse(input) });
+    }
+    if (!controller && retainedMachine?.preset && actionId === 'machines.managed.inspect'
+        && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics) {
+        // Nothing here may call the provider for a computer made from a preset; its own daemon keeps the same log.
+        const machineId = retainedMachine.enrolledMachineId;
+        const unavailable = (code: string) => ({ status: 'unavailable' as const, code, requestId });
+        const snapshot = machineId && !foreignManagedCustody ? await machineCollectBugReportDiagnostics(machineId, {
+            serverId: account.serverId, accountId: account.accountId, signal: params.signal,
+            logSelection: { daemon: true, session: false, provider: false } }) : null;
+        params.signal?.throwIfAborted();
+        account.assertCurrent();
+        return validateExecution({ ok: true, result: { machine: retainedMachine, guestDiagnostics: foreignManagedCustody
+            ? unavailable('permission_denied') : !machineId ? unavailable('guest_not_enrolled') : !snapshot ? unavailable('machine_unreachable')
+                : { status: 'collected' as const, snapshot: { daemonState: snapshot.daemonState, sessionDiagnostics: snapshot.sessionDiagnostics } } } });
     }
     if (!controller && retainedMachine && (actionId === 'machines.managed.inspect' || actionId === 'machines.managed.bootstrap.retry')) {
         try {
