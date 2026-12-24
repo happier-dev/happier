@@ -17256,9 +17256,15 @@ export async function startDaemonSessionControlRuntime(
               }
               // A daemon restart drops that registration. The saved start alone can be out of date: a live
               // account change is saved to the Home before it reaches the Agent, so both must name none.
-              // Another person's Session never gets this answer.
               const readRegistered = () => connectedServiceRuntimeRegistry.getSessionTarget(tracked.pid, input.sessionId, tracked.trackingKey);
-              if (!readRegistered() && !accountContext && !tracked.scopedSessionRequester
+              // A guest whose sign-in isn't here can't change accounts while the Session runs, so what they lent
+              // at its start is the whole answer. A start without that list lent none.
+              const lentOnly = runsWithoutRequesterSignIn(tracked, params.externalActionAccountId);
+              if (!readRegistered() && lentOnly && tracked.spawnOptions) {
+                return connectedServiceRuntimeRegistry.projectAppliedBindings(
+                  tracked.spawnOptions.connectedServices ?? { v: 2, bindingsByServiceId: {} });
+              }
+              if (!readRegistered() && !lentOnly
                 && namesNoConnectedAccounts(resolveTrackedConnectedServiceBindingsRaw(tracked))) {
                 const saved = await readPersistedConnectedServiceSwitchSessionMetadata(input.sessionId);
                 if (resolveTracked() !== tracked) return { status: 'unavailable' as const };

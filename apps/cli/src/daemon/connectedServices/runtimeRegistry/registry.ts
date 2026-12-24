@@ -151,6 +151,11 @@ function buildExactGroupApplicationSelectionEnv(
   };
 }
 
+type ConnectedServiceAppliedParentSelection = Readonly<
+  { status: 'unavailable'; reason: ConnectedServiceAppliedParentSelectionUnavailableReason }
+  | { status: 'applied'; connectedServices: ConnectedServiceBindingsV2 }
+>;
+
 export class ConnectedServiceRuntimeRegistry {
   private readonly sessionTargetsByKey: Map<string, IndexedTarget>;
   // Only an owned group application carries recipient lineage across its bookkeeping.
@@ -238,12 +243,19 @@ export class ConnectedServiceRuntimeRegistry {
     return this.withRegisteredBindings(target);
   }
 
+  /** What a child may inherit from a Session's accounts. A list that can't be read is never "none". */
+  public projectAppliedBindings(connectedServicesBindingsRaw: unknown): ConnectedServiceAppliedParentSelection {
+    const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServicesBindingsRaw);
+    if (!parsed.success) return { status: 'unavailable', reason: 'validation_failed' };
+    // Direct Team custody cannot be inherited, even inside this host seam.
+    if (Object.values(parsed.data.bindingsByServiceId).some(binding => binding.source === 'team_resource'
+      && binding.deliveryMode !== 'brokered')) return { status: 'unavailable', reason: 'direct_custody' };
+    return { status: 'applied', connectedServices: projectConnectedServiceBindingsForChild(parsed.data) };
+  }
+
   public readAppliedSessionBindings(input: Readonly<{ runnerPid: number; sessionId: string; agentId: string }>,
     runtimeIdentity?: Readonly<{ pid: number; sessionRunnerPid?: number; happySessionId?: string }>,
-  ): Readonly<
-    { status: 'unavailable'; reason: ConnectedServiceAppliedParentSelectionUnavailableReason }
-    | { status: 'applied'; connectedServices: ConnectedServiceBindingsV2 }
-  > {
+  ): ConnectedServiceAppliedParentSelection {
     if (runtimeIdentity && (runtimeIdentity.happySessionId !== input.sessionId
       || (input.runnerPid !== runtimeIdentity.pid && input.runnerPid !== runtimeIdentity.sessionRunnerPid))) {
       return { status: 'unavailable', reason: 'validation_failed' };
@@ -254,12 +266,7 @@ export class ConnectedServiceRuntimeRegistry {
     if (!target || target.sessionId !== input.sessionId || target.agentId !== input.agentId) {
       return { status: 'unavailable', reason: 'not_registered' };
     }
-    const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(target.connectedServicesBindingsRaw);
-    if (!parsed.success) return { status: 'unavailable', reason: 'validation_failed' };
-    // Direct Team custody cannot be inherited, even inside this host seam.
-    if (Object.values(parsed.data.bindingsByServiceId).some(binding => binding.source === 'team_resource'
-      && binding.deliveryMode !== 'brokered')) return { status: 'unavailable', reason: 'direct_custody' };
-    return { status: 'applied', connectedServices: projectConnectedServiceBindingsForChild(parsed.data) };
+    return this.projectAppliedBindings(target.connectedServicesBindingsRaw);
   }
 
   public registerRunTarget(

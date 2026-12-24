@@ -1831,6 +1831,13 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         onTestFinished(() => home.mockRestore());
         const another = { serverId: 'server', accountId: 'another-person', machineId: 'machine', installationId: 'installation' };
+        // A guest whose sign-in is here is answered from their own Home record.
+        const guest = { ...another, accountId: 'guest' };
+        const guestSignIn = { bootstrap: { attribution: guest, credentials: { token: 'guest-sign-in', encryption: null },
+            serverHttpBaseUrl: 'https://home.example.test', getBoundSessionId: () => 'reattached-parent' }, isCurrent: async () => true,
+            dispose: async () => {}, activeServerDir: join(directory, 'guest-server'),
+            connectedServicesMaterializationBaseDir: join(directory, 'guest-services'),
+            readAccountSettingsSnapshot: () => ({ settings: {} }) } as unknown as RequesterSessionRuntimeContext;
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon',
             happySessionId: 'reattached-parent', reattachedFromDiskMarker: true,
@@ -1845,15 +1852,20 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
             onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+            resolveRequesterSessionRuntimeContext: async (_sessionId, requester) => requester?.accountId === 'guest' ? guestSignIn : null,
+            releaseRequesterSessionRuntimeContext: async () => {},
         });
         try {
             const read = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].readAppliedSessionConnectedServices;
             if (!read) throw new Error('Production applied-parent reader was not registered');
+            const signIns: string[] = [];
             const ask = async (saved: unknown, home: unknown, person: Partial<TrackedSession> = {}) => {
                 Object.assign(tracked, { requesterWorkAttributionV1: undefined, scopedSessionRequester: undefined,
+                    requesterSessionRuntimeContext: undefined,
                     spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
                         ...(saved === undefined ? {} : { connectedServices: saved }) } }, person);
-                fetchSessionByIdCompatMock.mockImplementation(async () => {
+                fetchSessionByIdCompatMock.mockImplementation(async ({ token }: { token: string }) => {
+                    signIns.push(token);
                     if (home === 'unreachable') throw new Error('Home unreachable');
                     return { id: 'reattached-parent', metadataVersion: 1, encryptionMode: 'plain',
                         metadata: JSON.stringify(home === undefined ? {} : { connectedServices: home }) };
@@ -1871,8 +1883,29 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(await ask(named, none)).toMatchObject({ status: 'unavailable' });
             expect(await ask(unreadable, none)).toMatchObject({ status: 'unavailable' });
             expect(await ask(none, none, { requesterWorkAttributionV1: another })).toMatchObject({ status: 'unavailable' });
-            expect(await ask(none, none, { scopedSessionRequester: { attribution: another, homeServerIdentityId: 'server' } }))
-                .toMatchObject({ status: 'unavailable' });
+            const signedIn = { requesterWorkAttributionV1: guest };
+            signIns.length = 0;
+            expect.soft(await ask(none, none, signedIn)).toEqual({ status: 'applied', connectedServices: none });
+            expect.soft([...new Set(signIns)]).toEqual(['guest-sign-in']);
+            expect.soft(await ask(none, named, signedIn)).toMatchObject({ status: 'unavailable' });
+            expect.soft(await ask(none, 'unreachable', signedIn)).toMatchObject({ status: 'unavailable' });
+            expect.soft(await ask(named, none, signedIn)).toMatchObject({ status: 'unavailable' });
+
+            // The owner's own signed start: they can change accounts live, so the Home has its say here too.
+            const ownStart = { scopedSessionRequester: { attribution: { ...guest, accountId: 'owner' }, homeServerIdentityId: 'server' } };
+            expect.soft(await ask(none, none, ownStart)).toEqual({ status: 'applied', connectedServices: none });
+            expect.soft(await ask(none, named, ownStart)).toMatchObject({ status: 'unavailable' });
+
+            // A guest whose sign-in isn't here can't change accounts while the Session runs: its saved start is the whole answer.
+            const lentOnly = { scopedSessionRequester: { attribution: guest, homeServerIdentityId: 'server' } };
+            signIns.length = 0;
+            expect.soft(await ask(none, 'unreachable', lentOnly)).toEqual({ status: 'applied', connectedServices: none });
+            expect.soft(await ask(undefined, 'unreachable', lentOnly)).toEqual({ status: 'applied', connectedServices: none });
+            expect.soft(await ask(named, none, lentOnly)).toEqual({ status: 'applied', connectedServices: named });
+            expect.soft(await ask(unreadable, none, lentOnly)).toMatchObject({ status: 'unavailable' });
+            tracked.spawnOptions = undefined;
+            expect.soft(await read({ runnerPid: process.pid, sessionId: 'reattached-parent', agentId: 'claude' })).toMatchObject({ status: 'unavailable' });
+            expect.soft(signIns).toEqual([]);
         } finally { await runtime.stopControlServer(); }
     });
     it("reads a guest Session's accounts only from what the guest lent", async () => {
@@ -1989,6 +2022,13 @@ describe('startDaemonSessionControlRuntime', () => {
             const byName = await startRun('guest-named', named);
             expect.soft(byName).toMatchObject({ result: refused, signIns: [] });
             expect.soft(byName.text).not.toContain('owner-key');
+
+            // Right after the restart the Session names its lent account again; the Run on it still needs the guest's own sign-in.
+            const restarted = await readApplied({ runnerPid: process.pid, sessionId: 'parent', agentId: 'codex' });
+            expect.soft(restarted).toEqual({ status: 'applied', connectedServices: named });
+            const afterRestart = await startRun('guest-after-restart', 'connectedServices' in restarted ? restarted.connectedServices : undefined);
+            expect.soft(afterRestart).toMatchObject({ result: refused, signIns: [] });
+            expect.soft(afterRestart.text).not.toContain('owner-key');
 
             registry.registerTarget({ pid: process.pid, sessionId: 'parent', agentId: 'codex', spawnTrackingKey: guest.trackingKey,
                 connectedServicesBindingsRaw: named, connectedServiceSelectionsEnv: {} });
