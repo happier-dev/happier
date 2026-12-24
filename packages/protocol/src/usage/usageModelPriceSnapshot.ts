@@ -1,4 +1,4 @@
-/*! LiteLLM root catalog snapshot, immutable upstream commit 729b02d05719715f4faeb1f81ef2728ef06c3273.
+/*! LiteLLM root catalog snapshot, immutable upstream commit 5e9ef2bae176e182d0a736806b892675d9893cd2.
 Standard text-token rates only; no alternate tier/region/cache-duration prices.
 Portions of this software are licensed as follows:
 

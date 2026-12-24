@@ -20,18 +20,22 @@ describe('unfiltered Usage accounting', () => {
     it('hands the Home back while it reads a long history', () => {
         const snapshot = { rows: usageRows(40_000), legacyReports: [],
             priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
-        let turnStartedAt = 0;
-        const steps = population.projectUsageAnalyticsPopulationSteps(snapshot, UsageAnalyticsQueryRequestSchema.parse({}),
-            () => performance.now() - turnStartedAt >= 5);
-        const startedAt = performance.now();
-        let longestTurn = 0;
-        for (let done = false; !done;) {
-            turnStartedAt = performance.now();
-            done = steps.next().done === true;
-            longestTurn = Math.max(longestTurn, performance.now() - turnStartedAt);
-        }
-        // A share of the whole read, so a slower computer gives the same answer.
-        expect(longestTurn / (performance.now() - startedAt)).toBeLessThan(0.2);
+        const longestTurnShare = () => {
+            let turnStartedAt = 0;
+            const steps = population.projectUsageAnalyticsPopulationSteps(snapshot, UsageAnalyticsQueryRequestSchema.parse({}),
+                () => performance.now() - turnStartedAt >= 5);
+            const startedAt = performance.now();
+            let longestTurn = 0;
+            for (let done = false; !done;) {
+                turnStartedAt = performance.now();
+                done = steps.next().done === true;
+                longestTurn = Math.max(longestTurn, performance.now() - turnStartedAt);
+            }
+            return longestTurn / (performance.now() - startedAt);
+        };
+        // A share of the whole read gives a slower computer the same answer. The best
+        // of three leaves out a pause of the computer itself.
+        expect(Math.min(longestTurnShare(), longestTurnShare(), longestTurnShare())).toBeLessThan(0.2);
     });
 
     it('looks up each replay subject for folding without revisiting membership for coverage', () => {

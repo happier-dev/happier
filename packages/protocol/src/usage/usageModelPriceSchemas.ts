@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** Immutable vendored LiteLLM revision, shared by lightweight projection facts. */
-export const BUNDLED_USAGE_MODEL_PRICE_REVISION = '729b02d05719715f4faeb1f81ef2728ef06c3273';
+export const BUNDLED_USAGE_MODEL_PRICE_REVISION = '5e9ef2bae176e182d0a736806b892675d9893cd2';
 export const LITELLM_MODEL_PRICE_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 
 /** Exact price identities only; vendor/platform-specific tariffs remain distinct.

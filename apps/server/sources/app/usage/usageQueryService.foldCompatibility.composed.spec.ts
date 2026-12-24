@@ -567,10 +567,12 @@ describe('accounting fold compatibility', () => {
             const scalar = requests.map(query => projectUsageAnalytics(snapshot(rows, nativeCoverage), query, catalog));
             const rich = await batch(rows, requests, false, nativeCoverage);
             const compact = await batch(rows, requests, true, nativeCoverage);
-            bytes.update(JSON.stringify([scalar, rich.results, compact.results]));
+            // The price list travels with a result, but a newer one doesn't change what was counted.
+            bytes.update(JSON.stringify([scalar, rich.results, compact.results],
+                (key, value) => key === 'priceCatalog' ? undefined : value));
         }
         // Round 17 before normalizing overlapping parts in the mixed fold.
-        expect(bytes.digest('hex')).toBe('bf9a4cbadfdc27f00872ad0bce138dda9f940d1ed4265086419a833779573551');
+        expect(bytes.digest('hex')).toBe('e814330d91436d5bd089344db457944de1cf567bc973d7bc72886e3be3e19495');
     });
 
     it('retains HEAD source witnesses and range completeness across keyed replay histories in every mode', async () => {

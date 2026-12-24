@@ -301,7 +301,7 @@ test('heavy builtin widget bodies (MachineWidgetBody, UsageWidgetBody, ProjectBu
     }
 });
 
-test('usageQueryProjection.ts and 643 KiB usageModelPriceSnapshot.json stay off cold-boot entry', () => {
+test('usageQueryProjection.ts and usageModelPriceSnapshot.json stay off cold-boot entry', () => {
     const { formatChain } = collectProdColdBootStaticGraph();
     for (const absTarget of [
         join(srcRoot, 'sync/api/account/usageQueryProjection.ts'),
