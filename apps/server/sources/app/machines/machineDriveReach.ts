@@ -15,6 +15,9 @@ export type MachineDrivePolicy = Readonly<{
     restricted: boolean;
 }>;
 
+/** The computer that drives another one, or null when Home can't name it. */
+export type MachineDriveCaller = string | null;
+
 export type VerifiedMachineDriveReach = Readonly<MachineDrivePolicy & { machineId: string }>;
 
 export function hasFullMachineCustody(policy: MachineDrivePolicy | undefined): boolean {
