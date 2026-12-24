@@ -224,6 +224,20 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(tuplePatches()).toEqual([]);
     });
 
+    it.each(cases)('keeps the limits of its start after its own write, and writes none of them, for $name', async guest => {
+        const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, workspaceWrites: 'deny' as const };
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient({ ...guest, session: () => {
+            const session = guest.session();
+            return { ...session, metadata: { ...session.metadata!, ...limits } };
+        } }, [{ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 3 } }]);
+        await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        const [patch] = tuplePatches();
+        if (patch?.mode !== 'owner') throw new Error('expected one owner-tuple patch');
+        expect(patch.sharedMetadata.ciphertext ? guest.openAgentState(patch.sharedMetadata.ciphertext) : SHARED).toEqual(SHARED);
+        expect(client.getMetadataSnapshot()).toMatchObject(limits);
+    });
+
     it('refuses a write to facts only the Account key opens', async () => {
         const guest = cases[0]!;
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));

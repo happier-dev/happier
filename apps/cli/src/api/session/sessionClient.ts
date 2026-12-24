@@ -67,6 +67,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
+import { keepSessionStartLimits } from './keepSessionStartLimits';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
@@ -4392,12 +4393,13 @@ export class ApiSessionClient extends EventEmitter {
         snapshot: SessionMetadataSharedEditorSnapshot,
     ): boolean {
         if (!this.isMetadataSnapshotCurrent(snapshot.metadataLayoutVersion, snapshot.metadataVersion)) return false;
+        const metadata = keepSessionStartLimits(this.metadata, snapshot.value.metadata);
         const changed = this.metadataLayoutVersion !== snapshot.metadataLayoutVersion
             || this.metadataVersion !== snapshot.metadataVersion
-            || !isDeepStrictEqual(this.metadata, snapshot.value.metadata);
+            || !isDeepStrictEqual(this.metadata, metadata);
         this.openedSharedMetadata = TranscriptOpenedSharedMetadataV1Schema.parse({ version: snapshot.metadataVersion, value: snapshot.value.sharedMetadata });
         this.metadataLayoutVersion = snapshot.metadataLayoutVersion;
-        this.metadata = snapshot.value.metadata;
+        this.metadata = metadata;
         this.metadataVersion = snapshot.metadataVersion;
         return changed;
     }
@@ -4497,16 +4499,17 @@ export class ApiSessionClient extends EventEmitter {
         snapshot: SessionMetadataEnvelopeTupleSnapshot,
     ): boolean {
         if (!this.isMetadataSnapshotCurrent(snapshot.metadataLayoutVersion, snapshot.metadataVersion)) return false;
+        const metadata = this.isSessionKeyRuntime() ? keepSessionStartLimits(this.metadata, snapshot.value.metadata) : snapshot.value.metadata;
         // Only a changed input wakes the runner.
         const changed = this.metadataLayoutVersion !== snapshot.metadataLayoutVersion
             || this.metadataVersion !== snapshot.metadataVersion
             || this.agentStateVersion !== snapshot.agentStateVersion
-            || !isDeepStrictEqual(this.metadata, snapshot.value.metadata)
+            || !isDeepStrictEqual(this.metadata, metadata)
             || !isDeepStrictEqual(this.ownerMetadata, snapshot.value.ownerMetadata)
             || !isDeepStrictEqual(this.agentState, snapshot.value.agentState);
         this.openedSharedMetadata = TranscriptOpenedSharedMetadataV1Schema.parse({ version: snapshot.metadataVersion, value: snapshot.value.sharedMetadata });
         this.metadataLayoutVersion = snapshot.metadataLayoutVersion;
-        this.metadata = snapshot.value.metadata;
+        this.metadata = metadata;
         this.metadataVersion = snapshot.metadataVersion;
         this.ownerMetadata = snapshot.value.ownerMetadata;
         this.agentState = snapshot.value.agentState;

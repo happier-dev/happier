@@ -8,6 +8,7 @@ import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/ag
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -38,11 +39,16 @@ export type ScopedSessionRequester = Readonly<{
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
   sessionKeyDigest?: string;
   picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
+  /** What limits the start; null where it sets no limit. The Session's own settings are sealed for its person. */
+  limits?: Readonly<{ [Limit in SessionStartLimit]: NonNullable<SpawnSessionOptions[Limit]> | null }>;
 }>;
+
+type SessionStartLimit = 'allowedTools' | 'unlistedTools' | 'nativeSandbox' | 'workspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived';
 
 type ScopedLaunchInput = Readonly<{
   token: string;
-  options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'>;
+  options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'
+    | 'initialSessionRolesV1' | SessionStartLimit>;
 }>;
 
 /** The signed start this launch runs on, when it is one for this installation. */
@@ -62,13 +68,19 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const { serverIdentityId, accountId, machineId, installationId } = binding;
   const startValues = readRestrictedSessionBirthCarrier(authorization)?.startValues;
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
-  const { secretReferenceOverlay, teamCredentialBindings } = options;
+  const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
+  // A Role that may not write stays that way; its text isn't kept on this Machine.
+  const workspaceWrites = readSessionWorkspaceWritesV1({ workspaceWrites: options.workspaceWrites,
+    ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: options.initialSessionRolesV1 } } : {}) });
   return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId,
     ...(sessionKeyDigest ? { sessionKeyDigest } : {}),
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
       ...(secretReferenceOverlay || teamCredentialBindings ? { picks: { ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
-        ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}) };
+        ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}),
+      limits: { allowedTools: allowedTools ?? null, unlistedTools: unlistedTools ?? null, nativeSandbox: nativeSandbox ?? null,
+        workspaceWrites: workspaceWrites ?? null, approvalProfileId: approvalProfileId ?? null,
+        approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? null } } : {}) };
 }
 
 /**

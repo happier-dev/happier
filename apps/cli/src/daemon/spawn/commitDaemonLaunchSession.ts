@@ -15,6 +15,7 @@ import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessi
 import type { SessionCreationOutcome } from '@/api/types';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
 import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -152,13 +153,14 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
       ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
     const { scopedSessionReopen } = options;
+    const launchMetadata = buildCommittedLaunchMetadata({ options, directory: input.directory,
+      agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
+      ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
     // A reopening attaches to the Session its first start created, and to nothing else.
     const birth = scopedSessionReopen
       ? { sessionId: scopedSessionReopen.sessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
-        agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
-        ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) }),
+      metadata: launchMetadata,
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
@@ -208,7 +210,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
-        snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
+        // The person's sealed settings don't open here, so the runner gets what limits the start with it.
+        snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
+          metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
         ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}),

@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
@@ -256,6 +257,34 @@ describe('ApiSessionClient injected transport', () => {
         expect(client.getMetadataSnapshot()?.path).toBeUndefined();
         expect(getAccountEncryptionCurrentness).not.toHaveBeenCalled();
         expect(readStoredCredentials).not.toHaveBeenCalled();
+    });
+
+    it.each(['before', 'after'] as const)('keeps the limits of its start for a Session whose settings only their owner can open (%s the first refresh)', async when => {
+        const sessionId = 'confined-guest-session';
+        const token = 'confined-guest-token';
+        const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, nativeSandbox: 'on' as const, approvalProfileId: 'builtin:apply-safe',
+            work: { sessionRolesV1: { roleId: 'reviewer', overrides: {}, sessionRoles: {}, notes: '' } } };
+        const metadata = createTestMetadata({ startedBy: 'daemon', ...limits });
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
+            accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain' });
+        const socket = createApiSessionSocketStub();
+        vi.mocked(axios.get).mockImplementation(async url => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+            ? { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
+                metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 }) } }
+            : { status: 404, data: {} });
+        client = new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'plain', metadata, metadataLayoutVersion: 1, pendingCount: 0, pendingVersion: 0 }), {
+            metadataAuthority: { kind: 'shared_editor' }, localMachineId: 'confined-guest-machine', durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId: 'confined-guest-home', serverUrl: 'https://confined-guest.example.test',
+                createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+        const permissions = new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Test]' });
+        permissions.setPermissionMode('yolo');
+        if (when === 'after') await client.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        expect(permissions.getImmediateDecision('listed', 'Read', {})).toMatchObject({ decision: 'approved' });
+        expect(permissions.getImmediateDecision('unlisted', 'WebFetch', { url: 'https://example.test' })).toMatchObject({ decision: 'denied', reasonCode: 'unlisted_tool_denied' });
+        expect(client.getMetadataSnapshot()).toMatchObject(limits);
+        // The owner's other settings stay closed.
+        if (when === 'after') expect(client.getMetadataSnapshot()).not.toHaveProperty('path');
     });
 
     it('does not refetch an empty Pending queue already observed on the live Session socket', async () => {

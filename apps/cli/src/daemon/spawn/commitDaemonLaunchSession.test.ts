@@ -12,6 +12,10 @@ import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
+import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import type { Metadata } from '@/api/types';
+import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -557,6 +561,12 @@ describe('commitDaemonLaunchSession', () => {
           return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
         });
         try {
+          // The runner can't open the settings its person sealed, so what limits the start comes with its launch.
+          const startLimits = { allowedTools: ['Read'], unlistedTools: 'deny', nativeSandbox: 'on', workspaceWrites: 'deny' } as const;
+          const runnerSettings = async (attachPayload: SessionAttachFilePayload) => (await createBaseSessionForAttach({
+            existingSessionId: sessionId, metadata: { path: '/repo', host: 'host', flavor: 'claude' } as Metadata, state: { controlledByUser: false },
+            sessionAttachFilePath: (await createSessionAttachFile({ happySessionId: sessionId, payload: attachPayload })).filePath,
+          })).metadata;
           const rejectsAutomations = fixture === 'admitted Automation' || fixture === 'Preset Automation draft';
           const launch = commitDaemonLaunchSession({
             api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
@@ -579,6 +589,7 @@ describe('commitDaemonLaunchSession', () => {
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
               secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
+              ...startLimits,
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
                 [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
             },
@@ -624,6 +635,9 @@ describe('commitDaemonLaunchSession', () => {
             } });
             if (!result.ok) throw new Error('Expected the committed Session');
             expect(result.session.options.secretReferenceOverlay).toBeUndefined();
+            const settings = await runnerSettings(result.session.attachPayload);
+            expect(settings).toMatchObject(startLimits);
+            expect(settings).not.toHaveProperty('sessionCreationCorrespondenceV1');
             // The Session process reads its queue with what the launch handed it. Without that it sees no waiting message.
             const runtime = result.session.attachPayload.restrictedSessionRuntime;
             const readSession = (sessionDetailProof?: Readonly<Record<string, string>>) => fetchSessionById({ token, sessionId,
@@ -640,7 +654,7 @@ describe('commitDaemonLaunchSession', () => {
               const ownKey = sessionDataKey;
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
               const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
-                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } } });
+                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits } });
               if (!requester) throw new Error('Expected the kept start');
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
@@ -659,8 +673,10 @@ describe('commitDaemonLaunchSession', () => {
                   expect(await reopen(unopened)).toMatchObject({ ok: false, result: { runtimeFailureReason: 'encryption_material_unavailable' } });
                 }
                 expect(failedStarts).toHaveLength(5);
-                expect(await reopen(seal(ownKey))).toMatchObject({ ok: true, session: { sessionId, created: false,
+                const reopened = await reopen(seal(ownKey));
+                expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
+                if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
                 expect(failedStarts).toHaveLength(5);

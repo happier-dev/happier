@@ -15,6 +15,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
@@ -71,6 +72,15 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   picks: z.optional(z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
     teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
+  })),
+  // What limits the start: its person's own settings don't open on this Machine. Null sets no limit; a missing value counts as the stricter one.
+  limits: z.optional(z.strictObject({
+    allowedTools: z._default(z.nullable(z.array(z.string())), []),
+    unlistedTools: z._default(z.nullable(z.enum(['ask', 'deny'])), 'deny'),
+    nativeSandbox: z._default(z.nullable(z.enum(['on', 'off'])), 'on'),
+    workspaceWrites: z._default(z.nullable(z.enum(['allow', 'deny'])), 'deny'),
+    approvalProfileId: z._default(z.nullable(ApprovalProfileIdV1Schema), READ_ONLY_APPROVAL_PROFILE_ID),
+    approvalProfileTeamOrGroupDerived: z._default(z.nullable(z.boolean()), true),
   })),
 }));
 

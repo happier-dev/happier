@@ -245,6 +245,27 @@ describe('sessionRegistry', () => {
     expect(await readKeptScopedSession('owner-stopped')).toBeNull();
   });
 
+  it('reads a start limit its record lost as the stricter one, and a record from before limits as it is', async () => {
+    const { readKeptScopedSession, removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
+    const requester = { homeServerIdentityId: 'home', attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
+      start: { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const,
+        authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const, accountId: 'guest',
+        custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', requestId: 'start',
+        requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true as const, target: { kind: 'machine' as const, machineId: 'machine' } } } };
+    const unlimited = { allowedTools: null, unlistedTools: null, nativeSandbox: null, workspaceWrites: null, approvalProfileId: null, approvalProfileTeamOrGroupDerived: null };
+    const kept = async (sessionId: string, pid: number, limits?: object) => {
+      const trackingKey = legacyPidSessionTrackingKey(pid);
+      await writeSessionMarker({ trackingKey, pid, happySessionId: sessionId, processStartTimeMs: 1234, respawn: { version: 1, directory: '/tmp/project' },
+        scopedSessionRequester: { ...requester, ...(limits ? { limits: limits as typeof unlimited } : {}) } });
+      await removeSessionMarker(trackingKey);
+      return (await readKeptScopedSession(sessionId))?.scopedSessionRequester.limits;
+    };
+    expect(await kept('unlimited', 12361, unlimited)).toEqual(unlimited);
+    expect(await kept('lost', 12362, {})).toEqual({ allowedTools: [], unlistedTools: 'deny', nativeSandbox: 'on', workspaceWrites: 'deny',
+      approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true });
+    expect(await kept('before-limits', 12363)).toBeUndefined();
+  });
+
   it('drops retired nested admission fields while preserving the Session marker across an update', async () => {
     const { listSessionMarkers, writeSessionMarker } = await import('./sessionRegistry');
     const ownership = { trackingKey: legacyPidSessionTrackingKey(12348), pid: 12348, happySessionId: 'session', processStartTimeMs: 1234 };

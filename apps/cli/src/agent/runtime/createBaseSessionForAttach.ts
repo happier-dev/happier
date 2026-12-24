@@ -49,13 +49,14 @@ export async function createBaseSessionForAttach(opts: Readonly<{
     if (snapshot?.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
       return snapshot?.metadata ?? opts.metadata;
     }
+    // The shared settings its daemon opened, with the limits of its start.
+    if (restrictedRuntime) return snapshot.metadata;
     const sharedMetadata = SessionSharedMetadataV1Schema.safeParse(snapshot.metadata);
     if (!sharedMetadata.success) {
       throw new Error(
         `Cannot resume session ${existingSessionId}: invalid shared metadata envelope`,
       );
     }
-    if (restrictedRuntime) return snapshot.metadata;
     if (!snapshot.ownerMetadata || !snapshot.ownerMetadataEnvelope) {
       throw new Error(
         `Cannot resume session ${existingSessionId}: missing owner metadata envelope`,

@@ -110,9 +110,13 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
+  const { limits } = requester;
   const keptPresetId = requester.startValues?.launchProfile?.id;
   const options: SpawnSessionOptions = {
     ...restored, ...requester.picks,
+    ...(limits ? { allowedTools: limits.allowedTools ?? undefined, unlistedTools: limits.unlistedTools ?? undefined,
+      nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
+      approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined } : {}),
     ...(conversationId ? { resume: conversationId } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
