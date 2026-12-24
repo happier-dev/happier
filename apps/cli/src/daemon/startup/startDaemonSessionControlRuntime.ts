@@ -12470,6 +12470,8 @@ export async function startDaemonSessionControlRuntime(
   ) =>
     await resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness(tracked, {
       machineId: params.machineId,
+      serverId: params.serverId,
+      accountId: params.externalActionAccountId,
       accountSnapshot: getActiveAccountSettingsSnapshot(),
     });
   const refreshTrackedSessionRuntimeSnapshotForPlannedRestart = async (

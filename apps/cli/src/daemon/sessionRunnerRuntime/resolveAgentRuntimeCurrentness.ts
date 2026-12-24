@@ -6,6 +6,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
+import { readTrackedRequester } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -85,6 +86,8 @@ export function resolveTrackedRunnerAgentRuntimeCurrentness(input: Readonly<{
   /** What is installed. An Agent registers its runtime only on first use, so a restarted daemon has none registered. */
   registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readPluginSourceCustody'>;
   providerResolution?: ProviderResolutionContext;
+  /** Their selected connection is in their own Account, which this computer can't read. */
+  runsForAnotherPerson?: boolean;
 }>): SessionRunnerAgentRuntimeCurrentness {
   const tracked = input.tracked ?? null;
   if (!tracked) return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
@@ -133,7 +136,7 @@ export function resolveTrackedRunnerAgentRuntimeCurrentness(input: Readonly<{
 
   const selectedProviderConnectionId =
     (tracked.spawnOptions?.modelSelection ? readSessionModelSelectionProviderConnectionId(tracked.spawnOptions?.modelSelection) : null);
-  if (selectedProviderConnectionId === null || selectedProviderConnectionId === undefined) {
+  if (selectedProviderConnectionId === null || selectedProviderConnectionId === undefined || input.runsForAnotherPerson) {
     return agentRuntimeCurrentness;
   }
   if (!input.providerResolution) {
@@ -170,6 +173,9 @@ export async function resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness(
   tracked: TrackedSession | null | undefined,
   providerResolution: Readonly<{
     machineId: string;
+    serverId: string;
+    /** This computer's own Account, whose settings `accountSnapshot` holds. */
+    accountId: string | null | undefined;
     accountSnapshot: ActiveAccountSettingsSnapshot | null;
   }>,
 ): Promise<SessionRunnerAgentRuntimeCurrentness> {
@@ -192,8 +198,10 @@ export async function resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness(
     if (typeof lease.registry.generation !== 'number') {
       return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
     }
+    const requester = readTrackedRequester(tracked, providerResolution.serverId);
     return resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked,
+      runsForAnotherPerson: requester !== undefined && requester.accountId !== providerResolution.accountId,
       registry: lease.registry,
       ...(providerSettings ? { providerResolution: {
         machineId: providerResolution.machineId,

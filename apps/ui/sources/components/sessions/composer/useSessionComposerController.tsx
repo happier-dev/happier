@@ -273,6 +273,7 @@ function isRunningWorker(item: WorkItem): boolean {
 }
 import { describeWorkPaneLine } from "@/components/sessions/work/workPaneLine";
 import { joinHappierFacts } from "@happier-dev/plugin-ui/presentation";
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { STALE_SESSION_RUNNER_STATUS_BADGE_KEY, buildStaleSessionRunnerNoticePresentation, type StaleSessionRunnerOperationStatus } from "@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation";
 import { readStaleSessionRunnerRuntimeState } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatus";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
@@ -2392,15 +2393,17 @@ export function useSessionComposerController({
         : usageLimitRecoveryPresentation;
     const nativeResetCreditOffered = canConsumeRuntimeResetCredit
         && usageLimitRecoveryPresentation?.banner.secondaryActions.some(action => action.kind === 'consume_reset_credit') === true;
+    const canManageSessionMachine = canManageMachine(sessionMachineRecord);
     const staleSessionRunnerBasePresentation = React.useMemo(() => (
         staleSessionRunnerRuntimeState
             ? buildStaleSessionRunnerNoticePresentation({
                 runtimeState: staleSessionRunnerRuntimeState,
                 operationStatus: null,
                 translate: tLoose,
+                canManageMachine: canManageSessionMachine,
             })
             : null
-    ), [staleSessionRunnerRuntimeState]);
+    ), [canManageSessionMachine, staleSessionRunnerRuntimeState]);
     const staleSessionRunnerFingerprint = staleSessionRunnerBasePresentation?.fingerprint ?? null;
     const staleSessionRunnerNoticeResolved = Boolean(
         resolvedStaleSessionRunnerFingerprint
@@ -2421,10 +2424,12 @@ export function useSessionComposerController({
                 runtimeState: staleSessionRunnerRuntimeState,
                 operationStatus: activeStaleSessionRunnerOperationStatus,
                 translate: tLoose,
+                canManageMachine: canManageSessionMachine,
             })
             : null
     ), [
         activeStaleSessionRunnerOperationStatus,
+        canManageSessionMachine,
         staleSessionRunnerNoticeResolved,
         staleSessionRunnerRuntimeState,
     ]);

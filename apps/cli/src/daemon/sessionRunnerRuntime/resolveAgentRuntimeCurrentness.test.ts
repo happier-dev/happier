@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  accountSettingsParse,
   DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
@@ -13,8 +14,14 @@ import {
   createManagedPluginSourceCustody,
 } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-import { resolveTrackedRunnerAgentRuntimeCurrentness } from './resolveAgentRuntimeCurrentness';
+import { resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness,
+  resolveTrackedRunnerAgentRuntimeCurrentness } from './resolveAgentRuntimeCurrentness';
+import { restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const SELECTED_PROVIDER_CONNECTION_ID =
@@ -316,5 +323,63 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
       versionState: 'current',
       restartUnavailableReason: null,
     });
+  });
+});
+
+describe('the selected Provider of a Session on this computer', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+  });
+
+  const guest = { serverId: 'home', accountId: 'guest', machineId: 'machine-a', installationId: 'installation' };
+  const owner = { ...guest, accountId: 'owner' };
+
+  /** The computer's own Account has no such connection: a guest saved it in theirs, the owner removed it. */
+  function readCurrentness(session: TrackedSession, generation = 'generation-g') {
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, scopeKey: 'owner-scope', settingsSecretsReadKeys: [],
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+    vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue({
+      registry: { ...installed({ generation }), generation: 1, readPluginOccurrenceId: () => null }, release: async () => {},
+    } as never);
+    return resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness(session, {
+      machineId: 'machine-a', serverId: 'home', accountId: 'owner', accountSnapshot: getActiveAccountSettingsSnapshot(),
+    });
+  }
+
+  it.each([
+    ['a guest whose sign-in stayed at home', { scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: guest } }],
+    ['a guest', { requesterWorkAttributionV1: guest }],
+  ] as const)('is not looked for in the settings of the computer for %s, whose Session goes by its build', async (_name, person) => {
+    const session: TrackedSession = { ...selectedProviderTracked(), ...person };
+    expect(await readCurrentness(session)).toEqual({ versionState: 'current', restartUnavailableReason: null });
+    expect(await readCurrentness(session, 'generation-h')).toEqual({ versionState: 'stale', restartUnavailableReason: null });
+  });
+
+  it.each([['the owner', {}], ['the owner, by name', { requesterWorkAttributionV1: owner }]] as const)(
+    'makes the Session out of date when it is gone from the settings of %s', async (_name, person) => {
+      expect(await readCurrentness({ ...selectedProviderTracked(), ...person }))
+        .toEqual({ versionState: 'stale', restartUnavailableReason: 'unsupported_backend' });
+    });
+
+  it("lets a guest's old runner move to the new version after the computer's update", async () => {
+    const moved: string[] = [];
+    const selected = selectedProviderTracked();
+    const session: TrackedSession = { ...selected, happySessionId: 'guest-session',
+      spawnOptions: { ...selected.spawnOptions!, existingSessionId: 'guest-session' }, processCommandHash: 'hash-old',
+      processStartTimeMs: 100, processCommand: 'node /tmp/versions/0.2.10/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+      scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: guest } };
+    const outcome = await restartStaleRunnersAfterDaemonStart({
+      readSettings: async () => ({ restartSessionRunnersOnUpdate: false }), isShuttingDown: () => false, logDebug: () => {}, logWarn: () => {},
+      restart: () => ({ trackedSessions: [session], resolveAgentRuntimeCurrentness: tracked => readCurrentness(tracked),
+        currentIdentity: { status: 'known', source: 'launch_spec', comparableId: 'version:0.2.11', entrypointVersion: '0.2.11' },
+        requestRestart: async ({ sessionId }) => {
+          moved.push(sessionId);
+          return { signaled: true, completion: { ok: true } };
+        } }),
+    });
+    expect(outcome).toMatchObject({ status: 'completed', result: { results: [{ sessionId: 'guest-session', status: 'restarted' }] } });
+    expect(moved).toEqual(['guest-session']);
   });
 });

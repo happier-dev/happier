@@ -129,6 +129,8 @@ export function buildStaleSessionRunnerNoticePresentation(input: Readonly<{
     runtimeState: SessionRunnerRuntimeStateV1;
     operationStatus: StaleSessionRunnerOperationStatus | null;
     translate: StaleSessionRunnerTranslate;
+    /** A guest of the computer can't repair a runner that can't be restarted. */
+    canManageMachine: boolean;
 }>): StaleSessionRunnerNoticePresentation | null {
     if (input.runtimeState.versionState !== 'stale') return null;
 
@@ -136,6 +138,8 @@ export function buildStaleSessionRunnerNoticePresentation(input: Readonly<{
     const restartAvailable = isRestartAvailable(input.runtimeState)
         && !requiresStopAndResume(input.runtimeState, input.operationStatus);
     const restartBusy = isRestartBusy(input.runtimeState);
+    if (!input.canManageMachine && !input.operationStatus && !restartAvailable && !restartBusy
+        && !requiresStopAndResume(input.runtimeState, null)) return null;
     const labelKey = resolveBadgeLabelKey(input.runtimeState, input.operationStatus);
     const actionLabelKey = pending
         ? 'session.staleRunner.actions.restarting'

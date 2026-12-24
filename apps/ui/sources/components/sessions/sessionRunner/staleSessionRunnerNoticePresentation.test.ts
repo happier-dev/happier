@@ -51,6 +51,7 @@ describe('stale session runner notice presentation', () => {
             } : runtimeState,
             operationStatus: source === 'result' ? { kind: 'result', result: { ok: false,
                 sessionId: 's1', status: 'restart_admission_unsupported', reasonCode: 'restart_admission_unsupported' } } : null,
+            canManageMachine: true,
             translate,
         });
         expect(presentation?.banner).toMatchObject({
@@ -63,6 +64,7 @@ describe('stale session runner notice presentation', () => {
         const presentation = buildStaleSessionRunnerNoticePresentation({
             runtimeState,
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
 
@@ -87,6 +89,7 @@ describe('stale session runner notice presentation', () => {
         const first = buildStaleSessionRunnerNoticePresentation({
             runtimeState,
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
         const second = buildStaleSessionRunnerNoticePresentation({
@@ -98,6 +101,7 @@ describe('stale session runner notice presentation', () => {
                 },
             },
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
 
@@ -108,6 +112,7 @@ describe('stale session runner notice presentation', () => {
         const available = buildStaleSessionRunnerNoticePresentation({
             runtimeState,
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
         const busy = buildStaleSessionRunnerNoticePresentation({
@@ -116,6 +121,7 @@ describe('stale session runner notice presentation', () => {
                 plannedRestart: { supported: true, eligible: false, disabledReason: 'turn_in_progress' },
             },
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
 
@@ -126,6 +132,7 @@ describe('stale session runner notice presentation', () => {
         expect(buildStaleSessionRunnerNoticePresentation({
             runtimeState,
             operationStatus: { kind: 'pending' },
+            canManageMachine: true,
             translate,
         })?.banner).toEqual(expect.objectContaining({
             actionBusy: true,
@@ -135,6 +142,7 @@ describe('stale session runner notice presentation', () => {
         const busy = buildStaleSessionRunnerNoticePresentation({
             runtimeState,
             operationStatus: { kind: 'result', result: { ok: false, status: 'busy', sessionId: 's1' } },
+            canManageMachine: true,
             translate,
         });
 
@@ -147,6 +155,7 @@ describe('stale session runner notice presentation', () => {
         expect(buildStaleSessionRunnerNoticePresentation({
             runtimeState: { ...runtimeState, versionState: 'current' },
             operationStatus: null,
+            canManageMachine: true,
             translate,
         })).toBeNull();
         const busy = buildStaleSessionRunnerNoticePresentation({
@@ -155,6 +164,7 @@ describe('stale session runner notice presentation', () => {
                 plannedRestart: { supported: true, eligible: false, disabledReason: 'approval_pending' },
             },
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
         expect(busy?.banner).toEqual(expect.objectContaining({
@@ -170,6 +180,7 @@ describe('stale session runner notice presentation', () => {
                 plannedRestart: { supported: false, eligible: false, disabledReason: 'unsupported_backend' },
             },
             operationStatus: null,
+            canManageMachine: true,
             translate,
         });
         expect(unavailable?.banner).toEqual(expect.objectContaining({
@@ -178,5 +189,21 @@ describe('stale session runner notice presentation', () => {
             disabled: true,
         }));
         expect(unavailable?.statusBadge.label).toBe('session.staleRunner.status.stale');
+    });
+
+    it('says nothing to a guest of the computer who can do nothing about it', () => {
+        const show = (disabledReason: 'unsupported_backend' | 'turn_in_progress' | 'restart_admission_unsupported' | null) => (
+            buildStaleSessionRunnerNoticePresentation({
+                runtimeState: { ...runtimeState, plannedRestart: { supported: true, eligible: disabledReason === null, disabledReason } },
+                operationStatus: null,
+                canManageMachine: false,
+                translate,
+            })
+        );
+        expect(show('unsupported_backend')).toBeNull();
+        // Restarting, waiting for the turn, and stopping and resuming are theirs to do.
+        expect(show(null)?.banner.disabled).toBe(false);
+        expect(show('turn_in_progress')?.banner.body).toBe('session.staleRunner.banner.busyBody');
+        expect(show('restart_admission_unsupported')?.banner.body).toBe('session.staleRunner.banner.stopAndResumeBody');
     });
 });
