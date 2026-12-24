@@ -339,7 +339,9 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         launchEnvironment: {
           values: {
             HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
-            OPENCODE_CONFIG_CONTENT: configContent,
+            // The permission rules follow the unchanged Provider config.
+            OPENCODE_CONFIG_CONTENT: expect.stringContaining(`${configContent.slice(0, -1)},"permission":`),
+            OPENCODE_PERMISSION: expect.any(String),
           },
           unset: [],
         },
@@ -415,7 +417,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
               openai: { type: 'api', key: '  sk-openai-public\n' },
             }),
             HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
-            OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: 'gateway', enabled_providers: ['openai'] }),
+            OPENCODE_CONFIG_CONTENT: expect.stringContaining('"enabled_providers":["openai"]'),
             OPENAI_API_KEY: '',
             ANTHROPIC_API_KEY: '',
           }),

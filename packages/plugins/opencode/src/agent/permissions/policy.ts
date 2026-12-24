@@ -131,13 +131,34 @@ export function buildOpenCodeSessionScopedPermissionRuleset(
   ]);
 }
 
-export function buildOpenCodeMcpPermissionRules(
+function buildOpenCodeMcpPermissionRules(
   policy: AgentSessionOpenRequest['mcpToolPolicy'],
   servers: readonly Readonly<{ originalName?: string; projectedName: string }>[],
 ): ReadonlyArray<Readonly<{ permission: string; pattern: string; action: OpenCodePermissionValue }>> {
   return buildOpenCodeStyleMcpPermissionEntries(policy, servers).map(([permission, action]) => ({
     permission, pattern: '*', action,
   }));
+}
+
+/** The Session rules for an ACP launch, which takes them only as one object at its start. */
+export function buildOpenCodeAcpPermissions(
+  request: Pick<AgentSessionOpenRequest, 'configuration' | 'mcpServers' | 'mcpToolPolicy'>,
+): Readonly<Record<string, OpenCodePermissionValue>> {
+  const registrations = Object.entries(request.mcpServers ?? {}).map(([name, { enabledTools }]) => ({
+    originalName: name, projectedName: name, ...(enabledTools ? { enabledTools } : {}),
+  }));
+  const permissions: Record<string, OpenCodePermissionValue> = {};
+  for (const { permission, action } of buildOpenCodeSessionScopedPermissionRuleset(request.configuration?.permissionIntent.value, {
+    registrations, requiredHappierServerName: registrations.some(({ originalName }) => originalName === 'happier') ? 'happier' : null,
+  }, request.mcpToolPolicy, request.configuration)) {
+    // Rules for Happier's own tools count only under the name of a server in this launch. The rest would fill the environment.
+    if (/^happ(?:ier|y)_/.test(permission)
+      && !registrations.some(({ projectedName }) => permission.startsWith(`${sanitizeOpenCodeStyleMcpName(projectedName)}_`))) continue;
+    // The last matching rule decides, so a repeated name moves to the end.
+    delete permissions[permission];
+    permissions[permission] = action;
+  }
+  return permissions;
 }
 
 export function buildOpenCodePermissionEnv(

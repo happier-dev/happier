@@ -37,7 +37,7 @@ import { buildOpenCodeConfigLaunchEnvironment } from './server/spawnSpec.js';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../auth/services/qualifiedPurposeLaunch.js';
 import { openCodeHandoffSurface } from '../surfaces/sessions/handoff/descriptor.js';
 import { resolveOpenCodeReplayChildLaunch } from '../surfaces/sessions/fork/descriptor.js';
-import { buildOpenCodeMcpPermissionRules } from '../permissions/policy.js';
+import { buildOpenCodeAcpPermissions } from '../permissions/policy.js';
 import { canonicalizeOpenCodeProjectedMcpToolName } from './server/mcpRegistration.js';
 import { readOpenCodeServerEndpoint } from './server/endpoint.js';
 import {
@@ -108,7 +108,7 @@ function withOpenCodeConfigLaunchEnvironment<
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
-  // The ACP launch does not give OpenCode the permission mode, so nothing makes it ask the host before an unlisted tool.
+  // OpenCode 1 keeps the position of the person's own rules in its config, so a tool they allow there can stay open under a list.
   // An empty list stays open, because Happier's own text tasks and Workflow decisions arrive that way.
   if (request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length) {
     throw new PluginError({ code: 'opencode_tool_restriction_unsupported_transport',
@@ -124,12 +124,12 @@ function withOpenCodeConfigLaunchEnvironment<
     && typeof nativeModelId === 'string'
     ? { ...request, configuration: { ...configuration, model: { ...configuration.model, value: nativeModelId } } }
     : request;
-  const mcpRules = buildOpenCodeMcpPermissionRules(request.mcpToolPolicy,
-    Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })));
-  if (mcpRules.length === 0) return launchRequest;
+  // Both OpenCode versions read rules from the config. OpenCode 1 merges the variable over it, so an inherited one is emptied.
+  const permission = buildOpenCodeAcpPermissions(request);
   const values = buildOpenCodeConfigLaunchEnvironment(
-    request.launchEnvironment?.values,
-    [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }],
+    { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}' },
+    // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
+    [{ permission, agent: { build: { permission } } }],
   );
   return {
     ...launchRequest,

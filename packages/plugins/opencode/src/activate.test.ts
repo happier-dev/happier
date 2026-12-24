@@ -320,11 +320,15 @@ describe('activate', () => {
     [{ workspaceWrites: 'deny' }, 'role_policy_unenforceable'],
     [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
     [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'default', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
+    [{ permissionIntent: { value: 'default', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'ask', bash: 'ask', shell: 'ask', later_tool: 'ask' }],
+    [{ permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'deny', bash: 'deny', shell: 'deny', later_tool: 'deny' }],
+    [{ permissionIntent: { value: 'plan', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'deny', bash: 'deny', shell: 'deny', later_tool: 'deny' }],
+    [{ permissionIntent: { value: 'safe-yolo', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'allow', bash: 'ask', shell: 'ask', later_tool: 'ask' }],
     // How a Workflow decision arrives, in the mode of its step.
-    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, undefined],
+    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, undefined, { read: 'deny', edit: 'deny', later_tool: 'deny' }],
     // How Happier's own text tasks arrive, such as titles and commit messages.
-    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined],
-  ] as const)('opens detached ACP execution or refuses a restriction ACP cannot keep (%o)', async (restriction, refusal) => {
+    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined, { read: 'deny', edit: 'deny', later_tool: 'deny' }],
+  ] as const)('opens detached ACP execution with its permission rules or refuses it (%o)', async (restriction, refusal, answers = {}) => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = activation.registration('agents', 'opencode')?.factory;
     if (!factory) throw new Error('Expected OpenCode Agent factory');
@@ -339,7 +343,7 @@ describe('activate', () => {
       watch: () => ({ dispose: () => undefined }),
       dispose: vi.fn(),
     } satisfies AgentExecutionRunRuntime;
-    const openExecutionRunConversationV1 = vi.fn(async () => execution);
+    const openExecutionRunConversationV1 = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: unknown) => execution);
     const request = {
       kind: 'create',
       runId: 'opencode-run-1',
@@ -349,8 +353,9 @@ describe('activate', () => {
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options: {}, ...restriction,
         ...(restriction && 'allowedTools' in restriction ? { allowedTools: [...restriction.allowedTools] } : {}) },
+      mcpServers: { happier: { command: 'happier-mcp', ...(restriction && 'allowedTools' in restriction ? { enabledTools: [] } : {}) } },
       launchEnvironment: {
-        values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp' },
+        values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_PERMISSION: '{"*":"allow"}' },
         unset: [],
       },
     } satisfies AgentExecutionRunOpenRequest;
@@ -388,6 +393,17 @@ describe('activate', () => {
         args: ['acp'],
       }),
     }));
+    const values = openExecutionRunConversationV1.mock.calls[0]![0].launchEnvironment?.values ?? {};
+    // OpenCode 1 merges this variable over the config, so an inherited one must not reach it.
+    expect(values.OPENCODE_PERMISSION).toBe('{}');
+    // Linux starts no program with a longer variable and Provider config shares this one.
+    expect(values.OPENCODE_CONFIG_CONTENT!.length).toBeLessThan(128 * 1024 * 0.75);
+    const config = JSON.parse(values.OPENCODE_CONFIG_CONTENT!);
+    for (const rules of [config.permission, config.agent.build.permission]) {
+      // OpenCode takes the last rule whose name or wildcard matches.
+      const answer = (tool: string) => Object.entries(rules ?? {}).findLast(([name]) => name === '*' || name === tool)?.[1];
+      expect(Object.fromEntries(Object.keys(answers).map(tool => [tool, answer(tool)]))).toEqual(answers);
+    }
     await opened?.dispose();
     await activation.dispose();
   });

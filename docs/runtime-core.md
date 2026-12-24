@@ -5177,10 +5177,16 @@ while the Agent asks. The shared ACP host refuses a nonempty list with
 `acp_tool_restriction_unsupported` in full access, and in the automatic edit mode
 when the Agent declares its own mode for it. It refuses a later switch to such a
 mode too. In the other modes the Session starts and resumes; tools the Agent uses
-without asking, such as Kilo's read tools, stay available. OpenCode over ACP does
-not receive the permission mode, so it refuses a nonempty list in every mode. An
-empty list starts over ACP, because Happier's own text tasks and Workflow
-decisions run that way. Pi never asks the host, so it refuses every exclusive list.
+without asking, such as Kilo's read tools, stay available. An empty list starts
+over ACP, because Happier's own text tasks and Workflow decisions run that way.
+Pi never asks the host, so it refuses every exclusive list.
+OpenCode over ACP gets the same mode rules as a server Session, but as config at
+its start, once for all Agents and once for the default Agent `build`, whose own
+rules OpenCode reads later. In server mode the Session rules come after all of
+the person's rules. Over ACP another primary Agent with rules of its own keeps
+them, and OpenCode 1 keeps the position of the person's rules for `build`: if
+those start with `*`, tools they allow and Happier does not name stay open.
+OpenCode over ACP therefore refuses a nonempty list in every mode.
 Unsupported native surfaces refuse a confined launch rather than silently
 ignoring policy. These are source contracts, not a claim that an already-running
 daemon has loaded them; native runtime/model support must be verified at launch.

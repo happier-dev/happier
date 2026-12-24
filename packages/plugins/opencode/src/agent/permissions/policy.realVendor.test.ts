@@ -5,12 +5,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readOpenCodeCliVersionDialect, type OpenCodeServerDialect } from '../runtime/server/dialect.js';
 import { buildOpenCodeSessionMcpProjection } from '../runtime/server/mcpRegistration.js';
 import { createOpenCodeServerClient, type OpenCodeRuntimeFetch } from '../runtime/server/openCodeServerClient.js';
 import { buildOpenCodeManagedServerSpawnSpec } from '../runtime/server/spawnSpec.js';
+import { createOpenCodeAgentRuntime } from '../runtime/nativeRuntime.js';
 import { buildOpenCodeSessionScopedPermissionRuleset } from './policy.js';
 
 // Runs the installed OpenCode with the rules Happier writes, so OpenCode's own names and rule order decide.
@@ -61,15 +64,16 @@ async function readDialect(): Promise<OpenCodeServerDialect> {
   return dialect;
 }
 
-/** One yolo turn in which the model makes the named calls, whatever OpenCode offers it. */
-async function runTurn(configuration: Configuration, text: 'use the shell' | 'use a child', enabledTools?: readonly string[]) {
-  const dialect = await readDialect();
+async function createHome() {
   const home = await mkdtemp(join(tmpdir(), 'happier-opencode-policy-'));
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const directory = join(home, 'project');
   await mkdir(directory);
-  await writeFile(join(home, 'mcp.cjs'), MCP_SERVER_SCRIPT);
+  return { home, directory };
+}
 
+/** A model that makes the named calls, whatever OpenCode offers it. */
+async function startScriptedModel(dialect: OpenCodeServerDialect, text: 'use the shell' | 'use a child') {
   // OpenCode also asks for a title with the same text and no tools, so the turn's own offer is the union.
   const offered = new Set<string>();
   let turnSettled!: () => void;
@@ -106,12 +110,80 @@ async function runTurn(configuration: Configuration, text: 'use the shell' | 'us
   });
   const modelPort = await listen(model);
   cleanups.push(async () => { model.closeAllConnections(); model.close(); });
+  return { offered, settled, config: { model: 'scripted/scripted', provider: { scripted: { npm: '@ai-sdk/openai-compatible', name: 'Scripted',
+    options: { baseURL: `http://127.0.0.1:${modelPort}/v1`, apiKey: 'unused' }, models: { scripted: { name: 'Scripted', tool_call: true } } } } } };
+}
+
+/** One turn over ACP, launched as Happier launches it. Every question is answered with yes and recorded. */
+async function runAcpTurn(
+  configuration: Pick<NonNullable<AgentSessionOpenRequest['configuration']>, 'allowedTools' | 'unlistedTools'>,
+  intent: NonNullable<AgentSessionOpenRequest['configuration']>['permissionIntent']['value'],
+  ownAgentRules = false,
+) {
+  const dialect = await readDialect();
+  const { home, directory } = await createHome();
+  const { offered, config } = await startScriptedModel(dialect, 'use the shell');
+  // A person's own config that opens everything, for all Agents and for the default one. Session rules win over both on the server.
+  const open = { read: 'allow', edit: 'allow', bash: 'allow' };
+  await writeFile(join(directory, 'opencode.json'), JSON.stringify({ permission: open, ...(ownAgentRules ? { agent: { build: { permission: open } } } : {}) }));
+  let env: Readonly<Record<string, string>> = {};
+  const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' },
+    signal: new AbortController().signal });
+  await runtime.sessions!.open({ kind: 'create', sessionId: 'acp-policy', cwd: directory,
+    // Happier's own server brings hundreds of rules, which have to fit into the launch environment.
+    mcpServers: { happier: { command: process.execPath } },
+    launchEnvironment: { values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, unset: [] },
+    configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: intent, updatedAtMs: 0 }, options: {}, ...configuration } }, {
+    protocols: { acp: { open: async (request: AgentSessionOpenRequest) => {
+      env = request.launchEnvironment?.values ?? {};
+      return { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => {} };
+    } } },
+    services: { connectedAccounts: { getBinding: async () => null, 
+      watch: (_purpose: string, listener: (event: { kind: 'resync' }) => void) => { listener({ kind: 'resync' }); return { dispose() {} }; } } },
+  } as unknown as AgentSessionRuntimeContext);
+
+  const agent = spawn(openCodeBin, ['acp'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...env, PATH: process.env.PATH, HOME: home } });
+  cleanups.push(() => stop(agent));
+  let asked = 0;
+  const pending = new Map<number, { resolve: (value: { sessionId: string }) => void; reject: (error: Error) => void }>();
+  const write = (message: object) => agent.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  agent.once('exit', () => { for (const { reject } of pending.values()) reject(new Error('OpenCode stopped')); });
+  createInterface({ input: agent.stdout }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.method === 'session/request_permission') {
+      asked += 1;
+      write({ id: message.id, result: { outcome: { outcome: 'selected', optionId: 'once' } } });
+    } else if (message.method === undefined) {
+      const call = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) call?.reject(new Error(JSON.stringify(message.error)));
+      else call?.resolve(message.result);
+    }
+  });
+  let id = 0;
+  const call = (method: string, params: object) => new Promise<{ sessionId: string }>((resolve, reject) => {
+    pending.set(++id, { resolve, reject });
+    write({ id, method, params });
+  });
+  await call('initialize', { protocolVersion: 1, clientCapabilities: {} });
+  const { sessionId } = await call('session/new', { cwd: directory, mcpServers: [] });
+  await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'use the shell' }] });
+  return { asked, madeFile: existsSync(join(directory, 'made')), offered: [...offered].sort() };
+}
+
+/** One yolo turn in which the model makes the named calls. */
+async function runTurn(configuration: Configuration, text: 'use the shell' | 'use a child', enabledTools?: readonly string[]) {
+  const dialect = await readDialect();
+  const { home, directory } = await createHome();
+  await writeFile(join(home, 'mcp.cjs'), MCP_SERVER_SCRIPT);
+  const { offered, settled, config } = await startScriptedModel(dialect, text);
 
   const spec = buildOpenCodeManagedServerSpawnSpec({
     id: 'opencode-server', dialect, systemToolId: 'opencode-cli', permissionMode: 'yolo',
     workspaceWrites: configuration.workspaceWrites,
-    configParts: [{ model: 'scripted/scripted', provider: { scripted: { npm: '@ai-sdk/openai-compatible', name: 'Scripted',
-      options: { baseURL: `http://127.0.0.1:${modelPort}/v1`, apiKey: 'unused' }, models: { scripted: { name: 'Scripted', tool_call: true } } } } }],
+    configParts: [config],
   });
   if (spec.mode.kind !== 'spawn') throw new Error('Expected a spawned server');
   const portProbe = createServer();
@@ -201,5 +273,19 @@ describe.skipIf(!realVendor)('OpenCode permission rules in the installed OpenCod
 
   it('offers no tool for an empty list', async () => {
     expect(await runTurn({ allowedTools: [], unlistedTools: 'deny' }, 'use the shell', [])).toMatchObject({ madeFile: false, offered: [] });
+  }, 120_000);
+
+  it.each([
+    ['yolo', {}, { asked: 0, madeFile: true }],
+    ['default', {}, { asked: 1, madeFile: true }],
+    ['read-only', {}, { asked: 0, madeFile: false, offered: expect.arrayContaining(['read']) }],
+    ['plan', {}, { asked: 0, madeFile: false, offered: expect.arrayContaining(['read']) }],
+    ['read-only', { allowedTools: [], unlistedTools: 'deny' }, { asked: 0, madeFile: false, offered: [] }],
+  ] as const)('keeps the permission mode over ACP: %s %o', async (intent, configuration, expected) => {
+    expect(await runAcpTurn(configuration, intent)).toMatchObject(expected);
+  }, 120_000);
+
+  it('keeps Read only over ACP when the default Agent has rules of its own', async () => {
+    expect(await runAcpTurn({}, 'read-only', true)).toMatchObject({ asked: 0, madeFile: false });
   }, 120_000);
 });
