@@ -185,7 +185,11 @@ export function listApprovalArtifactIdsNeedingHydrationForSession(
     for (const artifact of artifacts) {
         if (artifact.draft === true || !artifact.isDecrypted) continue;
         if (allowedActionIds && (typeof artifact.header?.actionId !== 'string' || !allowedActionIds.has(artifact.header.actionId))) continue;
-        if (artifact.header?.kind !== 'approval_request.v1' || (!includeHydrated && artifact.body !== undefined)) continue;
+        // A contributed Action's settled failure is said from its body; a finished one says nothing more.
+        const settledTargetFailure = artifact.header?.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction
+            && (artifact.header.approvalStatus === 'failed' || artifact.header.approvalStatus === 'outcome_unknown');
+        if ((artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.builtIn && !settledTargetFailure)
+            || (!includeHydrated && artifact.body !== undefined)) continue;
         if (readApprovalArtifactProjection(artifact)?.headerReferences.some(matchesTarget)) {
             ids.push(artifact.id);
         }
@@ -238,6 +242,10 @@ export function listComposerApprovalArtifactsForSession(
     const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
     const latestSuccessByOperand = new Map<string, number>();
     const visible = listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, approval => {
+        // The person approved a contributed Action here, so its settled failure is said here too. When its window was
+        // gone or it was canceled, the press itself already said so.
+        if ('kind' in approval) return approval.execution?.ok === false
+            && approval.execution.errorCode !== 'approval_origin_unavailable' && approval.execution.errorCode !== 'approval_canceled';
         if (approval.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1 && approval.status === 'executed'
             && approval.execution?.ok === true) {
             const result = approval.execution.result;
@@ -275,7 +283,7 @@ export function listTranscriptApprovalArtifactsForSession(
 ): OpenApprovalArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];
     return listSessionApprovalArtifacts(artifacts, target, options?.knownSessionAddresses ?? [],
-        presentations.length > 0 ? (approval) => presentations.some((presents) => presents(approval)) : null)
+        presentations.length > 0 ? (approval) => !('kind' in approval) && presentations.some((presents) => presents(approval)) : null)
         .filter(isBuiltInOpenApprovalArtifactForSession);
 }
 
@@ -283,7 +291,7 @@ function listSessionApprovalArtifacts(
     artifacts: readonly DecryptedArtifact[],
     target: SessionAddress | string,
     knownSessionAddresses: readonly SessionAddress[],
-    keepsSettled: ApprovalSettledPresentation | null,
+    keepsSettled: ((approval: OpenApprovalAttentionArtifactForSession['approval']) => boolean) | null,
 ): OpenApprovalAttentionArtifactForSession[] {
     if (typeof target === 'string' && !target.trim()) return [];
     const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
@@ -303,7 +311,7 @@ function listSessionApprovalArtifacts(
         if (!admitted?.sessionEntry) return [];
         const entry = admitted.sessionEntry;
         const { approval } = entry;
-        if (approval.status === 'open' ? open === null : 'kind' in approval || !keepsSettled?.(approval)) return [];
+        if (approval.status === 'open' ? open === null : !keepsSettled?.(approval)) return [];
         return [entry];
     });
 }

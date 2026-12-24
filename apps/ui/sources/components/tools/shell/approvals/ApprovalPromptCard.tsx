@@ -297,6 +297,15 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             {...automaticChecksPresentation} failureReason={failure?.reason ?? null}
             onOpenRoute={openChecksRoute} testID="approval-prompt-automatic-checks" />
     ) : null;
+    const { dismiss: dismissFailure } = useFailedApprovalDismissal();
+    const settledFailure = failure !== null && props.approval.status !== 'open';
+    const settledChrome = settledFailure ? {
+        title: props.approval.status === 'outcome_unknown' ? t('automations.detail.runMeta.dispatchState.outcomeUnknown')
+            : t(props.approval.execution?.effectAttempted === false ? 'approvals.failureNotRun' : 'approvals.failureNamed',
+                { action: target.actionTitle ?? title }),
+        titleNumberOfLines: 1, subtitle: null, tone: 'danger' as const, icon: 'warning-circle' as const,
+        headerAccessory: <ApprovalDecisionFooter isDeciding={false} onDismiss={() => dismissFailure(props.artifact.id)} />,
+    } : null;
     const decisionFooter = (
         <ApprovalDecisionFooter
             approveHidden={cannotRun !== null}
@@ -320,6 +329,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             title={title}
             subtitle={target.detail ?? props.approval.detail}
             subtitleNumberOfLines={2}
+            {...settledChrome}
             footer={props.approval.status === 'open' && !decisionRecorded ? (requesterDecision.withheld ? (
                 <Text testID="approval-prompt-requester-waiting" style={styles.previewText}>
                     {requesterDecision.waitingText}
@@ -347,7 +357,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             {/* A card is not a page section, wherever it sits: its disclosures stay the inline toggle. */}
             <ItemGroupRowPositionBoundary>
                 {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
-                {actionFields.rows.length > 0 ? (
+                {/* A settled live-only request keeps no operands. */}
+                {actionFields.rows.length > 0 && !(settledFailure && props.approval.input === null) ? (
                     <ActionApprovalFieldsCard presentation={actionFields} databaseTarget={databaseTarget} serverId={approvalHome.serverId}
                         collapsed={(props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
                 ) : null}

@@ -25,6 +25,37 @@ export function projectDatabaseReadAccessCreateApprovalRecoveryV1(
     return parsed.success ? { details: parsed.data } : {};
 }
 
+const databaseChangeNotAppliedDetailsSchema = createStoredReadSchema(z.strictObject({ databaseChange: z.literal('not_applied') }));
+const returnedDatabaseFailureSchema = z.looseObject({
+    ok: z.literal(false), status: z.string(), code: z.string().check(z.minLength(1)), reason: z.optional(z.string()),
+    cause: z.optional(z.looseObject({ source: z.string(), code: z.string(), message: z.string() })),
+});
+
+/** The stored proof that an approved database change left nothing behind. */
+export function readDatabaseChangeNotAppliedV1(details: unknown) {
+    return databaseChangeNotAppliedDetailsSchema.safeParse(details).data;
+}
+
+/**
+ * A database Action returns its refusal as a result, so its approval would read as done. This names that result as the
+ * failure it is. The operation owner rolls a refused row edit back; refused SQL is proven undone only by a PostgreSQL
+ * SQLSTATE, because MySQL commits some statements on their own.
+ */
+export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, input: unknown, value: unknown):
+    Readonly<{ errorCode: string; error: string; details?: Readonly<{ databaseChange: 'not_applied' }> }> | undefined {
+    if (!database.isDatabaseActionIdV1(qualifiedActionId)) return undefined;
+    const parsed = returnedDatabaseFailureSchema.safeParse(value);
+    if (!parsed.success) return undefined;
+    const { status, code, reason, cause } = parsed.data;
+    if (status === 'outcome_unknown') return { errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+    const refused = !cause || cause.source === 'engine';
+    const notApplied = qualifiedActionId === database.DATABASE_EDITS_APPLY_ACTION_ID_V1 ? refused
+        : qualifiedActionId === database.DATABASE_STATEMENT_RUN_ACTION_ID_V1 && readRecord(input).mode === 'write'
+            && refused && cause !== undefined && /^[0-9A-Z]{5}$/u.test(cause.code);
+    return { errorCode: code, error: cause?.message || reason || code,
+        ...(notApplied ? { details: { databaseChange: 'not_applied' as const } } : {}) };
+}
+
 type Metadata = Pick<PluginActionContributionV2,
     'title' | 'description' | 'dangerLevel' | 'readOnly' | 'changesAccount' | 'returnsContent' | 'placementBindings' | 'confirmation' | 'confirmationWhen'
     | 'approvalScope' | 'approvalInputCustody' | 'secretInputPaths' | 'operation'> & Readonly<{

@@ -167,6 +167,36 @@ describe('listOpenApprovalArtifactsForSession', () => {
         expect(listOpenApprovalArtifactsForSession([stored], { serverId: 'server-a', sessionId: 'session-2' })).toEqual([]);
     });
 
+    it('keeps a contributed Action whose approved effect failed in its Session, also after a reload', () => {
+        const settled = (status: 'failed' | 'executed', sessionId = 'session-1', errorCode = 'database_engine_error') => TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent',
+            qualifiedActionId: 'happier.database/actions/edits/apply', input: {},
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                serverId: 'server-a', sessionId, actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Apply these database changes?', decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: status === 'failed'
+                ? { executedAtMs: 3, ok: false, errorCode, error: errorCode }
+                : { executedAtMs: 3, ok: true, effectAttempted: true },
+        });
+        const stored = (id: string, request: ReturnType<typeof settled>) =>
+            artifact(id, buildTargetActionApprovalArtifactHeaderV1(request), request);
+        const target = { serverId: 'server-a', sessionId: 'session-1' };
+        const rows = [stored('failed', settled('failed')), stored('landed', settled('executed')),
+            stored('elsewhere', settled('failed', 'session-2')),
+            // The press itself already said that its window is gone.
+            stored('window-gone', settled('failed', 'session-1', 'approval_origin_unavailable'))];
+        const options = { settledPresentations: COMPOSER_SETTLED_APPROVAL_PRESENTATIONS };
+        expect(listComposerApprovalArtifactsForSession(rows, target, options).map(entry => entry.artifact.id)).toEqual(['failed']);
+        expect(listOpenApprovalArtifactsForSession(rows, target)).toEqual([]);
+        // A reload has the headers only: the failed one asks for its body, a landed change does not.
+        const headers = rows.slice(0, 3).map(row => ({ ...row, body: undefined }));
+        expect(listApprovalArtifactIdsNeedingHydrationForSession(headers, target, [])).toEqual(['failed']);
+    });
+
     it.each([12, 139])('checks Home membership once per candidate on arrival among %i retained approvals', (retainedCount) => {
         const target = { serverId: 'server-a', sessionId: 'membership-cost-session' };
         const stored = (id: string) => {

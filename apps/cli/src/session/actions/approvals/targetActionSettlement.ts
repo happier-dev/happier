@@ -3,7 +3,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
-import { projectDatabaseReadAccessCreateApprovalRecoveryV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { projectDatabaseReadAccessCreateApprovalRecoveryV1, projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 
 /** Unknown means an effect may have happened; it never grants another execution. */
 export function targetActionOutcomeUnknown(request: TargetActionApprovalRequestV1, now = Date.now()): TargetActionApprovalRequestV1 {
@@ -51,7 +51,8 @@ export async function settleTargetActionExecution(input: Readonly<{
   executedAtMs: number;
 }>): Promise<ActionExecuteResult> {
   const { request, result, operationCredentialUses, persist, executedAtMs } = input;
-  const execution = result.ok ? { ok: true, result: result.result }
+  const returned = result.ok ? projectReturnedDatabaseFailureV1(request.qualifiedActionId, request.input, result.result) : undefined;
+  const execution = returned ? { ok: false, ...returned } : result.ok ? { ok: true, result: result.result }
     : { ok: false, errorCode: result.errorCode, error: result.error,
         ...(result.requestId === undefined ? {} : { requestId: result.requestId }),
         ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),

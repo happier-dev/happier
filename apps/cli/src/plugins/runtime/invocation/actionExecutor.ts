@@ -30,6 +30,7 @@ import type {
   TargetActionHostAccessRequest,
 } from '../hostAccess/resolve';
 import type { PluginInvocationServiceBinding } from './services/types';
+import { projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { readTargetActionDiagnosticConfidentiality } from './diagnostics';
 import { projectTargetActionFailure, readTargetActionProjectionCollapseCause, type TargetActionExecutionResult } from '@happier-dev/cli-common/plugins/registration';
 import { projectContributedActionFailure } from './actions/contributedActionFailure';
@@ -432,7 +433,18 @@ export function createTargetActionExecutor(deps: Readonly<{
           // The caller can receive private operands. The approval Artifact
           // gets the result only when those operands were absent.
           const resultIsPrivate = deps.hostConsumesExecutedValue || deps.rawDiagnosticConfidentiality?.paths.length;
-          const execution = publicResult.status === 'executed'
+          // A database refusal is a returned value. It keeps its reason under the redaction every failure gets.
+          const returned = publicResult.status === 'executed' && action
+            ? projectReturnedDatabaseFailureV1(action.qualifiedId, action.input, publicResult.value) : undefined;
+          const refusal = returned && action ? projectTargetActionFailure(
+            { status: 'failed', code: returned.errorCode, message: returned.error },
+            redactFailureText ? value => redactFailureText(action, value) : undefined,
+            { input: action.input, secretInputPaths: action.secretInputPaths ?? [], rawConfidentiality: deps.rawDiagnosticConfidentiality },
+          ) : undefined;
+          const execution = returned && refusal?.status === 'failed'
+            ? { ok: false as const, errorCode: refusal.code, error: refusal.message,
+                ...(returned.details ? { details: returned.details } : {}) }
+            : publicResult.status === 'executed'
             ? { ok: true as const, ...(resultIsPrivate ? {} : { result: publicResult.value }) }
             : projectContributedActionFailure({ ...publicResult, errorCode: publicResult.code, error: publicResult.message });
           try {

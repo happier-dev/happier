@@ -59,7 +59,7 @@ export function useTargetActionApprovalPresentation(
             title: localize(identity.pluginId, action.title),
             detail: presentPluginActionApprovalDescription(action.description === undefined ? null : localize(identity.pluginId, action.description)),
         };
-        return { undeclared, decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
+        return { undeclared, actionTitle: localize(identity.pluginId, action.title), decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
             draftInput: draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : undefined };
     }, [localize, projection, request]);
     const requests = React.useMemo(() => (review?.fields ?? []).flatMap(field =>
@@ -82,5 +82,5 @@ export function useTargetActionApprovalPresentation(
             },
         };
     }, [resolveOptions, review]);
-    return { fieldPresentation, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
+    return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }

@@ -2,7 +2,8 @@ import { createTargetActionExecutor } from '@/plugins/runtime/invocation/actionE
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { readTargetActionDiagnosticConfidentiality } from '@happier-dev/cli-common/plugins/registration';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { settleTargetActionExecution } from './targetActionSettlement';
+import { DATABASE_EDITS_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { persistTargetActionReceipt, settleTargetActionExecution } from './targetActionSettlement';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -163,6 +164,56 @@ it.each(['opened', 'spawnRefused', 'privateResult'] as const)('retains the live 
   });
   expect(buildActionExecuteResultFromRecordedApprovalExecution(replay!)).toMatchObject(expected);
   if (outcome === 'opened') expect(replay!.execution).toEqual(stored!.execution);
+});
+
+it.each([
+  { name: 'engine refusal', value: { ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine', code: '23514',
+    message: 'violates check constraint "orders_status_check"', statementIndex: 0 } },
+    execution: { ok: false, errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
+      details: { databaseChange: 'not_applied' } }, status: 'failed' },
+  { name: 'row conflict', value: { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'row_changed' },
+    execution: { ok: false, errorCode: 'database_edit_conflict', details: { databaseChange: 'not_applied' } }, status: 'failed' },
+  { name: 'refusal quoting a private value', value: { ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine',
+    code: '22P02', message: 'invalid input: "private-value"' } },
+    execution: { ok: false, errorCode: 'database_engine_error', details: { databaseChange: 'not_applied' } }, status: 'failed' },
+  // A lost COMMIT may have landed: it never says that nothing changed.
+  { name: 'lost commit', value: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' },
+    execution: { ok: false, errorCode: 'approval_execution_outcome_unknown' }, status: 'outcome_unknown' },
+])('records an approved database change that the database did not apply: $name', async ({ value, execution, status }) => {
+  const input = { relation: { name: 'orders' }, changes: [{ kind: 'update', key: [{ value: { value: 'private-value' } }] }] };
+  const secretInputPaths = ['changes.[].key.[].value.value'];
+  const receipts: Array<Readonly<{ artifactId: string; execution: unknown }>> = [];
+  const request = TargetActionApprovalRequestV1Schema.parse({
+    v: 1, kind: 'plugin_target_action', status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: DATABASE_EDITS_APPLY_ACTION_ID_V1,
+    input: {}, sourceCustody: { kind: 'development', registeredRootId: 'database-root' },
+    policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Apply',
+    decision: { kind: 'approve', decidedAtMs: 2 },
+  });
+  let stored = request;
+  const executor = createTargetActionExecutor({
+    resolve: () => ({ qualifiedId: DATABASE_EDITS_APPLY_ACTION_ID_V1, pluginId: 'happier.database', localId: 'edits/apply', occurrenceId: 'database',
+      sourceCustody: { kind: 'development', registeredRootId: 'database-root' }, dangerLevel: 'writesRemote', scopes: ['global'], surfaces: ['agent'],
+      hostAccess: [], input, secretInputPaths, accountId: 'owner', policyFingerprint: 'a'.repeat(64), confirmation: { title: 'Apply' } }),
+    resolveHostBinding: async action => ({ action, serviceBinding: createUnavailablePluginInvocationServiceBinding(action.occurrenceId, 'database-binding') }),
+    resolveAuthorizationFacts: () => ({ generation: { targetGeneration: 'database', desiredGeneration: 'database', appliedGeneration: 'database' },
+      resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+    rawDiagnosticConfidentiality: readTargetActionDiagnosticConfidentiality(input, secretInputPaths),
+    redactFailureText: (_action, text) => text.replaceAll('private-value', '[REDACTED]'),
+    requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint, artifactId: 'edit', settleExecution: async receipt => {
+      receipts.push(receipt);
+      await persistTargetActionReceipt({ request, execution: receipt.execution, executedAtMs: 3,
+        write: async next => { stored = TargetActionApprovalRequestV1Schema.parse(next); return true; } });
+    } }),
+    invoke: async () => ({ status: 'executed', value }),
+  });
+  // The Agent keeps the exact result; the person's record says that the change did not land.
+  await expect(executor.execute({ pluginId: 'happier.database', localId: 'edits/apply', input, surface: 'agent' }))
+    .resolves.toMatchObject({ status: 'executed', value: { ok: false, code: value.code } });
+  expect(receipts).toHaveLength(1);
+  expect(stored).toMatchObject({ status, execution });
+  expect(JSON.stringify(stored)).not.toContain('private-value');
+  if (status === 'outcome_unknown') expect(stored.execution).not.toHaveProperty('details');
 });
 
 it('retains a contributed refusal cause and effect evidence through settlement and public receipt reads', async () => {

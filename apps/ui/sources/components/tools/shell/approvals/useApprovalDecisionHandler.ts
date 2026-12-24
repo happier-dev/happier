@@ -7,6 +7,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import type { ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDatabaseChangeNotAppliedV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import type { ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1} from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalExecutionV1Schema, isApprovalRequestV2TerminalStatus, LIVE_CLI_APPROVAL_DECIDE_METHOD, resolveApprovalExecutor, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -115,7 +116,14 @@ export function presentApprovalFailure(
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
-    if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
+    if (code === 'review_comment_conflict' || code === 'database_edit_conflict') return { reason: t('approvals.conflictFailure'), code };
+    // The database's own words, and that nothing changed only where the record proves it.
+    if (typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
+        && !/^[a-z][a-z0-9_]*$/.test(error.error)) {
+        const notApplied = 'details' in error && readDatabaseChangeNotAppliedV1(error.details) !== undefined;
+        if (notApplied) return { reason: `${error.error}\n${t('plugins.database.console.nothingChanged')}`, code: diagnosticCode };
+        if (code === 'database_engine_error' || code === 'database_transport_error') return { reason: error.error, code };
+    }
     // The approved plugin change never reached the Machine's plugin service; the code stays in Technical details.
     if (code === 'plugin_change_daemon_unavailable') return { reason: t('approvals.pluginChangeDaemonUnavailable'), code };
     if (typeof error === 'object' && error !== null && 'details' in error) {

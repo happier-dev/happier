@@ -1028,9 +1028,11 @@ describe('ApprovalPromptCard', () => {
             approval={approval} sessionId="session-1" canApprove chrome="inline"
         />, createApprovalTestSource());
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('Update this lead’s stage?');
-        // The card says what the press does, in the author's words, never the Action's id.
-        expect(screen.getTextContent()).toContain('The lead moves in your pipeline.');
+        // The card says what the press does, in the author's words, never the Action's id; a failure says that it failed.
+        for (const asked of ['Update this lead’s stage?', 'The lead moves in your pipeline.']) {
+            if (status === 'open') expect(screen.getTextContent()).toContain(asked);
+        }
+        if (status === 'failed') expect(screen.getTextContent()).toContain('approvals.failureNamed');
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'detached UI') {
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
@@ -1043,6 +1045,42 @@ describe('ApprovalPromptCard', () => {
             expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
             expect(screen.getTextContent()).not.toContain('approval_execution_failed');
         }
+    });
+
+    it.each([
+        { name: 'engine refusal', execution: { errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
+            details: { databaseChange: 'not_applied' } },
+            says: ['violates check constraint "orders_status_check"', 'plugins.database.console.nothingChanged'], never: [] },
+        // MySQL SQL may have committed part of its statements: the reason alone, never "Nothing was changed".
+        { name: 'refusal without proof', execution: { errorCode: 'database_engine_error', error: 'Unknown column' },
+            says: ['Unknown column'], never: ['plugins.database.console.nothingChanged'] },
+        { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row',
+            details: { databaseChange: 'not_applied' } },
+            says: ['The edit did not affect exactly one row', 'plugins.database.console.nothingChanged'], never: ['approvals.failureNoReason'] },
+        { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed', details: { databaseChange: 'not_applied' } },
+            says: ['approvals.conflictFailure'], never: ['row_changed'] },
+    ])('says on the approved card why a database change did not land: $name', async ({ execution, says, never }) => {
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'failed', createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: 'happier.database/actions/edits/apply', input: null,
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            summary: 'Apply these database changes?', decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: false, ...execution },
+        });
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'database-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'failed', sessionId: 'session-1', serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+        const reason = screen.findByTestId('approval-prompt-execution-failure');
+        expect(reason).toBeTruthy();
+        const said = screen.getTextContent();
+        for (const text of says) expect(said).toContain(text);
+        for (const text of never) expect(said).not.toContain(text);
+        expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
+        expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
     });
 
     it.each([
