@@ -153,8 +153,8 @@ describe('resolveAndroidScrcpyServerArtifact', () => {
         expect(files).toEqual(expect.arrayContaining([
             'assets/android/scrcpy-server',
             'assets/android/scrcpy-server/**',
-            'assets/ios/simulator-helper',
-            'assets/ios/simulator-helper/**',
+            'assets/ios/producer',
+            'assets/ios/producer/**',
         ]));
     });
 
