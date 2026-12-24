@@ -2,6 +2,7 @@ import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -16,7 +17,17 @@ describe('ShareConnectedPeoplePrompt', () => {
         const screen = await renderScreen(<ShareConnectedPeoplePrompt host={SHARE_SHEET_HOST} testID="share-directory-empty" />);
         expect(screen.getTextContent()).toContain('shareSheet.noConnectedPeople');
         await screen.pressByTestIdAsync('share-directory-empty-find-friends');
-        expect(routerPush).toHaveBeenCalledWith('/friends');
+        expect(routerPush.mock.calls[0]?.[0]).toBe('/friends');
+        await screen.unmount();
+    });
+
+    it('sets the share dialog it sits in aside for the page it opens', async () => {
+        const willNavigate = vi.fn();
+        const screen = await renderScreen(<ModalRoutePresentationContext.Provider value={{ willNavigate }}>
+            <ShareConnectedPeoplePrompt host={SHARE_SHEET_HOST} testID="share-directory-empty" />
+        </ModalRoutePresentationContext.Provider>);
+        await screen.pressByTestIdAsync('share-directory-empty-find-friends');
+        expect(willNavigate).toHaveBeenCalledWith('/friends');
         await screen.unmount();
     });
 });

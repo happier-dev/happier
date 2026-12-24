@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useRouter } from 'expo-router';
 import type { ShareSheetHost, SharePrincipalPresentation } from '@happier-dev/plugin-ui/components';
 import { SelectionList, createDefaultDynamicSectionCache } from '@/components/ui/selectionList';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -17,6 +16,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useSharePresentationHost, useShareGrantRowPresentation, ShareSheetButton } from './sharePresentationHost';
@@ -94,7 +94,7 @@ function ShareSheetList(props: React.ComponentProps<ShareSheetHost['List']>) {
     return <SelectionList {...props} roster={props.inputPlacement === 'field'} dynamicSectionCache={dynamicSectionCache} />;
 }
 function ConnectedPeoplePrompt(props: React.ComponentProps<ShareSheetHost['ConnectedPeoplePrompt']>) {
-    const router = useRouter();
+    const router = useDestinationRouter();
     return <SurfaceStateCard testID={props.testID} kind="empty" size="line" title={props.title}
         action={{ label: props.actionLabel, testID: `${props.testID}-find-friends`, onPress: () => router.push('/friends') }} />;
 }
