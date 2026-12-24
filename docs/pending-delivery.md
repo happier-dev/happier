@@ -23,10 +23,7 @@ that is stopping. If the start fails, the person reads the cause beside their
 waiting message. A message sent while the Guard stops such a Session, but the
 composer still shows it as running, asks for no start: the daemon can't ask again
 in that person's name, so the message stays queued with **Process when online**.
-Known gap: for a guest with an encrypted Account, a composer message to a stopped
-Session is accepted and queued but doesn't start the Session yet.
-An API token's Send to a
-stopped Session is refused by the daemon before it opens the request, with
+An API token's Send to a stopped Session is refused by the daemon before it opens the request, with
 `requester_account_material_unavailable` and the
 `session_runs_without_requester_sign_in` reason. An explicit Queue stays in
 Pending and starts nothing.

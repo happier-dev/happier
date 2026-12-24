@@ -50,6 +50,7 @@ import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelop
 import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole, requiresDirectMachineContentGrant, buildDirectGrantRoles } from './machineRole';
+import type { MachinePermissionFacts } from './machineRole';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
@@ -249,14 +250,14 @@ async function machineRolesInTx(tx: Tx, rows: readonly Parameters<typeof readMac
 
 /** What a guest's daemon check compares with the owner's signed share. Stamps are strict, so a computer that
  * doesn't publish this capability gets the stamp it already knows. The owner's own stamp never carries it. */
-function projectOwnerShareFacts(row: MachineFacts, actorAccountId: string, role: MachineAccessRoleV1, encryptionMode: 'plain' | 'e2ee') {
+function projectOwnerShareFacts(row: MachineAdmissionRow, actorAccountId: string, role: MachineAccessRoleV1, encryptionMode: 'plain' | 'e2ee') {
     if (row.accountId === actorAccountId
         || !supportsMachineOperationProtocolCapabilityV1(row.operationProtocolCapabilities, 'ownerShareAdmission')) return {};
     return { ...projectAdmittedDirectTeamIds(row, actorAccountId, role),
         ...(encryptionMode === 'e2ee' ? { metadataVersion: row.metadataVersion } : {}) };
 }
 
-function projectAdmittedDirectTeamIds(row: MachineFacts, actorAccountId: string, role: MachineAccessRoleV1) {
+function projectAdmittedDirectTeamIds(row: MachineAdmissionRow, actorAccountId: string, role: MachineAccessRoleV1) {
     if (row.kind !== 'persistent' || row.teamGrants.length + row.groupGrants.length === 0) return {};
     const teamIds = new Set<string>();
     for (const contribution of contributions(row)) {
@@ -554,10 +555,12 @@ async function readRecipientAccessMaterialsInTx(tx: Tx, targets: readonly Machin
     return materials;
 }
 
-type MachineAccessFactInput = Pick<MachineFacts,
+type MachineGrantFacts = Pick<MachinePermissionFacts, 'grants' | 'accountGrants' | 'teamGrants' | 'groupGrants'>;
+type MachineAdmissionRow = MachineResourceFacts & MachineGrantFacts;
+type MachineAccessFactInput = Pick<MachineResourceFacts,
     'id' | 'kind' | 'accountId' | 'accessClass' | 'installationId' | 'active' | 'lastActiveAt' | 'revokedAt' | 'replacedByMachineId'
     | 'metadata' | 'metadataBytes' | 'daemonState' | 'daemonStateBytes' | 'dataEncryptionKey'
-    | 'account' | 'managedResource' | 'grants' | 'accountGrants' | 'teamGrants' | 'groupGrants'>;
+    | 'account' | 'managedResource'> & MachineGrantFacts;
 
 async function accessFromFactsInTx(tx: Tx, row: MachineAccessFactInput, actorAccountId: string,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
@@ -1000,9 +1003,14 @@ export async function resolveMachineTargetAdmissionsInTx(tx: Tx, targets: readon
     } else for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
         rows.push(...await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(MACHINE_RESOURCE_FACTS_SELECT) }));
     }
-    const facts = new Map(rows.map(row => [row.id, { ...row, grants: [], ...projectResourceGrantRows([]) }]));
     const accountIds = [...new Set(targets.map(target => target.actorAccountId))];
-    const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds, accountIds });
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accountIds);
+    const roles = projectMachineRoles(graph, accountIds);
+    // Encrypted Machines also need the grants themselves, not only the role they lead to.
+    const facts = new Map(rows.flatMap(row => {
+        const permission = graph.get(row.id);
+        return permission ? [[row.id, { ...permission, ...row }] as const] : [];
+    }));
     const encrypted = targets.filter(target => {
         const row = facts.get(target.machineId);
         return row && row.accountId !== target.actorAccountId && resourceMode(row) === 'e2ee'
@@ -1295,17 +1303,17 @@ export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineA
     }
     return machineAdmissionFromFactsWithRoleInTx(tx, row ? { ...row, ...projectResourceGrantRows(row.grants) } : null, input);
 }
-function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
+function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: never }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
     postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission>;
-function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
+function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
     postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
-async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
+async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,

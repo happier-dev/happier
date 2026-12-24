@@ -14,7 +14,7 @@ import { createFakeSocket, createSocketRoomDiscoveryHarness } from '@/app/api/te
 import { observeMachineAliveFromSocket } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, removeMachineAccessGrantInTx, resolveCurrentMachineRecipientAccountIdsInTx,
+import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx, removeMachineAccessGrantInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachinePrincipalAccessForMachinesInTx, listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerManagedMachineRoutes } from './managedRoutes';
@@ -336,6 +336,11 @@ describe('managed guest grants and controller Manage', () => {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId: controller.id, principal: { kind: 'account', accountId: stranger.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         const access = () => inTx(tx => resolveMachineAccessInTx(tx, { actorAccountId: stranger.id, machineId: guest.id }));
+        // Queued work asks for several targets at once and has to get the answer a single request gets.
+        const queuedWork = () => inTx(tx => resolveMachineTargetAdmissionsInTx(tx, [
+            { actorAccountId: creator.id, machineId: guest.id },
+            { actorAccountId: stranger.id, machineId: guest.id },
+        ]));
         expect(controller.accountId).not.toBe(creator.id);
         const birth = { homeId, managedId: row.id, controller: { machineId: controller.id, installationId: controller.installationId! } };
         expect(await inTx(tx => validateManagedCreationBirthInTx(tx, {
@@ -348,6 +353,7 @@ describe('managed guest grants and controller Manage', () => {
         expect(await access()).toMatchObject({ accessState: 'refused', reason: 'machine_owner_share_required', canPrepareKeys: false });
         expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: stranger.id, machineId: guest.id })))
             .toMatchObject({ kind: 'denied', code: 'machine_owner_share_required' });
+        expect(await queuedWork()).toMatchObject([{ kind: 'admitted' }, { kind: 'denied', code: 'machine_owner_share_required' }]);
         const readCensus = () => inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: creator.id, machineId: guest.id }));
         expect(await readCensus()).toMatchObject({ recipients: [] });
         const ownerOpening = await inTx(tx => readAccessibleMachineOpeningsInTx(tx, {
@@ -372,6 +378,7 @@ describe('managed guest grants and controller Manage', () => {
             recipientKeyEnvelopes: [tuple] };
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ appliedRecipientAccountIds: [stranger.id] });
         expect(await access()).toMatchObject({ role: 'use', accessState: 'ready' });
+        expect(await queuedWork()).toMatchObject([{ kind: 'admitted', role: 'manage' }, { kind: 'admitted', role: 'use' }]);
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: creator.id,
             machineId: guest.id, principal, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         expect(await inTx(tx => listMachineAccessGrantsInTx(tx, { actorAccountId: stranger.id, machineId: guest.id })))
@@ -381,6 +388,7 @@ describe('managed guest grants and controller Manage', () => {
             .toMatchObject({ kind: 'refused', code: 'machine_owner_share_required' });
         await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: creator.id, machineId: guest.id, principal }));
         expect(await access()).toMatchObject({ accessState: 'refused', reason: 'machine_owner_share_required' });
+        expect(await queuedWork()).toMatchObject([{ kind: 'admitted' }, { kind: 'denied', code: 'machine_owner_share_required' }]);
         expect(await readCensus()).toMatchObject({ recipients: [] });
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ kind: 'refused', code: 'access_denied' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: guest.id, recipientAccountId: custodian.id } })).toBe(0);

@@ -22,7 +22,7 @@ export const MACHINE_PERMISSION_FACTS_SELECT = {
     ...machineGrantRelationsSelect(),
 } as const;
 type MachinePermissionRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_PERMISSION_FACTS_SELECT }>;
-type MachinePermissionFacts = MachinePermissionRow & ReturnType<typeof projectResourceGrantRows<MachinePermissionRow['grants'][number]>>;
+export type MachinePermissionFacts = MachinePermissionRow & ReturnType<typeof projectResourceGrantRows<MachinePermissionRow['grants'][number]>>;
 
 export function buildMachineActorPermissionFactsSelect(actorAccountId: string) {
     return { ...MACHINE_PERMISSION_FACTS_SELECT, ...machineGrantRelationsSelect(actorAccountId) } as const;
