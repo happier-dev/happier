@@ -607,7 +607,9 @@ it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
     const scope = compatibility.result.confirmationScope;
     catalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
         ...providerSettings,
-        accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
+        // On another person's Machine only the requester's grant for that Machine counts.
+        machineGrants: [{ v: 1, connectionId, machineId: 'machine', confirmedAt: 1,
+            endpointSetFingerprint: resolved.record.endpointSetFingerprint,
             connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint }],
         experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey, confirmedAt: 1,
             modelId: scope.kind === 'connection' ? null : scope.modelId,
