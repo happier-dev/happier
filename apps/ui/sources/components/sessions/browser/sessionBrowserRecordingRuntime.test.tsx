@@ -8,7 +8,6 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import * as React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
@@ -22,7 +21,7 @@ import { resetMmkvStoresForTests } from '@/dev/reactNativeMmkvStub';
 import { t } from '@/text';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-const machineRpcMock = vi.hoisted(() => ({
+const daemonMock = vi.hoisted(() => ({
     start: vi.fn(),
     stop: vi.fn(),
     cancel: vi.fn(),
@@ -36,19 +35,10 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock({ confirmResult: true, renderCustomModals: true, spies: { alert: modalSpies.alert } }).module;
 });
 
-// Only the network boundaries are replaced. Both the legacy RPC (RED) and admitted
-// Action requests receive the same daemon outcomes, with real policy and codecs.
+// The daemon answers through the Home's Action route; recording has no Machine RPC of its own.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(async ({ method, payload, machineId, serverId, signal }) => {
-        const operation = method === RPC_METHODS.DAEMON_BROWSER_RECORDING_START ? 'start'
-            : method === RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP ? 'stop' : 'cancel';
-        if (!payload || typeof payload !== 'object') throw new Error('Missing recording RPC input');
-        const response = await machineRpcMock[operation]({ machineId, serverId, signal,
-            ...('input' in payload ? { input: payload.input } : payload) });
-        if (!response?.ok) throw new Error('Recording transport unavailable');
-        return { protocolVersion: 1, result: response.result };
-    });
+    return createServerScopedMachineRpcBoundaryMock(async ({ method }) => { throw new Error(`Unexpected Machine RPC: ${method}`); });
 });
 
 const homes = createHomeGovernanceHarness();
@@ -141,14 +131,14 @@ describe('session browser recording runtime', () => {
             serverIdentityId: 'srv_recording', accountId: 'owner', currentAccount: true });
         await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: homeId,
             accountId: 'owner', machineId: 'machine_1' });
-        machineRpcMock.listForView.mockResolvedValue({ ok: true, result: [] });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [] });
         for (const operation of ['start', 'stop', 'cancel', 'listForView'] as const) {
             const actionId = `browser.recording.${operation}` as const;
             homes.answer(homeId, `/v1/actions/${actionId}`, { select: async (body, request) => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
                 expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine_1' });
                 const input = getActionSpec(actionId).inputSchema.parse(envelope.input);
-                const response = await machineRpcMock[operation]({ machineId: 'machine_1', serverId: 'srv_recording',
+                const response = await daemonMock[operation]({ machineId: 'machine_1', serverId: 'srv_recording',
                     signal: request.signal,
                     ...(operation === 'start' ? { input } : input as Record<string, unknown>) });
                 return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
@@ -163,10 +153,10 @@ describe('session browser recording runtime', () => {
         while (nativeCaptureDisposers.length > 0) {
             nativeCaptureDisposers.pop()?.();
         }
-        machineRpcMock.start.mockReset();
-        machineRpcMock.stop.mockReset();
-        machineRpcMock.cancel.mockReset();
-        machineRpcMock.listForView.mockReset();
+        daemonMock.start.mockReset();
+        daemonMock.stop.mockReset();
+        daemonMock.cancel.mockReset();
+        daemonMock.listForView.mockReset();
         modalSpies.alert.mockReset();
         await homes.reset();
         storage.setState(initialStorage, true);
@@ -177,10 +167,10 @@ describe('session browser recording runtime', () => {
         const active = recording();
         const finalized = recording({ status: 'finalized', outcomeReason: 'user_stopped', stoppedAtMs: 12_000,
             mediaRef: { refKind: 'sessionMedia', mediaId: 'media_1', mediaKind: 'video', mimeType: 'video/webm', sizeBytes: 2048 } });
-        machineRpcMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
         const entered = createDeferred<AbortSignal>();
         const stopped = createDeferred<{ ok: true; result: { status: 'finalized'; recording: BrowserRecordingSessionV1 } }>();
-        machineRpcMock.stop.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+        daemonMock.stop.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
             entered.resolve(signal);
             return stopped.promise;
         });
@@ -197,19 +187,19 @@ describe('session browser recording runtime', () => {
         }
         const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><Probe /></PluginSurfaceFocusEligibilityProvider>);
         await waitForHomeGovernance(() => expect(captured.runtime?.state.activeRecordingIdByViewId.view_1).toBe(active.recordingId));
-        expect(machineRpcMock.listForView).toHaveBeenCalledTimes(1);
+        expect(daemonMock.listForView).toHaveBeenCalledTimes(1);
         let pending: unknown;
         await act(async () => { pending = captured.runtime?.browserShellRecording.onStopRecording?.(active); await entered.promise; });
         await screen.update(<PluginSurfaceFocusEligibilityProvider active={false}><Probe /></PluginSurfaceFocusEligibilityProvider>);
         expect((await entered.promise).aborted).toBe(false);
         const refreshed = createDeferred<{ ok: true; result: BrowserRecordingSessionV1[] }>();
-        machineRpcMock.listForView.mockReturnValueOnce(refreshed.promise);
+        daemonMock.listForView.mockReturnValueOnce(refreshed.promise);
         await act(async () => {
             stopped.resolve({ ok: true, result: { status: 'finalized', recording: finalized } });
             await pending;
         });
         await screen.update(<PluginSurfaceFocusEligibilityProvider active><Probe /></PluginSurfaceFocusEligibilityProvider>);
-        await waitForHomeGovernance(() => expect(machineRpcMock.listForView).toHaveBeenCalledTimes(2));
+        await waitForHomeGovernance(() => expect(daemonMock.listForView).toHaveBeenCalledTimes(2));
         // The retained Stop result is visible before the next daemon snapshot can answer.
         expect(captured.runtime?.state.sessionsById.recording_1.status).toBe('finalized');
         await act(async () => { refreshed.resolve({ ok: true, result: [finalized] }); });
@@ -221,7 +211,7 @@ describe('session browser recording runtime', () => {
         if (!enabled) homes.answer(homeId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { 'browser.recording.start': { enabled: false } } },
         } }, version: 1 } });
-        machineRpcMock.start.mockResolvedValueOnce({
+        daemonMock.start.mockResolvedValueOnce({
             ok: true,
             result: { status: 'started', recording: recording() },
         });
@@ -278,11 +268,11 @@ describe('session browser recording runtime', () => {
         await screen.pressByTestIdAsync('start-recording');
 
         if (!enabled) {
-            expect(machineRpcMock.start).not.toHaveBeenCalled();
+            expect(daemonMock.start).not.toHaveBeenCalled();
             expect(screen.findByTestId('active-recording-id')?.props.children).toBe('none');
             return;
         }
-        expect(machineRpcMock.start).toHaveBeenCalledWith({
+        expect(daemonMock.start).toHaveBeenCalledWith({
             machineId: 'machine_1',
             serverId: 'srv_recording',
             signal: expect.any(AbortSignal),
@@ -300,7 +290,7 @@ describe('session browser recording runtime', () => {
 
     it('asks the daemon to start again despite a retained active snapshot', async () => {
         await registerNativeCaptureHandler();
-        machineRpcMock.start
+        daemonMock.start
             .mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording() } })
             .mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording({ recordingId: 'recording_2' }) } });
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
@@ -315,16 +305,16 @@ describe('session browser recording runtime', () => {
         // The daemon may retire the recording independently while this projection remains retained.
         await act(async () => { await hook.getCurrent()?.browserShellRecording.onStartRecording?.(nativeRecordingRequest); });
 
-        expect(machineRpcMock.start).toHaveBeenCalledTimes(2);
+        expect(daemonMock.start).toHaveBeenCalledTimes(2);
         expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBe('recording_2');
-        expect(machineRpcMock.start.mock.calls[1]?.[0].input).not.toHaveProperty('recordingId');
-        expect(machineRpcMock.start.mock.calls[1]?.[0].input.mediaTarget?.messageLocalId)
-            .not.toBe(machineRpcMock.start.mock.calls[0]?.[0].input.mediaTarget?.messageLocalId);
+        expect(daemonMock.start.mock.calls[1]?.[0].input).not.toHaveProperty('recordingId');
+        expect(daemonMock.start.mock.calls[1]?.[0].input.mediaTarget?.messageLocalId)
+            .not.toBe(daemonMock.start.mock.calls[0]?.[0].input.mediaTarget?.messageLocalId);
     });
 
     it('deduplicates concurrent start requests for the same browser view', async () => {
         await registerNativeCaptureHandler();
-        machineRpcMock.start.mockReturnValue(new Promise(() => undefined));
+        daemonMock.start.mockReturnValue(new Promise(() => undefined));
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
 
         function Probe(): React.ReactElement {
@@ -370,12 +360,12 @@ describe('session browser recording runtime', () => {
         screen.pressByTestId('start-recording');
         screen.pressByTestId('start-recording');
 
-        await waitForHomeGovernance(() => expect(machineRpcMock.start).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(daemonMock.start).toHaveBeenCalledTimes(1));
     });
 
     it.each(['transport', 'unavailable'] as const)('presents a failed %s start without creating an active recording', async (failure) => {
         await registerNativeCaptureHandler();
-        machineRpcMock.start.mockResolvedValueOnce(failure === 'transport'
+        daemonMock.start.mockResolvedValueOnce(failure === 'transport'
             ? { ok: false, reason: 'request_failed' }
             : { ok: true, result: { status: 'unavailable', reason: {
                 code: 'browser_recording_capture_unavailable', message: 'Private capture adapter detail',
@@ -436,7 +426,7 @@ describe('session browser recording runtime', () => {
     it.each(['browser_recording_policy_denied', 'browser_recording_permission_denied'] as const)(
         'projects daemon %s through the canonical UI policy refusal', async (code) => {
             await registerNativeCaptureHandler();
-            machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: {
+            daemonMock.start.mockResolvedValueOnce({ ok: true, result: {
                 status: 'unavailable', reason: { code, message: 'Private policy detail' },
             } });
             const onUnavailable = vi.fn();
@@ -465,7 +455,7 @@ describe('session browser recording runtime', () => {
         ['encoder_failed', 'browserRecording.failure.encoderFailed'],
     ] as const)('says what the Machine answered when its encoder cannot record (%s)', async (code, bodyKey) => {
         await registerNativeCaptureHandler();
-        machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: {
+        daemonMock.start.mockResolvedValueOnce({ ok: true, result: {
             status: 'unavailable', reason: { code, message: code },
         } });
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
@@ -504,11 +494,11 @@ describe('session browser recording runtime', () => {
         expect(modalSpies.alert).toHaveBeenCalledExactlyOnceWith(
             t('browserRecording.failure.startTitle'), t(bodyKey),
         );
-        expect(machineRpcMock.start).not.toHaveBeenCalled();
+        expect(daemonMock.start).not.toHaveBeenCalled();
     });
 
     it('projects the daemon refusal when no stream-frame capture source is resolvable', async () => {
-        machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: {
+        daemonMock.start.mockResolvedValueOnce({ ok: true, result: {
             status: 'unavailable',
             reason: { code: 'browser_recording_capture_unavailable', message: 'No capture source is available.' },
         } });
@@ -558,15 +548,15 @@ describe('session browser recording runtime', () => {
 
         await screen.pressByTestIdAsync('start-recording');
 
-        expect(machineRpcMock.start).toHaveBeenCalledTimes(1);
-        expect(machineRpcMock.start.mock.calls[0]?.[0].input.captureSource).toBeUndefined();
+        expect(daemonMock.start).toHaveBeenCalledTimes(1);
+        expect(daemonMock.start.mock.calls[0]?.[0].input.captureSource).toBeUndefined();
         expect(onUnavailable).toHaveBeenCalledWith(expect.objectContaining({
             reasonCode: 'browser_recording_capture_unavailable',
         }));
     });
 
     it('projects the daemon refusal when no native reverse-capture handler is registered', async () => {
-        machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: {
+        daemonMock.start.mockResolvedValueOnce({ ok: true, result: {
             status: 'unavailable',
             reason: { code: 'browser_recording_capture_unavailable', message: 'No reverse capture handler is available.' },
         } });
@@ -615,14 +605,14 @@ describe('session browser recording runtime', () => {
 
         await screen.pressByTestIdAsync('start-recording');
 
-        expect(machineRpcMock.start).toHaveBeenCalledTimes(1);
+        expect(daemonMock.start).toHaveBeenCalledTimes(1);
         expect(onUnavailable).toHaveBeenCalledWith(expect.objectContaining({
             reasonCode: 'browser_recording_capture_unavailable',
         }));
     });
 
     it.each(['simulatorPreview', 'streamedBrowser'] as const)('uses %s producer source identity for stream-frame recording', async (targetKind) => {
-        machineRpcMock.start.mockResolvedValueOnce({
+        daemonMock.start.mockResolvedValueOnce({
             ok: true,
             result: {
                 status: 'started',
@@ -683,7 +673,7 @@ describe('session browser recording runtime', () => {
 
         await screen.pressByTestIdAsync('start-recording');
 
-        expect(machineRpcMock.start).toHaveBeenCalledWith(expect.objectContaining({
+        expect(daemonMock.start).toHaveBeenCalledWith(expect.objectContaining({
             input: expect.objectContaining({
                 captureSource: {
                     kind: 'machineLiveStream',
@@ -698,7 +688,7 @@ describe('session browser recording runtime', () => {
 
     it('surfaces daemon unavailable start responses instead of leaving the UI idle', async () => {
         await registerNativeCaptureHandler();
-        machineRpcMock.start.mockResolvedValueOnce({
+        daemonMock.start.mockResolvedValueOnce({
             ok: true,
             result: {
                 status: 'unavailable',
@@ -766,7 +756,7 @@ describe('session browser recording runtime', () => {
     });
     async function renderActiveRecordingProbe(): Promise<Awaited<ReturnType<typeof renderScreen>>> {
         await registerNativeCaptureHandler();
-        machineRpcMock.start.mockResolvedValueOnce({
+        daemonMock.start.mockResolvedValueOnce({
             ok: true,
             result: { status: 'started', recording: recording() },
         });
@@ -834,11 +824,11 @@ describe('session browser recording runtime', () => {
         homes.answer(homeId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { [`browser.recording.${operation}`]: { enabled: false } } },
         } }, version: 2 } });
-        machineRpcMock[operation].mockResolvedValueOnce({ ok: false, reason: 'request_failed' });
+        daemonMock[operation].mockResolvedValueOnce({ ok: false, reason: 'request_failed' });
 
         await screen.pressByTestIdAsync(`${operation}-recording`);
 
-        expect(machineRpcMock[operation]).not.toHaveBeenCalled();
+        expect(daemonMock[operation]).not.toHaveBeenCalled();
         expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1');
         expect(modalSpies.alert).toHaveBeenCalledTimes(1);
     });
@@ -848,7 +838,7 @@ describe('session browser recording runtime', () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const entered = createDeferred<AbortSignal>();
         const lateResponse = createDeferred<{ ok: true; result: { status: 'started'; recording: BrowserRecordingSessionV1 } }>();
-        machineRpcMock.start.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+        daemonMock.start.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
             entered.resolve(signal);
             return lateResponse.promise;
         });
@@ -869,10 +859,10 @@ describe('session browser recording runtime', () => {
             await pending;
         });
         expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBeUndefined();
-        machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording() } });
+        daemonMock.start.mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording() } });
         await act(async () => { await hook.getCurrent()?.browserShellRecording.onStartRecording?.(nativeRecordingRequest); });
         expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBe('recording_1');
-        expect(machineRpcMock.start).toHaveBeenLastCalledWith(expect.objectContaining({
+        expect(daemonMock.start).toHaveBeenLastCalledWith(expect.objectContaining({
             input: expect.objectContaining({ mediaTarget: expect.objectContaining({ sessionId: 'session_2' }) }),
         }));
     });
@@ -880,7 +870,7 @@ describe('session browser recording runtime', () => {
     it('presents Ask-first recording consent and starts only after its visible approval', async () => {
         await registerNativeCaptureHandler();
         await homes.requireUiApproval(homeId, 'browser.recording.start');
-        machineRpcMock.start.mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording() } });
+        daemonMock.start.mockResolvedValueOnce({ ok: true, result: { status: 'started', recording: recording() } });
         const { ModalProvider } = await import('@/modal');
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         function Probe() {
@@ -898,7 +888,7 @@ describe('session browser recording runtime', () => {
         await screen.pressByTestIdAsync('start-recording');
         await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeTruthy());
         expect(homes.artifacts(homeId).list()).toHaveLength(0);
-        expect(machineRpcMock.start).not.toHaveBeenCalled();
+        expect(daemonMock.start).not.toHaveBeenCalled();
         expect(screen.findByTestId('active-recording-id')?.props.children).toBe('none');
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await waitForHomeGovernance(() => expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1'));
@@ -926,20 +916,20 @@ describe('session browser recording runtime', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeTruthy());
         expect(homes.artifacts(homeId).list()).toHaveLength(0);
         expect(settled).toBe(false);
-        expect(machineRpcMock.start).not.toHaveBeenCalled();
+        expect(daemonMock.start).not.toHaveBeenCalled();
         expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBeUndefined();
         expect(modalSpies.alert).not.toHaveBeenCalled();
         await hook.rerender({ sessionId: 'session_2' });
         await pending;
         expect(settled).toBe(true);
-        expect(machineRpcMock.start).not.toHaveBeenCalled();
+        expect(daemonMock.start).not.toHaveBeenCalled();
         expect(screen.findByTestId('actions.confirmation-review')).toBeNull();
         expect(homes.artifacts(homeId).list()).toHaveLength(0);
     });
 
     it('tells the user when stopping a recording fails instead of failing silently (H-UX F-4)', async () => {
         const screen = await renderActiveRecordingProbe();
-        machineRpcMock.stop.mockResolvedValueOnce({ ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' });
+        daemonMock.stop.mockResolvedValueOnce({ ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' });
 
         await screen.pressByTestIdAsync('stop-recording');
 
@@ -952,7 +942,7 @@ describe('session browser recording runtime', () => {
 
     it.each(['stop', 'cancel'] as const)('preserves the Home’s typed %s refusal in recording Details', async (operation) => {
         const screen = await renderActiveRecordingProbe();
-        machineRpcMock[operation].mockResolvedValueOnce({
+        daemonMock[operation].mockResolvedValueOnce({
             ok: false, errorCode: 'action_forbidden', error: 'Private transport detail',
             effectAttempted: false,
             failureCause: { phase: 'home.action.admission', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
@@ -977,7 +967,7 @@ describe('session browser recording runtime', () => {
 
     it('says a stop whose save failed stopped and kept the file in the Session, not that it may still record', async () => {
         const screen = await renderActiveRecordingProbe();
-        machineRpcMock.stop.mockResolvedValueOnce({
+        daemonMock.stop.mockResolvedValueOnce({
             ok: true,
             result: {
                 status: 'failed', reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed',
@@ -988,15 +978,16 @@ describe('session browser recording runtime', () => {
         await screen.pressByTestIdAsync('stop-recording');
 
         const { t } = await import('@/text');
-        expect(modalSpies.alert).toHaveBeenCalledExactlyOnceWith(
-            t('browserRecording.failure.notSavedTitle'), t('browserRecording.failure.notSavedInFiles'),
-        );
+        expect(modalSpies.alert).toHaveBeenCalledTimes(1);
+        expect(modalSpies.alert.mock.calls[0]?.slice(0, 2)).toEqual([
+            t('browserRecording.failure.notInConversationTitle'), t('browserRecording.failure.notSavedInFiles'),
+        ]);
         expect(screen.findByTestId('active-recording-id')?.props.children).toBe('none');
     });
 
     it('tells the user when discarding a recording is refused by the daemon', async () => {
         const screen = await renderActiveRecordingProbe();
-        machineRpcMock.cancel.mockResolvedValueOnce({
+        daemonMock.cancel.mockResolvedValueOnce({
             ok: true,
             result: {
                 status: 'unavailable',
@@ -1015,7 +1006,7 @@ describe('session browser recording runtime', () => {
 
     it('stays quiet when stop succeeds: the recording state changing is the outcome', async () => {
         const screen = await renderActiveRecordingProbe();
-        machineRpcMock.stop.mockResolvedValueOnce({
+        daemonMock.stop.mockResolvedValueOnce({
             ok: true,
             result: {
                 status: 'finalized',

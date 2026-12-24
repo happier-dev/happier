@@ -3518,7 +3518,6 @@
   "apps/ui/sources/sync/domains/browser/control/machineRpc.test.ts": 1,
   "apps/ui/sources/sync/domains/browser/diagnostics/daemonSnapshot.test.tsx": 2,
   "apps/ui/sources/sync/domains/browser/diagnostics/machineRpc.test.ts": 1,
-  "apps/ui/sources/sync/domains/browser/recording/machineRpc.test.ts": 1,
   "apps/ui/sources/sync/domains/capabilities/reach/useReachRules.test.ts": 1,
   "apps/ui/sources/sync/domains/capabilities/session/useNewSessionCapabilities.test.ts": 1,
   "apps/ui/sources/sync/domains/devices/simulator/useSimulatorPreviewRuntime.test.tsx": 3,

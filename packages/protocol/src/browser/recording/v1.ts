@@ -402,71 +402,6 @@ export type DaemonBrowserRecordingCleanupResultV1 = z.infer<
   typeof DaemonBrowserRecordingCleanupResultV1Schema
 >;
 
-export const DaemonBrowserRecordingStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    input: DaemonBrowserRecordingStartInputV1Schema,
-  }));
-export type DaemonBrowserRecordingStartRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingStartRequestV1Schema
->;
-
-export const DaemonBrowserRecordingStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    result: DaemonBrowserRecordingStartResultV1Schema,
-  }));
-export type DaemonBrowserRecordingStartResponseV1 = z.infer<
-  typeof DaemonBrowserRecordingStartResponseV1Schema
->;
-
-export const DaemonBrowserRecordingStopRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    recordingId: IdSchema,
-    stoppedAtMs: z.optional(NonNegativeIntSchema),
-    navigationGenerationEnd: NonNegativeIntSchema,
-    expiresAtMs: z.optional(NonNegativeIntSchema),
-  }));
-export type DaemonBrowserRecordingStopRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingStopRequestV1Schema
->;
-
-export const DaemonBrowserRecordingStopResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    result: DaemonBrowserRecordingStopResultV1Schema,
-  }));
-export type DaemonBrowserRecordingStopResponseV1 = z.infer<
-  typeof DaemonBrowserRecordingStopResponseV1Schema
->;
-
-export const DaemonBrowserRecordingCancelRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    recordingId: IdSchema,
-    atMs: z.optional(NonNegativeIntSchema),
-    reason: z.enum(['user_canceled', 'user_discarded', 'session_closed', 'logout']),
-  }));
-export type DaemonBrowserRecordingCancelRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingCancelRequestV1Schema
->;
-
-export const DaemonBrowserRecordingCancelResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    result: DaemonBrowserRecordingTerminalResultV1Schema,
-  }));
-export type DaemonBrowserRecordingCancelResponseV1 = z.infer<
-  typeof DaemonBrowserRecordingCancelResponseV1Schema
->;
-
-export const DaemonBrowserRecordingStatusRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    recordingId: IdSchema,
-  }));
-export type DaemonBrowserRecordingStatusRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingStatusRequestV1Schema
->;
-
 export const DaemonBrowserRecordingStatusResponseV1Schema = lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     recording: z.nullable(BrowserRecordingSessionV1Schema),
@@ -475,37 +410,10 @@ export type DaemonBrowserRecordingStatusResponseV1 = z.infer<
   typeof DaemonBrowserRecordingStatusResponseV1Schema
 >;
 
-export const DaemonBrowserRecordingListRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    browserSessionId: IdSchema,
-    viewId: IdSchema,
-  }));
-export type DaemonBrowserRecordingListRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingListRequestV1Schema
->;
-
 export const DaemonBrowserRecordingListResponseV1Schema = lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     recordings: z.array(BrowserRecordingSessionV1Schema),
   }));
 export type DaemonBrowserRecordingListResponseV1 = z.infer<
   typeof DaemonBrowserRecordingListResponseV1Schema
->;
-
-export const DaemonBrowserRecordingCleanupRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    machineId: IdSchema,
-    nowMs: z.optional(NonNegativeIntSchema),
-  }));
-export type DaemonBrowserRecordingCleanupRequestV1 = z.infer<
-  typeof DaemonBrowserRecordingCleanupRequestV1Schema
->;
-
-export const DaemonBrowserRecordingCleanupResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    result: DaemonBrowserRecordingCleanupResultV1Schema,
-  }));
-export type DaemonBrowserRecordingCleanupResponseV1 = z.infer<
-  typeof DaemonBrowserRecordingCleanupResponseV1Schema
 >;

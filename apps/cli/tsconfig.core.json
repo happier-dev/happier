@@ -2960,7 +2960,6 @@
     "src/rpc/handlers/daemonBrowserContext.ts",
     "src/rpc/handlers/daemonBrowserControl.ts",
     "src/rpc/handlers/daemonBrowserDiagnosticsSnapshot.ts",
-    "src/rpc/handlers/daemonBrowserRecording.ts",
     "src/rpc/handlers/daemonBrowserRequestAdmission.ts",
     "src/rpc/handlers/daemonComputer.ts",
     "src/rpc/handlers/daemonContributionRegistryProjection.ts",

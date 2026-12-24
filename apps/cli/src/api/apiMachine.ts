@@ -254,9 +254,6 @@ import {
     registerDaemonBrowserDiagnosticsSnapshotHandler,
 } from '@/rpc/handlers/daemonBrowserDiagnosticsSnapshot';
 import {
-    registerDaemonBrowserRecordingHandlers,
-} from '@/rpc/handlers/daemonBrowserRecording';
-import {
     registerDaemonSimulatorPreviewHandlers,
 } from '@/rpc/handlers/daemonSimulatorPreview';
 import {
@@ -4433,7 +4430,6 @@ export class ApiMachineClient {
             if (routes.browserDiagnostics) {
                 registerDaemonBrowserDiagnosticsSnapshotHandler(this.rpcHandlerManager, { browserDiagnostics: routes.browserDiagnostics, resolveBrowserControl });
             }
-            if (routes.browserRecording) registerDaemonBrowserRecordingHandlers(this.rpcHandlerManager, { browserRecording: routes.browserRecording, resolveBrowserControl });
             if (routes.simulatorPreview) registerDaemonSimulatorPreviewHandlers(this.rpcHandlerManager, { simulatorPreview: routes.simulatorPreview });
         });
     }

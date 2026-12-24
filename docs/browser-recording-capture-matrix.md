@@ -107,8 +107,8 @@ fails recording finalization rather than reporting an attachment that was never 
 
 Record START decides once who may save where (`createRecordingSessionMediaHost`, `admitSave`),
 before any capture. Installed requester ingress and the Session issuer's projected custody for an
-Agent's Action save with that custody. A person's own Machine RPC (Computer personal controls,
-the raw Browser recording RPC) carries only Machine admission: START then reuses the custody the
+Agent's Action save with that custody. A person's own Machine RPC (Computer personal controls)
+carries only Machine admission: START then reuses the custody the
 daemon already holds for the named tracked Session, and admits the save only when that Session
 runs as the authenticated caller. No credential travels with the RPC. A caller naming anyone
 else's Session, including the Machine owner naming a guest's, is refused with

@@ -312,36 +312,6 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'BRW-11',
     },
     {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
-        rationale: 'BRW-15 daemon-owned browser recording start bridge; validates typed runtime input before capture adapter dispatch.',
-        ownerPacket: 'BRW-15',
-    },
-    {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP,
-        rationale: 'BRW-15 daemon-owned browser recording stop bridge; finalizes by reference through session-media owners.',
-        ownerPacket: 'BRW-15',
-    },
-    {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_CANCEL,
-        rationale: 'BRW-15 daemon-owned browser recording cancel bridge; records explicit lifecycle outcome and cleans temporary artifacts.',
-        ownerPacket: 'BRW-15',
-    },
-    {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-        rationale: 'BRW-15 daemon-owned browser recording status read projection; remains internal transport, not a public action surface.',
-        ownerPacket: 'BRW-15',
-    },
-    {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST,
-        rationale: 'BRW-15 daemon-owned browser recording list projection for a view; remains internal transport, not a public action surface.',
-        ownerPacket: 'BRW-15',
-    },
-    {
-        method: RPC_METHODS.DAEMON_BROWSER_RECORDING_CLEANUP,
-        rationale: 'BRW-15 daemon-owned browser recording retention cleanup trigger; remains internal transport and delegates durable discard to session-media owners.',
-        ownerPacket: 'BRW-15',
-    },
-    {
         method: RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME,
         rationale: 'BRW-15 reverse daemon-to-UI frame capture bridge; requests one reference-only desktop WebView frame and returns only path/metadata, never inline bytes.',
         ownerPacket: 'BRW-15',

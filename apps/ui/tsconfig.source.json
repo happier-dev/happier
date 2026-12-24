@@ -3999,7 +3999,6 @@
     "sources/sync/domains/automations/automationRecipeAuthoring.ts",
     "sources/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime.tsx",
     "sources/sync/domains/browser/recording/localReverseCaptureOwnership.ts",
-    "sources/sync/domains/browser/recording/machineRpc.ts",
     "sources/sync/domains/connectedServices/connectedAccountsNeedingSignIn.ts",
     "sources/sync/domains/connectedServices/connectedServiceBindingAuthority.ts",
     "sources/sync/domains/connectedServices/countConnectedAccountsNeedingSignIn.ts",

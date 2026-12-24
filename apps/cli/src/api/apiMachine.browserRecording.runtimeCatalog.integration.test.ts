@@ -1,8 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import type { Machine } from '@/api/types';
-import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -26,33 +25,7 @@ function createMachine(): Machine {
   };
 }
 
-const recording = {
-  v: 1,
-  recordingId: 'recording_1',
-  browserSessionId: 'browser_session_1',
-  viewId: 'view_1',
-  profileId: 'profile_1',
-  targetKind: 'localServicePreview',
-  adapterKind: 'localPreview',
-  renderEngineKind: 'webIframe',
-  captureKind: 'streamFrameCapture',
-  fidelity: 'streamFrame',
-  startedAtMs: 10_000,
-  status: 'recording',
-  navigationGenerationStart: 7,
-  durationMs: 0,
-  byteSize: 0,
-  frameCount: 0,
-  fps: 12,
-  mimeType: 'video/webm',
-  retentionClass: 'preSend',
-  redactionLevel: 'metadataOnly',
-  policyState: 'allowed',
-  actionChapters: [],
-  relatedReferences: [],
-} satisfies BrowserRecordingSessionV1;
-
-describe('ApiMachineClient browser recording routes', () => {
+describe('ApiMachineClient local service routes', () => {
   it('attaches real local service reads and policy-admitted controls to the machine RPC handler manager', async () => {
     const client = new ApiMachineClient('token', createMachine());
     const rpc = (client as unknown as {
@@ -107,55 +80,5 @@ describe('ApiMachineClient browser recording routes', () => {
         result: { requestId: 'request_1', status: 'denied', reasonCode: 'unknown_inventory_entry' } });
       expect((await runtime.launcherRoutes.getSnapshot()).targets).toEqual([]);
     } finally { await runtime.stop(); }
-  });
-
-  it('attaches daemon browser recording routes to the machine RPC handler manager', async () => {
-    const client = new ApiMachineClient('token', createMachine());
-    const rpc = (client as unknown as {
-      registerBrowserRecordingRoutes?: (routes: unknown) => void;
-      rpcHandlerManager: {
-        invokeLocal(method: string, params: unknown): Promise<unknown>;
-      };
-    }).rpcHandlerManager;
-    const typedClient = client as unknown as {
-      registerBrowserRecordingRoutes?: (routes: unknown) => void;
-    };
-
-    expect(typedClient.registerBrowserRecordingRoutes).toBeTypeOf('function');
-    typedClient.registerBrowserRecordingRoutes?.({
-      startRecording: vi.fn(async () => ({ status: 'started' as const, recording })),
-      stopRecording: vi.fn(async () => ({
-        status: 'unavailable' as const,
-        reason: { code: 'browser_recording_missing', message: 'Browser recording is no longer available.' },
-      })),
-      cancelRecording: vi.fn(async () => ({
-        status: 'unavailable' as const,
-        reason: { code: 'browser_recording_missing', message: 'Browser recording is no longer available.' },
-      })),
-      getRecordingStatus: vi.fn(async () => null),
-      listRecordingsForView: vi.fn(async () => []),
-      cleanupExpiredRecordings: vi.fn(async () => ({ discardedRecordingIds: [], failedRecordingIds: [] })),
-    });
-
-    await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_START, {
-      protocolVersion: 1,
-      machineId: 'machine_1',
-      input: {
-        browserSessionId: 'browser_session_1',
-        viewId: 'view_1',
-        profileId: 'profile_1',
-        targetKind: 'localServicePreview',
-        adapterKind: 'localPreview',
-        renderEngineKind: 'webIframe',
-        captureKind: 'streamFrameCapture',
-        fidelity: 'streamFrame',
-        navigationGeneration: 7,
-        mimeType: 'video/webm',
-        retentionClass: 'preSend',
-      },
-    })).resolves.toMatchObject({
-      protocolVersion: 1,
-      result: { status: 'started', recording: { recordingId: 'recording_1' } },
-    });
   });
 });

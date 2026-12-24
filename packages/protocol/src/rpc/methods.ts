@@ -275,12 +275,6 @@ export const RPC_METHODS = {
   DAEMON_BROWSER_BRIDGE_STATUS_WATCH: 'daemon.browser.bridge.status.watch',
   DAEMON_BROWSER_CONTEXT_DISPATCH: 'daemon.browser.context.dispatch',
   DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT: 'daemon.browser.diagnostics.snapshot',
-  DAEMON_BROWSER_RECORDING_START: 'daemon.browser.recording.start',
-  DAEMON_BROWSER_RECORDING_STOP: 'daemon.browser.recording.stop',
-  DAEMON_BROWSER_RECORDING_CANCEL: 'daemon.browser.recording.cancel',
-  DAEMON_BROWSER_RECORDING_STATUS: 'daemon.browser.recording.status',
-  DAEMON_BROWSER_RECORDING_LIST: 'daemon.browser.recording.list',
-  DAEMON_BROWSER_RECORDING_CLEANUP: 'daemon.browser.recording.cleanup',
   // Reverse (daemon -> UI) native-view recording frame capture (W2C-BA-1). The spawned cli daemon
   // cannot drive the desktop Wry WebView directly (separate OS process), so it asks the connected
   // desktop UI to capture one reference-only frame over the existing daemon<->UI session RPC channel.

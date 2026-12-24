@@ -4375,7 +4375,7 @@ owners and Manage requesters retain persistent-profile control. Controller
 commands are admitted before input ownership changes.
 Automation, diagnostics, context and recording Actions that name a Browser
 Session consume that same refusal at the runtime Action entry before effects.
-Raw context, diagnostics and recording RPCs consume it through one shared
+Raw context and diagnostics RPCs consume it through one shared
 request-admission adapter. Recording IDs and lists use the recording owner's
 stored profile identity, including after a browser closes or reopens with another
 profile. Global snapshots and retention cleanup include only allowed targets.

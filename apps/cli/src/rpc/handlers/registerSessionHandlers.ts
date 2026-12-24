@@ -33,7 +33,6 @@ import {
 import { registerDaemonLocalServicePreviewSnapshotHandler } from './daemonLocalServicePreviewSnapshot';
 import { registerDaemonBrowserControlHandler } from './daemonBrowserControl';
 import { registerDaemonBrowserDiagnosticsSnapshotHandler } from './daemonBrowserDiagnosticsSnapshot';
-import { registerDaemonBrowserRecordingHandlers } from './daemonBrowserRecording';
 import { registerDaemonSimulatorPreviewHandlers } from './daemonSimulatorPreview';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { SESSION_TRANSCRIPT_RPC_SCOPES } from './actionSpecRpcRegistration';
@@ -46,7 +45,6 @@ import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import type { BrowserDiagnosticsRoutes } from '@/daemon/browser/diagnostics/routes';
-import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
 import { readStoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -171,11 +169,10 @@ export function registerSessionHandlers(
         localServicesPreview?: LocalServicePreviewRoutes | null;
         browserControl?: BrowserDaemonControlRoutes | null;
         browserDiagnostics?: BrowserDiagnosticsRoutes | null;
-        browserRecording?: BrowserRecordingRoutes | null;
         simulatorPreview?: SimulatorPreviewRoutes | null;
         /**
          * `false` on the Machine transport: there the `devices` Machine role registers the browser,
-         * diagnostics, recording and simulator families as its own owned set (and none while off).
+         * diagnostics and simulator families as its own owned set (and none while off).
          */
         registerDeviceFamilies?: boolean;
         daemonContributionRegistryProjection?: DaemonContributionRegistryProjectionRegistrationOptions;
@@ -293,9 +290,6 @@ export function registerSessionHandlers(
         });
         registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
             browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
-        });
-        registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
-            browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
         });
         registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
             simulatorPreview: opts?.simulatorPreview ?? null,

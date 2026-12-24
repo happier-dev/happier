@@ -177,16 +177,13 @@ describe('browser recording protocol contracts', () => {
     }).success).toBe(false);
   });
 
-  it('defines daemon recording command RPC schemas for the route/broker seam', async () => {
+  it('validates daemon recording start targets and capture sources', async () => {
     const mod = await import('./v1.js').catch(() => null);
 
     expect(mod).not.toBeNull();
     if (!mod) return;
 
-    const startRequest = mod.DaemonBrowserRecordingStartRequestV1Schema.parse({
-      protocolVersion: 1,
-      machineId: 'machine_1',
-        input: {
+    const startInput = mod.DaemonBrowserRecordingStartInputV1Schema.parse({
             browserSessionId: 'browser_session_1',
             viewId: 'view_1',
         profileId: 'profile_1',
@@ -208,69 +205,32 @@ describe('browser recording protocol contracts', () => {
               streamFamily: 'simulator.preview',
               sourceId: 'source_1',
             },
-        },
     });
-    expect(startRequest.input.viewId).toBe('view_1');
-    expect(startRequest.input.mediaTarget?.sessionId).toBe('session_1');
-    expect(startRequest.input.captureSource?.kind).toBe('machineLiveStream');
-    expect(startRequest.input.captureSource?.streamFamily).toBe('simulator.preview');
+    expect(startInput.viewId).toBe('view_1');
+    expect(startInput.mediaTarget?.sessionId).toBe('session_1');
+    expect(startInput.captureSource?.kind).toBe('machineLiveStream');
+    expect(startInput.captureSource?.streamFamily).toBe('simulator.preview');
     expect(mod.DaemonBrowserRecordingStartInputV1Schema.safeParse({
-      ...startRequest.input,
+      ...startInput,
       renderEngineKind: undefined,
     }).success).toBe(false);
     expect(mod.DaemonBrowserRecordingStartInputV1Schema.safeParse({
-      ...startRequest.input,
+      ...startInput,
       mediaTarget: { sessionId: '', messageLocalId: 'message_1' },
     }).success).toBe(false);
     expect(mod.DaemonBrowserRecordingStartInputV1Schema.safeParse({
-      ...startRequest.input,
+      ...startInput,
       captureSource: { kind: 'machineLiveStream', streamFamily: '' },
     }).success).toBe(false);
     expect(mod.DaemonBrowserRecordingStartInputV1Schema.safeParse({
-      ...startRequest.input,
+      ...startInput,
       captureSource: { kind: 'machineLiveStream', sourceId: 'source_1' },
     }).success).toBe(false);
-
-    expect(mod.DaemonBrowserRecordingStartResponseV1Schema.parse({
-      protocolVersion: 1,
-      result: {
-        status: 'unavailable',
-        reason: {
-          code: 'browser_recording_capture_adapter_missing',
-          message: 'Browser recording capture adapter is unavailable.',
-        },
-      },
-    }).result.status).toBe('unavailable');
-
-    expect(mod.DaemonBrowserRecordingStopRequestV1Schema.parse({
-      protocolVersion: 1,
-      machineId: 'machine_1',
-      recordingId: 'recording_1',
-      navigationGenerationEnd: 8,
-    }).recordingId).toBe('recording_1');
 
     expect(mod.DaemonBrowserRecordingStatusResponseV1Schema.parse({
       protocolVersion: 1,
       recording: null,
     }).recording).toBeNull();
-    expect(mod.DaemonBrowserRecordingStatusRequestV1Schema.parse({
-      protocolVersion: 1,
-      machineId: 'machine_1',
-      recordingId: 'recording_1',
-    }).recordingId).toBe('recording_1');
-    expect(mod.DaemonBrowserRecordingListRequestV1Schema.parse({
-      protocolVersion: 1,
-      machineId: 'machine_1',
-      browserSessionId: 'browser_session_1',
-      viewId: 'view_1',
-    }).viewId).toBe('view_1');
     expect(mod.DaemonBrowserRecordingListInputV1Schema.safeParse({ viewId: 'view_1' }).success).toBe(false);
-    expect(mod.DaemonBrowserRecordingCleanupResponseV1Schema.parse({
-      protocolVersion: 1,
-      result: {
-        discardedRecordingIds: ['recording_expired'],
-        failedRecordingIds: [],
-      },
-    }).result.discardedRecordingIds).toEqual(['recording_expired']);
   });
 });

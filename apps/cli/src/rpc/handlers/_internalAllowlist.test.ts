@@ -162,25 +162,6 @@ describe('INTERNAL_ONLY_RPC_METHODS', () => {
         expect(INTERNAL_ONLY_RPC_METHODS.filter((entry) => entry.method.startsWith('daemon.sshTunnels.'))).toEqual([]);
     });
 
-    it('classifies BRW-15 browser recording route methods as internal daemon transports', () => {
-        const expected = [
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP,
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_CANCEL,
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST,
-            RPC_METHODS.DAEMON_BROWSER_RECORDING_CLEANUP,
-        ];
-
-        for (const method of expected) {
-            const entry = INTERNAL_ONLY_RPC_METHODS.find((candidate) => candidate.method === method);
-            expect(entry).toEqual(expect.objectContaining({
-                ownerPacket: 'BRW-15',
-            }));
-            expect(isInternalOnlyRpcMethod(method)).toBe(true);
-        }
-    });
-
     it('classifies browser control, context, and capture-frame bridge methods as internal-only with their owning packets', () => {
         const expected = [
             { method: RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, ownerPacket: 'BRW-2' },

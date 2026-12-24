@@ -6,12 +6,11 @@ import {
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiMachineClient } from '@/api/apiMachine';
-import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
-import { registerDaemonBrowserRecordingHandlers } from '@/rpc/handlers/daemonBrowserRecording';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDesktopReverseBrowserRecordingCaptureUiCall } from './reverseChannel/desktopReverseCaptureUiCall';
 
+import { createBrowserRecordingActionRoutes, type BrowserRecordingActionRoutes } from './actionRoutes';
 import { createBrowserRecordingNativeViewCaptureCommand } from './adapters/nativeViewCommand';
 import { createDesktopBrowserRecordingNativeViewCaptureTransport } from './adapters/nativeViewTransport';
 import {
@@ -155,27 +154,24 @@ describe('nativeViewCapture reverse channel production path (W2C-BA-1)', () => {
     const runtime = buildRuntime(createDesktopReverseBrowserRecordingCaptureUiCall({
       getMachineClient: () => client,
     }), { captureSourceAvailable: true });
-    const handlers = new Map<string, RpcHandler>();
-    registerDaemonBrowserRecordingHandlers({
-      registerHandler: (method, handler) => { handlers.set(method, handler); },
-    }, { browserRecording: runtime.routes });
-    const signal = new AbortController().signal;
-    const admission = (actorAccountId: string): RpcHandlerContext => ({
-      signal,
-      machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId,
-        installationId: 'test-installation', role: 'manage', encryptionMode: 'plain' },
-    });
-    const start = (viewId: string, context: RpcHandlerContext) =>
-      handlers.get(RPC_METHODS.DAEMON_BROWSER_RECORDING_START)!({
-        protocolVersion: 1, machineId, input: { ...startInput(), viewId },
-      }, context);
+    const actions = createBrowserRecordingActionRoutes({ routes: runtime.routes });
+    type ActionContext = Parameters<BrowserRecordingActionRoutes['dispatch']>[2];
+    // Admitted host-private fixture: only the principal and Machine admission facets are populated.
+    const admission = (accountId: string) => ({ externalActionExecutionAuthorization: {
+      binding: { accountId },
+      requesterAccountProjection: { [requesterActionContext]: { savedSecretOperationContext: { machineAdmission: {
+        actorAccountId: accountId, custodianAccountId: 'owner', role: 'manage',
+      } }, retain: () => async () => undefined } },
+    } } as unknown as ActionContext);
+    const start = (viewId: string, context?: ActionContext) =>
+      actions.dispatch('browser.recording.start', { ...startInput(), viewId }, context);
     try {
-      await expect(start('owner_view', admission('owner'))).resolves.toMatchObject({ result: { status: 'started' } });
+      await expect(start('owner_view', admission('owner'))).resolves.toMatchObject({ status: 'started' });
       expect(capture).toHaveBeenCalledTimes(1);
 
-      const unavailable = { result: { status: 'unavailable', reason: { code: 'RPC_CLIENT_NOT_AVAILABLE' } } };
+      const unavailable = { status: 'unavailable', reason: { code: 'RPC_CLIENT_NOT_AVAILABLE' } };
       await expect.soft(start('member_view', admission('member'))).resolves.toMatchObject(unavailable);
-      await expect.soft(start('unattributed_view', { signal })).resolves.toMatchObject(unavailable);
+      await expect.soft(start('unattributed_view')).resolves.toMatchObject(unavailable);
       expect(capture).toHaveBeenCalledTimes(1);
     } finally {
       await runtime.stop();

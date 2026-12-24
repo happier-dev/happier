@@ -120,12 +120,6 @@ describe('rpc wire compatibility', () => {
     );
     expect(RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH).toBe('daemon.browser.context.dispatch');
     expect(RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT).toBe('daemon.browser.diagnostics.snapshot');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_START).toBe('daemon.browser.recording.start');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP).toBe('daemon.browser.recording.stop');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_CANCEL).toBe('daemon.browser.recording.cancel');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS).toBe('daemon.browser.recording.status');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST).toBe('daemon.browser.recording.list');
-    expect(RPC_METHODS.DAEMON_BROWSER_RECORDING_CLEANUP).toBe('daemon.browser.recording.cleanup');
     expect(RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT).toBe('daemon.devices.simulator.preview.snapshot');
     expect(RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_ACTION).toBe('daemon.devices.simulator.preview.action');
     expect(SESSION_RPC_METHODS.EXECUTION_RUN_START).toBe('execution.run.start');

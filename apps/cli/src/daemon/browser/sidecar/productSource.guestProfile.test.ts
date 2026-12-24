@@ -233,7 +233,7 @@ it.each([
             // Raw routes may publish before sidecar enablement. Admission reads the current owner.
             let activeMachine: ApiMachineClient | null = null;
             const attachments = createDaemonMachineRpcRouteAttachmentCache({ getApiMachineForSessions: () => activeMachine });
-            attachments.attachDevicesRoleRoutes({ browserContext: context, browserRecording: recording.routes,
+            attachments.attachDevicesRoleRoutes({ browserContext: context,
                 browserDiagnostics: createBrowserDiagnosticsRoutes({ store: diagnosticsStore }) });
             const attachMachine = () => {
                 const client = new ApiMachineClient('profile-test-token', { id: 'machine', encryptionMode: 'plain',
@@ -258,15 +258,11 @@ it.each([
             const exerciseRaw = async (view: Readonly<{ browserSessionId: string; viewId: string }>, denied: boolean) => {
                 const nativeBefore = [...cdpCommands];
                 const attachedBefore = [...attached];
-                const base = { protocolVersion: 1, machineId: 'machine' };
                 const recordingId = `${view.browserSessionId}-raw`;
                 await seedRecording(view, recordingId);
                 if (denied) {
                     profiles.register({ profileId: 'spoof-ephemeral', storageMode: 'ephemeral', owner: { kind: 'session', id: 'guest' } });
                     const spoofedInput = { ...recordingInput(view, 'spoofed-start'), profileId: 'spoof-ephemeral' };
-                    expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
-                        { ...base, input: spoofedInput }, rawContext).catch((error: unknown) => error))
-                        .toMatchObject({ rpcErrorCode: 'profile_policy_denied' });
                     expect.soft(await execute({ actionId: 'browser.recording.start', input: spoofedInput, context: {
                         authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                         .toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
@@ -298,29 +294,17 @@ it.each([
                     [RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT, { machineId: 'machine', view: { ...view, navigationGeneration: 0 }, requestId: 'request' }, { requestDetail: { status: 'unavailable' } }],
                     // sinceRevision below the current revision returns immediately through the real watch owner.
                     [RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT, { machineId: 'machine', view: { ...view, navigationGeneration: 0 }, sinceRevision: 0 }, { snapshot: { events: [{ eventId: recordingId }] } }],
-                    [RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST, { ...base, ...view }, { recordings: expect.arrayContaining([expect.objectContaining({ recordingId })]) }],
-                    [RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS, { ...base, recordingId }, { recording: { recordingId } }],
-                    [RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP, { ...base, recordingId, navigationGenerationEnd: 0, expiresAtMs: 1 }, { result: { status: 'finalized' } }],
-                    [RPC_METHODS.DAEMON_BROWSER_RECORDING_CANCEL, { ...base, recordingId, reason: 'user_discarded' }, { result: { status: 'discarded' } }],
-                    [RPC_METHODS.DAEMON_BROWSER_RECORDING_START, { ...base, input: recordingInput(view, `${recordingId}-start`) }, { result: { status: 'started' } }],
                 ];
                 for (const [method, request, expected] of calls) {
                     const result = await rpc.invokeLocal(method, request, rawContext).catch((error: unknown) => error);
                     if (denied) expect.soft(result).toMatchObject({ rpcErrorCode: 'profile_policy_denied' });
                     else expect.soft(result).toMatchObject(expected);
                 }
-                await recording.routes.stopRecording({ recordingId: `${recordingId}-start`, navigationGenerationEnd: 0 });
                 const global = await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT, { machineId: 'machine' }, rawContext);
                 if (denied) expect.soft(global).toMatchObject({ snapshot: { events: [] } });
                 else expect.soft(global).toMatchObject({ snapshot: { events: expect.arrayContaining([expect.objectContaining({ eventId: recordingId })]) } });
                 // Global cleanup may delete only admitted targets, with record→view resolved by the lifecycle owner.
-                const expired = `${recordingId}-expired`;
-                await seedRecording(view, expired, 1);
-                expect(await recording.routes.stopRecording({ recordingId: expired, navigationGenerationEnd: 0, expiresAtMs: 1 }))
-                    .toMatchObject({ status: 'finalized' });
                 const beforeDiscard = [...discarded];
-                const cleanup = await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_CLEANUP, { ...base, nowMs: 2 }, rawContext);
-                expect.soft(cleanup).toMatchObject({ result: { discardedRecordingIds: denied ? [] : [expired] } });
                 const actionExpired = `${recordingId}-action-expired`;
                 await seedRecording(view, actionExpired, 1);
                 await recording.routes.stopRecording({ recordingId: actionExpired, navigationGenerationEnd: 0, expiresAtMs: 1 });
@@ -370,9 +354,6 @@ it.each([
                         kind: 'machineLiveStream', streamFamily: 'browser.view', sourceId: 'mounted-source' } }))
                     .toMatchObject({ status: 'started' });
                 await recording.routes.stopRecording({ recordingId: 'mounted-recording', navigationGenerationEnd: 0 });
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-                    { protocolVersion: 1, machineId: 'machine', recordingId: 'mounted-recording' }, rawContext))
-                    .toMatchObject({ recording: { recordingId: 'mounted-recording' } });
                 expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: 'mounted-recording' }, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                     .toMatchObject({ recordingId: 'mounted-recording' });
@@ -471,12 +452,9 @@ it.each([
                 await exerciseContextClaims('closed');
                 expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT,
                     { machineId: 'machine' }, rawContext)).toMatchObject({ snapshot: { events: [] } });
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-                    { protocolVersion: 1, machineId: 'machine', recordingId: 'guest-session-raw-expired' }, rawContext)
-                    .catch((error: unknown) => error)).toMatchObject({ rpcErrorCode: 'profile_policy_denied' });
-                const retainedListInput = { machineId: 'machine', ...ownerView };
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST,
-                    { protocolVersion: 1, ...retainedListInput }, rawContext)).toMatchObject({ recordings: [] });
+                expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: 'guest-session-raw-action-expired' }, context: {
+                    authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
+                    .toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
                 expect.soft(await execute({ actionId: 'browser.recording.listForView', input: ownerView, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } })).toEqual([]);
                 // A Session can reopen with its default ephemeral profile while old owner media survives.
@@ -485,15 +463,9 @@ it.each([
                     .toMatchObject({ status: 'dispatched' });
                 await exerciseContextClaims('reopened');
                 await seedRecording(ownerView, 'same-session-ephemeral-recording');
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-                    { protocolVersion: 1, machineId: 'machine', recordingId: 'guest-session-raw-expired' }, rawContext)
-                    .catch((error: unknown) => error)).toMatchObject({ rpcErrorCode: 'profile_policy_denied' });
-                expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: 'guest-session-raw-expired' }, context: {
+                expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: 'guest-session-raw-action-expired' }, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                     .toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_LIST,
-                    { protocolVersion: 1, ...retainedListInput }, rawContext))
-                    .toMatchObject({ recordings: [{ recordingId: 'same-session-ephemeral-recording' }] });
                 expect.soft(await execute({ actionId: 'browser.recording.listForView', input: ownerView, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                     .toMatchObject([{ recordingId: 'same-session-ephemeral-recording' }]);
@@ -501,9 +473,9 @@ it.each([
                     .toMatchObject({ status: 'dispatched' });
                 expect(await profiles.purgeForExplicitRequest({ profileIds: [persistent.profileId] }))
                     .toMatchObject({ purgedProfileIds: [persistent.profileId] });
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-                    { protocolVersion: 1, machineId: 'machine', recordingId: 'guest-session-raw-expired' }, rawContext)
-                    .catch((error: unknown) => error)).toMatchObject({ rpcErrorCode: 'profile_policy_denied' });
+                expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: 'guest-session-raw-action-expired' }, context: {
+                    authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
+                    .toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
                 // Refusing owner custody must leave the guest's own browser usable.
                 expect(runtime.contextCapture?.resolveProfile?.({ browserSessionId: 'raw-guest-session', viewId: 'own-view' }))
                     .toMatchObject({ storageMode: 'ephemeral', owner: { kind: 'session', id: 'raw-guest-session' } });
@@ -529,9 +501,6 @@ it.each([
                     viewId: 'another-view', contextId: 'own-context-action' }, context: { authority: 'present_user', surface: 'ui',
                     actionCaller: { kind: 'host' }, ...machineContext(role) } })).toMatchObject({ state: 'available', sourceViewId: 'own-view' });
                 const ownRecordingId = 'raw-guest-session-raw-browser.recording.status';
-                expect.soft(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_RECORDING_STATUS,
-                    { protocolVersion: 1, machineId: 'machine', recordingId: ownRecordingId }, rawContext))
-                    .toMatchObject({ recording: { recordingId: ownRecordingId, status: 'finalized' } });
                 expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: ownRecordingId }, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                     .toMatchObject({ recordingId: ownRecordingId, status: 'finalized' });

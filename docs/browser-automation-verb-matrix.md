@@ -30,8 +30,8 @@ Requesters without Manage access cannot command an existing persistent-profile
 browser, including navigation, close, target changes, Take control and Hand back;
 commands return `profile_policy_denied` before controller changes or native effects.
 Runtime automation, diagnostics, context and recording Actions naming that Browser
-Session consume the same refusal before reaching their producers. Raw context,
-diagnostics (including detail and watches) and recording RPCs use the same
+Session consume the same refusal before reaching their producers. Raw context
+and diagnostics RPCs (including detail and watches) use the same
 predicate through shared raw admission. Recording IDs and lists use the stored
 view and profile even after browser closure or profile changes; global
 diagnostics and retention cleanup project only allowed targets.

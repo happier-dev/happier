@@ -2828,7 +2828,7 @@ describe("external Action execution authorization", () => {
             }
             expect(delivered).not.toHaveBeenCalled();
             // Stop of existing work, and work on the caller's own Machine, stay outside the limit.
-            expect((await call(other.id, RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP))?.errorCode).not.toBe('machine_reach_denied');
+            expect((await call(other.id, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT))?.errorCode).not.toBe('machine_reach_denied');
             expect((await call(fixture.machine.id, RPC_METHODS.BASH))?.errorCode).not.toBe('machine_reach_denied');
         } finally { await app.close(); }
     });

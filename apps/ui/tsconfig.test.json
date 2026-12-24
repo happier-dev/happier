@@ -8719,7 +8719,6 @@
     "sources/sync/domains/browser/policy/evaluate.test.ts",
     "sources/sync/domains/browser/profiles/localBrowserProfile.test.ts",
     "sources/sync/domains/browser/recording/localReverseCaptureOwnership.test.ts",
-    "sources/sync/domains/browser/recording/machineRpc.test.ts",
     "sources/sync/domains/browser/recording/reverseCaptureAvailability.test.ts",
     "sources/sync/domains/browser/recording/reverseCaptureHandler.test.ts",
     "sources/sync/domains/browser/recording/runtimeAttachExecutor.test.ts",

@@ -147,11 +147,11 @@ it('decides the Machine limit for every RPC method, with or without an Action', 
   expect(methods.filter(method => !resolveMachineRpcGovernance(method).actionSpecId
     && resolveMachineRpcGovernance(method).agentMachineReach === undefined)).toEqual([]);
   for (const method of [RPC_METHODS.BASH, RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE,
-    RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH, RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
+    RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH,
     RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START, RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT, RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_ACTION,
     RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, RPC_METHODS.STOP_DAEMON, RPC_METHODS.SPAWN_HAPPY_SESSION,
   ]) expect([method, isAgentMachineDriveRpcMethodV1(method)]).toEqual([method, true]);
-  for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP,
+  for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT,
     RPC_METHODS.KILL_SESSION, RPC_METHODS.SCM_STATUS_SNAPSHOT,
   ]) expect([method, isAgentMachineDriveRpcMethodV1(method)]).toEqual([method, false]);
   // A method named after an Action is that Action, with or without a route row (projects.worker.status is a read).
