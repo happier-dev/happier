@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { expect, it, vi } from 'vitest';
 import type { StoredCredentials } from '@/persistence';
 import type { PendingQueueWriteBody } from '@/api/session/pendingQueueV2Transport';
@@ -17,12 +18,13 @@ import { readOrCreateInstallationIdentitySync } from '../identity/store';
 import { createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
 
-it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach, detach and offline manager change (%s)', async mode => {
+it.each(['plain', 'e2ee'] as const)('tells the child only about a manager that changed after its start: attach, detach and offline change (%s)', async mode => {
   await withConfiguredDaemonTestHome({ prefix: 'manager-notice-' }, async ({ homeDir }) => {
     const machineId = 'child-machine';
     const serverId = 'child-home';
     const accountId = 'child-account';
     const sessionId = 'c111111111111111111111111';
+    const birth = 'c444444444444444444444444';
     const first = 'c222222222222222222222222';
     const second = 'c333333333333333333333333';
     const secret = new Uint8Array(32).fill(17);
@@ -30,7 +32,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
     const installationId = readOrCreateInstallationIdentitySync().installationId;
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }),
-      metadata: { path: homeDir, host: 'host', machineId }, agentState: null });
+      metadata: buildCommittedLaunchMetadata({ options: { machineId, manager: { sessionId: birth } }, directory: homeDir, host: 'host' }), agentState: null });
     const child = { ...createSessionNotificationContextFixture(sessionId), ...createSessionRecordFixture({ id: sessionId, ownerAccountId: accountId, encryptionMode: mode,
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
       dataEncryptionKey: null, active: true, archivedAt: null, manager: undefined }) };
@@ -134,14 +136,16 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
         directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
         connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
       });
+      setManager({ sessionId: birth });
       await changed();
-      expect(pending).toHaveLength(0);
+      expect(pending, 'a Session started under its manager gets no message about it').toHaveLength(0);
+      expect(acknowledgedRevision).toBe(1);
       setManager({ sessionId: first });
       await changed();
       expect(pending, 'committed attach must enqueue one input in the child').toHaveLength(1);
       expect(pending[0]).toMatchObject({ sessionId, requestedAction: { v: 1, kind: 'enqueue' } });
       expect(payload(0)).toMatchObject({ content: { text: expect.stringContaining(first) } });
-      expect(acknowledgedRevision, 'the committed relation revision is acknowledged').toBe(1);
+      expect(acknowledgedRevision, 'the committed relation revision is acknowledged').toBe(2);
       await changed();
       expect(pending, 'same-manager/no-op hints must not enqueue another notice').toHaveLength(1);
       setManager({ sessionId: second });

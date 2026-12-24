@@ -31,6 +31,14 @@ describe('metadataWriters', () => {
     }).work.memoryEnabled).toBe(false);
   });
 
+  it('names only the manager a Session starts under, never the one of the Session it was copied from', () => {
+    const copied = { lastNotifiedManagerSessionId: 'manager-of-the-source' };
+    const under = metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, { manager: { sessionId: 'manager' } });
+    expect(createSessionOwnerMetadataV1({ metadata: under })).toMatchObject({ ok: true,
+      ownerMetadata: { cursors: { lastNotifiedManagerSessionId: 'manager' } } });
+    expect(metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, {})).not.toHaveProperty('lastNotifiedManagerSessionId');
+  });
+
   it('writes the birth preference into private metadata using the mutable view binding', () => {
     const metadata = metadataWriters.buildCommittedLaunchMetadata({ options: { initialToolCalls: 'hidden' } });
     const owner = createSessionOwnerMetadataV1({ metadata });

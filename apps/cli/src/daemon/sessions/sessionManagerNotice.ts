@@ -49,7 +49,7 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   const version = input.revision === undefined ? rawSession.metadataVersion : `relation-${input.revision}`;
   const localId = `manager-notice:${rawSession.id}:${version}:${managerSessionId ?? 'detached'}`;
   const message = managerSessionId
-    ? `Your immediate manager is Session ${managerSessionId}. Report to that Session through the existing Session messaging route (${SESSION_MESSAGE_SEND_ACTION_ID_V1}). Your role, permissions and mode are unchanged.`
+    ? `Your immediate manager is now Session ${managerSessionId}. The final answer of each of your turns reaches that Session by itself. Send it a message (${SESSION_MESSAGE_SEND_ACTION_ID_V1}) only for something it must know earlier, and only if your permissions allow it. Your role, permissions and mode are unchanged.`
     : `You were detached from immediate manager Session ${metadata.lastNotifiedManagerSessionId}. You no longer report to that Session. Your role, permissions and mode are unchanged.`;
   let admittedAccountCurrentness: AccountEncryptionCurrentnessResponse | undefined;
   const sent = await sendSessionMessage({ credentials, idOrPrefix: rawSession.id, message, localId,

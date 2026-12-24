@@ -4420,7 +4420,7 @@ Connected Account authentication recovery.
 
 Home projects an owner-only wait marker when an owner metadata write arms or clears ordinary recovery. It holds the Session ID, intent revision, state and due time. Reconnect recovers armed markers, and the existing scheduler wakes at the due time and verifies the exact current revision, access and locality before opening owner metadata. A change to an unrelated Session does not drive wait discovery.
 
-The relation transaction publishes an owner-only manager notice for the child Session. Pending admission and the child metadata update precede acknowledgement of the exact relation revision. Reconnect or a proven receiver-feed gap reads the pending notices. A detached child remains discoverable until it acknowledges the notice.
+The relation transaction publishes an owner-only manager notice for the child Session. A Session created under its manager already holds that manager in its birth metadata, so the daemon acknowledges this notice without a message. For a later change, Pending admission and the child metadata update precede acknowledgement of the exact relation revision. Reconnect or a proven receiver-feed gap reads the pending notices. A detached child remains discoverable until it acknowledges the notice.
 
 For older Sessions without these projections, one checkpointed Account migration seeds missing notices and waits at the observed metadata revision. It uses authenticated owner reads and runs in the background. The same migration identifies legacy external Sessions and adds claims through the existing protected identity index using current Machine source proof. Follow gets only its legacy opted-in candidates. The migration yields when foreground launch has work.
 

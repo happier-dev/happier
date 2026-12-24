@@ -435,12 +435,15 @@ Revoking source access refuses the read; revoking receiver access withdraws that
 In 0.3 development, a committed immediate-manager change is announced by the
 child's hosting daemon through the existing Session pending-input sender. The
 manager owner publishes the exact receiver invalidation; the daemon reads the
-committed manager projection and sends its canonical Session id and reporting
-route, or a detach notice. This informational input changes no role, permission
+committed manager projection and sends its canonical Session id and how reports
+reach it, or a detach notice. This informational input changes no role, permission
 or execution mode. The existing sender enforces Account/content encryption.
 The Session owner metadata cursor `lastNotifiedManagerSessionId` suppresses a
-repeated manager. Reconnect reuses owned Session snapshots and retained requester
-contexts: an offline daemon announces the latest changed manager when it next
+repeated manager. A Session that starts under a manager records that manager in
+the cursor at birth, so its own first task stays its first message: its start
+instructions already name the manager (`lead_session_id`), and the final answer
+of each turn reaches the manager through Follow. Reconnect reuses owned Session
+snapshots and retained requester contexts: an offline daemon announces the latest changed manager when it next
 connects, without a separate sender, bridge, table or retry loop. Refused and
 no-op mutations change no manager projection and produce no new notice. The
 cursor is optional for retained Sessions and stays out of shared metadata;

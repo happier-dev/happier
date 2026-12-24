@@ -188,7 +188,7 @@ export async function createUiPreparedSessionBirthV1(
     const accountSettings = await account.readSettings();
     account.assertCurrent();
     const metadata = buildCommittedLaunchMetadata({ options: {
-        machineId: input.executionTarget.machineId, sessionCreationCorrespondence: correspondence,
+        machineId: input.executionTarget.machineId, sessionCreationCorrespondence: correspondence, manager: input.manager,
         identity: input.identity, memoryEnabled: input.memoryEnabled, approvalProfileId: input.approvalProfileId,
         promptStack: input.promptStack, initialTitle: input.title, initialSessionRolesV1: args.initialSessionRolesV1,
         modelSelection, connectedServices: input.connectedServices,

@@ -7,6 +7,7 @@ import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionPromptStackV1Schema, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import type { SessionManagerV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
@@ -400,6 +401,7 @@ type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
 
 export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   machineId?: string;
+  manager?: SessionManagerV1;
   directoryKind?: 'path' | 'managed';
   profileId?: string | null;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
@@ -434,7 +436,8 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
 export function applyInitialSessionCreationFactsToMetadata<TMetadata extends SessionMetadata & Pick<SessionBirthMetadataFieldsV1, 'work' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>>(
     metadata: TMetadata,
     facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
-        attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
+        /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
+        manager?: SessionManagerV1; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls;
         accountSettings?: Readonly<Record<string, unknown>> }>,
 ): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & SessionIdentityAdditions
@@ -442,7 +445,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
-        nativeSandbox: _inheritedNativeSandbox,
+        nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
         attestedContext: _inheritedAttestation, work, ...base } = metadata;
     const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
     const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
@@ -457,6 +460,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     return {
         ...base,
         ...identity,
+        ...(facts.manager === undefined ? {} : { lastNotifiedManagerSessionId: facts.manager.sessionId }),
         ...(approvalProfileId === undefined ? {} : { approvalProfileId,
             approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? false }),
         ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),
