@@ -306,11 +306,16 @@ function classifyF2SessionDetailReads(
     witnesses: readonly RequestWitness[],
 ) {
     const reads = {
-        s2LaunchOrUnclassified: [] as { caller: Caller; purpose: string | undefined }[],
+        s2LaunchOrUnclassified: [] as { caller: Caller; path: string; purpose: string | undefined }[],
         s2InitialAccountViewRecovery: 0,
+        s2ReadAgainAfterInitial: 0,
         t7Memory: 0,
         t3Workflow: 0,
     };
+    // While the host first reads its Session, the push about its own metadata write makes it read the changes too. If that
+    // answer comes after the Session's, the host reads the Session once more: one request nobody waits for.
+    const hostFeedReads = requests.filter((r) => r.caller === 'host' && isFeedRead(r));
+    let initialReadEndedAt: number | null = null;
     for (const request of requests.filter(isSessionSnapshotRead)) {
         const { caller, recorded } = request;
         const exactSession = recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(sessionId)}`;
@@ -320,10 +325,15 @@ function classifyF2SessionDetailReads(
             reads.t7Memory++;
         } else if (exactSession && caller === 'host' && purpose === 'session-detail:initial-account-view-recovery') {
             reads.s2InitialAccountViewRecovery++;
+            initialReadEndedAt = recorded.endedAtMs;
         } else if (exactSession && caller === 'host' && findGetWitness(request, requests, witnesses)?.owner === 'workflow-origin') {
             reads.t3Workflow++;
+        } else if (exactSession && caller === 'host' && purpose === 'session-detail:explicit-drain' && reads.s2ReadAgainAfterInitial === 0
+            && hostFeedReads.some(({ recorded: feed }) => initialReadEndedAt !== null && feed.endedAtMs !== null
+                && feed.startedAtMs <= initialReadEndedAt && feed.endedAtMs >= initialReadEndedAt && feed.endedAtMs <= recorded.startedAtMs)) {
+            reads.s2ReadAgainAfterInitial++;
         } else {
-            reads.s2LaunchOrUnclassified.push({ caller, purpose });
+            reads.s2LaunchOrUnclassified.push({ caller, path: recorded.path, purpose });
         }
     }
     return reads;
