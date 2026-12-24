@@ -75,6 +75,8 @@ export function useMachineAdminAccessSave(
         (signal, bound) =>
           execute('machines.setup.adminAccess.set', actionInput, {
             surface: 'ui',
+            // Answers the default question only; a saved Ask first still asks.
+            presentUserConfirmation: { actionId: 'machines.setup.adminAccess.set' },
             serverId: input.serverId,
             expectedAccountId: bound.scope.accountId,
             signal,

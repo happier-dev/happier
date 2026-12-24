@@ -36,7 +36,7 @@ describe('administrator policy Action front door', () => {
     expect(effects).toBe(1);
   });
 
-  it('takes the person’s own Save as the answer, and asks when they chose Ask first or an Agent or MCP asks', async () => {
+  it('takes only the person’s own Save as the answer: Ask first, a step sent for them, an Agent and MCP ask', async () => {
     const actionId = 'machines.setup.adminAccess.set';
     let effects = 0;
     let asked = 0;
@@ -47,16 +47,20 @@ describe('administrator policy Action front door', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1 });
     const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
       actionRequestId: 'save', runtimeAccountId: 'owner', actionsSettings: settings } as const;
-    expect(await executor.execute(actionId, setInput, person)).toEqual({ ok: true, result: { status: 'unavailable' } });
+    const pressed = { ...person, presentUserConfirmation: { actionId } } as const;
+    expect(await executor.execute(actionId, setInput, pressed)).toEqual({ ok: true, result: { status: 'unavailable' } });
     expect([effects, asked]).toEqual([1, 0]);
 
-    await executor.execute(actionId, setInput, { ...person,
+    await executor.execute(actionId, setInput, { ...pressed,
       actionsSettings: setActionApprovalOverride({ settings, actionId, surface: 'ui', approvalRequired: true }) });
     expect([effects, asked]).toEqual([1, 1]);
+    // The computer that manages a creation, possibly somebody else's, sends this step in the person's name.
+    await executor.execute(actionId, setInput, person);
+    expect([effects, asked]).toEqual([1, 2]);
     for (const surface of ['agent', 'mcp'] as const) {
       await executor.execute(actionId, setInput, { ...person, surface, authority: 'account_automation' });
     }
-    expect([effects, asked]).toEqual([1, 3]);
+    expect([effects, asked]).toEqual([1, 4]);
   });
 
   it('refuses an explicit foreign Home before approval or effects', async () => {
