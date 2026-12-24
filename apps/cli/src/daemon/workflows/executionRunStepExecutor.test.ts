@@ -30,6 +30,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -345,6 +346,10 @@ describe('workflow detached Execution Run step executor', () => {
     const unknown = 'unknown' in scenario;
     const live = 'live' in scenario;
     const controller = new AbortController();
+    const questions = {};
+    let heldRequestId = '';
+    const stepRow = () => store.list().find(row => row.blockId === params.step.id);
+    const lent = () => readHeldWorkflowStepInteraction({ executionRunWorkflowRunId: params.runId, actionRequestId: heldRequestId });
     const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET',
       httpStatus: null, requestId: 'original-native-send' } as const;
     let approvals = 0;
@@ -382,9 +387,18 @@ describe('workflow detached Execution Run step executor', () => {
           error: 'Target unavailable', failureCause });
         if (unknown) throw createActionExecuteFailureError({ ok: false, errorCode: 'execution_run_send_outcome_unknown',
           error: 'Acknowledgement lost', failureCause });
+        if (live) {
+          // The Agent already reports through the lent observer while the person's decision is still being recorded.
+          expect(approval?.status).not.toBe('executed');
+          await readExecutionRunWorkflowObservationSink(lent()?.executionRunWorkflowObservationSink)!
+            .commit({ kind: 'input_accepted', runId: 'retained', localInputId, acceptedAtMs: 1 });
+          expect(stepRow()).toMatchObject({ lifecycle: 'running', execution: { kind: 'detached_run', runId: 'retained' } });
+        }
         return { ok: true };
       },
       executionRunGet: async (_sessionId, request) => {
+        // Recording the decision neither put the step back to waiting nor finished it: only its answer does.
+        if (live) expect(stepRow()).toMatchObject({ lifecycle: 'running' });
         expect(request.runId).toBe('retained');
         return completedRun('retained', localInputId, { done: true });
       },
@@ -393,6 +407,7 @@ describe('workflow detached Execution Run step executor', () => {
       buildActionContext: execution => ({ ...buildWorkflowActionContext(execution),
         serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: 'origin',
         sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        executionRunPermissionRequestStore: questions,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) }),
       resolveSharedRunConversation: async () => ({ runId: 'retained', machineId: 'machine-1', directory: '/repo',
         runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution), providerResumeIdentity }),
@@ -408,6 +423,10 @@ describe('workflow detached Execution Run step executor', () => {
           expect({ artifactId, actionId }).toEqual({ artifactId: 'retained-send-review', actionId: 'execution.run.send' });
           expect(actionRequestId).toMatch(/:execution-run-send$/);
           expect(sends).toBe(0);
+          // Whoever sends the allowed message finds this step's own question store, and nobody else's.
+          heldRequestId = actionRequestId;
+          expect(lent()).toMatchObject({ executionRunPermissionRequestStore: questions, executionRunWorkflowObservationSink: { workflowRunId: params.runId } });
+          expect(readHeldWorkflowStepInteraction({ executionRunWorkflowRunId: 'another-run', actionRequestId })).toBeUndefined();
           if ('cancelled' in scenario) {
             controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
             return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
@@ -421,6 +440,7 @@ describe('workflow detached Execution Run step executor', () => {
       inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
     if ('cancelled' in scenario) {
       expect(await makeCoordinator().run({ ...input, signal: controller.signal })).toMatchObject({ state: 'cancelled' });
+      expect(lent()).toBeUndefined();
       expect({ approvals, sends, starts }).toEqual({ approvals: 1, sends: 0, starts: 0 });
       return;
     }
@@ -430,6 +450,7 @@ describe('workflow detached Execution Run step executor', () => {
         ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
       expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
         ? { lifecycle: 'completed', result: { done: true } } : { lifecycle: 'failed', reason: 'approval_rejected' });
+      expect(lent()).toBeUndefined();
       expect({ approvals, sends, starts }).toEqual({ approvals: 1, sends: decision === 'approve' ? 1 : 0, starts: 0 });
       return;
     }

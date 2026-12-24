@@ -40,6 +40,7 @@ import {
 import { resolveWorkflowConversationSelection, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { withWorkflowRoleInstructions } from './sessionStepExecutor';
+import { holdWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions/tokenStartContext';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -695,7 +696,10 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             const observed = await deps.actionExecutor.execute('approval.request.get', { artifactId }, context);
             return observed.ok ? observed.result : null;
           } });
-        if (!settlement || settlement.kind === 'unresolved') return { kind: 'needs_attention', code: settlement?.code ?? 'approval_unavailable' };
+        if (!settlement || settlement.kind === 'unresolved') {
+          params.onApprovalHeld?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId: existing.actionRequestId, context }));
+          return { kind: 'needs_attention', code: settlement?.code ?? 'approval_unavailable' };
+        }
         if (settlement.kind === 'outcome_uncertain') return settlement;
         if (settlement.kind !== 'completed') {
           return { kind: 'failed', code: settlement.code ?? 'action_failed',
@@ -776,8 +780,9 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       retainedRunId?: string, providerResumeIdentity?: ExecutionRunResumeHandleProviderSessionV1): Promise<boolean> => {
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
       if (!approval.success || approval.data.actionId !== actionId) return false;
-      await params.onExecutionObservation?.({ execution: { kind: 'action', actionId,
-        actionRequestId: `${localInputId}:${actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`, localInputId,
+      const actionRequestId = `${localInputId}:${actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`;
+      params.onApprovalHeld?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId, context }));
+      await params.onExecutionObservation?.({ execution: { kind: 'action', actionId, actionRequestId, localInputId,
         input: { runtimeSelection: projectNativeJsonValueForTransport(runtimeSelection),
           ...(retainedRunId ? { runId: retainedRunId } : {}),
           ...(providerResumeIdentity ? { providerResumeIdentity: projectNativeJsonValueForTransport(providerResumeIdentity) } : {}) }, output: approval.data } });

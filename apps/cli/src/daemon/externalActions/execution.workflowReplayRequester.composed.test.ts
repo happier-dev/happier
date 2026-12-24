@@ -59,6 +59,7 @@ import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflow
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
+import { holdWorkflowStepInteraction } from '@/daemon/workflows/heldStepInteraction';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -392,7 +393,7 @@ it.each(custodyCases)(
           checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
           buildContext: async () => { throw new Error('No capability probes during start'); } });
         const machineCalls: Array<{ method: string; request: unknown; rpcContext?: Record<string, unknown>;
-          localActionContext?: Record<string, unknown>; answer?: unknown }> = [];
+          localActionContext?: Record<string, unknown>; answer?: unknown; questions?: unknown; observations?: unknown }> = [];
         // The nested Start reaches the daemon's own Machine registration, which decides requester custody.
         const machineRpc = realMachine
           ? new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' }) : undefined;
@@ -421,12 +422,14 @@ it.each(custodyCases)(
         // start handler refuses without requester custody (rpcHandlers.ts:677-679 →
         // dispatchExecutionRunRpcAction.ts project_requester_credentials_unavailable).
         const invokeLocalMachineAction = vi.fn(async (method: string, request: unknown,
-          options?: Readonly<{ rpcContext?: Record<string, unknown>; localActionContext?: Record<string, unknown> }>) => {
+          options?: Readonly<{ rpcContext?: Record<string, unknown>; localActionContext?: Record<string, unknown>;
+            executionRunPermissionRequestStore?: unknown; executionRunWorkflowObservationSink?: unknown }>) => {
           // Only the host's own context may say what was inherited; the same claim in a request is ignored.
           if (profileFrom === 'step' && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) request = { ...request as object,
             approvalProfileTeamOrGroupDerived: true };
           const call: (typeof machineCalls)[number] = { method, request, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}),
-            ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) };
+            ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}),
+            questions: options?.executionRunPermissionRequestStore, observations: options?.executionRunWorkflowObservationSink };
           machineCalls.push(call);
           if (machineRpc) {
             call.answer = await (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
@@ -556,6 +559,12 @@ it.each(custodyCases)(
           }
           return;
         }
+        // The step that asked still waits, as does a step of another Run with the same request.
+        const waiting = { executionRunPermissionRequestStore: { step: 'this Run' }, executionRunWorkflowObservationSink: { step: 'this Run' } };
+        const releaseSteps = [holdWorkflowStepInteraction({ runId, actionRequestId: requestId, context: waiting }),
+          holdWorkflowStepInteraction({ runId: 'another-run', actionRequestId: requestId, context: {
+            executionRunPermissionRequestStore: { step: 'another Run' }, executionRunWorkflowObservationSink: { step: 'another Run' } } })];
+        onTestFinished(() => { for (const release of releaseSteps) release(); });
         const replayed = await runWithServerHttpBaseUrl(endpoint, () => createExternal(installed)
           .replayApprovedApprovalRequest({ artifactId, signal: replaySignal.signal, callerAuthority: 'present_user' }));
         approvalAnswered.resolve();
@@ -573,6 +582,9 @@ it.each(custodyCases)(
               request: { runId: 'retained-conversation', message: 'Send the approved message', localInputId },
               rpcContext: { requesterSessionBootstrap: { credentials: { token: runRequester.token } } },
             });
+            // The approved message reaches the Agent with the waiting step's own question store.
+            expect(sends[0]?.questions, evidence).toBe(waiting.executionRunPermissionRequestStore);
+            expect(sends[0]?.observations, evidence).toBe(waiting.executionRunWorkflowObservationSink);
             expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
           } else {
             expect(sends, evidence).toEqual([]);
@@ -640,6 +652,7 @@ it.each(custodyCases)(
         // Account, or a different Ask, is never reopened for this replay.
         if (signedStart || normalizedAsk === 'different') expect(starts, evidence).toHaveLength(0);
         expect(starts.every(call => call.rpcContext?.requesterSessionBootstrap === undefined), evidence).toBe(true);
+        expect(starts.every(call => call.questions === undefined && call.observations === undefined), evidence).toBe(true);
         expect(JSON.stringify(starts.map(call => call.rpcContext ?? null)), evidence).not.toContain(runRequester.token);
         if (normalizedAsk === 'different' || (signedStart && custody === 'a Run owned by another Account')) {
           // A stale origin is refused before the Ask is claimed, so nothing settles on its record.

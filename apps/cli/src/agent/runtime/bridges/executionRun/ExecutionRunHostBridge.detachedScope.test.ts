@@ -1057,6 +1057,48 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
+  it('gives a parked step its running answer back, and only that step', async () => {
+    let finishAnswer!: () => void;
+    const answer = new Promise<void>(resolve => { finishAnswer = resolve; });
+    let turns = 0;
+    const runtime = createTestExecutionRunHostRuntime({ permissionCapability: 'responds',
+      respondToPermission: async () => ({ delivered: true }), onWaitForTurnCompletion: async () => { if (++turns > 1) await answer; } });
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => runtime);
+    const openStore = (scopeId: string) => {
+      let state: AgentState = {};
+      const store = new AgentStateRequestStore({ logPrefix: '[test]', target: { scopeId, readState: () => state,
+        updateState: async update => { state = update(state); } } });
+      return { store, asked: () => Object.keys(state.requests ?? {}).length };
+    };
+    const first = openStore('first-step');
+    const parked = openStore('parked-step');
+    const foreign = openStore('foreign-step');
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+    try {
+      const started = await manager.start({ sessionId: null, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'First step', localInputId: 'first-input',
+        workflowRunId: 'workflow-run', permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
+        ioMode: 'request_response', getPermissionRequestStore: () => first.store });
+      await vi.waitFor(() => expect(manager.getPublic(started.runId)?.inputTurns?.last).toMatchObject({ state: 'completed' }));
+      // The person allowed this message while no step was there: it runs without a question store.
+      await expect(manager.send(started.runId, { message: 'Second step', localInputId: 'approved-input' })).resolves.toEqual({ ok: true });
+      const claim = (over: Partial<{ workflowRunId: string; localInputId: string }> = {}, store = foreign.store) => manager
+        .rebindWorkflowInputPermissionRequestStore(started.runId, { workflowRunId: 'workflow-run', localInputId: 'approved-input', store, ...over });
+      expect(claim({ workflowRunId: 'another-run' })).toBe(false);
+      expect(claim({ localInputId: 'another-input' })).toBe(false);
+      expect(claim({}, parked.store)).toBe(true);
+      // Its own later observer keeps that target; a store of another step never replaces it.
+      expect(claim({}, parked.store)).toBe(true);
+      expect(claim()).toBe(false);
+      runtime.emitMessage({ type: 'permission-request', id: 'ask-1', reason: 'Bash', payload: { toolName: 'Bash', input: { command: 'pwd' } } } as AgentMessage);
+      await vi.waitFor(() => expect(parked.asked()).toBe(1));
+      expect([first.asked(), foreign.asked()]).toEqual([0, 0]);
+      finishAnswer();
+      await vi.waitFor(() => expect(manager.getPublic(started.runId)?.inputTurns?.last)
+        .toMatchObject({ inputIds: ['approved-input'], state: 'completed' }));
+    } finally { finishAnswer(); await manager.dispose(); }
+  });
+
   it('surfaces detached execution-run Workflow persistence capacity failure through the exact Run input', async () => {
     let executionRunContext: AgentExecutionRunRuntimeContextV1 | null = null;
     const providerExecution = vi.fn();

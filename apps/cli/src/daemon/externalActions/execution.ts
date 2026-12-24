@@ -101,6 +101,7 @@ import { createProviderRedactionLease } from "@/providers/spawn/redaction";
 import { createManagedProviderOperationAuthority } from "@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority";
 import { createMachineSharedProviderGatewayResolver } from "@/providers/lifecycle/sharedGatewayIdentity";
 import type { QualifiedConnectedAccountV4Support } from "@/daemon/connectedServices/qualifiedConnectedAccountV4Support";
+import { readHeldWorkflowStepInteraction } from '@/daemon/workflows/heldStepInteraction';
 import { acquireWorkflowApprovalRequester, createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
 import { deliverAdmittedExternalActionRoot, projectSessionActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { OpenedTargetActionAskV1Schema } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
@@ -1866,8 +1867,11 @@ resolveServerFeaturesSnapshot?: () =>
                 },
                 invoke: async (method, request, options) => {
                   const ingress = resolveRequesterIngress(options?.localActionContext ?? executionContext);
+                  const approvedStep = readWorkflowReplayRequester(options?.localActionContext);
                   return await apiMachineForSessions
                     .invokeLocalMachineAction(method, request, { ...options,
+                      // The step that asked is still waiting: its Agent's questions go to it, as without an Ask.
+                      ...(approvedStep ? readHeldWorkflowStepInteraction(approvedStep) : {}),
                       ...(ingress ? { rpcContext: ingress } : {}),
                       ...(options?.localActionContext ?? ingress?.localActionContext
                         ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),

@@ -167,6 +167,7 @@ import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
+  bindExecutionRunInputPermissionStore,
   createStandaloneExecutionRunPermissionStore,
   readExecutionRunPermissionResponseFromDispatch,
   observeExecutionRunPermissionStore,
@@ -1716,13 +1717,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     controller: ExecutionRunBackendController,
     localInputId: string,
     store: ExecutionRunPermissionRequestStore,
+    turnId?: string,
   ): void {
-    controller.currentInputPermissionRequestStore = {
-      localInputId,
-      store,
-      releaseResponseTarget: store.registerResponseTargetHandler('execution_run_host_bridge',
-        dispatch => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch), { application: 'beforeCompletion' }),
-    };
+    bindExecutionRunInputPermissionStore(controller, { localInputId, store, ...(turnId ? { turnId } : {}) },
+      dispatch => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch));
   }
 
   private resolvePermissionRequestStore(): ExecutionRunPermissionRequestStore | null {
@@ -2529,7 +2527,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (controller?.kind !== 'backend' || controller.cancelled
       || controller.workflowRunId !== params.workflowRunId) return false;
     const binding = controller.currentInputPermissionRequestStore;
-    if (!binding || binding.localInputId !== params.localInputId) return false;
+    if (!binding) {
+      // An approved message can start its turn while no step was there to lend its store.
+      const turn = controller.currentInputTurn;
+      if (turn?.state !== 'active' || !turn.inputIds.includes(params.localInputId)) return false;
+      this.bindDetachedPermissionInput(controller, params.localInputId, params.store, turn.turnId);
+      return true;
+    }
+    if (binding.localInputId !== params.localInputId) return false;
     if (binding.turnId !== undefined) {
       const turn = controller.currentInputTurn;
       if (!turn || turn.turnId !== binding.turnId || !turn.inputIds.includes(params.localInputId)) return false;

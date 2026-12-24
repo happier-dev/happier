@@ -7,6 +7,7 @@ import {
   readExecutionRunParentSessionPermissionResponseTarget,
   type ExecutionRunParentSessionPermissionResponseTarget,
 } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { logger } from '@/ui/logger';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
@@ -68,6 +69,19 @@ export function observeExecutionRunPermissionStore(
       await store.retireCompletedRequestsForTurn!(id); changed();
     } } : {}),
     registerResponseTargetHandler: (...params) => store.registerResponseTargetHandler(...params),
+  };
+}
+
+/** The one way an input gets its request store: questions go there and answers come back to this controller. */
+export function bindExecutionRunInputPermissionStore(
+  controller: Pick<ExecutionRunBackendController, 'currentInputPermissionRequestStore'>,
+  input: Readonly<{ localInputId: string; turnId?: string; store: ExecutionRunPermissionRequestStore }>,
+  handleResponse: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>,
+): void {
+  controller.currentInputPermissionRequestStore = {
+    ...input,
+    releaseResponseTarget: input.store.registerResponseTargetHandler('execution_run_host_bridge', handleResponse,
+      { application: 'beforeCompletion' }),
   };
 }
 

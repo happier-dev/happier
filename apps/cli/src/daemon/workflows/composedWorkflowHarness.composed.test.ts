@@ -19,6 +19,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
+  ActionsSettingsV1Schema,
   admitAgentStartV1,
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -210,6 +211,7 @@ import { createProductionDaemonWorkflowRuntime, createWorkflowInvocationRecovery
 import { createWorkflowRunRecoveryReader } from './recovery';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 
+import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject } from './input';
 import { createProductionWorkflowRunCoordinator } from './production';
@@ -2087,7 +2089,7 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
   }
 });
 
-it.each(['before-native-admission', 'active'] as const)('persists a delayed native permission through the reclaimed exact Workflow input (%s)', async phase => {
+it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a delayed native permission through the exact Workflow input after a reclaim or an Ask (%s)', async phase => {
   const native = await installedNativeWorkflowFixture();
   const { directory, machineId, accountId, credentials, executor } = native;
   const runId = '41414141-4141-4141-8141-414141414163';
@@ -2095,7 +2097,8 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
     ...retainedConversationDefaults(), permissionMode: 'default',
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.permission-reclaim', localId: 'default' } } },
     blocks: [step('judge', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } } })] };
-  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId,
+    authenticatedStarterV1: { requestRef: 'allowed-start', requester: { serverId: 'server-1', accountId } } });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
   let currentAttempt = 1;
   let permissionPersisted!: (requestId: string) => void;
@@ -2109,7 +2112,7 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
     const result = await kit.execute(operation);
     const judge = rowFor(kit, 'judge');
     const interaction = judge ? openRowProgress(kit, judge).interaction : undefined;
-    if (currentAttempt === 2 && isWorkflowJsonObject(interaction) && isWorkflowJsonObject(interaction.requests)) {
+    if ((currentAttempt === 2 || phase === 'allowed') && isWorkflowJsonObject(interaction) && isWorkflowJsonObject(interaction.requests)) {
       const requestId = Object.keys(interaction.requests)[0];
       if (requestId) permissionPersisted(requestId);
     }
@@ -2204,6 +2207,71 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
       return waiting;
     } },
   };
+  if (phase === 'allowed') {
+    const { permissionAnswered } = await runAllowedFirstMessage();
+    expect(permissionAnswered).toMatchObject({ kind: 'approval', status: 'approved' });
+    expect(rowFor(kit, 'judge')).toMatchObject({ lifecycle: 'completed' });
+    expect(nativeOpens).toBe(1);
+    return;
+  }
+  /** The person allows the step's first message; the approval replay starts the Agent, which asks before the step looks. */
+  async function runAllowedFirstMessage() {
+    let approval: ReturnType<typeof ApprovalRequestV2Schema.parse> | undefined;
+    let asking: Parameters<typeof executor.execute>[2];
+    let permissionAnswered: unknown;
+    // Artifact persistence and the installed Machine transport are the boundaries; asking, deciding and replaying are real.
+    const owner = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'first-message' }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+      executionRunStart: async (_sessionId, request, options) => {
+        expect(options?.permissionRequestStore).toBeUndefined();
+        const { executionRunPermissionRequestStore: _store, executionRunWorkflowObservationSink: _sink, ...replay } = asking!;
+        const started = await executor.execute('execution.run.start', request, { ...replay, actionsSettings: undefined,
+          ...readHeldWorkflowStepInteraction({ executionRunWorkflowRunId: options?.workflowRunId, actionRequestId: options?.actionRequestId }) });
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        return started.result;
+      } } as Parameters<typeof createActionExecutor>[0]);
+    const runWorkflow = workflowDaemonProcess({ directory, machineId, accountId, credentials, storage,
+      detachedRun: { buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'server-1', runtimeAccountId: accountId,
+          authenticatedLocalRootCustody: native.localRootCustody,
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'execution.run.start': { approvalRequiredSurfaces: ['agent'] } } }) }),
+        actionExecutor: { execute: (actionId, input, context) => {
+          if (actionId === 'execution.run.start') { asking = context; return owner.execute(actionId, input, context); }
+          return actionId === 'approval.request.get' ? owner.execute(actionId, input, context) : executor.execute(actionId, input, context);
+        } } },
+      action: { executor: { execute: async () => { throw new Error('No Action step runs here'); } }, buildContext: () => { throw new Error('No Action step runs here'); },
+        observeApproval: async ({ artifactId }) => {
+          releaseProvision();
+          expect(await owner.execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user',
+            serverId: 'server-1', runtimeAccountId: accountId, actionCaller: { kind: 'host' }, actionRequestId: 'allow' })).toMatchObject({ ok: true });
+          await nativeOpened;
+          const asked = nativeContext!.services.interactions.requestApproval({ kind: 'approval', title: 'Allow read-only inspection?',
+            subject: { kind: 'tool', name: 'Bash', input: { command: 'pwd' } } });
+          void asked.catch(() => undefined);
+          const requestId = await Promise.race([persistedPermission, asked.then(result => {
+            throw new Error(`The Agent's question never reached the person: ${JSON.stringify(result)}`);
+          })]);
+          // The Agent is still answering when the step goes on.
+          void (async () => {
+            const execution = await vi.waitFor(() => {
+              const current = openRowProgress(kit, rowFor(kit, 'judge')!).execution;
+              if (current?.kind !== 'detached_run') throw new Error('The step has not gone on yet');
+              return current;
+            });
+            await native.rpc.invokeLocal(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND,
+              { runId: execution.runId, requestId, approved: true }, { rpcContext: native.rpcContext });
+            permissionAnswered = await asked;
+            finishNative();
+          })();
+          return { ok: true, result: null };
+        } } as never });
+    await expect(runWorkflow({ runId, attempt: 1, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    return { permissionAnswered };
+  }
   const interrupted = new AbortController();
   const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope };
   const first = workflowDaemonProcess({ directory, machineId, accountId, credentials, storage, detachedRun })({ ...claim, signal: interrupted.signal });

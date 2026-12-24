@@ -27,6 +27,7 @@ import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterial
 import { createRunSteerUnavailable, isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
 import {
+  bindExecutionRunInputPermissionStore,
   createStandaloneExecutionRunPermissionStore,
   type ExecutionRunPermissionRequestStore,
   type ExecutionRunPermissionRequestStoreProvider,
@@ -419,16 +420,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const pending = ctrl2.currentInputPermissionRequestStore;
     const isProvisionedInput = pending?.turnId === undefined && pending?.localInputId === nativeInputId
       && pending.store === permissionRequestStore;
-    if (pending && !isProvisionedInput) pending.releaseResponseTarget();
-    const releaseResponseTarget = isProvisionedInput ? pending.releaseResponseTarget
-      : permissionRequestStore.registerResponseTargetHandler('execution_run_host_bridge', args.handlePermissionResponseTarget,
-        { application: 'beforeCompletion' });
-    ctrl2.currentInputPermissionRequestStore = {
-      localInputId: nativeInputId,
-      turnId,
-      store: permissionRequestStore,
-      releaseResponseTarget,
-    };
+    if (pending && isProvisionedInput) {
+      ctrl2.currentInputPermissionRequestStore = { ...pending, turnId };
+    } else {
+      pending?.releaseResponseTarget();
+      bindExecutionRunInputPermissionStore(ctrl2, { localInputId: nativeInputId, turnId, store: permissionRequestStore },
+        args.handlePermissionResponseTarget);
+    }
   }
   if (localInputId) publishInputTurns();
 
