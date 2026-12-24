@@ -125,7 +125,7 @@ describe('live MCP policy at the session permission owner', () => {
   it("asks again while the Agent itself is in its Plan mode, and uses the Session answer again in Build", async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const setAgentMode = (modeId: string, updatedAt: number) => f.session.__setMetadata(applyAcpSessionModeIntentSessionMetadata(
-      createTestMetadata({ agentId: 'opencode' }), { modeId, updatedAt }));
+      { ...createTestMetadata({ flavor: 'opencode' }), allowedTools: [] }, { v: 1, modeId, updatedAt }));
     const ask = (id: string, command = 'touch notes.txt') => {
       const result = f.handler.handleToolCall(id, 'shell', { command });
       void result.catch(() => {});
