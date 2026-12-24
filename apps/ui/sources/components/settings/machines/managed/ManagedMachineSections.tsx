@@ -1,4 +1,4 @@
-import { isManagedMachineEnrollmentRequester } from './managedMachineCreation';
+import { isManagedMachineEnrollmentRequester, ManagedMachineReadError, readManagedMachineCreation } from './managedMachineCreation';
 import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -96,7 +96,7 @@ import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation'
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { buildReviewedManagedMachineDeleteInput, describeManagedMachineDeleteEffect, describeManagedMachineDeleteWork, qualifyManagedMachineDeleteReview, type ManagedMachineDeleteReview } from './managedMachineDeleteReview';
+import { buildManagedMachineDeleteInput, describeManagedMachineDeleteEffect, describeManagedMachineDeleteWork, qualifyManagedMachineDeleteReview, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete, type ManagedMachineDeleteReview } from './managedMachineDeleteReview';
 import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnApproval } from './managedMachineDetailPresentation';
@@ -227,7 +227,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         keepSheetRef.current = null;
         if (id) Modal.hide(id);
     }, []);
-    const [deleteReview, setDeleteReview] = React.useState<Readonly<{ key: string; review: ManagedMachineDeleteReview }> | null>(null);
+    const [deleteReview, setDeleteReview] = React.useState<Readonly<{ key: string; review: ManagedMachineDeleteReview;
+        answers: ReturnType<typeof readManagedMachineDeleteSubject> }> | null>(null);
     const [deleteCompletion, setDeleteCompletion] = React.useState<Readonly<{
         key: string;
         warning: NonNullable<ReturnType<typeof presentManagedDeleteWarning>>;
@@ -238,12 +239,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const moveCheckingRef = React.useRef(false);
     const [removeReviewKey, setRemoveReviewKey] = React.useState<string | null>(null);
     const deleteCompletionKey = JSON.stringify([props.serverId, props.binding?.accountId, machine.id]);
-    const deleteReviewKey = JSON.stringify([props.serverId, props.binding?.accountId, props.binding?.revision,
+    const reviewKey = JSON.stringify([props.serverId, props.binding?.accountId, props.binding?.revision,
         machine.id, machine.intentRevision, machine.controller, machine.resource]);
-    const currentDeleteReview = deleteReview?.key === deleteReviewKey ? deleteReview.review : null;
-    const rebuildReviewKey = JSON.stringify([deleteReviewKey, machine.launch]);
+    // Delete is about the computer, whatever its own work changes on the row meanwhile, until it joins.
+    const deleteReviewKeyOf = (row: ManagedMachineReadSnapshotV1) => JSON.stringify([props.serverId, props.binding?.accountId, props.binding?.revision,
+        row.id, row.enrolledMachineId]);
+    const currentDeleteReview = deleteReview?.key === deleteReviewKeyOf(machine) ? deleteReview : null;
+    const rebuildReviewKey = JSON.stringify([reviewKey, machine.launch]);
     const currentRebuildReview = rebuildReview?.key === rebuildReviewKey ? rebuildReview.review : null;
-    const reviewedDependencies = currentDeleteReview?.census;
+    const reviewedDependencies = currentDeleteReview?.review.census;
     // Delete… sits in the receipt and its review opens right under it; on a phone it is brought into view if needed.
     const deleteReviewRef = useRevealSelectedRow<View>(reviewedDependencies ? 'delete' : null, true);
     const interestRef = React.useRef<AbortController | null>(null);
@@ -459,7 +463,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         creatorScoped, observeCreator, machine.homeId, machine.intentRevision, machine.allocation, machine.resource]);
 
     const withActionDispatch = (executeAction: Execute['confirmed']) => async (actionId: ManagedSectionActionId, input: unknown, onSucceeded?: (result: unknown) => void,
-        onFailed?: () => void, deleteReview?: ManagedMachineDeleteReview): Promise<boolean> => {
+        onFailed?: () => void): Promise<boolean> => {
         const binding = props.binding;
         const interest = interestRef.current;
         if (!binding?.isCurrent() || !props.current || pendingRef.current || !interest || interest.signal.aborted
@@ -525,8 +529,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         let actionInput = input;
         try {
             const context = { surface: 'ui' as const, serverId: props.serverId,
-                expectedAccountId: binding.accountId, signal: interest.signal,
-                ...(deleteReview ? { reviewedMachineReferences: deleteReview.census, reviewedManagedMachine: deleteReview.machine } : {}) };
+                expectedAccountId: binding.accountId, signal: interest.signal };
             if (actionId === 'machines.setup.apply') {
                 if (!machine.preset || !machine.machineSetup || !machine.enrolledMachineId) {
                     fail('managed_response_invalid');
@@ -583,7 +586,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const target = { homeId: machine.homeId, managedId: machine.id };
     const recoveryConsoleUrl = machine.recovery?.consoleUrl;
     const canRemove = canMutate && machine.archivedAt === undefined;
-    const reviewRemoval = () => { if (canRemove) setRemoveReviewKey(deleteReviewKey); };
+    const reviewRemoval = () => { if (canRemove) setRemoveReviewKey(reviewKey); };
     // The saved admission can offer Move while the old controller is offline;
     // the destination catalog/check still decides actual reachability.
     const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
@@ -601,14 +604,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const reviewMove = () => {
         if (!canMove || moveCheckingRef.current) return;
         setError(null);
-        setMoveReview({ key: deleteReviewKey, checked: new Map() });
+        setMoveReview({ key: reviewKey, checked: new Map() });
     };
     const getMoveDestination = (id: string) => currentManagedMoveDestination(
         controllerMachinesRef.current?.find(row => row.id === id), machine, binding?.isCurrent() ? binding.scope : null);
     const checkMoveDestination = async (id: string) => {
         const binding = props.binding;
         const interest = interestRef.current;
-        if (!canMove || moveReview?.key !== deleteReviewKey || !binding?.isCurrent() || !interest || interest.signal.aborted
+        if (!canMove || moveReview?.key !== reviewKey || !binding?.isCurrent() || !interest || interest.signal.aborted
             || pendingRef.current || moveCheckingRef.current) return;
         const controller = getMoveDestination(id);
         if (!controller) return;
@@ -619,7 +622,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             const candidate = await readManagedMachineMoveCandidate({ machine, controller, binding, signal: interest.signal,
                 onApprovalPending: registration => approvalRequestRef.current(registration) });
             if (!binding.isCurrent() || interest.signal.aborted) return;
-            setMoveReview(review => review?.key === deleteReviewKey
+            setMoveReview(review => review?.key === reviewKey
                 ? { ...review, checked: new Map(review.checked).set(id, candidate) } : review);
         } catch {
             if (binding.isCurrent() && !interest.signal.aborted) setError('managed_request_failed');
@@ -628,7 +631,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         }
     };
     const moveController = (id: string) => {
-        if (!canMove || moveReview?.key !== deleteReviewKey || moveCheckingRef.current) return;
+        if (!canMove || moveReview?.key !== reviewKey || moveCheckingRef.current) return;
         const candidate = moveReview.checked.get(id);
         const controller = getMoveDestination(id);
         if (!candidate?.reachable || !controller || !sameStrictJsonValue(controller, candidate.controller)) return;
@@ -656,15 +659,41 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         const inspected = ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse(result);
         setGuestDiagnostics(inspected.guestDiagnostics ?? { status: 'unavailable', code: 'provider_unavailable' });
     }), { tag: 'ManagedMachineSections.readGuestLogs' }); };
-    const reviewDependencies = () => {
+    const reviewDependencies = (row: ManagedMachineReadSnapshotV1 = machine) => {
         if (pendingDeleteApprovalId) { openApproval(pendingDeleteApprovalId); return; }
         if (!canDelete) return;
         setDeleteReview(null);
         fireAndForget(run('machines.managed.references.get', target, result => {
-            const review = qualifyManagedMachineDeleteReview(machine, result);
-            if (!review) { setError('managed_response_invalid'); return; }
-            setDeleteReview({ key: deleteReviewKey, review });
+            const review = qualifyManagedMachineDeleteReview(row, result);
+            if (!review || !props.binding?.scope) { setError('managed_response_invalid'); return; }
+            setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
         }), { tag: 'ManagedMachineSections.dependencies' });
+    };
+    const deleteReviewed = async () => {
+        const scope = props.binding?.scope;
+        if (!canDelete || !currentDeleteReview || !scope) return;
+        let asks: ManagedMachineReadSnapshotV1 | undefined;
+        const sendDelete: Execute['confirmed'] = async (_actionId, _input, context) => {
+            const sent = await sendAnsweredManagedMachineDelete({ scope, answered: currentDeleteReview.answers, machine,
+                read: () => readManagedMachineCreation(props.executeAction, target, { surface: 'ui', serverId: props.serverId,
+                    expectedAccountId: scope.accountId, signal: context?.signal }).catch(error => {
+                    if (error instanceof ManagedMachineReadError) return null;
+                    throw error;
+                }),
+                send: async (row, actionRequestId) => {
+                    const value = await props.executeAction.confirmed('machines.managed.delete', buildManagedMachineDeleteInput(row), { ...context, actionRequestId,
+                        reviewedMachineReferences: currentDeleteReview.review.census, reviewedManagedMachine: row });
+                    return { value, refusal: value.ok ? readManagedMachineDeleteRefusal(value.result)
+                        : homeDomainFailureCode(homeDomainFailureFromActionFailure(value)) };
+                } });
+            if (sent.kind === 'sent') return sent.value;
+            if (sent.kind === 'gone') return { ok: true, result: null };
+            asks = sent.machine;
+            return { ok: false, errorCode: 'intent_changed', error: 'intent_changed' };
+        };
+        await withActionDispatch(sendDelete)('machines.managed.delete', buildManagedMachineDeleteInput(machine));
+        // It joined, or got a Session, since the yes: what goes now is shown before the next one.
+        if (asks) reviewDependencies(asks);
     };
     const changePolicy = async (next: MachineRetentionPolicyV1) => {
         if (!canMutate || !policyParent) return false;
@@ -766,7 +795,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
         ...(supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
-            loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: reviewDependencies }] : []),
+            loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
@@ -941,13 +970,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)}
             onCancel={canDelete ? () => setDeleteReview(null) : undefined}
             confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
-                loading: pending === 'machines.managed.delete', onPress: () => {
-                    if (!canDelete || !currentDeleteReview) return;
-                    const input = buildReviewedManagedMachineDeleteInput(machine, currentDeleteReview);
-                    if (!input) { setError('intent_changed'); return; }
-                    fireAndForget(runConfirmed('machines.managed.delete', input, undefined, undefined, currentDeleteReview),
-                        { tag: 'ManagedMachineSections.delete' });
-                } }} /></View> : null;
+                loading: pending === 'machines.managed.delete', onPress: () => fireAndForget(deleteReviewed(), { tag: 'ManagedMachineSections.delete' }) }} /></View> : null;
     const resizeReviewView = resizeReview ? <ManagedMachineResize key={`${resizeReview.snapshot.id}:${resizeReview.observation?.observedAt ?? 0}`}
         machine={{ ...resizeReview.snapshot, observation: resizeReview.observation }} descriptor={provisionerPresentation.descriptor} disabled={!canMutate}
         pending={pending === MANAGED_RESIZE_ACTION_ID_V1} onCancel={() => setResizeReview(null)}
@@ -1013,9 +1036,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
                     ...(machine.controller ? { controller: machine.controller } : {}),
                     ...(machine.preset ? { presetId: machine.preset.id } : {}) }) as never) } : {}),
-            ...(offersDeleteNow ? { deleteNow: reviewDependencies } : {}),
+            ...(offersDeleteNow ? { deleteNow: () => reviewDependencies() } : {}),
             ...(canDelete && (currentControllerAvailable || creatorScoped) && machine.creationState === 'active'
-                && machine.submittedNativeEffect?.intent === 'delete' ? { tryAgain: reviewDependencies } : {}),
+                && machine.submittedNativeEffect?.intent === 'delete' ? { tryAgain: () => reviewDependencies() } : {}),
             ...(canMutate && props.binding?.accountId === machine.custodianAccountId ? {
                 reconnect: () => {
                     // Native failure currently names no account; only a sole launch credential identifies the repair target.
@@ -1066,7 +1089,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"
                         onPress={reviewMove} /> : undefined} /></ItemGroup>}
-        {moveReview?.key === deleteReviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
+        {moveReview?.key === reviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
             checkingId={moveCheckingId} onCheck={id => fireAndForget(checkMoveDestination(id), { tag: 'ManagedMachineSections.moveCheck' })}
             candidates={(controllerMachines ?? []).map(row => {
                 const name = getMachineDisplayName(row, controllerMachines ?? []) ?? row.id;
@@ -1127,14 +1150,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     } }} />
         </> : null}
         {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete. */}
-        {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== deleteReviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
+        {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
             && !receiptActions.some(action => action.testID === 'managed-machine.delete')
             ? <ItemGroup surface="none"><SectionButtonRow testID="managed-machine.remove-row"
                 trailing={<RoundButton title={t('managedMachines.actions.remove')} display="secondary" size="small"
                     testID="managed-machine.remove" onPress={reviewRemoval} />}>
                 {null}
             </SectionButtonRow></ItemGroup> : null}
-        {removeReviewKey === deleteReviewKey ? <ManagedDecisionRow testID="managed-machine.remove-decision"
+        {removeReviewKey === reviewKey ? <ManagedDecisionRow testID="managed-machine.remove-decision"
             footnote={resourceEnded
                 ? t('managedCleanup.archiveEnded') : t('managedCleanup.archiveReview')}
             onCancel={canMutate ? () => setRemoveReviewKey(null) : undefined}

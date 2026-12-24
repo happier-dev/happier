@@ -3152,7 +3152,7 @@ describe('managed Machine detail', () => {
         expect(moveTargets).toEqual([{ kind: 'machine', machineId: next.machineId }]);
         expect(screen.tree.findByType(ManagedCreationProgress).props.machine.controller).toEqual(controller);
     });
-    it.each(['controller', 'guest', 'cleanup-retry', 'canceled-no-native-ref', 'canceled-native-ref', 'canceled-bound', 'canceled-absent', 'creator-canceled', 'stalled-target', 'read-unavailable-after-review', 'controller-refusal', 'typed-controller-read-failure'] as const)('requires controller Manage or creation, and deletes only after a settled in-page review (%s)', async authority => {
+    it.each(['controller', 'guest', 'cleanup-retry', 'canceled-no-native-ref', 'canceled-native-ref', 'canceled-bound', 'canceled-absent', 'creator-canceled', 'stalled-target', 'read-unavailable-after-review', 'controller-refusal', 'typed-controller-read-failure', 'record-changed', 'record-changed-on-screen', 'joined-anew'] as const)('requires controller Manage or creation, and deletes only after a settled in-page review (%s)', async authority => {
         await sodium.ready;
         const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11));
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-review.test', scope: 'tab' });
@@ -3262,6 +3262,10 @@ describe('managed Machine detail', () => {
             }
             if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             if (url.pathname === '/v1/machines/managed/actions/get') {
+                // Its own work, or a rejoin, moved the row after the page read it; only this read shows it.
+                if ((authority === 'record-changed' || authority === 'joined-anew') && nativeRequests.length > 0) {
+                    return Response.json({ ...machine, intentRevision: 9, ...(authority === 'joined-anew' ? { enrolledMachineId: 'joined-anew' } : {}) });
+                }
                 if (authority === 'read-unavailable-after-review' && confirmedDelete) throw new TypeError('Managed row temporarily unavailable');
                 if (authority === 'stalled-target' && reviewingDelete) {
                     // Deliver headers but leave the response body pending so the read owner can detect inactivity.
@@ -3293,6 +3297,8 @@ describe('managed Machine detail', () => {
                 nativeCarriers.push(request);
                 nativeRequests.push(request.envelope);
                 const envelope = request.envelope;
+                if ((authority === 'record-changed' || authority === 'joined-anew') && nativeRequests.length === 1) return Response.json({ v: 1,
+                    requestId: envelope.requestId, actionId: 'machines.managed.delete', execution: { ok: false, errorCode: 'intent_changed', error: 'intent_changed' } });
                 if (authority === 'controller-refusal') return Response.json({ v: 1, requestId: envelope.requestId,
                     actionId: 'machines.managed.delete', execution: { ok: false, errorCode: 'managed_controller_request_failed',
                         error: 'managed_controller_request_failed', details: { kind: 'managedControllerRequest',
@@ -3383,9 +3389,20 @@ describe('managed Machine detail', () => {
             return;
         }
         expect(screen.tree.findAll(node => node.props?.title === t('managedMachines.actions.deleteMachine') && node.props?.mode === 'info')).toHaveLength(0);
+        if (authority === 'record-changed-on-screen') {
+            // Its own work moves the row while the person reads: the question stays, and the yes covers the new revision.
+            machine.intentRevision = 9;
+            await act(async () => publishHomeAccountChange(target.id));
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.tree.findByType(ManagedMachineSections).props.machine.intentRevision).toBe(9);
+            });
+            expect(screen.findByTestId('managed-machine.delete-confirm')).not.toBeNull();
+        }
         const referenceInventoryReadsAfterReview = referenceInventoryReads;
         confirmedDelete = true;
-        await act(async () => confirm!.props.onPress());
+        await act(async () => screen.tree.findAll(node => node.props?.testID === 'managed-machine.delete-confirm'
+            && typeof node.props.onPress === 'function')[0]!.props.onPress());
         if (authority === 'controller-refusal' || authority === 'typed-controller-read-failure') {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
@@ -3394,6 +3411,29 @@ describe('managed Machine detail', () => {
                         && node.props.diagnosticCode.includes(authority === 'controller-refusal' ? 'intent_changed' : 'MACHINE_RPC_TIMEOUT'))).toBe(true);
             });
             expect(deleted).toEqual([]);
+            return;
+        }
+        if (authority === 'joined-anew') {
+            // The yes was for the computer as it had joined, so what this one holds is read and shown first.
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(referenceInventoryReads).toBeGreaterThan(referenceInventoryReadsAfterReview);
+            });
+            expect(nativeRequests).toHaveLength(1);
+            expect(deleted).toEqual([]);
+            await screen.unmount();
+            return;
+        }
+        if (authority === 'record-changed') {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(nativeRequests.map(request => (request as { input?: unknown }).input)).toEqual([8, 9].map(expectedRevision =>
+                    ({ homeId: machine.homeId, managedId: machine.id, when: 'now', expectedRevision, intent: 'delete', reviewedDependencies: true })));
+                expect(deleted).toHaveLength(1);
+            });
+            expect(referenceInventoryReads).toBe(referenceInventoryReadsAfterReview);
+            expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error')).toEqual([]);
+            await screen.unmount();
             return;
         }
         await waitForHomeGovernance(async () => {
@@ -3431,7 +3471,7 @@ describe('managed Machine detail', () => {
             requesterAccountContext: { kind: 'installation_sealed_v1', installationId: controller.installationId } });
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error').map(node => node.props.diagnosticCode)).toEqual([]);
         expect(nativeRequests).toEqual([expect.objectContaining({ input: { homeId: machine.homeId, managedId: machine.id,
-            when: 'now', expectedRevision: 8, intent: 'delete', reviewedDependencies: true } })]);
+            when: 'now', expectedRevision: machine.intentRevision, intent: 'delete', reviewedDependencies: true } })]);
         expect(screen.tree.findByType(ManagedCreationProgress).props.machine.observation.availability).toBe('present');
         expect(screen.findByTestId('managed-machine.delete')?.props.loading).not.toBe(true);
     });
