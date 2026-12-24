@@ -50,7 +50,7 @@ import { subjectStarterEventSeed } from '@/components/workflows/triggers/subject
 import { AddCheckSetup } from './AddCheckSetup';
 import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
 import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
-import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
+import { useDeploymentTelemetryBrief, type TelemetryBriefCheckout } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
@@ -993,6 +993,8 @@ export function TelemetryRequestDetail(props: Readonly<{
   /** The list the detail returns to, when it is not Traces (an LLM call opens its trace here too). */
   backLabel?: string;
   onAddCheck?: (route: KeyFlowRoute) => void;
+  /** The local checkout whose app made this request. */
+  checkout?: TelemetryBriefCheckout;
 }>) {
   const { reads, lifetime, active, locale, onAddCheck } = props;
   const traceId = props.request.traceId ?? null;
@@ -1081,7 +1083,7 @@ export function TelemetryRequestDetail(props: Readonly<{
       ) : (
         <>
           {findings?.map(finding => <TraceFindingRow key={finding.evidenceIdentity}
-            finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} />)}
+            finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} checkout={props.checkout} />)}
           <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
           <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
         </>
@@ -1091,12 +1093,13 @@ export function TelemetryRequestDetail(props: Readonly<{
   );
 }
 
-function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime }: Readonly<{
+function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime, checkout }: Readonly<{
   finding: DatabaseCaptureFindingDetailV1;
   requestLabel: string;
   traceId: string | null;
   reads: TelemetryCaptureReads;
   lifetime: ServerAccountScopeLifetime | null;
+  checkout?: TelemetryBriefCheckout;
 }>) {
   const dismissal = React.useMemo(() => buildProductionCaptureFindingDismissalInputV1(finding), [finding]);
   const [dismissedFinding, setDismissedFinding] = React.useState<typeof dismissal>();
@@ -1173,7 +1176,7 @@ function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime }: Re
       setOpeningWorkflow(false);
     }
   };
-  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, reads);
+  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, reads, checkout);
   if (hidden) return null;
   const testId = 'project-deployments.telemetry.request';
   return <Item title={finding.title} accessoryLayout="adaptive" rightElement={

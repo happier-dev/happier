@@ -447,7 +447,7 @@ describe('Environment Telemetry tabs', () => {
     const read = vi.spyOn(transport, 'machinePluginUiResourceRead').mockResolvedValue({ supported: false, reason: 'error' });
     const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
       <LocalServiceCaptureView lifetime={lifetime}
-        worktree={{ machineId: 'running-machine', projectId: 'billing-api', workspaceId: 'checkout' }}
+        worktree={{ machineId: 'running-machine', projectId: 'billing-api', workspaceId: 'checkout', rootPath: '/srv/billing-api' }}
         view="traces" active machineName="Running machine" onShowServers={() => {}} testID="worktree-capture" />
     </ModalProvider></AppPresentationPlatformProvider>);
     try {
@@ -1449,6 +1449,7 @@ describe('Environment Telemetry tabs', () => {
     const actualModal = await vi.importActual<typeof import('@/modal')>('@/modal');
     const confirm = vi.spyOn(actualModal.Modal, 'confirm').mockImplementation(modal.spies.confirm);
     const worktree = { machineId: 'running-machine', projectId: 'billing-api', workspaceId: 'checkout' };
+    const rootPath = '/srv/billing-api';
     const admittedSource: DatabaseCaptureSourceV1 = feature === 'Worktree request'
       ? { kind: 'worktree', serverId, ...worktree } : source;
     const { invoke, calls } = collector(call => {
@@ -1471,7 +1472,7 @@ describe('Environment Telemetry tabs', () => {
     const screen = await renderScreen(feature === 'Worktree request'
       ? <AppPresentationPlatformProvider><ModalProvider>
           <TelemetryCaptureFixtureProvider invoke={invoke} transport={createTelemetryCaptureFixtureTransport(invoke)}>
-            <LocalServiceCaptureView lifetime={selectedLifetime} worktree={worktree} view="traces" active
+            <LocalServiceCaptureView lifetime={selectedLifetime} worktree={{ ...worktree, rootPath }} view="traces" active
               machineName="Running machine" onShowServers={() => {}} testID="worktree-capture" />
           </TelemetryCaptureFixtureProvider>
         </ModalProvider></AppPresentationPlatformProvider>
@@ -1536,6 +1537,8 @@ describe('Environment Telemetry tabs', () => {
         expect(evidence).toContain(requestBrief ? 'retained-request-failure' : 'retained-endpoint-latency');
         expect(evidence).toContain(requestBrief ? DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 : DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1);
         if (feature === 'Worktree request') {
+          // The agent starts where the captured app's code is.
+          expect(draft).toMatchObject({ selectedMachineId: worktree.machineId, selectedPath: rootPath });
           expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toEqual([
             expect.objectContaining({ collectorMachineId: worktree.machineId,
               input: expect.objectContaining({ source: admittedSource, traceId: request.traceId }) }),

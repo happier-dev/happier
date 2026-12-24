@@ -181,9 +181,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const captureOffered = readPluginUiResourceProjection(pluginUiProjection?.resourcesById, CAPTURE_RESOURCE) !== null;
     const captureMachineId = checkout?.machineId ?? null;
     const captureWorkspaceId = checkout?.id ?? null;
-    const worktree = React.useMemo((): LocalServiceCaptureWorktree | null => captureOffered && projectKey && captureMachineId && captureWorkspaceId
-        ? { machineId: captureMachineId, projectId: projectKey, workspaceId: captureWorkspaceId } : null,
-    [captureOffered, projectKey, captureMachineId, captureWorkspaceId]);
+    const captureRootPath = checkout?.rootPath ?? null;
+    const worktree = React.useMemo((): LocalServiceCaptureWorktree | null => captureOffered && projectKey && captureMachineId && captureWorkspaceId && captureRootPath
+        ? { machineId: captureMachineId, projectId: projectKey, workspaceId: captureWorkspaceId, rootPath: captureRootPath } : null,
+    [captureOffered, projectKey, captureMachineId, captureWorkspaceId, captureRootPath]);
     const [view, setView] = React.useState<LocalServicesViewId>('servers');
     const shownView: LocalServicesViewId = worktree ? view : 'servers';
     const lifetime = useActiveServerAccountScopeLifetime();

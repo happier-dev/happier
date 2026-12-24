@@ -112,7 +112,7 @@ it('restarts the selected Capture service once after the held Configure executes
         }
         return { ok: true, source, items: [] };
     }}>
-        <LocalServiceCaptureView lifetime={lifetime} worktree={worktree} view="logs" active machineName="Laptop" onShowServers={() => {}}
+        <LocalServiceCaptureView lifetime={lifetime} worktree={{ ...worktree, rootPath: '/srv/billing-api' }} view="logs" active machineName="Laptop" onShowServers={() => {}}
             testID="capture" restartSelectedService={{ name: 'Billing API', run }} />
     </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('capture-turn-on')).not.toBeNull());

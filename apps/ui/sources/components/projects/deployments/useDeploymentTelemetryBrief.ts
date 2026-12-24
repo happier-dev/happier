@@ -14,7 +14,10 @@ import { telemetryCaptureFailureCode } from './telemetryCaptureReads';
 type Finding = Parameters<typeof buildDatabaseFindingBriefV1>[0];
 type Brief = ReturnType<typeof buildDatabaseFindingBriefV1>;
 
-export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime | null, context: object | null) {
+/** A brief about one checkout opens its Session there; a deployed Environment has no local folder. */
+export type TelemetryBriefCheckout = Readonly<{ machineId: string; rootPath: string }>;
+
+export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime | null, context: object | null, checkout?: TelemetryBriefCheckout) {
   const [openingBrief, setOpeningBrief] = React.useState(false);
   const inFlight = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => inFlight.current?.abort(), [lifetime, context]);
@@ -32,13 +35,14 @@ export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime
         alertActionFailure({ reason: t('deploymentTelemetry.request.investigateFailed'), code: 'telemetry_unavailable' });
         return;
       }
+      const { serverId, accountId } = lifetime.scope;
+      const seed = checkout ? { placement: { kind: 'exactTarget' as const, serverId, machineId: checkout.machineId, directory: checkout.rootPath } } : {};
       const control = createDatabaseBriefHandoffControl(() => 'evidence' in finding ? finding : buildDatabaseFindingBriefV1(finding), {
-        handoff: { v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession: { kind: 'new', seed: {} } },
+        handoff: { v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession: { kind: 'new', seed } },
         idempotencyKey: randomUUID,
       });
       const prepared = await control.controller.prepare({ signal });
       if (prepared && !signal.aborted) {
-        const { serverId, accountId } = lifetime.scope;
         const outcome = await createFrontDoorUiActionExecutor(undefined, { serverId, expectedAccountId: accountId })(
           SESSION_INPUT_HANDOFF_ACTION_ID_V1, prepared.input, { signal },
         );
@@ -64,6 +68,6 @@ export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime
       inFlight.current = null;
       setOpeningBrief(false);
     }
-  }, [context, lifetime]);
+  }, [context, lifetime, checkout]);
   return { openingBrief, openBrief };
 }

@@ -35,6 +35,7 @@ const WORKTREE = {
   machineId: 'machine-specimen',
   projectId: 'billing-api',
   workspaceId: 'checkout-main',
+  rootPath: '/Users/me/billing-api',
 };
 const INVENTORY = createLocalServiceInventoryState();
 const MACHINE = { name: 'MacBook Pro', homeDir: '/Users/me', reachability: 'reachable' as const };

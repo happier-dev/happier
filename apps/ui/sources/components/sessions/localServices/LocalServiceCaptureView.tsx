@@ -67,6 +67,7 @@ export type LocalServiceCaptureWorktree = Readonly<{
   machineId: string;
   projectId: string;
   workspaceId: string;
+  rootPath: string;
 }>;
 
 type WindowId = 'quarter' | 'hour' | 'day';
@@ -182,11 +183,11 @@ export function LocalServiceCaptureView(
     render: (request, context) => reads ? (
       <>
         <DetailIsPageReporter isPage={context.pushed} onChange={setDetailIsPage} />
-        <TelemetryRequestDetail key={request.id} reads={reads} lifetime={lifetime} active={active} request={request}
+        <TelemetryRequestDetail key={request.id} reads={reads} lifetime={lifetime} active={active} request={request} checkout={worktree}
           locale={locale} />
       </>
     ) : null,
-  }), [openTraceId, reads, lifetime, active, locale]);
+  }), [openTraceId, reads, lifetime, active, locale, worktree]);
   const readLogBody = React.useCallback(
     (id: string) =>
       active && reads
@@ -572,7 +573,7 @@ export function LocalServiceCaptureView(
       </View>
       <CoreCollectionScope translationNamespace="plugins.telemetry">
         {openedLogTrace && reads ? (
-          <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace}
+          <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace} checkout={worktree}
             locale={locale} onBack={() => setLogTrace(null)} backLabel={t('deploymentTelemetry.tabs.logs')} />
         ) : body}
       </CoreCollectionScope>

@@ -46,6 +46,7 @@ const worktree = {
   machineId: 'laptop',
   projectId: 'billing-api',
   workspaceId: 'checkout-main',
+  rootPath: '/srv/billing-api',
 };
 const source = {
   kind: 'worktree',
