@@ -11,6 +11,8 @@ import {
   createActionExecutor,
   ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol';
+import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import tweetnacl from 'tweetnacl';
 import {
   ACTION_API_SERVER_ORIGIN,
@@ -722,6 +724,48 @@ describe('registerExternalActionRpcHandler', () => {
     });
     expectPreparedRelayResponse(replaced, { v: 1, actionId: 'session.spawn_new', requestId: 'bob-start',
       execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase: 'target_installation' } } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'a Preset start the owner did not offer to the Team', actionId: 'session.spawn_new', mode: 'plain', delegated: false },
+    { name: 'a Preset start from an encrypted Account', actionId: 'session.spawn_new', mode: 'e2ee', delegated: true },
+    { name: 'a review', actionId: 'review.start', mode: 'e2ee', delegated: undefined },
+  ] as const)("still refuses $name on another person's Machine", async ({ actionId, mode, delegated }) => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    const execute = vi.spyOn(executor, 'execute');
+    const controller = { machineId: 'machine-1', installationId: 'alice-installation' };
+    registerExternalActionRpcHandler(registrar, {
+      machineId: controller.machineId, currentServerId: 'home-profile',
+      resolveAccountId: async () => 'alice', resolveInstallationId: () => controller.installationId,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon-token', encryption: null } }),
+      executor, externalActionMachineRequestPrivateKey: installationIdentity.secretKey, verifyExecutionAuthorization: async () => true,
+    });
+    const homeId = 'server-reserved-rpc';
+    const target = { kind: 'machine', machineId: controller.machineId } as const;
+    const acquisition = { selection: { kind: 'preset' as const, homeId, id: 'team-preset', revision: 1 }, controller };
+    const spawn = projectSessionSpawnNewApiRequest({ creationKey: 'bob-preset-start',
+      executionTarget: { serverId: homeId, machineId: controller.machineId }, directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const request = authorizedDispatch({ actionId, envelope: { v: 1, requestId: 'bob-start', target,
+      input: projectNativeJsonValueForTransport(spawn.input),
+      ...(delegated === undefined ? {} : { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawn.input, { managedPresetAcquisition: acquisition }) }) },
+      principal: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+      placement: { machineId: controller.machineId, target } });
+    const launch = { provider: { pluginId: 'acme.cloud', localId: 'box' }, schemaVersion: 1, name: 'Team computer', choices: {} };
+    const result = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ ...request, executionAuthorization: {
+      ...request.executionAuthorization, binding: { ...request.executionAuthorization.binding, custodianAccountId: 'alice',
+        installationId: controller.installationId, accountEncryptionMode: mode, restrictedTarget: true,
+        ...(delegated === undefined ? {} : { sessionPresetAcquisition: { ...acquisition, admission: { delegated,
+          preset: { id: 'team-preset', homeId, revision: 1, owner: { kind: 'team', teamId: 'team' }, controller,
+            teamAcquireDelegated: delegated, contentEncryptionMode: 'plain' },
+          presetContent: sealManagedMachinePresetContentV1({ presetId: 'team-preset', mode: 'plain', content: { v: 1, name: launch.name, launch } }),
+        } } }) } } }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal });
+    expectPreparedRelayResponse(result, { v: 1, actionId, requestId: 'bob-start', execution: { ok: false,
+      errorCode: 'requester_account_context_unavailable', error: 'Not available on someone else’s computer yet. Nothing was sent.',
+      details: { phase: 'target_requester_context' } } });
     expect(execute).not.toHaveBeenCalled();
   });
 

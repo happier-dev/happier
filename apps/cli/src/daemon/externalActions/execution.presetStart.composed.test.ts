@@ -20,7 +20,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { fixture as nativeFixture, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, parseExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -30,7 +30,9 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { executeExternalAction } from './executeExternalAction';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener, the Home and the provider's computer are boundaries. Ingress, the
@@ -198,10 +200,16 @@ it.each([
     throw new Error(`Unexpected Home request ${String(config.url)}`);
   });
 
-  const result = await executeExternalAction({ ...owner, actionId: 'session.spawn_new', envelope, executionAuthorization, principal,
-    currentMachineId: 'machine', currentAccountId: 'owner', currentInstallationId: controller.installationId,
-    machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', ...controller, role: 'use', encryptionMode: 'plain' },
-    verifyExecutionAuthorization: async () => true, signal: h.signal });
+  // The member's request reaches this Machine through the Home's relay, like every start.
+  let dispatch: RpcHandler | undefined;
+  registerExternalActionRpcHandler({ registerHandler: (method, handler) => {
+    if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) dispatch = handler;
+  } }, { ...owner, machineId: 'machine', resolveAccountId: async () => 'owner', resolveInstallationId: () => controller.installationId,
+    verifyExecutionAuthorization: async () => true });
+  const relayed = parseExternalActionDaemonDispatchResultV1(await dispatch!({ actionId: 'session.spawn_new', envelope, executionAuthorization,
+    principal, placement: { machineId: 'machine', target } }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal,
+    machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', ...controller, role: 'use', encryptionMode: 'plain' } }));
+  const result = relayed?.kind === 'response' ? { kind: 'response', response: relayed.prepared.response } : relayed;
 
   const seen = JSON.stringify({ result, homePaths, ownerRuleReads });
   expect(ownerRuleReads, seen).toEqual([]);

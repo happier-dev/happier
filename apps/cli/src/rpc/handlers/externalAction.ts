@@ -22,6 +22,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
@@ -163,8 +164,10 @@ export function registerExternalActionRpcHandler(
     const installedRestrictedSpawn = options.sessionId === undefined && matchesInstalledRestrictedSpawnScope(
       options.resolveRestrictedMachineScope?.(), request.executionAuthorization,
     );
+    // Home admitted a member's start with a Team Preset; it brings its own one-use codec, never the member's sign-in.
+    const delegatedPresetStart = options.sessionId === undefined && isDelegatedPresetStartV1(binding);
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
-      || ((binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
+      || (!delegatedPresetStart && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
         && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId);
     // A Home-admitted Local History PAT read uses the executor's requester
     // metadata projection. It does not open the requester's Account Settings.
@@ -184,6 +187,7 @@ export function registerExternalActionRpcHandler(
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
         && !installedRestrictedSpawn
+        && !delegatedPresetStart
         && !tokenLocalHistoryRead
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
         && request.executionAuthorization.binding.restrictedReviewStartCodec !== true
