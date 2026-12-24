@@ -316,7 +316,6 @@ describe("local service API route composition", () => {
             HANDY_MASTER_SECRET: 'master-secret',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test',
-            [FEATURE_ENV_KEYS.machinesTunnelEnabled]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: relayEnabled ? '1' : '0',
         });
         expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' })).toMatchObject(relayEnabled
@@ -382,6 +381,8 @@ describe("local service API route composition", () => {
             runtimes: {
                 preview: createRegisteredPreviewRuntime(),
                 public: {
+                    admitExposure: vi.fn(),
+                    releaseExposureAdmission: vi.fn(),
                     createExposure: vi.fn(),
                     admitViewer: vi.fn(),
                     resolveExposure: vi.fn(),
@@ -432,6 +433,8 @@ describe("local service API route composition", () => {
             runtimes: {
                 preview: createRegisteredPreviewRuntime(),
                 public: {
+                    admitExposure: vi.fn(),
+                    releaseExposureAdmission: vi.fn(),
                     createExposure: vi.fn(),
                     admitViewer: vi.fn(),
                     resolveExposure: vi.fn(),
