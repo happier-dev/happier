@@ -159,6 +159,8 @@ describe('File changes dependency settlement', () => {
             pin = () => setComparisonId(comparison.id);
             capture = useCapturedScmComparison({ host: { sessionId: 's1' }, serverId: currentFixture.scope.serverId,
                 machine: { machineId: 'm1', basePath: '/repo' }, identity: { machineId: 'm1', basePath: '/repo' },
+                // The measured viewport demand: no index page is read before the first layout reports one.
+                indexPageSize: 1,
                 comparison: { kind: 'session', ...(comparisonId ? { comparisonId } : {}) } });
             return null;
         }

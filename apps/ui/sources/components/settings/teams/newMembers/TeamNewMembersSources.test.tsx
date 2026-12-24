@@ -229,7 +229,7 @@ it('tells two same-named Sources without a repository apart by their row line', 
   );
   const rowText = (id: string) => JSON.stringify(screen.findByTestId(`team-new-members-repository:${id}`)
     ?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children));
-  expect(rowText('source-personal')).toContain('No address');
+  expect(rowText('source-personal')).toContain('Stored in Happier');
   expect(rowText('source-team')).toContain('Owned by the Team');
   expect(rowText('source-personal')).not.toEqual(rowText('source-team'));
 });

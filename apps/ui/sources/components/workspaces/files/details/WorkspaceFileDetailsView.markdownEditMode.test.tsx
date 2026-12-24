@@ -617,7 +617,9 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             ));
             const { t } = await import('@/text');
 
-            expect(matching).toEqual(expect.objectContaining({ detail: 'plugin.preview' }));
+            expect(matching).toEqual(expect.objectContaining({ label: 'Text preview' }));
+            // This projection declares no display name for the plugin, and a raw plugin id is never shown.
+            expect(matching?.detail).toBeUndefined();
             expect(unavailable).toEqual(expect.objectContaining({
                 detail: t('common.unavailable'),
                 disabled: true,
