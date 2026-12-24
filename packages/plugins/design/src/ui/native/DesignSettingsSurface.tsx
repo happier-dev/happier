@@ -18,6 +18,7 @@ import {
   TextField,
   Toggle,
   defineUiSurface,
+  usePluginTranslation,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SessionListActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
@@ -50,6 +51,7 @@ export function parseDesignBreakpointList(
 export function DesignSettingsPage({
   hostApi,
 }: Readonly<{ hostApi: PluginUiHostApi }>) {
+  const text = usePluginTranslation();
   const [read, setRead] = useState<Read>({ kind: 'loading' });
   const [widths, setWidths] = useState('');
   const [include, setInclude] = useState(false);
@@ -98,14 +100,14 @@ export function DesignSettingsPage({
   const saveWidths = (draft: string) => {
     const breakpoints = parseDesignBreakpointList(draft);
     if (breakpoints === undefined) {
-      setWidthsError('Enter different positive whole-number widths.');
+      setWidthsError(text('plugins.design.settings.widthsInvalid', 'Enter different positive whole-number widths.'));
       return;
     }
     setWidthsError(undefined);
     const shown = breakpoints?.join(', ') ?? '';
     setWidths(shown);
     hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { breakpoints }).catch((error: unknown) =>
-      setWidthsError(errorText(error, 'Design preferences could not be saved.')));
+      setWidthsError(errorText(error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.'))));
     return shown;
   };
   const saveInclude = (next: boolean) => {
@@ -113,7 +115,7 @@ export function DesignSettingsPage({
     setIncludeError(undefined);
     hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { alwaysIncludePersonalBreakpoints: next }).catch((error: unknown) => {
       setInclude(!next);
-      setIncludeError(errorText(error, 'Design preferences could not be saved.'));
+      setIncludeError(errorText(error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.')));
     });
   };
   const listSessions = async (cursor?: string) => {
@@ -127,7 +129,7 @@ export function DesignSettingsPage({
       setSessions(previous => cursor && previous ? [...previous, ...page] : page);
       setNextCursor(result.nextCursor ?? null);
     } catch (error) {
-      setSessionError(errorText(error, 'Sessions could not be listed.'));
+      setSessionError(errorText(error, text('plugins.design.settings.sessionsFailed', 'Sessions could not be listed.')));
     } finally { setSessionBusy(false); }
   };
   const saveRedesignSession = async (id: string | null) => {
@@ -137,16 +139,16 @@ export function DesignSettingsPage({
       await hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { redesignSessionId: id });
       setRedesignSessionId(id);
     } catch (error) {
-      setSessionError(errorText(error, 'The redesign Session could not be saved.'));
+      setSessionError(errorText(error, text('plugins.design.settings.sessionSaveFailed', 'The redesign Session could not be saved.')));
     } finally { setSessionBusy(false); }
   };
 
   if (read.kind === 'loading')
-    return <LoadingState title="Loading design preferences" layout="line" />;
+    return <LoadingState title={text('plugins.design.settings.loading', 'Loading design preferences')} layout="line" />;
   if (read.kind === 'failed')
     return (
       <ErrorState
-        title="Design preferences are unavailable"
+        title={text('plugins.design.settings.unavailable', 'Design preferences are unavailable')}
         {...(read.reason ? { description: read.reason } : {})}
         onRetry={() => load()}
       />
@@ -157,21 +159,21 @@ export function DesignSettingsPage({
     <ScrollArea>
     <PageHeader
       title="Design"
-      description="How new design work starts."
+      description={text('plugins.design.settings.description', 'How new design work starts.')}
       testID="design.settings.header"
     />
     <ItemGroup
-      title="Breakpoints"
-      description="New design work starts with these frame widths unless its Project sets its own."
+      title={text('plugins.design.settings.breakpoints', 'Breakpoints')}
+      description={text('plugins.design.settings.breakpointsDescription', 'New design work starts with these frame widths unless its Project sets its own.')}
     >
       <Item
-        title="Default breakpoint widths"
-        subtitle="Widths in pixels, separated by commas."
+        title={text('plugins.design.settings.widths', 'Default breakpoint widths')}
+        subtitle={text('plugins.design.settings.widthsHint', 'Widths in pixels, separated by commas.')}
         accessoryBelow
         accessory={
           <TextField
             presentation="field"
-            label="Default breakpoint widths"
+            label={text('plugins.design.settings.widths', 'Default breakpoint widths')}
             value={widths}
             placeholder="1440, 390"
             keyboardType="numeric"
@@ -185,12 +187,12 @@ export function DesignSettingsPage({
         }
       />
       <Item
-        title="Always include my default breakpoints"
-        subtitle={includeError ?? "Add your widths to a Project's own breakpoints."}
+        title={text('plugins.design.settings.include', 'Always include my default breakpoints')}
+        subtitle={includeError ?? text('plugins.design.settings.includeHint', "Add your widths to a Project's own breakpoints.")}
         {...(includeError ? { tone: 'danger' as const } : {})}
         accessory={
           <Toggle
-            label="Always include my default breakpoints"
+            label={text('plugins.design.settings.include', 'Always include my default breakpoints')}
             value={include}
             onChange={saveInclude}
             testID="design.settings.include"
@@ -198,25 +200,25 @@ export function DesignSettingsPage({
         }
       />
     </ItemGroup>
-    <ItemGroup title="Redesign">
+    <ItemGroup title={text('plugins.design.settings.redesign', 'Redesign')}>
       <Item
-        title="Redesign Session"
-        subtitle={sessionError ?? (redesignSessionId ? 'Redesign opens the saved Session composer.' : 'Redesign opens a new Session draft.')}
+        title={text('plugins.design.settings.redesignSession', 'Redesign Session')}
+        subtitle={sessionError ?? (redesignSessionId ? text('plugins.design.settings.redesignSaved', 'Redesign opens the saved Session composer.') : text('plugins.design.settings.redesignDraft', 'Redesign opens a new Session draft.'))}
         accessoryBelow
         accessory={
           sessions ? <Stack gap="small">
             <Select
-              label="Redesign Session"
+              label={text('plugins.design.settings.redesignSession', 'Redesign Session')}
               presentation="field"
-              options={[{ value: null, label: 'New Session draft' }, ...sessions]}
+              options={[{ value: null, label: text('plugins.design.settings.newDraft', 'New Session draft') }, ...sessions]}
               value={redesignSessionId}
               disabled={sessionBusy}
               onChange={value => {
                 if (typeof value === 'string' || value === null) void saveRedesignSession(value);
               }}
             />
-            {nextCursor ? <Button title="Load more Sessions" disabled={sessionBusy} onPress={() => void listSessions(nextCursor)} /> : null}
-          </Stack> : <Button title="Choose Session" disabled={sessionBusy} onPress={() => void listSessions()} />
+            {nextCursor ? <Button title={text('plugins.design.settings.moreSessions', 'Load more Sessions')} disabled={sessionBusy} onPress={() => void listSessions(nextCursor)} /> : null}
+          </Stack> : <Button title={text('plugins.design.settings.chooseSession', 'Choose Session')} disabled={sessionBusy} onPress={() => void listSessions()} />
         }
       />
     </ItemGroup>

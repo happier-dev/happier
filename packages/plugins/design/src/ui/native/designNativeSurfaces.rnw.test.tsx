@@ -33,6 +33,7 @@ import { readDesignStudioRoute } from '../designStudioRoutes.js';
 import * as designCatalog from './designCatalog.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 import { renderSurface as renderProject } from './ProjectDesignSurface.js';
+import german from '../../i18n/de.json';
 import { renderSurface as renderSettings } from './DesignSettingsSurface.js';
 
 (
@@ -278,6 +279,18 @@ describe('Design Settings (native)', () => {
       id: DESIGN_ACTION_IDS.updateSettings,
       input: { alwaysIncludePersonalBreakpoints: true },
     });
+  });
+
+  it("reads in the App's language, a refused save included", async () => {
+    const view = await mount(renderSettings, (id) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1440] } };
+      throw new Error(id);
+    }, { locale: 'de', translations: german });
+    expect(view.text()).toContain('Standardbreiten für Breakpoints');
+    expect(view.text()).toContain('Umgestalten öffnet einen neuen Session-Entwurf.');
+    await view.commit('design.settings.breakpoints', '1440, 1440');
+    expect(view.text()).toContain('Gib unterschiedliche positive ganze Zahlen als Breiten ein.');
+    expect(view.text()).not.toMatch(/New design work|Default breakpoint|Redesign|Choose Session/);
   });
 
   it('opens with the page header every Settings page draws, its section beneath it', async () => {
