@@ -218,7 +218,8 @@ describe('HubSetupSection as a checklist (Settings Overview)', () => {
         expect(computer.findByTestId('hub-setup.recoveryKey')).toBeTruthy();
         expect(computer.getTextContent()).toContain(progress(1, 3));
         await act(async () => { computer.pressByTestId('hub-setup.recoveryKey.action'); });
-        expect(push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.accountSecurity);
+        // This Home's boundary answers no security facts, so the page says why.
+        await vi.waitFor(() => expect(push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.accountSecurity));
         expect(show).not.toHaveBeenCalled();
         expect(computer.findByTestId('hub-setup.recoveryKey')).toBeTruthy();
         await computer.unmount();
@@ -228,7 +229,7 @@ describe('HubSetupSection as a checklist (Settings Overview)', () => {
         expect(phone.findByTestId('hub-setup.connectComputer')).toBeTruthy();
         expect(phone.getTextContent()).toContain(progress(1, 3));
         await act(async () => { phone.pressByTestId('hub-setup.recoveryKey.action'); });
-        expect(push).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
         expect(push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.accountSecurity);
         expect(show).not.toHaveBeenCalled();
         expect(phone.findByTestId('hub-setup.recoveryKey')).toBeTruthy();

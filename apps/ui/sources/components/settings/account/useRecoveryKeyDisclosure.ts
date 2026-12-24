@@ -99,6 +99,85 @@ export async function withLocalHomeRecoveryKey(
     return true;
 }
 
+type RecoveryKeyUse = (secret: string | Uint8Array) => void | Promise<void>;
+
+/** The backup disclosure of an opened key; "I saved it" answers `target`'s reminder. */
+function showRecoveryKeyBackup(value: string | Uint8Array, target: RecoveryKeyReminderTarget, triggerRef?: FocusReturnRef) {
+    Modal.show({
+        component: SecretKeyBackupModal,
+        props: {
+            secret: value,
+            onSaved: () => recordRecoveryKeyHandled(target),
+        },
+        focusReturnRef: triggerRef,
+    });
+}
+
+/** The signed-in Home Account's key after its one check: the Home's password when it has one, else this device's own. */
+async function withHomeRecoveryKey(
+    credentials: LegacyAuthCredentials | null,
+    recoveryEmail: string | null,
+    triggerRef: FocusReturnRef | undefined,
+    use: RecoveryKeyUse,
+): Promise<void> {
+    const lifetime = captureActiveServerAccountScopeCurrentness();
+    if (!recoveryEmail) {
+        if (!credentials) {
+            Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.secretKeyMissing'));
+            return;
+        }
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        try {
+            await withLocalHomeRecoveryKey(credentials, use, () => lifetime.isCurrent(), controller.signal, triggerRef);
+        } finally {
+            retirement.dispose();
+        }
+        return;
+    }
+    const phoneLifetime = credentials && usesPhoneUnlock() ? captureActiveServerAccountScopeLifetime() : null;
+    const unlockWithPhone = credentials && phoneLifetime ? async (signal?: AbortSignal, close?: () => void) => {
+        const outcome = await unlockPhoneRecoveryKey(() => phoneLifetime.isCurrent() && !signal?.aborted);
+        if (outcome === 'unlocked') {
+            close?.();
+            await useFormattedLocalRecoveryKey(credentials, use);
+        }
+        return outcome;
+    } : undefined;
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => controller.abort());
+    const request = async (...args: Parameters<ServerFetch>) => {
+        if (!lifetime.isCurrent() || controller.signal.aborted) throw new Error('action_account_scope_changed');
+        const [path, init, options] = args;
+        const response = await serverFetch(path, { ...init, signal: controller.signal }, options);
+        if (!lifetime.isCurrent() || controller.signal.aborted) throw new Error('action_account_scope_changed');
+        return response;
+    };
+    Modal.show({
+        component: RecoveryKeyUnlockModal,
+        props: {
+            email: recoveryEmail,
+            request,
+            readAddress: readFocusedHomeUnlockAddress,
+            unlockWithPhone,
+            onUnlocked: async (recovered) => {
+                if (lifetime.isCurrent()) await use(recovered.slice());
+            },
+        },
+        focusReturnRef: triggerRef,
+        onHostUnmount: () => {
+            controller.abort();
+            retirement.dispose();
+        },
+    });
+}
+
+/** Opens the Home Account's key without its settings page, for the reminders to save it. */
+export async function discloseHomeRecoveryKey(credentials: LegacyAuthCredentials, recoveryEmail: string | null): Promise<void> {
+    const target = getActiveServerSnapshot();
+    await withHomeRecoveryKey(credentials, recoveryEmail, undefined, (value) => showRecoveryKeyBackup(value, target));
+}
+
 /**
  * Check before showing or copying the recovery key. `recoveryEmail` is the
  * enrolled password's email from the Account Security projection. `triggerRef`
@@ -116,7 +195,7 @@ export function useRecoveryKeyDisclosure(
      * Runs `use` after the Home's password, phone unlock, or desktop confirmation.
      * The caller owns the secret it receives and must not keep it.
      */
-    withRecoveryKey: (use: (secret: string | Uint8Array) => void | Promise<void>) => Promise<void>;
+    withRecoveryKey: (use: RecoveryKeyUse) => Promise<void>;
 }> {
     const auth = useAuth();
     // An account-service Account's key is never the Home credential's secret.
@@ -128,18 +207,10 @@ export function useRecoveryKeyDisclosure(
     const canDisclose = source.kind === 'account_service' || Boolean(secret || recoveryEmail);
 
     const showDisclosure = React.useCallback((value: string | Uint8Array) => {
-        const target = reminderTarget ?? getActiveServerSnapshot();
-        Modal.show({
-            component: SecretKeyBackupModal,
-            props: {
-                secret: value,
-                onSaved: () => recordRecoveryKeyHandled(target),
-            },
-            focusReturnRef: triggerRef,
-        });
+        showRecoveryKeyBackup(value, reminderTarget ?? getActiveServerSnapshot(), triggerRef);
     }, [reminderTarget, triggerRef]);
 
-    const withRecoveryKey = React.useCallback(async (use: (secret: string | Uint8Array) => void | Promise<void>) => {
+    const withRecoveryKey = React.useCallback(async (use: RecoveryKeyUse) => {
         if (source.kind === 'account_service') {
             const controller = new AbortController();
             const request: ServerFetch = async (path, init, options) => {
@@ -160,57 +231,8 @@ export function useRecoveryKeyDisclosure(
             });
             return;
         }
-        const lifetime = captureActiveServerAccountScopeCurrentness();
-        if (!recoveryEmail) {
-            if (!credentials) {
-                Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.secretKeyMissing'));
-                return;
-            }
-            const controller = new AbortController();
-            const retirement = lifetime.onRetire(() => controller.abort());
-            try {
-                await withLocalHomeRecoveryKey(credentials, use, () => lifetime.isCurrent(), controller.signal, triggerRef);
-            } finally {
-                retirement.dispose();
-            }
-            return;
-        }
-        const phoneLifetime = credentials && usesPhoneUnlock() ? captureActiveServerAccountScopeLifetime() : null;
-        const unlockWithPhone = credentials && phoneLifetime ? async (signal?: AbortSignal, close?: () => void) => {
-            const outcome = await unlockPhoneRecoveryKey(() => phoneLifetime.isCurrent() && !signal?.aborted);
-            if (outcome === 'unlocked') {
-                close?.();
-                await useFormattedLocalRecoveryKey(credentials, use);
-            }
-            return outcome;
-        } : undefined;
-        const controller = new AbortController();
-        const retirement = lifetime.onRetire(() => controller.abort());
-        const request = async (...args: Parameters<ServerFetch>) => {
-            if (!lifetime.isCurrent() || controller.signal.aborted) throw new Error('action_account_scope_changed');
-            const [path, init, options] = args;
-            const response = await serverFetch(path, { ...init, signal: controller.signal }, options);
-            if (!lifetime.isCurrent() || controller.signal.aborted) throw new Error('action_account_scope_changed');
-            return response;
-        };
-        Modal.show({
-            component: RecoveryKeyUnlockModal,
-            props: {
-                email: recoveryEmail,
-                request,
-                readAddress: readFocusedHomeUnlockAddress,
-                unlockWithPhone,
-                onUnlocked: async (recovered) => {
-                    if (lifetime.isCurrent()) await use(recovered.slice());
-                },
-            },
-            focusReturnRef: triggerRef,
-            onHostUnmount: () => {
-                controller.abort();
-                retirement.dispose();
-            },
-        });
-    }, [credentials, recoveryEmail, secret, source, triggerRef]);
+        await withHomeRecoveryKey(credentials, recoveryEmail, triggerRef, use);
+    }, [credentials, recoveryEmail, source, triggerRef]);
 
     const open = React.useCallback(() => fireAndForget(withRecoveryKey(showDisclosure)), [showDisclosure, withRecoveryKey]);
     return React.useMemo(() => ({ canDisclose, open, withRecoveryKey }), [canDisclose, open, withRecoveryKey]);

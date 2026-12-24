@@ -8,7 +8,7 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -36,6 +36,8 @@ installDisconnectedServerSocketBoundary();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
 const { withLocalHomeRecoveryKey } = await import('./useRecoveryKeyDisclosure');
+const { RecoveryKeyReminderBanner } = await import('@/components/account/RecoveryKeyReminderBanner');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
 const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
 const { getCurrentAuth } = await import('@/auth/context/currentAuth');
@@ -152,6 +154,33 @@ it.each([false, true])('opens a passwordless local key only after confirmation =
     expect(modal.confirm).toHaveBeenCalledOnce();
     await act(async () => { confirmation.resolve(confirmed); });
     expect(modal.show).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+});
+
+// The reminder to save the key opens the page's own dialogs where it stands, with the check the page would ask for.
+it.each([null, 'person@example.test'])('opens the key from its reminder without the security page (password email %s)', async (email) => {
+    await prepare({ email, localSecret: true });
+    homes.answer(homeId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
+    modal.confirm.mockResolvedValueOnce(true);
+    await TokenStorage.setRecoveryKeyReminderDismissed(false);
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}><RecoveryKeyReminderBanner /></AuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('recovery-key-reminder')).not.toBeNull());
+    await screen.pressByTestIdAsync('recovery-key-reminder');
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    expect(modal.confirm).toHaveBeenCalledTimes(email ? 0 : 1);
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: email ? { email } : { secret: expect.any(String) } });
+    expect(navigation.push).not.toHaveBeenCalled();
+});
+
+it('leads the reminder to the security page when its facts cannot be read', async () => {
+    await prepare({ email: null, localSecret: true });
+    homes.answer(homeId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
+    homes.answer(homeId, '/v1/account/security', { status: 503, body: { error: 'unavailable' } });
+    await TokenStorage.setRecoveryKeyReminderDismissed(false);
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}><RecoveryKeyReminderBanner /></AuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('recovery-key-reminder')).not.toBeNull());
+    await screen.pressByTestIdAsync('recovery-key-reminder');
+    await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith('/settings/account/security'));
+    expect(modal.show).not.toHaveBeenCalled();
 });
 
 it.each(['base64', 'base64url'] as const)('opens both %s fields of a device-held rotated recovery key', async (encoding) => {

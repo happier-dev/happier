@@ -204,9 +204,10 @@ function useSetupEntries(presentation: SetupPresentation, openPanelId: string | 
         }] : []),
     ];
 
+    const saveRecoveryKey = recoveryKey.save;
     const runAction = React.useCallback(async (id: SetupActionId) => {
         if (id === 'recoveryKey') {
-            router.push(SETTINGS_ROUTES.accountSecurity);
+            await saveRecoveryKey();
             return;
         }
         if (id === 'addMachine') {
@@ -221,7 +222,7 @@ function useSetupEntries(presentation: SetupPresentation, openPanelId: string | 
             router.push('/settings/plugins');
             return;
         }
-    }, [router]);
+    }, [router, saveRecoveryKey]);
 
     return { entries, steps, open, runAction, tileLayout, settled, hidden, dismiss };
 }

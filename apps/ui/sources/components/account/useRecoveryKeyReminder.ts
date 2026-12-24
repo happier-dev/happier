@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { TokenStorage, isLegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { getCachedReadyServerFeatures, getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -90,6 +92,8 @@ export type RecoveryKeyReminder = Readonly<{
      * `null` while it does not apply or this device has not read its answer yet.
      */
     step: 'pending' | 'done' | null;
+    /** Opens the key to save it; the Account's security page when the key cannot be opened here. */
+    save: () => Promise<void>;
     /** Dismissed: the person chose to handle it themselves ("I've handled it"). */
     dismiss: () => Promise<void>;
 }>;
@@ -118,9 +122,18 @@ export function useRecoveryKeyReminder(options?: Readonly<{ surface?: RecoveryKe
     const step = legacy && current.enabled === true && current.dismissed !== null
         ? (current.dismissed ? 'done' : 'pending')
         : null;
+    const router = useRouter();
+    const save = React.useCallback(async () => {
+        // The disclosure and its dialogs load with the press: every Home shows the step, few open it.
+        const opened = credentials != null && isLegacyAuthCredentials(credentials)
+            && await import('@/components/settings/account/openHomeRecoveryKey')
+                .then(({ openHomeRecoveryKey }) => openHomeRecoveryKey(credentials)).catch(() => false);
+        if (!opened) router.push(SETTINGS_ROUTES.accountSecurity);
+    }, [credentials, router]);
     return React.useMemo(() => ({
         needed,
         step,
+        save,
         dismiss: recordRecoveryKeyHandled,
-    }), [needed, step]);
+    }), [needed, save, step]);
 }

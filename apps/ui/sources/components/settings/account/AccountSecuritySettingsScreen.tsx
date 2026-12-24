@@ -268,13 +268,6 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
-                    {canRotateRecoveryKey ? (
-                        <Item testID="settings-account-rotate-recovery-key"
-                            title={t('settingsAccount.rotateRecoveryKey')}
-                            icon={<Icon name="arrow-clockwise" />}
-                            onPress={onRotateRecoveryKey}
-                        />
-                    ) : null}
                     <SettingRow
                         setting={ACCOUNT_SECURITY_SETTINGS.settings.recoveryKey}
                         testID="settings-account-recovery-key"
@@ -284,6 +277,13 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                         detail={canDisclose ? undefined : t('settingsAccount.nativePassword.addPassword')}
                         onPress={canDisclose ? openRecoveryKey : openPasswordEnrollment}
                     />
+                    {canRotateRecoveryKey ? (
+                        <Item testID="settings-account-rotate-recovery-key"
+                            title={t('settingsAccount.rotateRecoveryKey')}
+                            icon={<Icon name="arrow-clockwise" />}
+                            onPress={onRotateRecoveryKey}
+                        />
+                    ) : null}
                     {onRelink ? (
                         <Item
                             testID="settings-account-security-relink"
