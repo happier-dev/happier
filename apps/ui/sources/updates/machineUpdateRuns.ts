@@ -351,7 +351,8 @@ export async function observeManagedCliUpdate(
     try {
         await dispatch();
     } catch (error) {
-        setRecord(scope, itemId, { status: 'failed', message: describeFailure(error) ?? t('updates.row.failedGeneric') });
+        setRecord(scope, itemId, { status: 'failed', message: describeFailure(error)
+            ?? describeRemoteFailure(error instanceof HappyError ? error.code : undefined) });
         throw error;
     }
     setRecord(scope, itemId, { status: 'finished' });

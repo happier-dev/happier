@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -63,6 +63,12 @@ const homeAppItem: UpdateItem = {
     machineId: null,
     title: 'Happier',
 };
+
+const controller = { machineId: 'laptop', installationId: 'laptop-installation' };
+const managedInstall = (ended: object): ActionExecuteResult => ({ ok: true, result: { kind: 'found', operation: {
+    version: 1, operationId: 'install', revision: 2, actionId: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, title: 'Install',
+    scope: { accountId: scope.accountId, machineId: controller.machineId }, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', ...ended,
+} } });
 
 const unregisters: Array<() => void> = [];
 afterEach(() => {
@@ -149,13 +155,22 @@ describe('createUpdatesAction', () => {
             run: { status: 'failed', message: t('managedMachines.creation.homeFilesMissing') } },
         { ends: 'failed without a known cause', answer: { ok: false as const, errorCode: 'action_failed', error: 'action_failed' },
             run: { status: 'failed', message: t('updates.row.failedGeneric') } },
-    ])('shows the update of a computer Happier made on its row, from the press until it $ends', async ({ answer, run }) => {
+        // The computer that manages it answers at once and works on.
+        { ends: 'finished on the computer that manages it', answer: managedInstall({ state: 'succeeded', result: { managedId: 'cloud' } }),
+            run: { status: 'finished' }, controller },
+        { ends: 'failed on the computer that manages it', answer: managedInstall({ state: 'failed',
+            error: { errorCode: 'guest_payload_missing', error: 'guest_payload_missing' } }),
+            run: { status: 'failed', message: t('managedMachines.creation.homeFilesMissing') }, controller },
+        { ends: 'can no longer be read', answer: { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' },
+            run: { status: 'failed', message: t('updates.row.outcomeUnknown') }, controller },
+    ])('shows the update of a computer Happier made on its row, from the press until it $ends', async ({ answer, run, controller: managedBy }) => {
         const provider = { pluginId: 'happier.machine.vercel', localId: 'vercel' };
         const machine = ManagedMachineV1Schema.parse({ id: 'cloud', homeId: scope.serverId, custodianAccountId: scope.accountId,
             launch: { provider, schemaVersion: 1, name: 'Cloud', choices: {} }, allocation: 'bound', creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 4, enrolledMachineId: 'studio',
             resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native' } },
-            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(managedBy ? { controller: managedBy } : {}) });
         unregisters.push(registerUpdatesActionOwner(() => ({ scope, machineOnly: true, groups: [{
             id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Cloud', online: true, lastSeenAt: null,
             managedMachineRef: { homeId: scope.serverId, managedId: machine.id }, items: [cliItem],
@@ -163,7 +178,9 @@ describe('createUpdatesAction', () => {
         let settle = (_: ActionExecuteResult) => {};
         const retried = new Promise<ActionExecuteResult>(resolve => { settle = resolve; });
         const action = createUpdatesAction(createAccountStub(), async (_parentId, childId) =>
-            childId === MANAGED_GET_ACTION_ID_V1 ? { ok: true, result: machine } : retried);
+            childId === MANAGED_GET_ACTION_ID_V1 ? { ok: true, result: machine }
+                : childId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && machine.controller
+                    ? { ok: true, result: { managedId: machine.id, operation: { operationId: 'install' } } } : retried);
 
         const pressed = action({ actionId: 'machines.cli.update', input: { target: { kind: 'machine', machineId: 'studio' } },
             context: { surface: 'ui', authority: 'present_user', serverId: scope.serverId, runtimeAccountId: scope.accountId },

@@ -1,6 +1,9 @@
 import { UpdatesActionInputSchemas } from '@happier-dev/protocol/actions/updatesActionFamily';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -31,7 +34,7 @@ export function registerUpdatesActionOwner(read: () => UpdatesActionOwner): () =
 
 /** The same words the computer's own page uses for an installation that failed. */
 function describeManagedUpdateFailure(error: unknown): string | null {
-    if (!(error instanceof HappyError) || !error.code) return null;
+    if (!(error instanceof HappyError) || !error.code || error.code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return null;
     return describeManagedInstallationFailure({ errorCode: error.code, error: error.message,
         ...(error.failureCause ? { failureCause: error.failureCause } : {}) }, undefined);
 }
@@ -84,6 +87,17 @@ export function createUpdatesAction(
                         context.signal?.throwIfAborted();
                         const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
                         requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+                        const { operation } = ManagedMachineActionOutputSchemasV1[MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1].parse(updated.result);
+                        if (!operation || !machine.controller) return;
+                        // The computer that manages it answers once it has begun; its operation says how the installation ended.
+                        const observed = await executeChild(actionId, ACTION_OPERATION_GET_ACTION_ID_V1, {
+                            serverId: scope.serverId, machineId: machine.controller.machineId, ...operation, waitForTerminal: true,
+                            ...(machine.custodianAccountId === scope.accountId ? {} : { managed: { homeId: machine.homeId, managedId: machine.id } }),
+                        }, context);
+                        const found = observed.ok ? ActionOperationGetV1ResponseSchema.safeParse(observed.result).data : undefined;
+                        const ended = found?.kind === 'found' ? readActionOperationTerminalResultV1(found.operation) : null;
+                        if (!ended) throw new HappyError(RPC_ERROR_CODES.OUTCOME_UNKNOWN, true, { code: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                        requireActionSuccess(ended, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
                     });
                     return;
                 }
