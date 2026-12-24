@@ -153,6 +153,33 @@ describe('detached theme stylesheet security boundary', () => {
         expect(requests).toEqual([]);
     });
 
+    it('shows an authored background instead of the surface material painted above it', async () => {
+        const paints = await page.evaluate(() => {
+            const api = (globalThis as unknown as { themeSheet: typeof import('./themeStylesheet.web') }).themeSheet;
+            const material = '<div data-happy-glass-backdrop="true" style="background: rgb(9, 9, 9)"></div>';
+            const stage = document.createElement('div');
+            stage.innerHTML = `<div data-surface="sidebar" data-part="root">${material}</div>
+                <div data-surface="menu" data-part="root"><div data-happy-glass-reach="true">${material}</div><div class="nested">${material}</div></div>
+                <div data-surface="toast" data-part="root">${material}</div>`;
+            document.body.append(stage);
+            const shown = () => Array.from(stage.querySelectorAll('[data-happy-glass-backdrop]'), layer => getComputedStyle(layer).backgroundColor);
+            const theme = api.applyThemeStylesheet({ source: `@media (min-width: 0px) { [data-surface="sidebar"] { &[data-part="root"] { background: var(--missing, red); } } }
+                [data-surface="toast"] { padding: 3px; }` }, 'light');
+            const themed = shown();
+            api.applyThemeStylesheet({ source: '', personal: '[data-surface="menu"] { background-color: rgb(1, 2, 3); }' }, 'light');
+            const personal = shown();
+            api.applyThemeStylesheet(null, 'light');
+            const cleared = shown();
+            stage.remove();
+            return { themed, personal, cleared, css: theme.sanitizedCss };
+        });
+        const clear = 'rgba(0, 0, 0, 0)'; const material = 'rgb(9, 9, 9)';
+        expect(paints.themed).toEqual([clear, material, material, material]);
+        expect(paints.personal).toEqual([material, clear, material, material]);
+        expect(paints.cleared).toEqual([material, material, material, material]);
+        expect(paints.css).not.toContain('happy-glass');
+    });
+
     it('layers personal CSS after shareable rules and applies its imports and URLs', async () => {
         await page.route('**/personal.css', route => route.fulfill({ contentType: 'text/css',
             body: '[data-surface] { padding: 22px; }' }));

@@ -442,7 +442,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     return (
         <View {...viewProps} style={[props.style, props.noCoat ? null : { backgroundColor: 'transparent' }, finishLift, controlLift, backedInkStyle, innerPaint]}>
             {/* Native View types omit RN-web's dataSet; this branch is the web boundary. */}
-            {reachesPastEdges ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, FROST_REACH_CLIP]}>{materialLayer}</View> : materialLayer}
+            {reachesPastEdges ? <View {...{ dataSet: { happyGlassReach: 'true' } }} pointerEvents="none" style={[StyleSheet.absoluteFill, FROST_REACH_CLIP]}>{materialLayer}</View> : materialLayer}
             {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, materialShape, controlEdge]} /> : null}
             <GlassSurfaceGroupContext.Provider value={plane}>
                 <HappierMaterialRoleProvider {...materialPlane}>

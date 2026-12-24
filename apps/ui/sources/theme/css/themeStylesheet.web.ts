@@ -112,6 +112,24 @@ function sanitizeThemeSheet(sheet: CSSStyleSheet, stripped: Stripping[]): void {
     walk(sheet);
 }
 
+/**
+ * `GlassSurface` paints a surface's material on a layer above the surface's own background. Where a rule
+ * gives a surface a background, that layer lets it show; its blur and every other surface stay as they are.
+ */
+const CLEAR_SURFACE_MATERIAL = `& > [data-happy-glass-backdrop], & > [data-happy-glass-reach] > [data-happy-glass-backdrop] {
+    background: none !important; }`;
+
+function showAuthoredBackgrounds(container: Readonly<{ cssRules: CSSRuleList }> | null | undefined): void {
+    for (const rule of Array.from(container?.cssRules ?? [])) {
+        if (rule.constructor.name === 'CSSKeyframesRule') continue;
+        const nested = rule as NestedStyleRule;
+        if (nested.cssRules) showAuthoredBackgrounds(nested as Readonly<{ cssRules: CSSRuleList }>);
+        if (rule.constructor.name === 'CSSStyleRule' && /(?:^|[;\s])background(?:-color|-image)?\s*:/.test(nested.style.cssText)) {
+            (rule as CSSStyleRule).insertRule?.(CLEAR_SURFACE_MATERIAL, nested.cssRules?.length ?? 0);
+        }
+    }
+}
+
 export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mode: 'light' | 'dark'): ThemeStylesheetResult {
     // Unistyles owns the root mode class, including when no custom stylesheet is selected.
     if (typeof document === 'undefined') return { available: false, stripped: [], error: 'CSS is unavailable in this runtime' };
@@ -147,6 +165,7 @@ export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mod
             sanitizeThemeSheet(candidate, stripped);
         }
         sanitizedText = cached?.sanitizedCss ?? (candidate ? Array.from(candidate.cssRules, (rule) => rule.cssText).join('\n') : '');
+        if (!cached) showAuthoredBackgrounds(candidate);
         let adopted = false;
         if (!personal && candidate && 'adoptedStyleSheets' in document) {
             try {
@@ -166,6 +185,7 @@ export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mod
                 next.dataset.happierTheme = '';
                 next.textContent = sanitizedText;
                 document.head.insertBefore(next, personalStyle);
+                showAuthoredBackgrounds(next.sheet);
                 fallback?.remove();
                 fallback = next;
             } else if (!sanitizedText) {
@@ -181,6 +201,7 @@ export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mod
                 next.dataset.happierTheme = '';
                 next.textContent = personal;
                 document.head.append(next);
+                showAuthoredBackgrounds(next.sheet);
             }
             personalStyle?.remove();
             personalStyle = next;
