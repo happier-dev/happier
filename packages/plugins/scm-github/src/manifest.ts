@@ -3,7 +3,7 @@ import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from './actions/hostingActionI
 import type { DefinedPlugin, DefinedPluginActionContracts } from '@happier-dev/plugin-sdk';
 import { GithubRepositorySourceConfigV1Schema, GithubAutomationRepositorySourceConfigV1Schema } from './observations/githubProviderContracts.js';
 import type { DefinedContributionPointProtocolMap } from '@happier-dev/plugin-sdk/contributions';
-import { githubAccountCredentialRuntime } from './auth/credentialMaterialization.js';
+import { GITHUB_TOKEN_CREDENTIAL_KEY, githubAccountCredentialRuntime } from './auth/credentialMaterialization.js';
 import { activate as activateGithubAccountRuntime } from './accountRuntime.js';
 import { GITHUB_ACCOUNT_TRIAGE_WRITE_ACTIONS_V1, GITHUB_NATIVE_TRIAGE_WRITE_ACTIONS_V1 } from './triage/accountWrites.js';
 import { GITHUB_ACCOUNT_READ_ACTIONS, GITHUB_NATIVE_READ_ACTIONS, TRIAGE_READ_HOST_ACCESS, TRIAGE_INSTANCE_ACCOUNT_BINDINGS } from './triage/readActions.js';
@@ -27,7 +27,7 @@ import type { PluginActionDeclaration, PluginActionDefinition } from '@happier-d
 import { GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1, GITHUB_PREVIEW_STATUS_WORKFLOW_V1 } from './triage/previewStatusWorkflow.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { connectedAccountActionFormSelectionV1JsonSchema, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   createPluginEventAutomationSetupResultV1JsonSchema,
   PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
@@ -1048,6 +1048,9 @@ function createGithubPlugin(): GithubPlugin {
             kind: 'oauthDeviceCode',
             title: { key: 'plugins.scmGithub.text.copilotDeviceSignIn', fallback: 'Copilot device sign-in' },
             outcomeReconciliation: 'none',
+            accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: GITHUB_TOKEN_CREDENTIAL_KEY,
+              // GitHub gives an expiry only where the registered app asks for one.
+              expiresAtMsKey: 'expiresAtMs', expiryOptional: true, metadataKeys: ['credentialKind'] },
             clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'scopes' },
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
               { id: 'clientId', title: { key: 'bundledPlugins.shared.oauthClientId', fallback: 'OAuth client ID' }, schema: { type: 'string' }, required: false, secret: false },

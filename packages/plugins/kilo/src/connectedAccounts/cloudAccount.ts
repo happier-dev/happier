@@ -1,5 +1,5 @@
 import { isRecord, type PluginAccountApi, type PluginConnectedAccountDefinition } from '@happier-dev/plugin-sdk';
-import { createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { KILO_CLOUD_ACCOUNT, KILO_CLOUD_GATEWAY_ORIGIN, KILO_CLOUD_ORIGIN } from './cloudIdentity.js';
 
@@ -40,6 +40,7 @@ export const kiloCloudAccountDescriptor: PluginConnectedAccountDefinition = {
         browserReachability: 'unreachable',
         title: { key: 'bundledPlugins.kilo.text.kiloApiKey', fallback: 'Kilo API key' },
         outcomeReconciliation: 'none',
+        directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         secretCredentialKeys: ['token'],
         credentialFieldKeys: { token: 'token' },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.kilo.text.kiloApiKey', fallback: 'Kilo API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],

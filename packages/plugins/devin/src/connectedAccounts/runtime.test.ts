@@ -5,7 +5,7 @@ import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { DEVIN_CLOUD_ACCOUNT } from '../agent/cloud/selection.js';
 import { applyProjectedCredentialKindRestrictions } from '../../../../agents/src/connectedServices/sessionOptions.js';
-import { listConnectedAccountSecretCredentialKeysV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
+import { listConnectedAccountSecretCredentialKeysV1, projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 
 function store() {
   const values = new Map<string, string>();
@@ -190,6 +190,17 @@ describe('Devin connected account through registered plugin', () => {
       facts: { base_url: 'https://server.codeium.com', device_seed: 'fake-account' },
     });
     await expect(owner.materialize({ kind: 'httpHeaders', origin: 'https://unrelated.example.test', headerNames: ['authorization'] }, read)).rejects.toThrow();
+
+    // Another person's Machine gets this sign-in, and starts Devin with the same file.
+    const declared = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(({ id }) => id === 'devin-account')?.authentication?.modes
+      .find(({ id }) => id === 'browser-session');
+    if (!declared) throw new Error('Missing browser session declaration');
+    const lent = projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(declared, connected.credentialKind),
+      credential: { v: 1, values: Object.fromEntries(credentials.values) }, nowMs: Date.now() });
+    if (!lent.ok) throw new Error(`Devin sign-in can't be lent: ${lent.code}`);
+    const there = store();
+    for (const [key, value] of Object.entries(lent.credential.values)) await there.set(key, value);
+    expect(await owner.materialize({ kind: 'files', fileIds: ['devin/credentials.toml'] }, { ...read, credentials: there })).toEqual(native);
   });
   it.each([403, 429, 503])('keeps inconclusive exchange HTTP %s redacted and does not stage credentials', async status => {
     const owner = await runtime();

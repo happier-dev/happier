@@ -64,6 +64,17 @@ describe('Team credential source snapshots', () => {
       isPersistedSourceCurrent: async () => true })).toBeNull();
   });
 
+  it('delivers a token that never runs out and keeps its source current', async () => {
+    const snapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source: accountSource, authenticationKind: 'oauth',
+      material: { ...material, accessOnlyExport: {
+        contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+        accessTokenKey: 'access', expiresAtMsKey: 'expiry', expiryOptional: true, metadataKeys: [],
+      }, credential: { v: 1, values: { access: 'synthetic-access', refreshToken: 'synthetic-refresh' } } },
+      isPersistedSourceCurrent: async () => true });
+    expect(snapshot?.material.credential.values).toEqual({ access: 'synthetic-access' });
+    await expect(snapshot?.currentness.isCurrent()).resolves.toBe(true);
+  });
+
   it.each(['account', 'pool'] as const)('preserves the owner-issued missing-expiry cause for %s direct delivery', route => {
     const input = { source: accountSource, authenticationKind: 'oauth' as const,
       material: { ...material, directExportFailure: { code: 'access_only_expiry_unavailable' as const,

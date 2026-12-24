@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { isGithubCopilotCompatibleToken } from './tokenKinds.js';
 import { refreshGithubCopilotCredential } from './copilot.js';
 import { githubConnectedAccountRuntime } from './connectedAccountRuntime.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountMutationContext } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -69,6 +71,13 @@ describe('GitHub Copilot device authentication', () => {
     expect(f.requests[1]?.fields.get('client_id')).toBe('happier-public-client');
     expect(f.requests[1]?.fields.get('device_code')).toBe('fake-device');
     expect([...f.values.values()].join('\n')).not.toContain('fake-device');
+
+    // For a Session on another person's Machine: the access token, with its expiry when GitHub gave one, and no way to renew it.
+    const declared = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]?.authentication?.modes.find(({ id }) => id === 'copilot-device');
+    if (!declared) throw new Error('GitHub Copilot device mode is not declared');
+    expect(projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(declared, 'oauth'),
+      credential: { v: 1, values: Object.fromEntries(f.values) }, nowMs: Date.now() })).toEqual({ ok: true, credential: { v: 1, values: {
+      token: 'gho_fake', credentialKind: 'oauth', ...(expiring ? { expiresAtMs: f.values.get('expiresAtMs') } : {}) } } });
   });
 
   it('makes disabled device flow configuration unavailable and cancellation clears the pending secret', async () => {

@@ -19,7 +19,7 @@ import { DEVIN_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js
 
 import { DEVIN_CLOUD_SOURCE_KIND } from './agent/externalSessions/cloud.js';
 import { devinExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const {
   id: DEVIN_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -106,6 +106,9 @@ export const DEVIN_PLUGIN = definePlugin({
             id: 'browser-session', kind: 'oauthAuthorizationCode', title: { key: 'plugins.devin.text.signInWithDevin', fallback: 'Sign in with Devin' },
             callbackUrl: 'https://app.happier.dev/oauth/mcp/callback',
             scopes: [], pkce: 'required', allowRawAuthorizationCode: true, outcomeReconciliation: 'none',
+            // Devin gives one session token, without an expiry and without a way to renew it.
+            accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: 'sessionToken',
+              expiresAtMsKey: 'expiresAtMs', expiryOptional: true, metadataKeys: ['credentialMode', 'apiServerUrl', 'nativeGeneration', 'nativeMetadata'] },
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
           }, {
             id: 'enterprise-seat', kind: 'manual', title: { key: 'plugins.devin.text.enterpriseSeatCredential', fallback: 'Enterprise seat credential' }, outcomeReconciliation: 'none',

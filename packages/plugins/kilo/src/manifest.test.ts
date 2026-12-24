@@ -1,4 +1,5 @@
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
@@ -56,6 +57,14 @@ describe('Kilo plugin manifest', () => {
         settings: [KILO_AGENT_SETTINGS_CONTRIBUTION],
       },
     });
+  });
+
+  it('lets a pasted Kilo API key be used for a Session on another person\'s Machine', () => {
+    const mode = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.flatMap(({ authentication }) => authentication?.modes ?? []).find(({ id }) => id === 'token');
+    if (!mode) throw new Error('Kilo API key mode is not declared');
+    const credential = { v: 1 as const, values: { token: 'fake-kilo-key' } };
+    expect(projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(mode, 'token'), credential, nowMs: 1 }))
+      .toEqual({ ok: true, credential });
   });
 
   it('exposes Kilo Gateway Chat, Responses and Messages on the same origin with the same bearer', () => {

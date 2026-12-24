@@ -224,6 +224,8 @@ export const PluginConnectedAccountAccessOnlyExportV1Schema = lazyZodSchema(() =
   contractVersion: z.literal(CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1),
   accessTokenKey: QualifiedConnectedAccountCredentialKeyV1Schema,
   expiresAtMsKey: QualifiedConnectedAccountCredentialKeyV1Schema,
+  /** This sign-in can give a token that doesn't run out. Without an expiry it is such a token, not one of unknown age. */
+  expiryOptional: z.optional(z.literal(true)),
   metadataKeys: z.array(QualifiedConnectedAccountCredentialKeyV1Schema),
 }).check(z.refine(declaration => {
   const keys = [declaration.accessTokenKey, declaration.expiresAtMsKey, ...declaration.metadataKeys];
@@ -431,11 +433,14 @@ export function resolveConnectedAccountExportDeclarationV1(
   return {};
 }
 
+/** When the access token ends: `Infinity` for one that doesn't run out, `null` when that isn't known. */
 export function readConnectedAccountAccessOnlyExpiryMsV1(
   declaration: PluginConnectedAccountAccessOnlyExportV1,
   credential: QualifiedConnectedAccountCredentialPayloadV1,
 ): number | null {
-  const expiry = Number(credential.values[declaration.expiresAtMsKey]);
+  const stored = credential.values[declaration.expiresAtMsKey];
+  if (!stored && declaration.expiryOptional) return Infinity;
+  const expiry = Number(stored);
   return Number.isFinite(expiry) && expiry > 0 ? expiry : null;
 }
 
@@ -446,7 +451,7 @@ export type ConnectedAccountLendableMaterialV1 =
 /**
  * What of one person's connected credential may leave their custody, for a Team
  * or another person's Machine. An access-only mode gives its access token, its
- * expiry and its declared non-secret metadata, never a refresh credential, and
+ * expiry (if it has one) and its declared non-secret metadata, never a refresh credential, and
  * nothing once expired. A direct mode (a static secret) gives the record as is.
  * Any other mode gives nothing.
  */

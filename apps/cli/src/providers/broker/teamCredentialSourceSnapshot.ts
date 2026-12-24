@@ -1,6 +1,6 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
-import { projectConnectedAccountLendableMaterialV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { projectConnectedAccountLendableMaterialV1, readConnectedAccountAccessOnlyExpiryMsV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1, computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialProviderCredentialSlotSourceVersionV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialPayloadV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
@@ -110,6 +110,13 @@ function connectedAccountVersion(input: Readonly<{
   });
 }
 
+function isAccessTokenCurrent(
+  declaration: QualifiedConnectedAccountMaterialSnapshot['accessOnlyExport'],
+  material: ConnectedAccountDirectMaterial,
+): boolean {
+  return !declaration || (readConnectedAccountAccessOnlyExpiryMsV1(declaration, material.credential) ?? 0) > Date.now();
+}
+
 function safeCurrent(check: () => boolean | Promise<boolean>): Promise<boolean> {
   try {
     return Promise.resolve(check()).then(
@@ -143,7 +150,7 @@ export function createConnectedAccountTeamCredentialSourceSnapshot(input: Readon
     sourceVersion,
     async isCurrent() {
       return await safeCurrent(async () => (
-        (!input.material.accessOnlyExport || Number(material.credential.values[input.material.accessOnlyExport.expiresAtMsKey]) > Date.now())
+        isAccessTokenCurrent(input.material.accessOnlyExport, material)
         && await input.isPersistedSourceCurrent(input.source)
         && await input.material.isCurrent()
       ));
@@ -190,7 +197,7 @@ export function createConnectedPoolMemberTeamCredentialSourceSnapshot(input: Rea
     async isCurrent() {
       if (!input.memberEnabled) return false;
       return await safeCurrent(async () => (
-        (!input.material.accessOnlyExport || Number(material.credential.values[input.material.accessOnlyExport.expiresAtMsKey]) > Date.now())
+        isAccessTokenCurrent(input.material.accessOnlyExport, material)
         && await input.isPersistedSourceCurrent(input.source)
         && await input.material.isCurrent()
       ));

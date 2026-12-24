@@ -559,6 +559,18 @@ describe('lendable connected-account material', () => {
       .toEqual({ ok: false, code: 'connected_account_not_lendable' });
   });
 
+  it('lends a token that never runs out where the mode says it can give one, and still refuses an expired or unreadable expiry', () => {
+    const lasting = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+      id: 'oauth', kind: 'oauthDeviceCode', outcomeReconciliation: 'none', accessOnlyExport: { ...accessOnlyExport, expiryOptional: true },
+    });
+    const { expiresAtMs: _expiry, ...noExpiry } = stored.values;
+    expect(lend(lasting, { v: 1, values: noExpiry })).toEqual({ ok: true, credential: { v: 1, values: {
+      accessToken: 'access-1', providerAccountId: 'acct-1', idToken: 'id-1',
+    } } });
+    expect(lend(lasting, stored, 2000)).toEqual({ ok: false, code: 'access_only_expired' });
+    expect(lend(lasting, { v: 1, values: { ...stored.values, expiresAtMs: 'soon' } })).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+  });
+
   it('lends a static key as stored and refuses a mode that declares no export', () => {
     expect(projectConnectedAccountLendableMaterialV1({
       ...resolveConnectedAccountExportDeclarationV1(apiKey, 'token'), credential: stored, nowMs: 1000,

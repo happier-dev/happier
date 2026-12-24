@@ -1,4 +1,4 @@
-import { resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -642,11 +642,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     const directExportContract = resolveConnectedAccountDirectExportContractV1(mode, snapshots.credential.metadata.kind);
     const exportDeclaration = resolveConnectedAccountExportDeclarationV1(mode, snapshots.credential.metadata.kind);
     const { accessOnlyExport } = exportDeclaration;
-    const expiryUnavailable = () => {
-      if (!accessOnlyExport) return false;
-      const expiry = Number(credential.values[accessOnlyExport.expiresAtMsKey]);
-      return !Number.isFinite(expiry) || expiry <= 0;
-    };
+    const expiryUnavailable = () => accessOnlyExport !== undefined
+      && readConnectedAccountAccessOnlyExpiryMsV1(accessOnlyExport, credential) === null;
     let enrichmentDiagnostic: Readonly<{ code: string; message?: string }> | undefined;
     if (prepareDirectExport && expiryUnavailable() && params.enrichCredentialContext) {
       const enrichment = await params.enrichCredentialContext({ account: input.account,

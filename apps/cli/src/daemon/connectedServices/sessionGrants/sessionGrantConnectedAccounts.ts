@@ -120,7 +120,8 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
     )?.accessOnlyExport;
     if (!declaration) continue;
     const expiresAtMs = readConnectedAccountAccessOnlyExpiryMsV1(declaration, content.payload);
-    if (expiresAtMs === null) continue;
+    // A token that doesn't run out never ends the Session's access.
+    if (expiresAtMs === null || expiresAtMs === Infinity) continue;
     access.set(serviceId, Object.freeze({
       profileId: account.accountId, credentialRevision: content.credentialRevision, expiresAtMs,
     }));
