@@ -25,6 +25,7 @@ export class GeminiAcpBackend extends AcpBackend {
   private readonly checkpointFile: string | null;
   private readonly launchEnv: Readonly<{ GEMINI_CLI_HOME: string }>;
   private liveSessionId: string | null = null;
+  private journalWork: Promise<unknown> | undefined;
   private disposal: Promise<void> | undefined;
 
   constructor(
@@ -53,8 +54,32 @@ export class GeminiAcpBackend extends AcpBackend {
 
   // ACP's replay-capture path calls this same load method.
   override async loadSession(sessionId: string) {
+    if (this.disposal) throw new Error('Backend has been disposed');
+
     const checkpoint = this.checkpointFile;
-    const restoredCheckpoint = checkpoint ? await this.restoreCheckpoint(checkpoint, sessionId) : false;
+    const preparation = this.prepareJournalForResume(sessionId);
+    this.journalWork = preparation;
+    const restoredCheckpoint = await preparation;
+
+    return this.loadAcpSession(sessionId, async (loadedId) => {
+      if (this.disposal) throw new Error('Backend has been disposed');
+      this.liveSessionId = loadedId;
+      // The live journal now owns the conversation. A crash must not revive the older copy.
+      if (restoredCheckpoint && checkpoint) {
+        const retirement = removeProtectedLocalStateFile(checkpoint);
+        this.journalWork = retirement;
+        await retirement;
+      }
+    });
+  }
+
+  override dispose(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
+    this.disposal ??= this.saveJournalAndDisposeLaunch(options);
+    return this.disposal;
+  }
+
+  private async prepareJournalForResume(sessionId: string): Promise<boolean> {
+    if (this.checkpointFile) return this.restoreCheckpoint(this.checkpointFile, sessionId);
     if (this.resumeSource?.kind === 'connected') {
       await importGeminiChatSessionForResume({
         cwd: this.cwd,
@@ -63,17 +88,7 @@ export class GeminiAcpBackend extends AcpBackend {
         vendorResumeId: sessionId,
       });
     }
-
-    const result = await super.loadSession(sessionId);
-    this.liveSessionId = result.sessionId;
-    // The live journal now owns the conversation. A crash must not revive the older copy.
-    if (restoredCheckpoint && checkpoint) await removeProtectedLocalStateFile(checkpoint);
-    return result;
-  }
-
-  override dispose(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
-    this.disposal ??= this.saveJournalAndDisposeLaunch(options);
-    return this.disposal;
+    return false;
   }
 
   private async restoreCheckpoint(checkpointFile: string, sessionId: string): Promise<boolean> {
@@ -99,7 +114,10 @@ export class GeminiAcpBackend extends AcpBackend {
 
   private async saveJournalAndDisposeLaunch(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
     try {
-      await super.dispose(options);
+      await super.dispose(options).finally(async () => {
+        // Resume reports its own errors. Teardown only needs the journal writes to settle.
+        await this.journalWork?.catch(() => undefined);
+      });
       if (!this.checkpointFile || !this.liveSessionId) return;
       const chat = await findGeminiChatSessionFile({
         cwd: this.cwd,

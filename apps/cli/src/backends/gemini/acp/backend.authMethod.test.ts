@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -22,6 +22,21 @@ import { createGeminiBackend } from './backend';
 import { probeAcpCatalogs } from '@/capabilities/probes/probeAcpCatalogs';
 import { executionRunBackendFactory } from '../executionRuns/executionRunBackendFactory';
 import { createGeminiBackendInstance } from '../runtime/createGeminiBackendInstance';
+import { findGeminiChatSessionFile } from '../connectedServices/geminiChatSessionFiles';
+
+const filesystem = vi.hoisted(() => ({ checkpointWithRemovalError: null as string | null }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    async rm(...args: Parameters<typeof fs.rm>) {
+      if (args[0] === filesystem.checkpointWithRemovalError) {
+        throw Object.assign(new Error('Checkpoint unlink failed'), { code: 'EIO' });
+      }
+      return fs.rm(...args);
+    },
+  };
+});
 
 type AcpBackendLike = {
   options: {
@@ -53,6 +68,7 @@ describe('createGeminiBackend auth method', () => {
   let envScope = createEnvKeyScope(envKeys);
 
   afterEach(() => {
+    filesystem.checkpointWithRemovalError = null;
     envScope.restore();
     reloadConfiguration();
     envScope = createEnvKeyScope(envKeys);
@@ -181,7 +197,11 @@ async function main() {
         mkdirSync(chatsDir, { recursive: true });
         writeFileSync(join(projectDir, '.project_root'), params.cwd);
         writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { [params.cwd]: projectSlug } }));
-        writeFileSync(join(chatsDir, 'session-test-' + sessionId.slice(0, 8) + '.jsonl'), JSON.stringify({ sessionId }) + '\\n');
+        writeFileSync(join(chatsDir, 'session-test-' + sessionId.slice(0, 8) + '.jsonl'), [
+          JSON.stringify({ sessionId }),
+          JSON.stringify({ type: 'message', content: 'Saved history for ' + sessionId }),
+          '',
+        ].join('\\n'));
       }
       if (catalogAuthentication === 'cached') {
         await client.notify('session/update', { sessionId, update: {
@@ -901,6 +921,11 @@ main().catch((error) => {
               });
               expect(resumed.acpSessionId).toBe(sessionId);
               expect(resumed.deferredReplay).toHaveLength(1);
+              const reopenedHome = (reopened.backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+              if (!reopenedHome) throw new Error('Missing private Gemini launch home');
+              const restored = await findGeminiChatSessionFile({ cwd, sessionId, geminiDir: join(reopenedHome, '.gemini') });
+              if (!restored) throw new Error('Missing restored Gemini journal');
+              expect(readFileSync(restored.filePath, 'utf8')).toContain('Saved history for ' + sessionId);
             } finally {
               await reopened.backend.dispose();
             }
@@ -910,7 +935,38 @@ main().catch((error) => {
     });
   }, 15_000);
 
-  it('loads the exact materialized connected conversation in the private launch', async () => {
+  it('closes a loaded ACP session when its checkpoint cannot be retired', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const original = createGeminiBackend(options);
+          const { sessionId } = await original.backend.startSession().finally(() => original.backend.dispose());
+          const checkpoints = join(configuration.activeServerDir, 'gemini-journals');
+          const [checkpointDir] = readdirSync(checkpoints);
+          if (!checkpointDir) throw new Error('Missing the saved Gemini checkpoint');
+          const checkpoint = join(checkpoints, checkpointDir, 'session-happier.jsonl');
+
+          const { backend } = createGeminiBackend(options);
+          try {
+            filesystem.checkpointWithRemovalError = checkpoint;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).rejects.toMatchObject({ code: 'EIO' });
+            await expect(backend.sendPrompt(sessionId, 'Still closed')).rejects.toThrow('Session not started');
+            expect(existsSync(checkpoint)).toBe(true);
+            filesystem.checkpointWithRemovalError = null;
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+          } finally {
+            filesystem.checkpointWithRemovalError = null;
+            await backend.dispose();
+          }
+        });
+      });
+    });
+  }, 20_000);
+
+  it.each(['resume', 'terminate during resume'] as const)('uses the exact materialized connected journal on %s', async (operation) => {
     await withTempDir('happier-gemini-connected-home-', async (homeDir) => {
       await withTempDir('happier-gemini-project-', async (cwd) => {
         await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
@@ -931,11 +987,22 @@ main().catch((error) => {
               ])) ?? undefined,
             },
           });
+          const cliHomeDir = (backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+          if (!cliHomeDir) throw new Error('Missing private Gemini launch home');
           try {
-            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+            const loading = backend.loadSessionWithReplayCapture(sessionId);
+            if (operation === 'terminate during resume') {
+              await Promise.all([
+                expect(loading).rejects.toThrow('Backend has been disposed'),
+                backend.dispose(),
+              ]);
+            } else {
+              await expect(loading).resolves.toMatchObject({ sessionId });
+            }
           } finally {
             await backend.dispose();
           }
+          expect(existsSync(cliHomeDir)).toBe(false);
           expect(readFileSync(sourceFile, 'utf8')).toBe(journal);
         });
       });
