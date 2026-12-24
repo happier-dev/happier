@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Aktywność",
   "plugins.azureDevops.ui.tab.files": "Pliki",
   "plugins.azureDevops.ui.tab.policies": "Zasady",
+  "plugins.azureDevops.ui.tab.review": "Przegląd",
   "plugins.azureDevops.ui.tab.threads": "Wątki",
   "plugins.azureDevops.actions.complete.confirm.title": "Ukończyć ten pull request?",
   "plugins.azureDevops.actions.complete.confirm.body": "Ukończenie w Azure DevOps jest trwałe. Elementy robocze nie zmieniają stanu, zasady gałęzi nie są omijane, a gałąź źródłowa jest usuwana tylko na Twoje życzenie. Jeśli wcześniej pojawią się nowe commity, nic nie zostanie ukończone i ponownie poprosimy o potwierdzenie.",

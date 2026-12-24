@@ -84,6 +84,9 @@ export const BITBUCKET_TRIAGE_DESCRIPTOR: TriageSourceDescriptorV1 = Object.free
         Object.freeze({ kind: 'shared', id: 'activity', scrollOwner: bitbucketDetailTabDeclaration('activity').scrollOwner }),
         Object.freeze({ kind: 'shared', id: 'files', scrollOwner: 'scrollArea' }),
         Object.freeze({ kind: 'shared', id: 'checks', scrollOwner: bitbucketDetailTabDeclaration('builds').scrollOwner, summaryFact: 'bitbucket/builds' }),
+        // Offered only while the pull request binds an admitted Review; the surface withdraws it otherwise.
+        Object.freeze({ kind: 'source', id: 'review', scrollOwner: bitbucketDetailTabDeclaration('review').scrollOwner,
+          title: bitbucketDetailTabDeclaration('review').title, titleKey: bitbucketDetailTabDeclaration('review').titleKey }),
       ]),
       detailActions: true,
     }),

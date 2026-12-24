@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Activité",
   "plugins.azureDevops.ui.tab.files": "Fichiers",
   "plugins.azureDevops.ui.tab.policies": "Stratégies",
+  "plugins.azureDevops.ui.tab.review": "Revue",
   "plugins.azureDevops.ui.tab.threads": "Fils",
   "plugins.azureDevops.actions.complete.confirm.title": "Terminer cette pull request ?",
   "plugins.azureDevops.actions.complete.confirm.body": "La finalisation est définitive dans Azure DevOps. Les éléments de travail ne changent pas d’état, la stratégie de branche n’est pas contournée et la branche source n’est supprimée que si tu l’as choisi. Si de nouveaux commits arrivent avant, rien n’est terminé et une nouvelle confirmation est demandée.",

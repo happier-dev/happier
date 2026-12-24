@@ -208,6 +208,7 @@
   "plugins.bitbucket.ui.tabs.activity": "アクティビティ",
   "plugins.bitbucket.ui.tabs.diff": "差分",
   "plugins.bitbucket.ui.tabs.builds": "ビルド",
+  "plugins.bitbucket.ui.tabs.review": "レビュー",
   "plugins.bitbucket.ui.tabs.comments": "コメント",
   "plugins.bitbucket.ui.openComment": "Bitbucket のこのコメントを開く",
   "plugins.bitbucket.ui.mutations.title": "プルリクエストの操作",

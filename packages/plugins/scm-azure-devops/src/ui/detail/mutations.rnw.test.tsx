@@ -11,6 +11,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { TriageActivityAgentProvider, TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { AZURE_DEVOPS_TRIAGE_DESCRIPTOR } from '../../triage/descriptor.js';
 import { AZURE_DEVOPS_PLUGIN_ID } from '../../azureDevopsContracts.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from '../../triage/detailActions.js';
 import { AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS } from '../../triage/mutationActions.js';
@@ -673,6 +674,22 @@ describe('the mounted Azure DevOps review publication', () => {
     } as JsonValue);
     await act(async () => detail.press(await detail.findByRole('button', { name: 'Reuse the admitted provider checkout' })));
     await expect(detail.getByText('Persisted review finding body.')).resolves.toBeDefined();
+  });
+
+  it('offers the saved Review as a tab only while the pull request has one', async () => {
+    expect(AZURE_DEVOPS_TRIAGE_DESCRIPTOR.kinds[0]?.detailTabs).toContainEqual(expect.objectContaining({ kind: 'source', id: 'review' }));
+    const { panel: _panel, ...direct } = FIXTURE.detailInput;
+    const without = await mountDetail(direct as unknown as JsonValue);
+    await expect(without.getByRole('tab', { name: 'Overview' })).resolves.toBeDefined();
+    expect(await without.queryByRole('tab', { name: 'Review' })).toBeUndefined();
+    for (const fixture of mounted.splice(0)) await fixture.dispose();
+    const admittedReview = { reviewId: 'saved-review', roundOrdinal: 1 };
+    const detail = await mountDetail({ ...direct, admittedReview } as unknown as JsonValue);
+    await act(async () => detail.press(await detail.getByRole('tab', { name: 'Review' })));
+    // This host has no Review reader, so the shared owner says so in its own words.
+    await expect(detail.getByText('Review unavailable')).resolves.toBeDefined();
+    const panel = await mountDetail({ ...FIXTURE.detailInput, panel: 'review', admittedReview } as unknown as JsonValue);
+    await expect(panel.getByText('Review unavailable')).resolves.toBeDefined();
   });
 
   it('starts with the shared selection (nits unchecked) and posts the shared summary', async () => {

@@ -23,6 +23,7 @@
 
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
+import { BITBUCKET_TRIAGE_DESCRIPTOR } from '../triage/source/descriptor.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
 import {
@@ -33,6 +34,7 @@ import {
   Divider,
   EmptyState,
   ErrorState,
+  HappierReviewRoundChanges,
   Item,
   List,
   Markdown,
@@ -116,7 +118,7 @@ import type { BitbucketPagedStateV1 } from './detail/panelState.js';
 import { bitbucketBuildToneV1 } from './detail/rowTone.js';
 import {
   BITBUCKET_DEFAULT_DETAIL_TAB_V1,
-  BITBUCKET_DETAIL_TABS_V1,
+  bitbucketVisibleDetailTabs,
   type BitbucketDetailTabIdV1,
 } from './detail/tabDeclarations.js';
 
@@ -897,6 +899,9 @@ function ActivityStreamPanel({
 
 /* ------------------------------------------------------------------------ shell */
 
+const PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
+  BITBUCKET_TRIAGE_DESCRIPTOR.kinds[0]?.detailTabs?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
+
 function BitbucketDetailBody({
   input,
 }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
@@ -907,11 +912,16 @@ function BitbucketDetailBody({
   );
   // One render-time read, passed down as data, so no child owns a hidden clock.
   const nowMs = Date.now();
+  const admittedReview = input.admittedReview;
+  const visible = bitbucketVisibleDetailTabs({ admittedReview: admittedReview !== undefined });
   const panels: Readonly<Record<BitbucketDetailTabIdV1, React.ReactNode>> = {
     overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} />,
     activity: <ActivityStreamPanel input={input} locale={locale} nowMs={nowMs} />,
     diff: <DiffPanel input={input} />,
     builds: <BuildsPanel input={input} locale={locale} nowMs={nowMs} />,
+    review: admittedReview ? <HappierReviewRoundChanges reviewId={admittedReview.reviewId}
+      roundOrdinal={admittedReview.roundOrdinal} observedHead={input.observation.snapshot.reviewRevision?.headSha}
+      testID="bitbucket-detail:review" /> : null,
   };
 
   // The Triage detail asked for one panel (r0.42): its frame draws the tabs.
@@ -922,14 +932,16 @@ function BitbucketDetailBody({
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}
+          {...(admittedReview === undefined ? { visiblePanels: PANELS_WITHOUT_REVIEW } : {})}
           ariaLabel={text('plugins.bitbucket.ui.detailLabel', 'Bitbucket pull request detail')}
-          retention={Object.fromEntries(BITBUCKET_DETAIL_TABS_V1
+          retention={Object.fromEntries(visible
             .map((declaration) => [declaration.id === 'diff' ? 'files' : declaration.id === 'builds' ? 'checks' : declaration.id, declaration.retention]))}
           panels={{
             overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} withWrites={false} />,
             activity: panels.activity,
             files: panels.diff,
             checks: panels.builds,
+            review: panels.review,
             actions: <BitbucketActionsPanel input={input} />,
           }}
         />
@@ -940,16 +952,16 @@ function BitbucketDetailBody({
   return (
     <Screen safeArea>
       <Tabs
-        value={selected}
+        value={visible.some((tab) => tab.id === selected) ? selected : BITBUCKET_DEFAULT_DETAIL_TAB_V1}
         onValueChange={(next) => {
           // The declarations are the only tab identities this body renders, so a value that is
           // not one of them selects nothing rather than becoming a tab id by assertion.
-          const declared = BITBUCKET_DETAIL_TABS_V1.find((candidate) => candidate.id === next);
+          const declared = visible.find((candidate) => candidate.id === next);
           if (declared !== undefined) setSelected(declared.id);
         }}
         ariaLabel={text('plugins.bitbucket.ui.detailLabel', 'Bitbucket pull request detail')}
       >
-        {BITBUCKET_DETAIL_TABS_V1.map((declaration) => (
+        {visible.map((declaration) => (
           <Tabs.Item
             key={declaration.id}
             value={declaration.id}

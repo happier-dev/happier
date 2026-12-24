@@ -208,6 +208,7 @@
   "plugins.bitbucket.ui.tabs.activity": "Активность",
   "plugins.bitbucket.ui.tabs.diff": "Различия",
   "plugins.bitbucket.ui.tabs.builds": "Сборки",
+  "plugins.bitbucket.ui.tabs.review": "Ревью",
   "plugins.bitbucket.ui.tabs.comments": "Комментарии",
   "plugins.bitbucket.ui.openComment": "Открыть этот комментарий в Bitbucket",
   "plugins.bitbucket.ui.mutations.title": "Действия с пул-реквестом",

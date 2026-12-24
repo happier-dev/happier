@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Activitat",
   "plugins.azureDevops.ui.tab.files": "Fitxers",
   "plugins.azureDevops.ui.tab.policies": "Polítiques",
+  "plugins.azureDevops.ui.tab.review": "Revisió",
   "plugins.azureDevops.ui.tab.threads": "Fils",
   "plugins.azureDevops.actions.complete.confirm.title": "Completar aquesta pull request?",
   "plugins.azureDevops.actions.complete.confirm.body": "Completar-la és permanent a Azure DevOps. Els elements de treball no canvien d’estat, la política de branca no s’omet i la branca d’origen només s’elimina si ho heu triat. Si abans arriben commits nous, no es completa res i es torna a demanar confirmació.",

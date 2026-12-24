@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Aktivität",
   "plugins.azureDevops.ui.tab.files": "Dateien",
   "plugins.azureDevops.ui.tab.policies": "Richtlinien",
+  "plugins.azureDevops.ui.tab.review": "Review",
   "plugins.azureDevops.ui.tab.threads": "Threads",
   "plugins.azureDevops.actions.complete.confirm.title": "Diesen Pull Request abschließen?",
   "plugins.azureDevops.actions.complete.confirm.body": "Der Abschluss ist in Azure DevOps dauerhaft. Arbeitselemente wechseln nicht ihren Status, die Branchrichtlinie wird nicht umgangen und der Quellbranch wird nur gelöscht, wenn du dies ausgewählt hast. Treffen vorher neue Commits ein, wird nichts abgeschlossen und du wirst erneut gefragt.",

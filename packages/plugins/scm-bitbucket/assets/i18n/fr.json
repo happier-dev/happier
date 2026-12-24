@@ -208,6 +208,7 @@
   "plugins.bitbucket.ui.tabs.activity": "Activité",
   "plugins.bitbucket.ui.tabs.diff": "Diff",
   "plugins.bitbucket.ui.tabs.builds": "Compilations",
+  "plugins.bitbucket.ui.tabs.review": "Revue",
   "plugins.bitbucket.ui.tabs.comments": "Commentaires",
   "plugins.bitbucket.ui.openComment": "Ouvre ce commentaire dans Bitbucket",
   "plugins.bitbucket.ui.mutations.title": "Actions de la pull request",

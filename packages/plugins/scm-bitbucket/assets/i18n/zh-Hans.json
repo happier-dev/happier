@@ -208,6 +208,7 @@
   "plugins.bitbucket.ui.tabs.activity": "活动",
   "plugins.bitbucket.ui.tabs.diff": "差异",
   "plugins.bitbucket.ui.tabs.builds": "构建",
+  "plugins.bitbucket.ui.tabs.review": "审查",
   "plugins.bitbucket.ui.tabs.comments": "评论",
   "plugins.bitbucket.ui.openComment": "在 Bitbucket 中打开此评论",
   "plugins.bitbucket.ui.mutations.title": "拉取请求操作",

@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Attività",
   "plugins.azureDevops.ui.tab.files": "File",
   "plugins.azureDevops.ui.tab.policies": "Criteri",
+  "plugins.azureDevops.ui.tab.review": "Revisione",
   "plugins.azureDevops.ui.tab.threads": "Thread",
   "plugins.azureDevops.actions.complete.confirm.title": "Completare questa pull request?",
   "plugins.azureDevops.actions.complete.confirm.body": "Il completamento è permanente in Azure DevOps. Gli elementi di lavoro non cambiano stato, la policy del ramo non viene aggirata e il ramo di origine viene eliminato solo se lo hai scelto. Se arrivano prima nuovi commit, non viene completato nulla e ti viene chiesta una nuova conferma.",

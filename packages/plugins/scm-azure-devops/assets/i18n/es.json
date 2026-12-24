@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Actividad",
   "plugins.azureDevops.ui.tab.files": "Archivos",
   "plugins.azureDevops.ui.tab.policies": "Directivas",
+  "plugins.azureDevops.ui.tab.review": "Revisión",
   "plugins.azureDevops.ui.tab.threads": "Hilos",
   "plugins.azureDevops.actions.complete.confirm.title": "¿Completar esta solicitud de incorporación?",
   "plugins.azureDevops.actions.complete.confirm.body": "Completarla es permanente en Azure DevOps. Los elementos de trabajo no cambian de estado, la directiva de rama no se omite y la rama de origen solo se elimina si lo elegiste. Si antes llegan nuevos commits, no se completa nada y se vuelve a pedir confirmación.",

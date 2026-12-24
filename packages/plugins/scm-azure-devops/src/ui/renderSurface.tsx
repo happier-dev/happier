@@ -31,7 +31,7 @@
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
 import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
-import { AZURE_DEVOPS_TRIAGE_DETAIL_RENDERER_ID, AZURE_DEVOPS_TRIAGE_KIND_ID } from '../triage/descriptor.js';
+import { AZURE_DEVOPS_TRIAGE_DESCRIPTOR, AZURE_DEVOPS_TRIAGE_DETAIL_RENDERER_ID, AZURE_DEVOPS_TRIAGE_KIND_ID } from '../triage/descriptor.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
@@ -41,6 +41,7 @@ import {
   Divider,
   EmptyState,
   ErrorState,
+  HappierReviewRoundChanges,
   Item,
   ItemGroup,
   List,
@@ -126,7 +127,7 @@ import {
 import type { AzurePagedStateV1, AzureReadStateV1 } from './detail/panelState.js';
 import {
   AZURE_DEFAULT_DETAIL_TAB_V1,
-  AZURE_DETAIL_TABS_V1,
+  azureVisibleDetailTabs,
   AZURE_THREAD_REPLY_WINDOW_V1,
   AZURE_THREAD_WINDOW_V1,
   type AzureDetailTabIdV1,
@@ -1061,6 +1062,9 @@ function ActivityStreamPanel({
 
 /* ------------------------------------------------------------------------ shell */
 
+const PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
+  AZURE_DEVOPS_TRIAGE_DESCRIPTOR.kinds[0]?.detailTabs?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
+
 function AzureDetailBody({
   input,
 }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
@@ -1093,6 +1097,8 @@ function AzureDetailBody({
     return () => offerStatus(null);
   }, [checksReading, mergeTone, mergeValue, offerStatus, policyRollup, policyView?.statuses.length, publishesStatus]);
 
+  const admittedReview = input.admittedReview;
+  const visible = azureVisibleDetailTabs({ admittedReview: admittedReview !== undefined });
   const panels: Readonly<Record<AzureDetailTabIdV1, React.ReactNode>> = {
     overview: (
       <OverviewPanel
@@ -1121,6 +1127,9 @@ function AzureDetailBody({
       />
     ),
     policies: <StandalonePoliciesPanel input={input} />,
+    review: admittedReview ? <HappierReviewRoundChanges reviewId={admittedReview.reviewId}
+      roundOrdinal={admittedReview.roundOrdinal} observedHead={input.observation.snapshot.reviewRevision?.headSha}
+      testID="azure-devops-detail:review" /> : null,
   };
 
   // The Triage detail asked for one panel (r0.42): its frame draws the tabs.
@@ -1131,8 +1140,9 @@ function AzureDetailBody({
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}
+          {...(admittedReview === undefined ? { visiblePanels: PANELS_WITHOUT_REVIEW } : {})}
           ariaLabel={text('plugins.azureDevops.ui.tabsLabel', 'Azure DevOps pull request detail')}
-          retention={Object.fromEntries(AZURE_DETAIL_TABS_V1
+          retention={Object.fromEntries(visible
             .map((declaration) => [declaration.id === 'policies' ? 'checks' : declaration.id, declaration.retention]))}
           panels={{
             overview: (
@@ -1151,6 +1161,7 @@ function AzureDetailBody({
             activity: panels.activity,
             files: panels.files,
             checks: <PoliciesPanel controller={policies} />,
+            review: panels.review,
             actions: <AzureActionsPanel input={input} overview={overview} />,
           }}
         />
@@ -1163,11 +1174,11 @@ function AzureDetailBody({
       <Tabs
         presentation="page"
         pageKind={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: `${AZURE_DEVOPS_TRIAGE_DETAIL_RENDERER_ID}/${AZURE_DEVOPS_TRIAGE_KIND_ID}` }}
-        value={selected}
+        value={visible.some((tab) => tab.id === selected) ? selected : AZURE_DEFAULT_DETAIL_TAB_V1}
         onValueChange={(next) => {
           // The declarations are the only tab identities this body renders, so a value that is
           // not one of them selects nothing rather than becoming a tab id by assertion.
-          const declared = AZURE_DETAIL_TABS_V1.find((candidate) => candidate.id === next);
+          const declared = visible.find((candidate) => candidate.id === next);
           if (declared !== undefined) setSelected(declared.id);
         }}
         ariaLabel={text(
@@ -1175,7 +1186,7 @@ function AzureDetailBody({
           'Azure DevOps pull request detail',
         )}
       >
-        {AZURE_DETAIL_TABS_V1.map((declaration) => (
+        {visible.map((declaration) => (
           <Tabs.Item
             key={declaration.id}
             value={declaration.id}

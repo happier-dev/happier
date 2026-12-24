@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "活動",
   "plugins.azureDevops.ui.tab.files": "檔案",
   "plugins.azureDevops.ui.tab.policies": "原則",
+  "plugins.azureDevops.ui.tab.review": "審查",
   "plugins.azureDevops.ui.tab.threads": "討論串",
   "plugins.azureDevops.actions.complete.confirm.title": "完成此拉取請求？",
   "plugins.azureDevops.actions.complete.confirm.body": "在 Azure DevOps 中完成拉取請求是永久操作。工作項目不會流轉，分支原則不會被略過，只有在您選擇時才會刪除來源分支。如果先有新提交到達，則不會完成任何操作，並會再次要求您確認。",

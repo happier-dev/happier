@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Activity",
   "plugins.azureDevops.ui.tab.files": "Files",
   "plugins.azureDevops.ui.tab.policies": "Policies",
+  "plugins.azureDevops.ui.tab.review": "Review",
   "plugins.azureDevops.ui.tab.threads": "Threads",
   "plugins.azureDevops.actions.complete.confirm.title": "Complete this pull request?",
   "plugins.azureDevops.actions.complete.confirm.body": "Completing is permanent in Azure DevOps. Work items are not transitioned, branch policy is not bypassed, and the source branch is deleted only if you chose that. If new commits arrive first, nothing is completed and you are asked again.",

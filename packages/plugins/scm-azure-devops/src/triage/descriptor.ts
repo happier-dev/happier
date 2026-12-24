@@ -89,6 +89,9 @@ export const AZURE_DEVOPS_TRIAGE_DESCRIPTOR = {
       { kind: 'shared', id: 'activity', scrollOwner: azureDetailTabDeclaration('activity').scrollOwner },
       { kind: 'shared', id: 'files', scrollOwner: 'scrollArea' },
       { kind: 'shared', id: 'checks', scrollOwner: azureDetailTabDeclaration('policies').scrollOwner },
+      // Offered only while the pull request binds an admitted Review; the surface withdraws it otherwise.
+      { kind: 'source', id: 'review', scrollOwner: azureDetailTabDeclaration('review').scrollOwner,
+        title: azureDetailTabDeclaration('review').title, titleKey: azureDetailTabDeclaration('review').titleKey },
     ],
     detailActions: true,
   }],

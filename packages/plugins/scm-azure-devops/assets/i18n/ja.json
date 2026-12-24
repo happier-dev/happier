@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "アクティビティ",
   "plugins.azureDevops.ui.tab.files": "ファイル",
   "plugins.azureDevops.ui.tab.policies": "ポリシー",
+  "plugins.azureDevops.ui.tab.review": "レビュー",
   "plugins.azureDevops.ui.tab.threads": "スレッド",
   "plugins.azureDevops.actions.complete.confirm.title": "このプル リクエストを完了しますか？",
   "plugins.azureDevops.actions.complete.confirm.body": "Azure DevOps での完了は取り消せません。作業項目は遷移されず、ブランチ ポリシーも迂回されません。ソース ブランチは選択した場合だけ削除されます。先に新しいコミットが届いた場合は何も完了せず、もう一度確認を求めます。",

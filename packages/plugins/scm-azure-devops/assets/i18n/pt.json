@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Atividade",
   "plugins.azureDevops.ui.tab.files": "Arquivos",
   "plugins.azureDevops.ui.tab.policies": "Políticas",
+  "plugins.azureDevops.ui.tab.review": "Revisão",
   "plugins.azureDevops.ui.tab.threads": "Threads",
   "plugins.azureDevops.actions.complete.confirm.title": "Concluir este pull request?",
   "plugins.azureDevops.actions.complete.confirm.body": "A conclusão é permanente no Azure DevOps. Os itens de trabalho não mudam de estado, a política do branch não é ignorada e o branch de origem só é excluído se você escolher. Se novos commits chegarem antes, nada será concluído e uma nova confirmação será solicitada.",

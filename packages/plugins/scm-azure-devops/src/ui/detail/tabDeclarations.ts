@@ -22,7 +22,8 @@ export type AzureDetailTabIdV1 =
   | 'overview'
   | 'activity'
   | 'files'
-  | 'policies';
+  | 'policies'
+  | 'review';
 
 /** Which read a panel's content comes from. */
 export type AzureDetailTabReadPlaneV1 =
@@ -36,7 +37,9 @@ export type AzureDetailTabReadPlaneV1 =
   /** The shared iteration projection plus that iteration's changed files. */
   | 'files'
   /** The pull request's statuses and its project's policy evaluations. */
-  | 'policies';
+  | 'policies'
+  /** The admitted Review round, read by the host's one Review changes owner. */
+  | 'admittedReview';
 
 export type AzureDetailTabDeclarationV1 = Readonly<{
   id: AzureDetailTabIdV1;
@@ -98,6 +101,16 @@ export const AZURE_DETAIL_TABS_V1: readonly AzureDetailTabDeclarationV1[] = Obje
     readPlane: 'policies' as const,
     scrollOwner: 'list' as const,
   }),
+  Object.freeze({
+    id: 'review' as const,
+    title: 'Review',
+    titleKey: 'plugins.azureDevops.ui.tab.review',
+    glyph: 'file' as const,
+    retention: 'retain' as const,
+    retainedState: 'the hosted Review changes view and its Walkthrough/Files choice; the host owns its reads',
+    readPlane: 'admittedReview' as const,
+    scrollOwner: 'list' as const,
+  }),
 ] as const);
 
 /** The tab a body opens on. */
@@ -112,6 +125,11 @@ export const AZURE_DEFAULT_DETAIL_TAB_V1: AzureDetailTabIdV1 = 'overview';
  */
 export const AZURE_THREAD_WINDOW_V1 = 18;
 export const AZURE_THREAD_REPLY_WINDOW_V1 = 2;
+
+/** The tabs one pull request offers; without an admitted Review its tab is absent, not empty. */
+export function azureVisibleDetailTabs(options: Readonly<{ admittedReview: boolean }>): readonly AzureDetailTabDeclarationV1[] {
+  return AZURE_DETAIL_TABS_V1.filter((tab) => tab.readPlane !== 'admittedReview' || options.admittedReview);
+}
 
 /** Read the one source declaration for this panel. */
 export function azureDetailTabDeclaration(id: AzureDetailTabIdV1): AzureDetailTabDeclarationV1 {

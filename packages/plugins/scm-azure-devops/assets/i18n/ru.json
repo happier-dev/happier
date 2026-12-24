@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "Активность",
   "plugins.azureDevops.ui.tab.files": "Файлы",
   "plugins.azureDevops.ui.tab.policies": "Политики",
+  "plugins.azureDevops.ui.tab.review": "Ревью",
   "plugins.azureDevops.ui.tab.threads": "Обсуждения",
   "plugins.azureDevops.actions.complete.confirm.title": "Завершить этот пул-реквест?",
   "plugins.azureDevops.actions.complete.confirm.body": "Завершение в Azure DevOps необратимо. Рабочие элементы не переводятся, политика ветки не обходится, а исходная ветка удаляется только по вашему выбору. Если раньше появятся новые коммиты, ничего не завершится и подтверждение будет запрошено снова.",

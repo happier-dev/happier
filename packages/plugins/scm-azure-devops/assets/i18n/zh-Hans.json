@@ -202,6 +202,7 @@
   "plugins.azureDevops.ui.tab.activity": "活动",
   "plugins.azureDevops.ui.tab.files": "文件",
   "plugins.azureDevops.ui.tab.policies": "策略",
+  "plugins.azureDevops.ui.tab.review": "审查",
   "plugins.azureDevops.ui.tab.threads": "线程",
   "plugins.azureDevops.actions.complete.confirm.title": "完成此拉取请求？",
   "plugins.azureDevops.actions.complete.confirm.body": "在 Azure DevOps 中完成拉取请求是永久操作。工作项不会流转，分支策略不会被绕过，只有在您选择时才会删除源分支。如果先有新提交到达，则不会完成任何操作，并会再次要求您确认。",
