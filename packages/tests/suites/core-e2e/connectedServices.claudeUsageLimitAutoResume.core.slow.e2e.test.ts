@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ConnectedAccountServiceKeyIngressSchema, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol';
@@ -18,13 +18,18 @@ import {
   recoveryIntentPath,
   spawnConnectedClaudeSession,
   startConnectedServiceRecoveryTokenServer,
-  startConnectedServicesClaudeDaemon,
   type ConnectedServiceRecoveryTokenServer,
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
-import { fakeClaudeFixturePath, readFakeClaudeLogEvents as providerEvents } from '../../src/testkit/fakeClaude';
-import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
-import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { readFakeClaudeLogEvents as providerEvents } from '../../src/testkit/fakeClaude';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import {
+  decryptStoredSessionPayload,
+  encryptStoredSessionPayload,
+  openSessionForRead,
+} from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -40,18 +45,26 @@ const run = createRunDirs({ runLabel: 'core' });
 const providerAcceptTimeoutMs = 60_000;
 
 describe('core e2e: Claude due usage-limit continuation', () => {
-  let fixture: StartedConnectedServicesClaudeDaemonFixture | null = null;
+  let fixture: (StartedConnectedServicesClaudeDaemonFixture & Readonly<{
+    credentials: NonNullable<ReturnType<typeof decodeStoredCredentials>>;
+    machineKey: Uint8Array;
+    contentRoot: Uint8Array;
+  }>) | null = null;
+  let journey: FinJourneyFixture | null = null;
   let tokenServer: ConnectedServiceRecoveryTokenServer | null = null;
   let rpcSocket: SocketCollector | null = null;
 
   afterEach(async () => {
     rpcSocket?.close();
     rpcSocket = null;
-    await fixture?.daemon.stop().catch(() => {});
-    await fixture?.server.stop().catch(() => {});
-    await tokenServer?.stop().catch(() => {});
-    fixture = null;
-    tokenServer = null;
+    try {
+      await journey?.stop();
+    } finally {
+      await tokenServer?.stop();
+      fixture = null;
+      journey = null;
+      tokenServer = null;
+    }
   }, 60_000);
 
   async function startLimitedSession(options: { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number } = {}): Promise<{ sessionId: string; initialPrompt: string; runnerPid: number }> {
@@ -62,49 +75,97 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       } }),
     });
-    fixture = await startConnectedServicesClaudeDaemon({
-      testDir, testName: 'claude-usage-limit-auto-resume', tokenUrl: tokenServer.tokenUrl,
-      fakeClaudePath: fakeClaudeFixturePath(), fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
-      fakeClaudeScenario: 'usage-limit-once',
-      accountSettings: {
+    journey = await startFinJourneyFixture({
+      testDir,
+      serverEnv: {
+        HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
+        HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
+        HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
+      },
+    });
+    const account = await journey.createAccount('claude', { enrollPqRecovery: true });
+    const credentials = decodeStoredCredentials(account.uiCredentials);
+    if (credentials?.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) {
+      throw new Error('Expected the enrolled Account content root');
+    }
+    const serverBaseUrl = journey.server.baseUrl;
+    const token = account.auth.token;
+    await upsertEncryptedAccountSettingsV2({
+      baseUrl: serverBaseUrl,
+      token,
+      material: credentials.encryption,
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: serverBaseUrl, token }),
+      settings: {
         claudeUnifiedTerminalEnabled: false,
+        claudeUnifiedTerminalHost: 'auto',
+        claudeRemoteAgentSdkEnabled: true,
+        claudeRemoteSettingSourcesV2: ['user', 'project', 'local'],
         usageLimitRecoverySettingsV1: {
           resumePromptMode: options.resumePromptMode ?? 'standard',
           customResumePrompt: 'Continue the interrupted Claude work carefully.',
         },
       },
-      serverExtraEnv: { HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1' },
-      extraEnv: {
+    });
+    const fakeClaudeLogPath = resolve(testDir, 'fake-claude.jsonl');
+    const fakeClaudeScenario = 'usage-limit-once';
+    const enrolled = await journey.enrollDaemon(account, {
+      recoverMachineContentRoot: true,
+      env: {
         HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
+        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+        HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
+        HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: fakeClaudeScenario,
         HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS: String(options.resetDelayMs ?? 10000),
-        HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL: resolve(testDir, 'fake-claude.jsonl.accept'),
+        HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL: `${fakeClaudeLogPath}.accept`,
         HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS: String(providerAcceptTimeoutMs),
+        HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
+        HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS: '300000',
+        HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS: '0',
+        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: tokenServer.tokenUrl,
+        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
       },
     });
+    fixture = {
+      server: journey.server,
+      serverBaseUrl,
+      auth: account.auth,
+      accountSecret: account.auth.accountSigningSeed,
+      credentials,
+      machineKey: credentials.encryption.machineKey,
+      contentRoot: credentials.encryption.contentRoot,
+      daemon: enrolled.daemon,
+      daemonHomeDir: enrolled.homeDir,
+      workspaceDir: enrolled.workspaceDir,
+      serverId: enrolled.cliServerId,
+      daemonPort: enrolled.daemon.state.httpPort,
+      controlToken: enrolled.daemon.state.controlToken,
+      fakeClaudeLogPath,
+      fakeClaudeScenario,
+    };
     await createConnectedServiceProfile({
       fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work',
       qualifiedCredential: true,
       providerEmail: 'claude-usage-limit@example.test', idToken: null,
       accessToken: 'claude-usage-limit-access', refreshToken: 'claude-usage-limit-refresh',
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
-      providerAccountId: 'acct-claude-usage-limit', expiresAt: Date.now() + 3600_000,
+      providerAccountId: 'acct-claude-usage-limit', providerOrganizationId: 'org-claude-usage-limit', expiresAt: Date.now() + 3600_000,
     });
     const sessionId = await spawnConnectedClaudeSession({ fixture, sessionId: randomUUID(), profileId: 'work' });
     const initialPrompt = `CLAUDE_INTERRUPTED_WORK_${randomUUID()}`;
     const initialLocalId = randomUUID();
+    const { crypto } = await readSessionContent(sessionId);
     const initialAdmission = await enqueuePendingQueueV2({
       baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId,
       localId: initialLocalId, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' },
-      ciphertext: encryptLegacyBase64({
+      ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
         role: 'user', content: { type: 'text', text: initialPrompt }, localId: initialLocalId,
         meta: { source: 'ui', sentFrom: 'e2e' },
-      }, fixture.accountSecret),
+      } }),
     });
     expect(initialAdmission.status).toBe(200);
     await waitFor(async () => {
-      const session = await fetchSessionV2(fixture!.serverBaseUrl, fixture!.auth.token, sessionId);
+      const { session, metadata } = await readSessionContent(sessionId);
       const intent = await readIntent(sessionId);
-      const metadata = record(decryptLegacyBase64Normalized(session.metadata, fixture!.accountSecret));
       const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
       return session.latestTurnStatus === 'failed' && session.lastRuntimeIssue?.source === 'usage_limit'
         && intent?.status === 'waiting' && projection.success
@@ -125,26 +186,40 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     });
   }
 
+  async function readSessionContent(sessionId: string) {
+    if (!fixture) throw new Error('Missing Claude fixture');
+    const session = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId);
+    const { ownerMetadata, crypto } = await openSessionForRead({
+      rawSession: session, accountEncryptionMode: 'e2ee', credentials: fixture.credentials,
+    });
+    if (crypto?.mode !== 'e2ee') throw new Error('Expected an open encrypted Claude Session');
+    return { session, metadata: ownerMetadata, crypto };
+  }
+
+  async function readDaemonRecoveryLog(): Promise<string[]> {
+    const logsDir = resolve(fixture!.daemonHomeDir, 'logs');
+    const names = (await readdir(logsDir)).filter((name) => name.endsWith('.log'));
+    const lines = (await Promise.all(names.map((name) => readFile(resolve(logsDir, name), 'utf8')))).flatMap((text) => text.split('\n'));
+    return lines.filter((line) => /runtime_auth_recovery_|continuation_|usage_limit_|"?reason"?:/u.test(line))
+      .slice(-60).map((line) => line.slice(0, 400));
+  }
+
   async function recoveryDiagnostics(sessionId: string): Promise<string> {
-    const current = fixture!;
-    const session = await fetchSessionV2(current.serverBaseUrl, current.auth.token, sessionId);
-    const metadata = record(decryptLegacyBase64Normalized(session.metadata, current.accountSecret));
+    const { session, metadata } = await readSessionContent(sessionId);
     const issue = session.lastRuntimeIssue;
     const intent = await readIntent(sessionId);
+    const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
     return JSON.stringify({
-      sessionId, latestTurnStatus: session.latestTurnStatus,
-      issue: issue ? {
-        source: issue.source, agentId: issue.agentId, agentTurnId: issue.agentTurnId,
-        occurredAt: issue.occurredAt, resetAtMs: issue.usageLimit?.resetAtMs,
-        connectedService: issue.usageLimit?.connectedService,
-      } : null,
-      bindings: metadata?.connectedServices,
-      projectedRecovery: metadata?.sessionUsageLimitRecoveryV1,
-      durableRecovery: intent ? {
-        status: intent.status, armedAtMs: intent.armedAtMs, attemptId: intent.attemptId,
-        lastError: intent.lastError, terminalReason: intent.terminalReason,
-        classification: intent.classification,
-      } : null,
+      latestTurnStatus: session.latestTurnStatus,
+      projectedAttempt: projection.success ? projection.data.runtimeAuthRecoveryAttemptId ?? null : null,
+      projectedNextCheckAtMs: projection.success ? projection.data.nextCheckAtMs : null,
+      durableAttempt: intent?.attemptId ?? null,
+      issueSource: issue?.source,
+      issueHasReset: typeof issue?.usageLimit?.resetAtMs === 'number',
+      projectedStatus: projection.success ? projection.data.status : null,
+      durableStatus: intent?.status ?? null,
+      durableHasRetry: typeof intent?.nextRetryAtMs === 'number',
+      daemonRecoveryLog: await readDaemonRecoveryLog(),
     });
   }
 
@@ -158,13 +233,15 @@ describe('core e2e: Claude due usage-limit continuation', () => {
 
   async function callRpc(targetId: string, method: string, sessionId: string, request: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
     if (!fixture || !rpcSocket) throw new Error('Missing recovery RPC transport');
-    const ack = await rpcSocket.rpcCall<{ ok?: boolean; result?: string; errorCode?: string; error?: string }>(
-      `${targetId}:${method}`, encryptLegacyBase64({ ...request, sessionId }, fixture.accountSecret), 60_000,
+    const { crypto } = await readSessionContent(sessionId);
+    const ack = await rpcSocket.rpcCall<{ ok?: boolean; result?: unknown; errorCode?: string; error?: string }>(
+      `${targetId}:${method}`, encryptStoredSessionPayload({ ...crypto, payload: { ...request, sessionId } }), 60_000,
       { kind: 'session.write', sessionId },
     );
-    return ack.ok === true && typeof ack.result === 'string'
-      ? decryptLegacyBase64Normalized(ack.result, fixture.accountSecret)
-      : ack;
+    if (ack.ok !== true) return ack;
+    const envelope = record(ack.result);
+    const sealed = typeof ack.result === 'string' ? ack.result : envelope?.t === 'encrypted' ? envelope.c : null;
+    return typeof sealed === 'string' ? decryptStoredSessionPayload({ ...crypto, value: sealed }) : ack.result;
   }
 
   async function waitPastReset(sessionId: string): Promise<void> {
@@ -233,17 +310,37 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await waitFor(async () => (await providerEvents(current.fakeClaudeLogPath)).some((event) => event.type === 'sdk_continuation_accepted'), {
       timeoutMs: providerAcceptTimeoutMs, context: 'due continuation accepted by Claude SDK boundary',
     });
-    await waitFor(async () => (await readIntent(sessionId))?.status === 'recovered', {
-      timeoutMs: 20_000, context: 'provider activity settles recovery',
-    });
-    if (expectedProofRevision) expect((await readIntent(sessionId))?.pendingTargetCredentialRevision).toBe(expectedProofRevision);
+    await expect.poll(async () => (await readIntent(sessionId))?.status, {
+      timeout: 20_000,
+      message: 'Accepted Claude continuation settles the durable wait',
+    }).toBe('recovered');
+    const recovered = await readIntent(sessionId);
+    expect(recovered?.attemptId).toBeTruthy();
+    if (expectedProofRevision) expect(recovered?.pendingTargetCredentialRevision).toBe(expectedProofRevision);
+    try {
+      await waitFor(async () => {
+        const { session, metadata } = await readSessionContent(sessionId);
+        const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
+        return session.latestTurnStatus === 'completed'
+          && projection.success
+          && projection.data.runtimeAuthRecoveryAttemptId === recovered?.attemptId
+          && projection.data.status === 'paused'
+          && projection.data.nextCheckAtMs === null;
+      }, { timeoutMs: 20_000, context: 'signed Home settles the same completed Claude continuation' });
+    } catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; recovery=${await recoveryDiagnostics(sessionId)}`, { cause: error });
+    }
     const events = await providerEvents(current.fakeClaudeLogPath);
     const failure = events.find((event) => event.type === 'sdk_usage_limit');
-    const accepted = events.filter((event) => event.type === 'sdk_continuation_accepted');
-    expect(accepted).toHaveLength(1);
-    expect(accepted[0]?.sessionId).toBe(failure?.sessionId);
+    // The fake answers every prompt after the limit, also one from another conversation such as the Session's title.
     const rows = await fetchMessagesSince({ baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId, afterSeq: 0 });
-    expect(rows.filter((row) => row.localId?.startsWith('connected-service-continuation:'))).toHaveLength(1);
+    const prompts = JSON.stringify({ messageIds: rows.map((row) => row.localId), sent: events.filter((event) => event.type === 'sdk_stdin' || event.type === 'sdk_continuation_accepted')
+      .map(({ type, invocationId, sessionId: conversation, messageUuid, userTextPreview, ts }) => (
+        { type, invocationId, conversation, messageUuid, text: typeof userTextPreview === 'string' ? userTextPreview.slice(0, 160) : null, ts })) });
+    console.info(`[claude journey] prompts=${prompts}`);
+    expect(events.filter((event) => event.type === 'sdk_continuation_accepted' && event.sessionId === failure?.sessionId), prompts)
+      .toHaveLength(1);
+    expect(rows.filter((row) => row.localId?.startsWith('connected-service-continuation:')), prompts).toHaveLength(1);
   }
 
   async function expectNoSyntheticAdmission(sessionId: string): Promise<void> {
@@ -266,7 +363,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const revisionB = await createConnectedServiceProfile({
       fixture: current, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work', qualifiedCredential: true,
       expectedQualifiedCredentialRevision: snapshotA.credentialRevision,
-      providerEmail: 'claude-usage-limit@example.test', providerAccountId: 'acct-claude-usage-limit', idToken: null,
+      providerEmail: 'claude-usage-limit@example.test', providerAccountId: 'acct-claude-usage-limit',
+      providerOrganizationId: 'org-claude-usage-limit', idToken: null,
       accessToken: 'claude-usage-limit-rotated-access', refreshToken: 'claude-usage-limit-rotated-refresh',
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer', expiresAt: Date.now() + 3600_000,
     });
@@ -277,6 +375,14 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     if (typeof revisionB !== 'string') throw new Error('Missing rotated V4 revision');
     return { revisionA: snapshotA.credentialRevision, revisionB };
   }
+
+  it('settles the exact due Claude attempt after the accepted provider turn', async () => {
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000 });
+    const waiting = await readIntent(sessionId);
+    expect(waiting?.attemptId).toBeTruthy();
+    await expectContinued(sessionId);
+    expect((await readIntent(sessionId))?.attemptId).toBe(waiting?.attemptId);
+  }, 360_000);
 
   it('continues the incumbent failed turn on revision A after the same quota account rotates to B', async () => {
     const { sessionId, initialPrompt, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });
@@ -329,8 +435,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await waitPastReset(sessionId);
     expect((await readIntent(sessionId))?.status).toBe('waiting');
     await expectNoSyntheticAdmission(sessionId);
-    const activeSession = await fetchSessionV2(fixture!.serverBaseUrl, fixture!.auth.token, sessionId);
-    const activeMetadata = record(decryptLegacyBase64Normalized(activeSession.metadata, fixture!.accountSecret));
+    const { session: activeSession, metadata: activeMetadata } = await readSessionContent(sessionId);
     expect(activeSession.active).toBe(true);
     expect(SessionUsageLimitRecoveryV1Schema.parse(activeMetadata?.sessionUsageLimitRecoveryV1).runtimeAuthRecoveryAttemptId)
       .toBe((await readIntent(sessionId))?.attemptId);

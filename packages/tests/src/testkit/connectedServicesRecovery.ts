@@ -91,7 +91,7 @@ export type ConnectedServiceRecoveryTokenServer = Readonly<{
 type UnknownRecord = Record<string, unknown>;
 type ConnectedServiceCredentialFixture =
   Pick<StartedConnectedServicesCodexDaemonFixture, 'serverBaseUrl' | 'auth' | 'accountSecret'>
-  & Readonly<{ machineKey?: Uint8Array | null }>;
+  & Readonly<{ machineKey?: Uint8Array | null; contentRoot?: Uint8Array }>;
 
 export function asRecord(value: unknown): UnknownRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -394,6 +394,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   scope?: string | null;
   tokenType?: string | null;
   providerAccountId?: string;
+  providerOrganizationId?: string;
   expiresAt?: number;
   // Existing compatibility suites still seed V2; current daemon flows must opt into V4.
   qualifiedCredential?: true;
@@ -427,7 +428,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
         ? {
           type: 'dataKey',
           machineKey: params.fixture.machineKey,
-          contentRoot: deriveAccountContentRootV2(params.fixture.accountSecret),
+          contentRoot: params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret),
         }
         : { type: 'legacy', secret: params.fixture.accountSecret },
       payload,
@@ -440,7 +441,8 @@ export async function createConnectedServiceProfile(params: Readonly<{
         : { expectedCredentialRevision: null }),
       metadata: {
         scopes: [...new Set(params.scope?.split(/\s+/).filter(Boolean) ?? [])],
-        providerIdentity: { accountId: providerAccountId, email: params.providerEmail },
+        providerIdentity: { accountId: providerAccountId, email: params.providerEmail,
+          ...(params.providerOrganizationId ? { organizationId: params.providerOrganizationId } : {}) },
       },
     });
     const response = await fetchJson<unknown>(`${params.fixture.serverBaseUrl}/v4/connect/qualified/credential`, {

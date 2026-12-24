@@ -648,6 +648,7 @@ async function runSdkStreamUntilEof() {
       hasUserText: Boolean(promptText),
       userTextLength: typeof promptText === 'string' ? promptText.length : null,
       userTextPreview: typeof promptText === 'string' ? promptText.slice(0, 800) : null,
+      messageUuid: typeof msg?.uuid === 'string' ? msg.uuid : null,
       ...(shouldLogFullStdin && typeof promptText === 'string' ? { userText: promptText } : {}),
     });
     if (!promptText) continue;
