@@ -149,7 +149,7 @@ it('says DNS, route and HTTPS apart on an address that needs a look, and Copy an
       serverId="srv-1"
       demand={{ mounted: true, visible: true, focused: true }}
       disabled={false}
-      actions={{ verify: vi.fn(async () => undefined), remove: vi.fn() }}
+      actions={{ verify: vi.fn(async () => undefined), remove: vi.fn(), checkAgain: vi.fn() }}
     />,
   );
   try {

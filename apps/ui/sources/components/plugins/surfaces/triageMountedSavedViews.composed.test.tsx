@@ -20,7 +20,7 @@ import { TriageListEntriesInputV1Schema } from '../../../../../../packages/plugi
 import { listTriagePinnedEntries } from '../../../../../../packages/plugins/triage/src/actions/userMarks';
 import { TriageListPinnedEntriesInputV1Schema } from '../../../../../../packages/plugins/triage/src/actions/userMarksProtocol';
 import { TriageMountedUiInputV1Schema } from '../../../../../../packages/plugins/triage/src/actions/mountedUiProtocol';
-import { toolbarMenuItem } from '../../../../../../packages/plugins/triage/src/ui/shell/toolbarMenus.test-support';
+import { closeFilters, filterMenuItem } from '../../../../../../packages/plugins/triage/src/ui/shell/toolbarMenus.test-support';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPluginUiEphemeralSharedScope } from './pluginUiEphemeralSharedScope';
 
@@ -103,11 +103,13 @@ it('applies UI and agent saved-view selections across distinct mounted and clien
                 } });
         });
         const page = shell!;
-        await act(async () => { await page.press(await toolbarMenuItem(page, 'Views', 'menuitemradio', { name: 'Review queue' })); });
+        await act(async () => { await page.press(await filterMenuItem(page, 'menuitemradio', { name: 'Review queue' })); });
         expect((await page.getByRole('textbox')).value).toBe('normalizer');
         expect(locations.at(-1)).toContain(`sv,${viewId}`);
         await act(async () => { expect(await invoke({ mountId, operation: { kind: 'selectSavedView', viewId: null } }, 'agent')).toEqual({ status: 'applied' }); });
-        await expect(toolbarMenuItem(page, 'Views', 'menuitemradio', { name: 'No saved view', state: { checked: true } })).resolves.toBeTruthy();
+        await expect(filterMenuItem(page, 'menuitemradio', { name: 'No saved view', state: { checked: true } })).resolves.toBeTruthy();
+        // The open filter menu has its own search field; the list's is read with the menu closed.
+        await closeFilters(page);
         await act(async () => { expect(await invoke({ mountId, operation: { kind: 'selectSavedView', viewId } }, 'agent')).toEqual({ status: 'applied' }); });
         expect((await page.getByRole('textbox')).value).toBe('normalizer');
         await act(async () => { expect(await invoke({ mountId, operation: { kind: 'setLens', query: 'changed lens',

@@ -110,6 +110,15 @@ function pressWithPointer(node: HTMLElement): void {
     node.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
 }
 
+/** Enter as the browser delivers it to a real button: down, the activating click unless it was prevented, then up. */
+function pressEnter(node: HTMLElement): void {
+    const key = { key: 'Enter', bubbles: true, cancelable: true };
+    if (node.dispatchEvent(new KeyboardEvent('keydown', key))) {
+        node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
+    }
+    node.dispatchEvent(new KeyboardEvent('keyup', key));
+}
+
 describe('SecretsList saved-secret rows (react-native-web)', () => {
     it('reaches onSelectId from a pointer press on the row itself', async () => {
         const { container, onSelectId } = await renderSecretsList();
@@ -138,11 +147,9 @@ describe('SecretsList saved-secret rows (react-native-web)', () => {
         const row = requireNode(container, 'saved-secret:secret-a');
 
         row.focus();
-        await act(async () => {
-            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        });
+        await act(async () => { pressEnter(row); });
 
-        expect(onSelectId).toHaveBeenCalledWith('secret-a');
+        expect(onSelectId.mock.calls).toEqual([['secret-a']]);
     });
 
     it('narrows a long pick list by name and says so when nothing matches', async () => {

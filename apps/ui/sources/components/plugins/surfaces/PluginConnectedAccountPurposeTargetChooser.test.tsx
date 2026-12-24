@@ -36,6 +36,8 @@ it('offers and selects the entitled Team resource through the public chooser in 
             declaration={{ purpose: 'review', service }} value={null} onChange={onChange}
             teamCredentialScope={{ serverId }} teamResourcesOnly />
     </PluginUiHostPresentationScope></ModalProvider>);
+    // The chooser is loaded when a plugin first draws it; its place holds until then.
+    await waitForHomeGovernance(() => expect(screen.findByType(DropdownMenu)).toBeTruthy());
     await screen.pressByTestIdAsync('public-team-account');
     // The chooser's anchored menu lists the choice; pressing its row selects through the menu's own path.
     const choice = () => (screen.findAllByType(DropdownMenu).find((node) => node.props.open === true)?.props.items as

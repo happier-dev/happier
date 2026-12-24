@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative'))
     .createReactNativeNativeMock({ platformOS: 'android' }));
@@ -32,9 +33,7 @@ describe('InboxSessionAttentionHeader', () => {
         );
 
         const button = screen.tree.findByType('Pressable');
-        const style = button.props.style({ pressed: false });
-        const flattened = Object.assign({}, ...style.filter(Boolean));
         expect(button.props.accessibilityLabel).toBe('Open session: Fix login');
-        expect(flattened.minHeight).toBeGreaterThanOrEqual(48);
+        expect(flattenTestStyle(button.props.style).minHeight).toBeGreaterThanOrEqual(48);
     });
 });

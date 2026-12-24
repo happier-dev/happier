@@ -96,6 +96,8 @@ describe('MarkdownView inline references', () => {
                 <Markdown value="See [the finding](plugin-finding:f1)." inlineReferences={inlineReferences} />
             </PluginUiPresentationHostProviderInternal>,
         );
+        // A plugin's Markdown is loaded when one first draws it.
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findAllByType(MarkdownView)).toHaveLength(1); });
         const markdown = screen.findByType(MarkdownView);
         const sanitized = sanitizeEnrichedMarkdownWithInlineReferences(markdown.props.markdown, markdown.props.inlineReferences);
         expect(sanitized.references.get('happier-ref:plugin-finding:f1')).toEqual(reference);

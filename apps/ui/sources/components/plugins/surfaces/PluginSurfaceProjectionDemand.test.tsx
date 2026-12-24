@@ -64,10 +64,12 @@ it('keeps every shared Machine demand on its host when one surface gains a targe
         materializations: [...machineIds.map(materialization),
             ...extra ? [{ ...materialization('machine-5'), pluginId: otherPluginId, materializationId: 'install-other' }] : []] });
     replacePluginAccountAvailabilityProjection({ scope, snapshot: snapshot(false) });
-    // The Store presents every plugin's installations; the plugin page presents its own plugin's.
+    // The Store presents every plugin's installations; the plugin page presents its own plugin's. Only surfaces that
+    // read the same sections share one Machine demand.
+    const sections = ['familiesById.storeKinds'];
     const surfaces = <>
-        <PluginSurfaceProjectionDemand key="store" accountScope={scope} />
-        <PluginSurfaceProjectionDemand key="page" pluginId={pluginId} accountScope={scope} presents="allInstallations" />
+        <PluginSurfaceProjectionDemand key="store" accountScope={scope} sections={sections} />
+        <PluginSurfaceProjectionDemand key="page" pluginId={pluginId} accountScope={scope} presents="allInstallations" sections={sections} />
     </>;
     const screen = await renderScreen(surfaces);
     const hosts = () => Object.fromEntries(screen.root.findAll(node => typeof node.type === 'function' && node.type.name === 'SourceDemand')
