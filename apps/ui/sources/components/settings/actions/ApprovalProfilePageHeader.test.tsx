@@ -76,6 +76,32 @@ async function renderHeader(access: ReadableApprovalProfileV1['access']) {
   );
 }
 
+describe('ApprovalProfilePageHeader before its profile is known', () => {
+  const renderUnread = (load: 'loading' | 'unavailable' | 'missing', onRetry = vi.fn()) => renderScreen(
+    <ApprovalProfilePageHeader profileRow={null} load={load} onRetry={onRetry} write={vi.fn()} machineChip={null} />,
+  );
+
+  it('says a profile is gone only once the profiles were read without it', async () => {
+    const loading = await renderUnread('loading');
+    expect(loading.getTextContent()).not.toContain('workflows.triggers.guided.profile.notFound');
+    expect(loading.findByTestId('settings-actions:approval-profile-page:load')).not.toBeNull();
+    await loading.unmount();
+    const missing = await renderUnread('missing');
+    expect(missing.getTextContent()).toContain('workflows.triggers.guided.profile.notFoundDescription');
+    expect(missing.findByTestId('settings-actions:approval-profile-page:load')).toBeNull();
+    await missing.unmount();
+  });
+
+  it('offers to read again when the profiles could not be read', async () => {
+    const retry = vi.fn();
+    const screen = await renderUnread('unavailable', retry);
+    expect(screen.getTextContent()).not.toContain('workflows.triggers.guided.profile.notFound');
+    await screen.pressByTestIdAsync('settings-actions:approval-profile-page:load:retry');
+    expect(retry).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+  });
+});
+
 // Plan 03 S7 / 05 S7: the owner shares the profile; a person it was shared with to use sees who shared it and
 // duplicates it to change it, and is never offered Rename or Delete of someone else's profile.
 describe('ApprovalProfilePageHeader access', () => {

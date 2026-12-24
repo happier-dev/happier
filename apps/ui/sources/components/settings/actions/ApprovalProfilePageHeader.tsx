@@ -13,6 +13,7 @@ import { showDocumentShareSheet } from '@/components/sharing/documents/showDocum
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, toApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { HEADER_ACTIONS_GAP_PX, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import { confirmDeleteApprovalProfile, renameApprovalProfile, saveNewApprovalProfile, setApprovalProfileMachineDefault,
@@ -25,7 +26,7 @@ import { useApprovalProfileMachineNames } from './useApprovalProfileMachineNames
 import { useApprovalProfileAudience } from './useApprovalProfileAudience';
 import { joinList } from '@/utils/text/joinList';
 import { executeActionPolicyWrite } from './useActionPolicyWriter';
-import { readApprovalProfileCapabilities } from './actionSettingsTarget';
+import { readApprovalProfileCapabilities, type useActionSettingsForTarget } from './actionSettingsTarget';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 const stylesheet = StyleSheet.create(() => ({
@@ -46,11 +47,16 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     edited?: ApprovalProfileV1 | null;
     write: ApprovalProfileWriter;
     machineChip: React.ReactNode;
+    /** Whether the saved profiles were read yet; a profile is gone only when they were and it is not among them. */
+    load?: ReturnType<typeof useActionSettingsForTarget>['profileStatus'];
+    onRetry?: () => void;
 }>) {
     const router = useRouter();
     const { builtIn, profileRow, write } = props;
     const profile = profileRow?.profile ?? builtIn ?? null;
-    const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
+    const unread = !profile && (props.load === 'loading' || props.load === 'unavailable') ? props.load : null;
+    const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name
+        : profile?.name ?? (unread ? t('workflows.triggers.guided.profile.title') : t('workflows.triggers.guided.profile.notFoundTitle'));
     const scope = useActiveServerAccountScope();
     const capabilities = readApprovalProfileCapabilities(profileRow);
     const manages = capabilities?.canShare === true;
@@ -106,7 +112,7 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                 title={title}
                 description={profile && !profileRow ? t('approvalProfilePage.readOnlyDescription')
                     : profile ? t((props.edited ?? profile).unlistedDefault === 'off' ? 'approvalProfilePage.offDescription' : 'approvalProfilePage.inheritDescription')
-                    : t('workflows.triggers.guided.profile.notFoundDescription')}
+                    : unread ? undefined : t('workflows.triggers.guided.profile.notFoundDescription')}
                 {...(meta ? { meta } : {})}
                 actions={profile && (manages || builtIn || props.machineChip) ? (
                     <View style={stylesheet.headerActions}>
@@ -122,6 +128,12 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                 ) : undefined}
                 menu={profile && menu.length > 0 ? <PageHeaderMenu testID="settings-actions:approval-profile-page:menu" actions={menu} /> : undefined}
             />
+            {unread ? <ItemGroup>
+                <SurfaceStateCard testID="settings-actions:approval-profile-page:load" size="line" kind={unread === 'loading' ? 'loading' : 'error'}
+                    title={unread === 'loading' ? t('common.loading') : t('common.requestFailed')}
+                    {...(unread === 'unavailable' && props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry,
+                        testID: 'settings-actions:approval-profile-page:load:retry' } } : {})} />
+            </ItemGroup> : null}
         </>
     );
 });

@@ -530,6 +530,8 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                 profileRow={targetSettings.profileRow}
                                 builtIn={targetSettings.profileRow ? null : profile}
                                 edited={profile}
+                                load={targetSettings.profileStatus}
+                                onRetry={targetSettings.retryProfile}
                                 write={writePolicy}
                                 machineChip={(
                                     <MachineAdministrationTargetSelector
