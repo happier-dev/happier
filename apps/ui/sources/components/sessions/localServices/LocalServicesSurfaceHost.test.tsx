@@ -577,14 +577,16 @@ describe('LocalServicesSurfaceHost', () => {
     const requests: Parameters<RuntimeActionExecute>[0][] = [];
     const runtimeActionExecute: RuntimeActionExecute = async request => {
       requests.push(request);
-      return { ok: true, result: { v: 1, requestId: (request.input as { requestId: string }).requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] } };
+      return { v: 1, requestId: (request.input as { requestId: string }).requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] };
     };
     const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
     // The Machine's capture is the boundary: off until it is configured on, with nothing captured yet.
     let enabled = false;
+    let statusReads = 0;
     const invoke = async (call: Readonly<{ actionId: string }>) => {
       const source = { kind: 'worktree', serverId, machineId: 'machine-a', projectId: 'accepted-project', workspaceId: 'accepted' };
       if (call.actionId.endsWith('/capture/configure')) { enabled = true; return { ok: true, enabled }; }
+      if (call.actionId.endsWith('/capture/status')) statusReads += 1;
       return call.actionId.endsWith('/capture/status')
         ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled }
         : { ok: true, source, items: [] };
@@ -600,9 +602,14 @@ describe('LocalServicesSurfaceHost', () => {
       await import('./LocalServiceCaptureView');
       act(() => { screen.pressByTestId('capture-on-view:traces'); });
       await waitForHomeGovernance(() => expect(screen.findByTestId('capture-on-capture-turn-on'), screen.getTextContent()).not.toBeNull());
+      const readsBefore = statusReads;
+      vi.mocked(Modal.alert).mockClear();
       await screen.pressByTestIdAsync('capture-on-capture-turn-on');
       await waitForHomeGovernance(() => expect(requests.filter(value => value.actionId === 'localServices.actions.restartManaged')
         .map(value => (value.input as { target: { managedServiceId: string } }).target.managedServiceId).sort()).toEqual(['declared-api', 'declared-web']));
+      // Both restarts succeeded: the page reads the capture again and says nothing went wrong.
+      await waitForHomeGovernance(() => expect(statusReads).toBeGreaterThan(readsBefore));
+      expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
     } finally { await screen.unmount(); appliedRuntime.publishAppliedActiveServerRuntimeAvailability(false); storage.setState(previous, true); }
   });
 

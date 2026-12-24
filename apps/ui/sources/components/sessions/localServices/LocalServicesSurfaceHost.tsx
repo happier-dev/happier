@@ -20,6 +20,7 @@ import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { t } from '@/text';
 
+import { readLocalServiceActionOutcome } from './localServiceActionOutcome';
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
 import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
 import { readLocalServiceLogOccurrence, selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
@@ -217,7 +218,15 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             ? [row.target] : []);
         return targets.length === 0 ? undefined : {
             name: targets.map(target => target.title).join(', '),
-            run: async () => { for (const target of targets) await restartManagedService(target); },
+            // The first restart that does not succeed is the answer the person sees.
+            run: async () => {
+                let result: unknown;
+                for (const target of targets) {
+                    result = await restartManagedService(target);
+                    if (readLocalServiceActionOutcome(result).kind !== 'succeeded') break;
+                }
+                return result;
+            },
         };
     };
     const viewBody = worktree && shownView !== 'servers' ? (
