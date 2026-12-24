@@ -1,10 +1,11 @@
 import { resolveMessageActionSnapshotFromCurrentMessageV1 } from '@happier-dev/session-core/messages';
-import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
+import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import { MessageActionDurableResolutionV1Schema, type MessageActionReferenceV1, type MessageActionResolutionV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { openNamedSessionMessages } from '@/sync/runtime/readStoredSessionContent';
 import { serverFetch } from '@/sync/http/client';
 
 /** Account placement uses the same server admission and pure snapshot resolver as Machine placement. */
@@ -30,7 +31,7 @@ export async function resolveAccountMessageActionReference(input: Readonly<{
                 includeTurns: false, signal: guard.signal, isCurrent: guard.isCurrent });
             guard.check();
             const encryption = authority.context.encryption?.getSessionEncryption(reference.sessionId) ?? null;
-            const context: SessionStoredContentContext = session.encryptionMode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', encryption };
+            const context = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
             const page = await fetchSessionMessagesPage({ sessionId: reference.sessionId, messageId: reference.messageId, scope: 'all',
                 signal: guard.signal, requestJson: async (path, signal) => {
                     const reply = await authority.request(path, { signal }, { retry: 'none' });
@@ -40,9 +41,9 @@ export async function resolveAccountMessageActionReference(input: Readonly<{
             guard.check();
             const row = page.messages.length === 1 ? page.messages[0] : undefined;
             if (!row?.messageActionReference || row.id !== reference.messageId) return unavailable;
-            const opened = await openSessionStoredContent(context, row.content);
+            const [opened] = await openNamedSessionMessages(context, [row], guard.signal);
             guard.check();
-            if (opened.status !== 'ready') return unavailable;
+            if (opened?.status !== 'ready') return unavailable;
             return resolveMessageActionSnapshotFromCurrentMessageV1({ reference, durableResolution: durable.data,
                 currentMessage: { sessionId: row.messageActionReference.sessionId, messageId: row.id,
                     observedRevision: row.messageActionReference.observedRevision, seq: row.seq,

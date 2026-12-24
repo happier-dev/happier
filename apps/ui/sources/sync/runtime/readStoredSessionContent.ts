@@ -1,10 +1,12 @@
 import { isMessageStructuredPresentationV1Candidate } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
+import { resolveSessionStoredContentEnvelope, type OpenSessionStoredContentResult } from '@happier-dev/sync-client';
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
 
 import type { DecryptedMessage } from '@/sync/domains/state/storageTypes';
+import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import { RawRecordSchema, type RawRecord } from "@happier-dev/session-core/raw";
 
 type StoredSessionEncryptedContent = Readonly<{
@@ -82,6 +84,28 @@ export async function readStoredSessionRawRecord(params: Readonly<{
             : null;
 
     return parseRawRecordCandidate(rawContent ?? decodedContent);
+}
+
+/**
+ * Opens the rows of one Session a person or Agent asked for by name, together: a Session from before a new recovery key
+ * may need the Account's key history, and one page is one history read.
+ */
+export async function openNamedSessionMessages(
+    context: Readonly<{ mode: 'plain' } | { mode: 'e2ee'; encryption: Pick<SessionEncryption, 'decryptMessages'> | null }>,
+    messages: readonly SessionMessageV1[],
+    signal?: AbortSignal,
+): Promise<OpenSessionStoredContentResult[]> {
+    const envelopes = messages.map(message => resolveSessionStoredContentEnvelope(context, message.content));
+    const encryption = context.mode === 'e2ee' ? context.encryption : null;
+    const opened = encryption && envelopes.some(envelope => envelope.status === 'ready')
+        ? await encryption.decryptMessages([...messages], { historicalSessionDemand: true, signal }) : [];
+    return envelopes.map((envelope, index) => {
+        if (envelope.status !== 'ready') return envelope;
+        if (envelope.content.t === 'plain') return { status: 'ready', value: envelope.content.v };
+        if (!encryption) return { status: 'locked' };
+        const value: unknown = opened[index]?.content;
+        return value === null || value === undefined ? { status: 'corrupt_or_unopenable' } : { status: 'ready', value };
+    });
 }
 
 export async function readStoredSessionMessage(params: Readonly<{

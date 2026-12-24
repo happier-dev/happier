@@ -65,6 +65,7 @@ export async function readPendingNavigationDetailsForAuthority(
             sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             getSessionEncryption: (id) => authority.context.encryption?.getSessionEncryption(id) ?? null,
             isCurrent,
+            isHistoricalSessionDemandCurrent: isCurrent,
             request,
             sessionReceivedMessages: received,
             applyMessages: () => {},
@@ -136,7 +137,7 @@ export async function readPendingNavigationDetailsBySessionId(
             );
             const scopedAuthority = { ...authority, request };
             const snapshots = await readSessionSnapshotsForAuthority({
-                authority: scopedAuthority, sessionIds, isCurrent, signal: options.signal,
+                authority: scopedAuthority, sessionIds, isCurrent, isHistoricalSessionDemandCurrent: isCurrent, signal: options.signal,
                 includeMetadataTupleMutationSnapshot: false,
             });
             if (!isCurrent()) return unavailable(unavailableReason());

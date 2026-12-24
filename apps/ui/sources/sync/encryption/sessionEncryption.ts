@@ -225,7 +225,7 @@ export class SessionEncryption {
 
             // Check cache first
             const { fingerprint, acceptedCiphertext } = inspectMessageFingerprint(message);
-            const cached = this.cache.getCachedMessage(message.id, fingerprint);
+            const cached = this.cache.getCachedMessage(message.id, fingerprint, this.sessionId);
             if (cached) {
                 // Encrypted messages that previously failed to decrypt (content: null) must be
                 // re-tried, because the session key/encryptor may become available later.
@@ -372,7 +372,7 @@ export class SessionEncryption {
             const [value] = await decryptBase64Payloads(this.encryptor, [ciphertext], {
                 decryptName: 'sync.encryption.decryptMessage.toolOutput',
                 decryptFields: { items: 1 },
-            }, { signal: options.signal });
+            }, { historicalSessionDemand: true, signal: options.signal });
             return value;
         };
         try {

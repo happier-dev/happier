@@ -68,7 +68,7 @@ describe('EncryptionCache decrypted-message retention', () => {
 
         let retained = 0;
         for (let i = 0; i < total; i += 1) {
-            if (cache.getCachedMessage(`m_${i}`, 'fp') !== null) retained += 1;
+            if (cache.getCachedMessage(`m_${i}`, 'fp', 'session-a') !== null) retained += 1;
         }
         expect(retained).toBe(total);
     });
@@ -84,11 +84,11 @@ describe('EncryptionCache decrypted-message retention', () => {
             for (let i = 0; i < 12; i += 1) {
                 write(`filler_${i}`, message(`filler_${i}`, body), 'fp', 'session-a');
                 // Reading `keep` must refresh its recency even when every clock stamp ties.
-                expect(cache.getCachedMessage('keep', 'fp')).not.toBeNull();
+                expect(cache.getCachedMessage('keep', 'fp', 'session-a')).not.toBeNull();
             }
 
-            expect(cache.getCachedMessage('keep', 'fp')).not.toBeNull();
-            expect(cache.getCachedMessage('filler_0', 'fp')).toBeNull();
+            expect(cache.getCachedMessage('keep', 'fp', 'session-a')).not.toBeNull();
+            expect(cache.getCachedMessage('filler_0', 'fp', 'session-a')).toBeNull();
         } finally {
             clock.mockRestore();
         }
@@ -102,8 +102,8 @@ describe('EncryptionCache decrypted-message retention', () => {
             write(`m_${i}`, message(`m_${i}`, body), 'fp', 'session-a');
         }
 
-        expect(cache.getCachedMessage('m_199', 'fp')).not.toBeNull();
-        expect(cache.getCachedMessage('m_0', 'fp')).toBeNull();
+        expect(cache.getCachedMessage('m_199', 'fp', 'session-a')).not.toBeNull();
+        expect(cache.getCachedMessage('m_0', 'fp', 'session-a')).toBeNull();
     });
 
     it('estimates cached message bytes without calling JSON.stringify and honors caller-supplied byteLength', () => {
@@ -120,8 +120,8 @@ describe('EncryptionCache decrypted-message retention', () => {
             cache.setCachedMessage('m_explicit_1', message('m_explicit_1', 'a'), 'fp1', 'session-a', 600);
             cache.setCachedMessage('m_explicit_2', message('m_explicit_2', 'b'), 'fp2', 'session-a', 600);
             expect(stringifySpy).not.toHaveBeenCalled();
-            expect(cache.getCachedMessage('m_explicit_1', 'fp1')).toBeNull();
-            expect(cache.getCachedMessage('m_explicit_2', 'fp2')).not.toBeNull();
+            expect(cache.getCachedMessage('m_explicit_1', 'fp1', 'session-a')).toBeNull();
+            expect(cache.getCachedMessage('m_explicit_2', 'fp2', 'session-a')).not.toBeNull();
             expect(cache.getStats().messageBytes).toBe(600);
         } finally {
             stringifySpy.mockRestore();

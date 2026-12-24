@@ -131,12 +131,12 @@ export class EncryptionCache {
     }
 
     /**
-     * Get cached decrypted message
+     * Get cached decrypted message. A row another Session opened is a miss: only this Session's key proves it belongs here.
      */
-    getCachedMessage(messageId: string, fingerprint: string): DecryptedMessage | null {
+    getCachedMessage(messageId: string, fingerprint: string, sessionId: string | null): DecryptedMessage | null {
         const entry = this.messageCache.get(messageId);
         if (entry) {
-            if (entry.fingerprint !== fingerprint) {
+            if (entry.fingerprint !== fingerprint || entry.sessionId !== normalizeSessionCacheId(sessionId)) {
                 return null;
             }
             this.touch(this.messageCache, messageId, entry);

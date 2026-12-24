@@ -79,6 +79,8 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
             page: { direction: 'older', scope: 'all', beforeSeq, requestPath },
             prefetchedPage,
             purpose: 'older',
+            // The whole page at once: opening a Session from before a new recovery key costs one history read per batch.
+            messageDecryptBatchSize: Number.MAX_SAFE_INTEGER,
             lifecyclePolicy: 'suppress',
             getSessionEncryption: params.getSessionEncryption,
             sessionReceivedMessages,

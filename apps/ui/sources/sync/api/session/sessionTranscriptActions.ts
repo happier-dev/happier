@@ -1,4 +1,4 @@
-import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
+import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, type SessionTranscriptGetItem, type SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
@@ -6,6 +6,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { openNamedSessionMessages } from '@/sync/runtime/readStoredSessionContent';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 
 type Input = Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0];
@@ -31,7 +32,7 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
             if (session.access?.capabilities.readTranscript !== true) return failure('session_access_denied');
             if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') return failure('session_encryption_not_found');
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
-            const contentContext: SessionStoredContentContext = session.encryptionMode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', encryption };
+            const contentContext = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
             if (contentContext.mode === 'e2ee' && !encryption) return failure('session_encryption_not_found');
             const direction = input.direction ?? 'before';
             const page = await fetchSessionMessagesPage({ sessionId: input.sessionId, scope: input.scope ?? 'main',
@@ -53,7 +54,7 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
             // a paginated response, even when a server ignored the selector.
             if (input.messageId !== undefined && (page.messages.length > 1 || page.messages.some(row => row.id !== input.messageId)
                 || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
-            const openedRows = await Promise.all(page.messages.map((row) => openSessionStoredContent(contentContext, row.content)));
+            const openedRows = await openNamedSessionMessages(contentContext, page.messages, guard.signal);
             check();
             const items: SessionTranscriptGetItem[] = [];
             let payloadTruncations = 0;

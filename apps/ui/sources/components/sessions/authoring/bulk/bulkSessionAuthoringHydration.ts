@@ -32,7 +32,8 @@ export async function readBulkSessionAuthoringSnapshots(
             await runWithServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: noActiveRequest, signal },
                 async authority => {
                     const snapshots = await readSessionSnapshotsForAuthority({ authority,
-                        sessionIds: homeTargets.map(target => target.sessionId), includeTurns: false, signal });
+                        sessionIds: homeTargets.map(target => target.sessionId), includeTurns: false, signal,
+                        isHistoricalSessionDemandCurrent: () => signal?.aborted !== true });
                     const projectionsByMachine = new Map<string, ReturnType<typeof loadDaemonMergedProjectionCacheEntry>>();
                     await Promise.all(homeTargets.map(async target => {
                         const key = sessionAddressKey(target);

@@ -254,7 +254,7 @@ describe('W85 UI serial network and decryption cost contracts', () => {
     expect(decryptPeak).toBeGreaterThanOrEqual(4);
   });
 
-  it('readSessionTranscriptForAction decrypts encrypted transcript pages concurrently while preserving message order', async () => {
+  it('readSessionTranscriptForAction opens an encrypted transcript page in one batch while preserving message order', async () => {
     const sessionId = 'e2ee-transcript-w85';
     const { serverId, cipher } = await seedEncryptedHomeAndSession('E2EE Transcript', 'https://transcript-w85.test', sessionId, 81);
     const rows = await Promise.all(Array.from({ length: 12 }, async (_, index) => SessionMessageV1Schema.parse({
@@ -270,19 +270,7 @@ describe('W85 UI serial network and decryption cost contracts', () => {
       select: () => ({ body: { messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } }),
     });
 
-    let decryptInFlight = 0;
-    let decryptPeak = 0;
-    const origDecryptRaw = SessionEncryption.prototype.decryptRaw;
-    vi.spyOn(SessionEncryption.prototype, 'decryptRaw').mockImplementation(async function (this: SessionEncryption, ciphertext: string) {
-      decryptInFlight += 1;
-      if (decryptInFlight > decryptPeak) decryptPeak = decryptInFlight;
-      try {
-        await delay(15);
-        return await origDecryptRaw.call(this, ciphertext);
-      } finally {
-        decryptInFlight -= 1;
-      }
-    });
+    const openPage = vi.spyOn(SessionEncryption.prototype, 'decryptMessages');
 
     const res = await readSessionTranscriptForAction(
       { context: { surface: 'ui' as const }, sessionId, roles: ['assistant'] as const, scope: 'main' as const },
@@ -292,7 +280,8 @@ describe('W85 UI serial network and decryption cost contracts', () => {
     expect(res.ok, JSON.stringify(res)).toBe(true);
     if (!res.ok) return;
     expect(res.items.map(i => ('id' in i ? i.id : ''))).toEqual(rows.map(r => r.id));
-    expect(decryptPeak).toBeGreaterThanOrEqual(4);
+    // One batch per page: each batch of a Session from before a new recovery key costs one history read.
+    expect(openPage.mock.calls.map(([messages]) => messages.length)).toEqual([rows.length]);
   });
 
   it('readSessionPublicVisualNetworkConsequence decrypts external-shareable pages concurrently', async () => {

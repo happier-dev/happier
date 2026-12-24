@@ -125,8 +125,8 @@ describe('client E2EE decrypt/encrypt & cache hot-loop cost contracts', () => {
         cache.clearSessionCache('session-0');
         expect(mapEntriesSpy).toHaveBeenCalledTimes(0);
         expect(cache.getStats().messages).toBe(1_900);
-        expect(cache.getCachedMessage('session-0-m-0', 'fp')).toBeNull();
-        expect(cache.getCachedMessage('session-1-m-0', 'fp')).not.toBeNull();
+        expect(cache.getCachedMessage('session-0-m-0', 'fp', 'session-0')).toBeNull();
+        expect(cache.getCachedMessage('session-1-m-0', 'fp', 'session-1')).not.toBeNull();
     });
 
     it('skips Zod safeParse in readMachineEncryptionContextInput when keyBasis and access are omitted', () => {

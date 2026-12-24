@@ -92,8 +92,8 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
 
     cache.clearSessionCache('s_clear_1');
 
-    expect(cache.getCachedMessage('m_clear_1', 'plain:first')).toBeNull();
-    expect(cache.getCachedMessage('m_clear_2', 'plain:second')).toBe(second);
+    expect(cache.getCachedMessage('m_clear_1', 'plain:first', 's_clear_1')).toBeNull();
+    expect(cache.getCachedMessage('m_clear_2', 'plain:second', 's_clear_2')).toBe(second);
   });
 
   it('evicts decrypted messages by approximate byte budget instead of entry count only', () => {
@@ -113,8 +113,8 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     expect(oneMessageBytes * 2).toBeGreaterThan(maxMessageBytes);
     cache.setCachedMessage('m_large_2', largeContent('b'), 'fp2', 's_large');
 
-    expect(cache.getCachedMessage('m_large_1', 'fp1')).toBeNull();
-    expect(cache.getCachedMessage('m_large_2', 'fp2')).not.toBeNull();
+    expect(cache.getCachedMessage('m_large_1', 'fp1', 's_large')).toBeNull();
+    expect(cache.getCachedMessage('m_large_2', 'fp2', 's_large')).not.toBeNull();
     expect(cache.getStats().messageBytes).toBeLessThanOrEqual(maxMessageBytes);
   });
 
@@ -220,6 +220,21 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     expect(second[0]!.content).toEqual(payload);
   });
 
+  it('does not return a row another Session opened when the same row is delivered for this Session', async () => {
+    const cache = new EncryptionCache();
+    const other = new AES256Encryption(new Uint8Array(32).fill(21));
+    const payload = { role: 'agent', content: { type: 'text', text: 'written in the other Session' } };
+    const [bytes] = await other.encrypt([payload]);
+    const row = { id: 'm_other_session', seq: 1, localId: null, createdAt: 1,
+      content: { t: 'encrypted' as const, c: encodeBase64(bytes, 'base64') } } satisfies SessionMessageV1;
+    const [opened] = await new SessionEncryption('s_other', other, cache).decryptMessages([row]);
+    expect(opened?.content).toEqual(payload);
+
+    const here = new SessionEncryption('s_here', new AES256Encryption(new Uint8Array(32).fill(22)), cache);
+    const [delivered] = await here.decryptMessages([row]);
+    expect(delivered?.content).toBeNull();
+  });
+
   it('retries decrypting encrypted messages when a cached null result is present', async () => {
     const cache = new EncryptionCache();
     const sessionId = 's_cached_null';
@@ -247,7 +262,7 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     const [, cachedMessage, fingerprint, ownerSessionId] = written;
     const cachedNull = { ...cachedMessage, content: null };
     cache.setCachedMessage(message.id, cachedNull, fingerprint, ownerSessionId);
-    expect(cache.getCachedMessage(message.id, fingerprint)).toBe(cachedNull);
+    expect(cache.getCachedMessage(message.id, fingerprint, sessionId)).toBe(cachedNull);
 
     const result = await sessionEnc.decryptMessages([message]);
 

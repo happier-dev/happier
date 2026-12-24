@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { formatExecutionRunTranscriptCallId } from '@happier-dev/protocol/execution/runs/index';
 
 import { readTranscriptForExport } from './readTranscriptForExport';
@@ -126,6 +126,25 @@ describe('readTranscriptForExport', () => {
         if ('text' in projection) expect(JSON.parse(projection.text)).toMatchObject([
             { seq: 1, role: 'tool', tool: { name: 'SubAgentRun' } },
         ]);
+    });
+
+    it('opens a whole encrypted page in one batch, because each batch can cost one key history read', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const sessionId = 'session';
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const reader = encryption.getSessionEncryption(sessionId)!;
+        const messages = await Promise.all(Array.from({ length: 20 }, async (_, index) => ({
+            ...row(20 - index, ''),
+            content: { t: 'encrypted', c: await reader.encryptRaw({ role: 'user', content: { type: 'text', text: `text ${20 - index}` } }) },
+        })));
+        const openPage = vi.spyOn(reader, 'decryptMessages');
+        const json = await readTranscriptForExport({
+            sessionId, format: 'json', encryptionMode: 'e2ee', getSessionEncryption: () => reader,
+            request: async () => Response.json({ messages, nextBeforeSeq: null, hasMore: false }),
+        });
+        expect(JSON.parse(json.text)).toHaveLength(20);
+        expect(openPage.mock.calls.map(([page]) => page.length)).toEqual([20]);
     });
 
     it('opens a historical encrypted Tool call and its opaque result from different pages', async () => {
