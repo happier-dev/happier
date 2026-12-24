@@ -715,6 +715,8 @@ describe('a Session whose Agent account refused queued input: one message and on
         });
         expect(presentSessionActivationFailure({ ...reconnect, runtimeReason: 'no_eligible_member' })).toMatchObject({
             message: t('connectedServices.diagnostics.title.no_eligible_group_member'), recovery: 'choose_account' });
+        expect(presentSessionActivationFailure({ reason: 'takeover-required' })).toEqual({
+            message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null });
         expect(presentSessionActivationFailure(null)).toEqual({
             message: t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'), recovery: null });
         expect(presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason: 'transport_unavailable' }))

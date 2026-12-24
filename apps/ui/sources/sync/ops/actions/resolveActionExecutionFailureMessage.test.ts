@@ -59,6 +59,12 @@ describe('Action failure presentation', () => {
         'Fallback', { closedCodesOnly: true })).toBe(t('errors.daemonUnavailableBody'));
     });
 
+    it('says to take over a conversation begun outside first, not that it is gone', () => {
+        const said = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
+            failureCause: { phase: 'session.message.target_takeover', errorClass: 'Error', errorCode: 'takeover_required', httpStatus: null } }, 'fallback');
+        expect(said).toMatch(/take it over first/i);
+    });
+
     it('says an API token is gone when the Home no longer has the selected one', () => {
         expect(presentActionExecutionFailure({ ok: false, errorCode: 'api_token_required', error: 'api_token_required' }, 'Fallback').reason)
             .toBe(t('approvalProfileConnections.failure.connectionGone'));

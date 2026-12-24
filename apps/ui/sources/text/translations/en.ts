@@ -11629,6 +11629,7 @@ const enSession = {
       permissionModeNotGranted: 'Message not sent. This session runs in a permission mode you can’t use here. Choose another mode if one is offered, or ask the session owner.',
       targetUnavailable:
         'The selected agent conversation is no longer available. Nothing was sent.',
+      takeoverRequired: 'Not sent: this conversation was started outside Happier. Take it over first, then send your message.',
       targetUpdateRequired:
         'Sending to an agent conversation needs an updated Home and machine. Nothing was sent.',
       cancelled: 'The send was cancelled before it was accepted.',

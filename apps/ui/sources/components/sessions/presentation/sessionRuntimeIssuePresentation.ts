@@ -474,6 +474,8 @@ export function presentSessionActivationFailure(
     // The computer keeps nothing to start this Session with; asking it again can't recover it.
     if (!reason && details?.reason === 'identity-unavailable') return {
         message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'new_session' };
+    if (!reason && details?.reason === 'takeover-required') return {
+        message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null };
     const modelTransition = readSessionModelTransitionFailureStatus(reason);
     if (modelTransition) return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`), recovery: null };
     const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
