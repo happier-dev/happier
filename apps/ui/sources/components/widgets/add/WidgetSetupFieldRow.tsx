@@ -363,7 +363,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
             // The label stands at the top of its row beside a control that grows taller (a segmented choice, a field).
             contentAlign="start"
             rightElement={(
-                <View style={textPlaceholderStyle}>
+                <View style={[stacked || presentation.kind === 'toggle' ? null : styles.besideLabel, textPlaceholderStyle]}>
                 <HappierInputField<JsonValue>
                     frame="none"
                     leading={bindingMenu}
@@ -466,5 +466,7 @@ function WidgetPickerControl(props: Readonly<{ control: PickerControl; label: st
 
 const styles = StyleSheet.create((theme) => ({
     bindingTrigger: { minHeight: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, justifyContent: 'center' },
+    // Keeps a field and the line under it off the row's hairlines; a field alone still fits the row's own height.
+    besideLabel: { paddingVertical: 4 },
     needed: { ...Typography.default('semiBold'), ...happierPageTextMetrics('meta'), color: theme.colors.text.tertiary },
 }));
