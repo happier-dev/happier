@@ -4903,6 +4903,8 @@ plugin and contribution scope and stores it through `persistenceStorage` on
 the current device. It performs no startup scan and writes no Account settings.
 Missing scope or unavailable storage returns a typed unavailable result; the
 plugin keeps its live input and presents the failure through its existing UI.
+A page whose code another person's computer supplied gets the same unavailable
+result, because the drafts belong to the person's own copy of the plugin.
 
 An explicit `scope: 'plugin'` on a read, write or update shares that authored key's
 value across the plugin's contributions on the same Home, Account and device.

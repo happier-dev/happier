@@ -23,6 +23,13 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { dispatchPluginSurfaceAction } from './pluginSurfaceActionDispatch';
+import { createBoundPluginSurfaceController, type BoundPluginSurfaceFacts } from './boundPluginSurfaceController';
+import { createPluginActionInputSelectionFactsPublication } from './pluginActionInputSelectionFacts';
+import type { PluginSurfaceHostApiHandlers, PluginSurfaceHostApiRequestOptions } from './createPluginSurfaceHostApi';
+import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 
 const asked = vi.hoisted(() => ({ questions: [] as string[] }));
 vi.mock('socket.io-client', async importOriginal =>
@@ -40,6 +47,8 @@ vi.mock('@/modal', async () => {
         }) as never,
     } }).module;
 });
+const clipboard = vi.hoisted(() => ({ getStringAsync: vi.fn(async () => 'copied password'), setStringAsync: vi.fn() }));
+vi.mock('expo-clipboard', () => clipboard);
 const machineRequests = installSessionActionRpcBoundary(() => ({ ok: true, result: {} }));
 afterEach(() => { asked.questions = []; machineRequests.length = 0; setCurrentAuth(null); });
 
@@ -260,3 +269,139 @@ it.each([['daemon', OWN], ['account', undefined]] as const)(
         const page = await openForeignPage();
         expect(await page.askOwnAction(target, machineId)).toEqual({ code: 'permission_denied', questions: [], requests: [] });
     }, 60_000);
+
+/** Screens and message boxes the App brings to a mounted page; `reached` says which of them a request got to. */
+const APP_METHODS = ['openDeployment', 'openNewSession', 'openSideChat', 'openExpressionPicker', 'browseMedia', 'suggestExpressions', 'resolveExpression',
+    'mutateDiscussionReaction', 'readComposer', 'applyComposer', 'focusComposer', 'pickComposerMedia'] as const;
+const DRAFT = { kind: 'newSession', instanceId: 'draft-on-that-computer' } as const satisfies ComposerRefV1;
+
+/** The real mounted Host API of a sandboxed web page whose files came from `machineId`. */
+async function openHostApi(machineId: string, facts: Partial<BoundPluginSurfaceFacts> = {}, home?: Page) {
+    const page = home ?? await openForeignPage();
+    const reached: string[] = [];
+    const pluginId = facts.pluginId ?? 'bob.widget';
+    const controller = createBoundPluginSurfaceController({
+        facts: { actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
+            pluginId, contributionId: 'widget', surfaceId: `surfacePlacement:${pluginId}:widget`, placement: 'browserSurface', rendererKind: 'hostedWeb',
+            platform: 'web', channel: 'internal', machineId, serverId: page.serverId, occurrenceId: 'widget-occurrence',
+            executionOrigin: { serverIdentityId: HOME, materializationRef: { machineId, materializationId: 'widget-current', pluginId } },
+            resourceCapability: { readable: true, dynamic: true }, accountLifetime: page.account.accountLifetime,
+            interactionEnabled: true, daemonInteractionEnabled: true, ...facts },
+        // No host reads here, so `readResource` is there only for Resources the plugin declares.
+        binding: { mountedComposer: DRAFT, ...(facts.resourceDeclarations ? { executeHostAction: async () => ({ ok: true, result: null }) } : {}), mountedHostApiHandlers: Object.fromEntries(APP_METHODS.map(method =>
+            [method, () => { reached.push(method); return null; }])) as PluginSurfaceHostApiHandlers },
+    });
+    onTestFinished(() => controller.dispose());
+    return { page, controller, async ask(method: string, payload: unknown, options?: PluginSurfaceHostApiRequestOptions) {
+        reached.length = 0;
+        const answer = await controller.hostApi.handleRequest({ version: 1, requestId: `request:${method}`, surface: controller.surfaceContext,
+            method, payload } as never, options);
+        return { answer, reached: [...reached] };
+    } };
+}
+const REFUSED = { answer: expect.objectContaining({ code: 'permission_denied' }), reached: [] };
+const message = (sessionId: string): ComposerRefV1 => ({ kind: 'session', sessionId });
+
+describe('what a page from another person\'s computer may ask the App for', () => {
+    it('hears nothing about Sessions and computers elsewhere', async () => {
+        const api = await openHostApi(FRIEND);
+        expect((await api.ask('readSession', { sessionId: SESSION })).answer).toBeNull();
+        expect((await api.ask('readSession', { sessionId: SHARED_SESSION })).answer).toMatchObject({ sessionId: SHARED_SESSION });
+        const { serverId } = api.page;
+        expect((await api.ask('readMachineDisplayName', { serverId, machineId: OWN })).answer).toEqual({ status: 'unavailable' });
+        expect((await api.ask('readMachineDisplayName', { serverId, machineId: FRIEND })).answer).toMatchObject({ status: 'ready' });
+        expect(await api.ask('watchSession', { sessionId: SESSION })).toEqual(REFUSED);
+        expect(await api.ask('revealSessionInput', { sessionId: SESSION, localId: 'sent-1' })).toEqual(REFUSED);
+    }, 60_000);
+
+    it('cannot answer a permission question, read the clipboard or see who is reading a document', async () => {
+        const api = await openHostApi(FRIEND);
+        expect(await api.ask('respondToSessionPermission', { sessionId: SHARED_SESSION, requestId: 'ask', answer: 'allow' })).toEqual(REFUSED);
+        expect(await api.ask('readClipboard', undefined)).toEqual(REFUSED);
+        expect(clipboard.getStringAsync).not.toHaveBeenCalled();
+        const retain = vi.fn();
+        expect(await api.ask('watchPresence', { subscriptionId: 'presence', location: { kind: 'artifact', artifactId: ARTIFACT } },
+            { presenceSubscription: { publish: vi.fn(), retain } })).toEqual(REFUSED);
+        expect(retain).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it('keeps no state beside the person\'s own copy of the same plugin on this device', async () => {
+        const own = await openHostApi(OWN);
+        expect((await own.ask('deviceState', { operation: 'write', scope: 'plugin', key: 'draft', value: 'mine' })).answer).toMatchObject({ status: 'ready' });
+        const api = await openHostApi(FRIEND, {}, own.page);
+        expect((await api.ask('deviceState', { operation: 'read', scope: 'plugin', key: 'draft' })).answer)
+            .toEqual({ status: 'unavailable', reason: 'scope_unavailable' });
+    }, 60_000);
+
+    const outside: [string, string, unknown][] = [
+        ['a message box of a Session elsewhere', 'readComposer', { ref: message(SESSION) }],
+        ['text in a message box elsewhere', 'applyComposer', { ref: message(SESSION), transaction: {} }],
+        ['a Discussion\'s message box', 'readComposer', { ref: { kind: 'discussion', discussionId: 'discussion' } }],
+        ['another new Session draft', 'readComposer', { ref: { kind: 'newSession', instanceId: 'another-draft' } }],
+        ['a Side Chat of a Session elsewhere', 'openSideChat', { kind: 'existing', serverId: 'home', sessionId: SESSION }],
+        ['a Side Chat that starts from a Session elsewhere', 'openSideChat', { kind: 'seed', seed: { teamModelFromSessionId: SESSION } }],
+        ['a new Session that starts from one elsewhere', 'openNewSession', { teamModelFromSessionId: SESSION }],
+        ['a deployment change', 'openDeployment', { environmentId: 'environment', proposedServiceEdit: {} }],
+        ['a reaction in the person\'s name', 'mutateDiscussionReaction', {}],
+        ['the person\'s media sources', 'browseMedia', {}],
+        ['the person\'s own emoji', 'suggestExpressions', {}],
+    ];
+    const inside: [string, string, unknown][] = [
+        ['a message box of a Session there', 'readComposer', { ref: message(SHARED_SESSION) }],
+        ['the new Session draft it is shown in', 'applyComposer', { ref: DRAFT, transaction: {} }],
+        ['a Side Chat of a Session there', 'openSideChat', { kind: 'existing', serverId: 'home', sessionId: SHARED_SESSION }],
+        ['a new Session draft the person sends', 'openNewSession', {}],
+        ['the Deployments page', 'openDeployment', { environmentId: 'environment' }],
+        ['the emoji picker the person uses', 'openExpressionPicker', null],
+    ];
+    const settle = async (api: Awaited<ReturnType<typeof openHostApi>>, requests: typeof outside) => {
+        const seen: Record<string, string> = {};
+        for (const [name, method, payload] of requests) {
+            const { answer, reached } = await api.ask(method, payload);
+            const refused = JSON.stringify(answer ?? null).includes('page_from_other_computer');
+            seen[name] = refused && reached.length === 0 ? 'refused' : 'goes on';
+        }
+        return seen;
+    };
+    const all = (requests: typeof outside, outcome: string) => Object.fromEntries(requests.map(([name]) => [name, outcome]));
+    it('stays with that computer in message boxes and App screens', async () => {
+        const api = await openHostApi(FRIEND);
+        expect(await settle(api, outside)).toEqual(all(outside, 'refused'));
+        expect(await settle(api, inside)).toEqual(all(inside, 'goes on'));
+        expect(await api.ask('readComposer', { ref: message(SHARED_SESSION) })).toEqual({ answer: null, reached: ['readComposer'] });
+    }, 60_000);
+
+    it('changes nothing for a page from the person\'s own computer', async () => {
+        const api = await openHostApi(OWN);
+        expect(await settle(api, outside)).toEqual(all(outside, 'goes on'));
+        expect((await api.ask('readClipboard', undefined)).answer).toMatchObject({ value: 'copied password' });
+        expect((await api.ask('readSession', { sessionId: SESSION })).answer).toMatchObject({ sessionId: SESSION });
+    }, 60_000);
+
+    it.each([[[OWN], true], [[OWN, FRIEND], false], [[], false]] as const)('counts a page without a chosen computer as the person\'s own when all its computers are (%j)', async (supplyMachineIds, own) => {
+        const api = await openHostApi(OWN, { machineId: null, executionOrigin: null, supplyMachineIds });
+        expect((await api.ask('readSession', { sessionId: SESSION })).answer !== null).toBe(own);
+    }, 60_000);
+
+    it.each([[FRIEND, false], [OWN, true]] as const)('has the Account Resources of the same plugin only on the person\'s own page (%s)', async (machineId, readable) => {
+        const pluginId = 'bob.widget';
+        const { controller } = await openHostApi(machineId, { resourceCapability: { readable: false, dynamic: false }, resourceDeclarations: {
+            [`${pluginId}/account-notes`]: { id: 'account-notes', pluginId, occurrenceId: 'widget-occurrence', source: 'dynamic', scope: 'global',
+                kind: 'config', contentType: 'application/json', execution: { target: 'account', account: { artifactId: 'runtime', exportName: 'activate' } } },
+        } as never });
+        expect(controller.installedMethods.includes('readResource')).toBe(readable);
+    }, 60_000);
+
+    it.each([[OWN, 'permission_denied'], [FRIEND, null]] as const)('reads captured database queries only from its own computer (%s)', async (target, code) => {
+        const api = await openHostApi(FRIEND, { pluginId: DATABASE_PLUGIN_ID_V1 });
+        const fixture = createDatabaseDescriptorV1Fixture().target;
+        if (fixture.kind !== 'worktree' || fixture.workspace.kind === 'managed') throw new Error('Expected a local database');
+        const databaseTarget = { ...fixture, accountId: ALICE, workspace: { ...fixture.workspace, serverId: api.page.serverId, machineId: target } };
+        const { answer } = await api.ask('readResource', { resource: { hostRead: 'telemetry.capture', input: {
+            action: parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), input: { databaseTarget, page: { limit: 20 },
+                source: { kind: 'worktree', serverId: api.page.serverId, machineId: target, workspaceId: databaseTarget.workspace.workspaceId,
+                    projectId: databaseTarget.projectKey } } } } });
+        if (code) expect(answer).toMatchObject({ code });
+        else expect(answer).not.toMatchObject({ code: 'permission_denied' });
+    }, 60_000);
+});

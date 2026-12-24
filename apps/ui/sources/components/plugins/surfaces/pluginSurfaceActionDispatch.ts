@@ -144,6 +144,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 import { readMachineControlTargetForSession, readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { createForeignPageRefusalV1, FOREIGN_PAGE_REFUSAL_CAUSE } from '@happier-dev/protocol/actions/executor/foreignPageRefusal';
 
 import {
@@ -169,6 +170,7 @@ import {
     readPluginSurfaceHostApiErrorPayload,
     readPluginSurfaceHostApiFailureMetadata,
 } from './createPluginSurfaceHostApi';
+import { refuseForeignPageHostRequest } from './pluginForeignPageHostRequests';
 import { executeWithHostedTermsConsent } from './pluginSurfaceHostedTerms';
 import {
     contributedActionUnavailableFailure,
@@ -3705,6 +3707,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     callerBinding?: PluginSurfaceActionMountedBinding;
     callerPageOrigin?: PluginSurfacePageOrigin;
+    /** The message box this page is shown in. */
+    mountedComposer?: ComposerRefV1;
     openSurface?: PluginSurfaceOpenHandler;
     resourceNavigation?: import('@/utils/url/openResource').OpenResourceContext['navigation'];
     /** Target-scoped input selection producer; never an Action executor. */
@@ -4013,6 +4017,11 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         return resourceResult ?? mountedResult;
     };
     const hostApi = createPluginSurfaceHostApi({ ...hostApiInput,
+        refuseRequest: request => {
+            const page = readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope);
+            return page && refuseForeignPageHostRequest(request, page, input.mountedComposer,
+                () => createPluginSurfaceActionFailurePayload(projectHostActionFailure(createForeignPageRefusalV1())));
+        },
         get admissionMethods() { refreshMachineBindings(); return machineBindings.admissionMethods; },
         readHandlers: () => {
             refreshMachineBindings();

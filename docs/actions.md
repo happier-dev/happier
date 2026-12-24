@@ -1620,13 +1620,24 @@ native code runs only when it is the person's own) also reaches no further than
 that computer. The mount stamps `foreignPage` on the executor context, and
 `readForeignPageRefusalV1` decides before anything is read or anyone is asked: the
 page may use Sessions running on that computer, Machine Actions that name it,
-the general catalog reads and the few App controls in
-`FOREIGN_PAGE_APP_ACTION_IDS`. Any other Session, Machine or Account Action, and
-any Action whose place cannot be read from its input, returns `permission_denied`
-with the cause `page_from_other_computer`. The plugin's own Actions run only on that
-computer; one that only a person may run keeps its own rule above. A page
-that runs the App's or the Account's own version is not limited, wherever its
+what Happier itself carries for every Account (Action specs, workflow starters)
+and the few App controls in `FOREIGN_PAGE_APP_ACTION_IDS`. Any other Session,
+Machine or Account Action, and any Action whose place cannot be read from its
+input, returns `permission_denied` with the cause `page_from_other_computer`. So
+does an Action that takes the Account along to that computer: starting an Agent
+(it uses the person's sign-in), a document Action, or an input that names one of
+their documents, Skills, Saved Secrets or connections. The plugin's own Actions run
+only on that computer; one that only a person may run keeps its own rule above. A
+page that runs the App's or the Account's own version is not limited, wherever its
 data comes from.
+
+The same decision covers what such a page asks the App itself.
+`pluginForeignPageHostRequests.ts` lists each Host API method and what it may
+reach: the page's own frame, that computer and its Sessions, the message box the
+page is shown in, or an App screen in which the person chooses or sends. An unlisted
+method is refused, so a new one stays closed until it is added there. Data,
+Account Resources and device state of the person's own installation of the same
+plugin stay closed too.
 
 An Agent, an Automation, a page that isn't in front and a plugin that calls by
 itself are never that press. A

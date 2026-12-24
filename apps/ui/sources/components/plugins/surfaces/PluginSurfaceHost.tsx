@@ -225,6 +225,7 @@ import { createPluginSurfaceManagedMachineConfigurationHandler } from './pluginS
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
 import { readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
 import {
+    isMountedPluginPageForeign,
     readRequiredPluginSurfaceHostMethods,
     useBoundPluginSurfaceController,
     usePluginSurfaceDaemonInteraction,
@@ -2793,6 +2794,14 @@ function PluginSurfaceHostMount(props: Readonly<(
         pluginId: mountedPluginId,
     });
     const accountDataRendererEligible = currentAccountDataCapability?.kind === 'available';
+    const supplyMachineIds = React.useMemo(() => machineId || !descriptor ? undefined
+        : readPluginUiContributionSupplies(descriptor).map(supply => supply.machineId), [descriptor, machineId]);
+    // Account data belongs to the person's own installation. A page that another person's computer
+    // wrote gets no client; the Machine row says whose computer it is.
+    const pageCodeForeign = useServerScopedMachine(accountLifetime?.scope.serverId, machineId, () => isMountedPluginPageForeign({
+        ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}), machineId, supplyMachineIds, pluginId: mountedPluginId, accountLifetime,
+        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
+    }));
     // One client belongs to this mounted plugin, its captured Account
     // lifetime and its current Account Data admission. It is only a thin
     // adapter over the Data owner: no UI cache, query planner, cursor, watcher,
@@ -2804,7 +2813,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const mountedPluginUiDataClient = React.useMemo(
         () => {
             const reader = availabilityReaderRef.current;
-            return accountLifetime && reader
+            return accountLifetime && reader && !pageCodeForeign
                 ? createPluginUiDataClient({
                     pluginId: mountedPluginId,
                     accountLifetime,
@@ -2812,7 +2821,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 })
                 : null;
         },
-        [accountLifetime, mountedPluginId, hasAvailabilityReader, accountDataRendererEligible],
+        [accountLifetime, mountedPluginId, hasAvailabilityReader, accountDataRendererEligible, pageCodeForeign],
     );
     // The hosted frame gets the same mounted, Account-lifetime-bound Data
     // client as the declarative and React Native consumers. Its framed
@@ -2975,6 +2984,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 ? (needsMachineExecution ? pluginExecution.selectedSupply : presentationSupply)?.occurrenceId
                 : undefined,
             ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}),
+            ...(supplyMachineIds ? { supplyMachineIds } : {}),
             executionOrigin,
             resourceCapability,
             ...(ordinaryResourceContext ? { resourceContext: ordinaryResourceContext } : {}),

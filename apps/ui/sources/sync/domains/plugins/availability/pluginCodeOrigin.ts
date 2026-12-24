@@ -10,6 +10,8 @@ export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | {
     kind: 'machine';
     /** Null while no computer is chosen. */
     machineId: string | null;
+    /** The computers that declare the same page, while none of them is chosen. */
+    supplyMachineIds?: readonly string[] | undefined;
     /** The page runs the version the App or the Account has itself; the computer only supplies what it works on. */
     hasOwnCode?(): boolean;
 }>;
@@ -21,7 +23,10 @@ export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | {
  */
 export function isPluginPageFromOwnComputer(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): boolean {
     if (origin?.kind === 'account') return true;
-    return origin !== undefined && scope !== undefined && readOwnMachines(scope).some(machine => machine.id === origin.machineId);
+    if (!origin || !scope) return false;
+    const suppliers = origin.machineId === null ? origin.supplyMachineIds ?? [] : [origin.machineId];
+    const own = readOwnMachines(scope);
+    return suppliers.length > 0 && suppliers.every(id => own.some(machine => machine.id === id));
 }
 
 /** Whether another person's computer wrote what this page does, so that it may use only that computer. */

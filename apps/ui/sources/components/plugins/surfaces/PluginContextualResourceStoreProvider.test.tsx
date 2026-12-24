@@ -1490,7 +1490,7 @@ it('reads a global Account Resource on an app surface when its complete namespac
     let resourceDeclarations: PluginUiProjectionModel['resourcesById'] | undefined;
     const controller = createBoundPluginSurfaceController({ facts: {
         pluginId: harness.pluginId, contributionId: 'settings', surfaceId: 'settings-native',
-        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [],
+        placement: 'appSurface', platform: 'web', rendererKind: 'reactNative', channel: 'internal', resourceScope: [],
         accountLifetime: harness.account.lifetime, machineId: 'machine-1', serverId: harness.input.serverId,
         occurrenceId: harness.input.expectedCallerOccurrenceId,
         resourceCapability: { readable: true, dynamic: true },
@@ -2050,7 +2050,7 @@ it('admits the first Account Resource baseline through a Machine capability chan
     let resourceCapability = { readable: true, dynamic: true };
     const controller = createBoundPluginSurfaceController({ facts: {
         pluginId: harness.pluginId, contributionId: 'links', surfaceId: 'session-links', placement: 'sessionPane',
-        platform: 'web', channel: 'internal', machineId, serverId: harness.input.serverId,
+        platform: 'web', rendererKind: 'reactNative', channel: 'internal', machineId, serverId: harness.input.serverId,
         occurrenceId: harness.input.expectedCallerOccurrenceId, accountLifetime: harness.account.lifetime,
         sessionId: harness.input.sessionId, interactionEnabled: true, daemonInteractionEnabled: true,
         readActionInputFacts: () => ({ resourceCapability, resourceDeclarations: harness.input.resourcesById }),
@@ -2080,7 +2080,7 @@ it('keeps what a page read while its computer is out of reach, and reads anew on
     let current: Partial<BoundPluginSurfaceFacts> = reachable('machine-a');
     const controller = createBoundPluginSurfaceController({ facts: {
         pluginId: harness.pluginId, contributionId: 'sites', surfaceId: 'sites', placement: 'appSurface',
-        platform: 'web', channel: 'internal', machineId: null, serverId: harness.input.serverId,
+        platform: 'web', rendererKind: 'reactNative', channel: 'internal', machineId: null, serverId: harness.input.serverId,
         occurrenceId: harness.input.expectedCallerOccurrenceId, accountLifetime: harness.account.lifetime,
         sessionId: harness.input.sessionId, interactionEnabled: true, daemonInteractionEnabled: true,
         readActionInputFacts: () => current,

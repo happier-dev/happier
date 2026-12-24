@@ -206,6 +206,7 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
     const openSurface = props.openSurface;
     const binding = React.useMemo(() => mount
         ? Object.freeze({
+            mountedComposer: mount.mount.composer,
             createMountedHostApiHandlers,
             ...(openSurface === undefined ? {} : { openSurface }),
         })

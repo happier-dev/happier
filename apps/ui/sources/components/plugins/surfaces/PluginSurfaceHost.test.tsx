@@ -6857,6 +6857,9 @@ describe('PluginSurfacePlacementHost', () => {
         // pager remains opaque to this host test after that handoff.
         createActivePluginCollectionUiQueryPagerMock.mockReturnValue(accountCollectionPager);
         await pluginSurfaceAccountLifetime.assertRequestAuthority();
+        // The person's own computer supplies the page while it is away.
+        pluginSurfaceConnectivity.machineOnlineById.set('machine-origin', false);
+        applyPluginSurfaceConnectivity();
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const placement = (occurrenceId: string) => ({
             id: 'surfacePlacement:acme.forms:recovery', pluginId: 'acme.forms', occurrenceId, contributionKind: 'surfacePlacement', descriptorId: 'recovery', generatedV2: true,
@@ -6899,7 +6902,7 @@ describe('PluginSurfacePlacementHost', () => {
                 />
             </PluginSurfaceFocusEligibilityProvider>
         );
-        const screen = await renderScreen(renderPlacement('generation-1'));
+        const screen = await renderScreen(renderPlacement('generation-1', 'machine-origin'));
         await vi.waitFor(() => expect(createActivePluginCollectionUiQueryPagerMock,
             surfaceFixtureDiagnostics(screen, 'acme.forms')).toHaveBeenCalledTimes(1));
         expect(declarativeSettingsGetMock).not.toHaveBeenCalled();
@@ -6987,6 +6990,46 @@ describe('PluginSurfacePlacementHost', () => {
         expect(screen.findByTestId(
             'plugin-surface-offline-summary:declarative:acme.forms:acme.forms/form',
         )).toBeNull();
+
+        // The same page supplied by another person's computer uses that computer, not the Account data of the person's own installation.
+        createActivePluginCollectionUiQueryPagerMock.mockClear();
+        const { scope } = pluginSurfaceAccountLifetime.value!;
+        const friend = createHydratedPlainMachineFixture({ id: 'machine-friend', accountId: 'account-b', machine: { activeAt: Date.now() } });
+        act(() => {
+            surfaceFixtureStorage!.getState().applyMachines([{ ...friend,
+                access: createPlainSharedMachineRowFixture({ id: friend.id, custodianAccountId: 'account-b', machine: friend }).access,
+            }], false, { sourceServerId: scope.serverId });
+            observeMachinePresenceForTest(scope, [friend.id]);
+        });
+        await screen.update(renderPlacement('generation-3', friend.id));
+        await vi.waitFor(() => expect(declarativeSettingsGetMock).toHaveBeenCalledWith(friend.id, expect.objectContaining({ pluginId: 'acme.forms' })));
+        expect(createActivePluginCollectionUiQueryPagerMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('plugin-declarative-collection-list:root.children[3]:row:account-item-1')).toBeNull();
+
+        // Two of the person's own computers declare it and none is chosen: their page, so their Account data.
+        const { publishPluginUiContributionSupplies } = await import('@/sync/domains/plugins/ui/projectionOrigins');
+        const base = placement('generation-4');
+        const supplies = publishPluginUiContributionSupplies(['machine-old', 'machine-current'].map((machineId, index) => ({
+            machineId, serverId: daemonProfile.id, serverIdentityId: 'srv_recovery', phase: 'current' as const, interactionEnabled: true,
+            occurrenceId: `supply-${index}`, pluginVersion: '1.0.0', sourceCustody: null, executionTargetDefault: false,
+        } as never)));
+        expect(supplies).toHaveLength(2);
+        await screen.update(<PluginSurfaceFocusEligibilityProvider active>
+            <PluginSurfacePlacementHost
+                placement={{ ...base, occurrenceId: undefined, hostSupplies: supplies, renderer: { ...base.renderer, model: admittedDeclarativeModelFixture({
+                    identity: { pluginId: 'acme.forms', localId: 'form', qualifiedId: 'acme.forms/form', occurrenceId: 'generation-4' },
+                    visible: true, requiredHostMethods: [], nodes: [],
+                    declarativeInventory: { actions: [], destinations: [], settings: [], uiQueries: [accountCollectionQuery] },
+                    root: { kind: 'collectionList', path: 'root', order: 0, query: accountCollectionQuery,
+                        source: { collectionId: 'account-items', uiQueryId: 'recent', parameters: { status: 'open' } },
+                        projection: { titleField: { field: 'title', kind: 'string' } } },
+                }) } } as never}
+                pluginUiProjection={EMPTY_PLUGIN_UI_PROJECTION}
+                platform="web"
+            />
+        </PluginSurfaceFocusEligibilityProvider>);
+        await vi.waitFor(() => expect(createActivePluginCollectionUiQueryPagerMock,
+            surfaceFixtureDiagnostics(screen, 'acme.forms')).toHaveBeenCalledTimes(1));
     });
 
     it('fails closed before a daemon-backed declarative surface can act without a current Account lifetime', async () => {

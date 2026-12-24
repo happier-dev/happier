@@ -333,6 +333,8 @@ export type CreatePluginSurfaceHostApiInput = Readonly<{
     /** Positive host readiness observation; unrelated or settled refusals remain terminal. */
     isConnectionPending?: (error: PluginUiHostApiErrorPayloadV1, request: PluginUiHostApiRequestEnvelopeV1,
         options?: PluginSurfaceHostApiRequestOptions) => boolean;
+    /** The mount's answer to a request its page may not make; undefined lets the request go on. */
+    refuseRequest?: (request: PluginUiHostApiRequestEnvelopeV1) => PluginUiJsonValueV1 | undefined;
     /** Called once when the mount retires this host API. */
     onDispose?: () => void;
 }>;
@@ -459,6 +461,8 @@ export function createPluginSurfaceHostApi(
         if (options?.signal?.aborted) {
             return createPluginSurfaceHostApiError('unavailable', ['plugin_ui_invocation_aborted']);
         }
+        const refused = input.refuseRequest?.(request);
+        if (refused !== undefined) return refused;
         const releasedMethod = PluginUiHostMethodV1Schema.safeParse(request.method);
         const handlers = readHandlers();
         // A request admits only its addressed method. Enumerating the full

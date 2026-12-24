@@ -24,15 +24,10 @@ const accountPage: ReadAnswer = input => {
   return owner !== 'sessionBoard' && owner !== 'companion';
 };
 
-/** What Happier, its Skills and its Agents can do; nothing the owner keeps. */
+/** What Happier itself carries, the same for every Account. */
 const catalogAnswers = {
-  'action.spec.search': false, 'action.spec.get': false, 'actions.policy.get': false, 'agents.acp.backends.get': false,
-  'skills.read': false, 'skills.list': false, 'skills.export': false, 'skills.updates.diff': false, 'skills.found.read': false,
-  'providers.gateways.choose': false, 'providers.models.list': false, 'widgets.catalog.list': false,
-  'workflow.validate': false, 'workflow.starters.list': false, 'workflow.starters.resolve': false,
-  'workflow.definition.import': false, 'workflow.discussion.round.project': false, 'workflow.trigger.test': false,
-  'media.pexels.search': false, 'media.pexels.acquire': false, 'media.pixabay.search': false, 'media.pixabay.acquire': false,
-  'media.unsplash.search': false, 'media.unsplash.acquire': false,
+  'action.spec.search': false, 'action.spec.get': false,
+  'workflow.starters.list': false, 'workflow.starters.resolve': false, 'workflow.definition.import': false,
 } as const satisfies Readonly<Partial<Record<ActionId, false>>>;
 
 /**
@@ -42,6 +37,13 @@ const catalogAnswers = {
  */
 const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   ...catalogAnswers,
+  // What the Account's Skills, Agents and services can do.
+  'actions.policy.get': false, 'agents.acp.backends.get': false,
+  'skills.read': false, 'skills.list': false, 'skills.export': false, 'skills.updates.diff': false, 'skills.found.read': false,
+  'providers.gateways.choose': false, 'providers.models.list': false, 'widgets.catalog.list': false,
+  'workflow.validate': false, 'workflow.discussion.round.project': false, 'workflow.trigger.test': false,
+  'media.pexels.search': false, 'media.pexels.acquire': false, 'media.pixabay.search': false, 'media.pixabay.acquire': false,
+  'media.unsplash.search': false, 'media.unsplash.acquire': false,
   // The Sessions an input names are checked in `sessionListAccess.ts`.
   'session.list': false, 'session.capabilities.get': false, 'session.targets.resolve': false,
   'reviews.list': namesNo('sourceSessionId'),
@@ -85,7 +87,7 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'bugreport.collectDiagnostics': true, 'bugreport.getLogTail': true,
 };
 
-/** Whether this Action only reads what Happier itself can do. */
+/** Whether this Action only reads what Happier itself carries. */
 export function readsOnlyCatalogV1(actionId: ActionId): boolean {
   return Object.hasOwn(catalogAnswers, actionId);
 }

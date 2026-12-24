@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
+import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
@@ -128,6 +129,8 @@ const ExecutionRunStartDetailsReasonSchema = lazyZodSchema(() => z.union([
   ExecutionRunStartFailureReasonSchema, CrewRowPresetUnavailableV1Schema.shape.reason,
 ]));
 
+const ExecutionRunStartRefusalCauseSchema = lazyZodSchema(() => z.literal(FOREIGN_PAGE_REFUSAL_CAUSE));
+
 const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));
 
 /**
@@ -146,6 +149,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
     issues: z.ZodMiniOptional<typeof ExecutionRunStartInputIssuesSchema>;
+    cause: z.ZodMiniOptional<typeof ExecutionRunStartRefusalCauseSchema>;
     code: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.code>;
     reason: z.ZodMiniOptional<typeof ExecutionRunStartDetailsReasonSchema>;
     presetId: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetId>;
@@ -160,6 +164,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
   issues: z.optional(ExecutionRunStartInputIssuesSchema),
+  cause: z.optional(ExecutionRunStartRefusalCauseSchema),
   code: z.optional(CrewRowPresetUnavailableV1Schema.shape.code),
   reason: z.optional(ExecutionRunStartDetailsReasonSchema),
   presetId: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetId),
@@ -207,6 +212,8 @@ export function withExecutionRunStartFailureDetails(
     && 'issues' in details ? details.issues : undefined);
   const preflight = ExecutionRunPreflightFailureV1Schema.safeParse(details && typeof details === 'object'
     && 'executionRunPreflight' in details ? details.executionRunPreflight : undefined);
+  const cause = ExecutionRunStartRefusalCauseSchema.safeParse(details && typeof details === 'object'
+    && 'cause' in details ? details.cause : undefined);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
   const crewRowPreset = CrewRowPresetUnavailableV1Schema.safeParse(details).data;
   const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
@@ -221,6 +228,7 @@ export function withExecutionRunStartFailureDetails(
     ...(providerError.success ? { providerError: providerError.data } : {}),
     ...(issues.success ? { issues: issues.data } : {}),
     ...(preflight.success ? { executionRunPreflight: preflight.data } : {}),
+    ...(cause.success ? { cause: cause.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(crewRowPreset ?? (reason.success ? { reason: reason.data } : {})),
   };

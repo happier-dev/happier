@@ -88,6 +88,7 @@ function mountSurface(accountScope = CURRENT_ACCOUNT_LIFETIME.scope) {
             surfaceId: 'surface_1',
             placement: 'appSurface',
             platform: 'ios',
+            rendererKind: 'reactNative',
             channel: 'internal',
             accountLifetime: { ...CURRENT_ACCOUNT_LIFETIME, scope: accountScope },
             interactionEnabled: true,

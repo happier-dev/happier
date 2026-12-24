@@ -262,6 +262,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
     daemonOccurrenceId?: string | null;
     /** Current Account-rendered surface custody from the Availability projection. */
     accountExecutionOrigin?: PluginUiAccountExecutableOrigin;
+    /** The Machines that declare this same page, while none of them is chosen. */
+    supplyMachineIds?: readonly string[];
     /** How the host draws this page; inline HTML and declarative pages carry no artifact of their own. */
     rendererKind?: 'reactNative' | 'hostedWeb';
     /**
@@ -436,6 +438,8 @@ export type BoundPluginSurfaceBinding = Readonly<{
      * always apply.
      */
     executeHostAction?: PluginSurfaceHostActionExecute;
+    /** The message box this surface is shown in, stamped by that message box. */
+    mountedComposer?: ComposerRefV1;
     /** Page controls retain their own column while an embedded detail borrows shell chrome. */
     scopeActionOwner?: import('@/sync/ops/actions/scopeActionFamily').MountedScopeActionOwner;
     /** EU-5a: the placement's own destination selector. Absent → uninstalled. */
@@ -687,14 +691,22 @@ function resolvePluginSurfaceCallerBinding(
     });
 }
 
+type PluginPageOriginFacts = Pick<BoundPluginSurfaceFacts, 'accountExecutionOrigin' | 'machineId' | 'supplyMachineIds' | 'rendererKind' | 'pluginId' | 'accountLifetime'>;
+
+/** Whether another person's computer supplied the code of the page these facts mount. */
+export function isMountedPluginPageForeign(facts: PluginPageOriginFacts): boolean {
+    return readForeignPluginPage(resolvePluginSurfacePageOrigin(facts), facts.accountLifetime?.scope) !== undefined;
+}
+
 /** Whose computer this mount's page comes from: the Account's own plugin selection, or the Machine that supplies it. */
-function resolvePluginSurfacePageOrigin(facts: BoundPluginSurfaceFacts): PluginSurfacePageOrigin {
+function resolvePluginSurfacePageOrigin(facts: PluginPageOriginFacts): PluginSurfacePageOrigin {
     if (facts.accountExecutionOrigin) return { kind: 'account' };
-    return { kind: 'machine', machineId: facts.machineId ?? null, hasOwnCode: () => mountsOwnPageCode(facts) };
+    return { kind: 'machine', machineId: facts.machineId ?? null,
+        get supplyMachineIds() { return facts.supplyMachineIds; }, hasOwnCode: () => mountsOwnPageCode(facts) };
 }
 
 /** A page placed on a computer still runs the App's or the Account's own version when that is what the host mounts. */
-function mountsOwnPageCode(facts: BoundPluginSurfaceFacts): boolean {
+function mountsOwnPageCode(facts: PluginPageOriginFacts): boolean {
     // Native code runs only when it is the person's own (`awaitOwnPluginCode`).
     if (facts.rendererKind === 'reactNative') return true;
     if (facts.rendererKind !== 'hostedWeb' || !facts.accountLifetime) return false;
@@ -726,7 +738,9 @@ function readMachineResourceBindingIdentity(facts: BoundPluginSurfaceFacts) {
 }
 
 function readMachineBindingsKey(facts: BoundPluginSurfaceFacts, identity = readMachineResourceBindingIdentity(facts)): string {
-    return stableJsonStringify([...identity, facts.resourceCapability?.readable === true, facts.resourceCapability?.dynamic === true]);
+    return stableJsonStringify([...identity, facts.resourceCapability?.readable === true, facts.resourceCapability?.dynamic === true,
+        // A page that turns out to be the person's own also reads their Account Resources.
+        isMountedPluginPageForeign(facts)]);
 }
 
 /** The mount still belongs to the Machine that supplied `origin`, whether that Machine is in reach or not. */
@@ -1181,6 +1195,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
 
     const callerBinding = resolvePluginSurfaceCallerBinding(input.facts);
     const callerPageOrigin = resolvePluginSurfacePageOrigin(input.facts);
+    const readForeignPage = () => readForeignPluginPage(callerPageOrigin, accountLifetime?.scope);
     // Addressing/occurrence are mount identity facts. Reachability is not: a
     // reconnect must make the existing facade capable again without replacing
     // its adapter or aborting an author-held signal.
@@ -1272,7 +1287,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         // Account Resources keep their own custody even in a daemon-origin mount.
         // A complete Account namespace retains custody, including known-empty.
         // Unknown Account coverage must not hide the selected Machine's census.
-        if (accountLifetime) {
+        // The person's own installation of the same plugin keeps its Account Resources to its own pages.
+        const foreignPage = readForeignPage();
+        if (accountLifetime && !foreignPage) {
             const accountProjection = readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection();
             const accountDeclarations = readCompletePluginUiResourceDeclarations(
                 accountProjection,
@@ -1285,8 +1302,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             input.facts.pluginId, daemon?.expectedOccurrenceId ?? facts.accountExecutionOrigin?.custodyId);
         // A Machine that is out of reach, or just back, has not answered yet. That withdraws nothing it declared before.
         if (declarations === undefined && isSameMachineSupply(facts, resourceBinding.origin)) return resourceBinding.declarations;
-        resourceBinding.declarations = declarations;
-        return declarations;
+        resourceBinding.declarations = declarations && foreignPage ? Object.fromEntries(Object.entries(declarations)
+            .filter(([, resource]) => resource.execution?.target !== 'account')) : declarations;
+        return resourceBinding.declarations;
     };
     const hasAccountResources = () => Object.values(readCompleteResourceDeclarations() ?? {})
         .some(resource => resource.pluginId === input.facts.pluginId && resource.execution?.target === 'account');
@@ -1593,7 +1611,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
             signal: mountLifetime.signal, isCurrent: isInteractionCurrent,
             isPageFromOwnComputer: () => isPluginPageFromOwnComputer(callerPageOrigin, accountLifetime?.scope),
-            readForeignPage: () => readForeignPluginPage(callerPageOrigin, accountLifetime?.scope),
+            readForeignPage,
             canManageActions,
             captureCurrentBinding: () => {
                 const authorityKey = readMachineAuthorityKey(readActionInputFacts());
@@ -1616,6 +1634,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     return approvalResultStore.getEntry(reference);
                 }
                 if (reference.hostRead !== 'telemetry.capture') return;
+                const readFrom = (targetMachineId: string) => {
+                    const foreignPage = readForeignPage();
+                    if (foreignPage && foreignPage.machineId !== targetMachineId) throw new PluginError({ code: 'permission_denied' });
+                    return createMachineServiceResourceEntry({ accountLifetime, reference, targetMachineId }).entry;
+                };
                 if (surfaceContext.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) {
                     const trend = projectTelemetryCaptureTrendDemandV1(reference);
                     if (!trend) return;
@@ -1626,8 +1649,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     return readDeploymentEnvironmentTelemetryRoute({ lifetime: accountLifetime, environmentId, signal }).then(route => {
                         if (!route.ok) throw new PluginError({ code: route.failure.code });
                         if (!route.value) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-                        return createMachineServiceResourceEntry({ accountLifetime, reference,
-                            targetMachineId: route.value.collectorMachineId }).entry;
+                        return readFrom(route.value.collectorMachineId);
                     });
                 }
                 if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1) return;
@@ -1637,8 +1659,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 if (!areServerProfileIdentifiersEquivalent(homeFamilyScope.serverId, workspace.serverId)) {
                     throw new PluginError({ code: 'plugin_resource_request_invalid' });
                 }
-                const targetMachineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
-                return createMachineServiceResourceEntry({ accountLifetime, reference, targetMachineId }).entry;
+                return readFrom(workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId);
             },
             async admit(reference, signal) {
                 const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal);
@@ -1928,6 +1949,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(binding?.watchResource ? { transport: binding.watchResource } : {}) } } : {}),
         ...(callerBinding ? { callerBinding } : {}),
         callerPageOrigin,
+        ...(binding?.mountedComposer ? { mountedComposer: binding.mountedComposer } : {}),
         ...(input.facts.resolveContributedAction
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),
@@ -2266,6 +2288,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         () => createBoundPluginSurfaceController({
             sideChat,
             facts: { ...facts, get machineDisplayName() { return machineDisplayNameRef.current; },
+                get supplyMachineIds() { return actionInputFactsRef.current.supplyMachineIds; },
                 get executionOriginSelectionKind() { return executionOriginSelectionKindRef.current; },
                 get executionOriginRefusal() { return executionOriginRefusalRef.current; },
                 get daemonConnectionFailure() { return daemonConnectionFailureRef.current; },
