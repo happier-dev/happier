@@ -20853,6 +20853,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 result: { accessToken: `${session.selection.profileId}-access`, credentialRevision: expectedCredentialRevision } } });
             expect(refreshConnectedServiceCredentialForRuntimeAuthBridge).toHaveBeenLastCalledWith(expect.objectContaining({
                 serviceId: session.serviceId, profileId: session.selection.profileId, expectedCredentialRevision,
+                refusedCredential: expect.objectContaining({ credentialRevision: expectedCredentialRevision }),
                 target: expect.objectContaining({ sessionId: session.sessionId }) }));
         }
     });

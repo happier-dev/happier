@@ -18,6 +18,7 @@ import { createConnectedServiceSessionAuthSwitchCore } from './runtimeAuth/conne
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from './sessionRuntimeAuthRefresh';
 import { resolveSharedStateRequiredSwitchContinuity } from './sessionAuthSwitch/sharedStateContinuity';
 import { applyConnectedServiceRefreshToSessions } from '../startup/connectedServiceRefreshSessionNotifications';
+import { computeConnectedServiceAccessTokenFingerprint } from './refresh/credentialFreshness/tokenFingerprint';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 
 function oauthResponse(accessToken: string) {
@@ -301,11 +302,13 @@ describe('registered Session native auth refresh through the canonical coordinat
                             acceptSettledCredentialRevision: context.acceptSettledCredentialRevision,
                             serviceId: requestedService, profileId: 'work',
                             expectedCredentialRevision: request.expectedCredentialRevision, refreshAttemptId: request.refreshAttemptId,
+                            ...(request.refusedCredential ? { refusedCredential: request.refusedCredential } : {}),
                         });
                     },
                 }) });
             const request = { sessionId: 'session', selection, refreshAttemptId: 'attempt-1', expectedCredentialRevision: h.firstRevision };
-            stubUndiciFetch(vi.fn().mockResolvedValueOnce(oauthResponse('access-new')).mockResolvedValueOnce(oauthResponse('access-next')));
+            const renewals = vi.fn().mockResolvedValueOnce(oauthResponse('access-new')).mockResolvedValueOnce(oauthResponse('access-next'));
+            stubUndiciFetch(renewals);
             const firstSettlement = { ok: true, result: { status: 'refreshed', result: {
                 credentialRevision: h.secondRevision, accessToken: 'access-new', providerAccountId: 'work',
             } } };
@@ -314,9 +317,14 @@ describe('registered Session native auth refresh through the canonical coordinat
             const root = materialized.env.CODEX_HOME;
             if (!root) throw new Error('Native home unavailable');
             expect(JSON.parse(await readFile(join(root, 'auth.json'), 'utf8'))).toMatchObject({ tokens: { access_token: 'access-new', refresh_token: '' } });
-            // Session callbacks may retain the launch revision (Claude SDK does); the registered
-            // Session owner forwards its adopted current revision for the next distinct attempt.
-            await expect(refresh({ ...request, refreshAttemptId: 'attempt-2' }))
+            // Another Session on this account renewed it meanwhile: a refusal of the replaced sign-in
+            // gets the current one instead of a second renewal.
+            await expect(refresh({ ...request, refreshAttemptId: 'attempt-replaced' })).resolves.toEqual(firstSettlement);
+            expect(renewals).toHaveBeenCalledTimes(1);
+            // Session callbacks may retain the launch revision (Claude SDK does), so the refused
+            // token decides whether the current sign-in itself was refused.
+            await expect(refresh({ ...request, refreshAttemptId: 'attempt-2',
+                failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-new') }))
                 .resolves.toEqual({ ok: true, result: { status: 'refreshed', result: {
                     credentialRevision: h.thirdRevision, accessToken: 'access-next', providerAccountId: 'work',
                 } } });
@@ -324,6 +332,20 @@ describe('registered Session native auth refresh through the canonical coordinat
             expect(JSON.parse(auth)).toMatchObject({ tokens: { access_token: 'access-next', refresh_token: '' } });
             expect(auth).not.toContain('refresh-private');
             expect(registerSessionTranscriptSecrets).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session' }));
+            // The account was renewed on another computer and this Session hasn't heard of it yet.
+            const { metadata } = await h.readCredential();
+            const elsewhere = await h.mutateCredential({ token: h.credentials.token, mutation: { ref: h.account, authenticationModeId: 'oauth',
+                expectedCredentialRevision: h.thirdRevision, expectedConfigurationRevision: null, metadata,
+                content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+                    payload: { v: 1, values: { accessToken: 'access-elsewhere', refreshToken: 'refresh-elsewhere',
+                        idToken: 'test-id', providerAccountId: 'work', expiresAtMs: String(h.now + 3_600_000) } },
+                    randomBytes: length => new Uint8Array(length) }) } });
+            await expect(refresh({ ...request, refreshAttemptId: 'attempt-3',
+                failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-next') }))
+                .resolves.toEqual({ ok: true, result: { status: 'refreshed', result: {
+                    credentialRevision: elsewhere.credentialRevision, accessToken: 'access-elsewhere', providerAccountId: 'work',
+                } } });
+            expect(renewals).toHaveBeenCalledTimes(2);
         } finally {
             lease.dispose();
             await materialized?.cleanupOnExit?.();

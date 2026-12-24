@@ -10583,6 +10583,7 @@ export async function startDaemonSessionControlRuntime(
                         ? selection.profileId
                         : selection.activeProfileId,
                     expectedCredentialRevision,
+                    ...(request.refusedCredential ? { refusedCredential: request.refusedCredential } : {}),
                     refreshAttemptId,
                     authority: request.runId
                       ? context.authority

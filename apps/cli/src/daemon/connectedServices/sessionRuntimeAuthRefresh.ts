@@ -180,6 +180,9 @@ export async function refreshConnectedServiceRuntimeAuthForTarget(input: Readonl
           ? {}
           : { failingAccessTokenFingerprint: request.failingAccessTokenFingerprint }),
         expectedCredentialRevision: 'runId' in input.scope ? request.expectedCredentialRevision : current.credentialRevision,
+        // The renewal owner hands out the current sign-in when the refused one was already replaced.
+        refusedCredential: { credentialRevision: request.expectedCredentialRevision,
+          accessTokenFingerprint: request.failingAccessTokenFingerprint },
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         forceRefresh: true,
       }, { target, authority: input.authority ?? target, isCurrent: input.isCurrent,

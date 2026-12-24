@@ -96,7 +96,7 @@ import {
 } from './refreshQualifiedConnectedAccount';
 import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { hasActiveConnectedServiceAuthSwitch, runOutsideConnectedServiceAuthSwitch } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
-import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
+import type { ConnectedServiceDaemonAuthBridgeRefreshResult, RefusedRuntimeCredential } from '../daemonAuthBridgeTypes';
 import { runtimeTargetOwnsConnectedServiceRuntimeAuthRefreshSelection } from '../runtimeAuthRefreshAuthorization';
 import {
   boundConnectedServiceMaterializationDiagnosticValue,
@@ -282,12 +282,6 @@ export type ConnectedServiceCredentialRefreshResult = Readonly<{
   credentialRevision?: ConnectedServiceCredentialRevisionV1;
   /** The stored credential already replaced the refused one: nothing was renewed or distributed. */
   adoptedCurrent?: true;
-}>;
-
-/** What a runtime knows about the credential its provider refused. */
-type RefusedRuntimeCredential = Readonly<{
-  credentialRevision?: string | null;
-  accessTokenFingerprint?: string | null;
 }>;
 
 export type QualifiedConnectedAccountSpawnPreflightResult = Readonly<{
@@ -1573,6 +1567,7 @@ export class ConnectedServiceRefreshCoordinator {
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
+    refusedCredential?: RefusedRuntimeCredential;
     refreshAttemptId: string;
     authority: object;
   }>): Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> {
@@ -1641,18 +1636,25 @@ export class ConnectedServiceRefreshCoordinator {
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
+    refusedCredential?: RefusedRuntimeCredential;
   }>, binding: BoundProfile): Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> {
     const unavailable = { status: 'unavailable' as const, reason: 'connected_service_runtime_auth_target_unavailable' };
     let target = input.target;
     const targetIsCurrent = () => input.isCurrent() && this.runtimeRegistry.listTargets().includes(target);
     const result = await this.refreshOauthBinding(binding, this.params.now(), {
       force: true, reason: 'provider_auth_bridge', expectedCredentialRevision: input.expectedCredentialRevision,
+      ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
     });
     if (result.status !== 'refreshed' || !result.credentialRevision) {
       if (!targetIsCurrent()) return unavailable;
       throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
     }
-    const distribution = this.lastRefreshedDistributionByKey.get(bindingKey(binding));
+    // An adopted sign-in was handed out when it was renewed; this target may have missed it.
+    // Its Agent gets the token as this answer, so nobody needs to be notified.
+    const distribution = result.adoptedCurrent
+      ? await this.rematerializeTargetsForBindingDetailed(binding, undefined, this.runtimeRegistry.listRefreshTargets()
+        .filter((candidate) => candidate.pid === input.target.pid && candidate.materializationKey === input.target.materializationKey))
+      : this.lastRefreshedDistributionByKey.get(bindingKey(binding));
     const exactMaterialized = distribution?.rematerializedTargets.some((target) => {
       const selection = target.childSelectionsByServiceId?.get(input.serviceId);
       return selection && runtimeTargetOwnsConnectedServiceRuntimeAuthRefreshSelection({ target: input.target, selection })
@@ -3147,7 +3149,11 @@ export class ConnectedServiceRefreshCoordinator {
       options.expectedCredentialRevision
       && source.credentialRevision !== options.expectedCredentialRevision
     ) {
-      throw new Error('connected_service_credential_revision_mismatch');
+      // Another computer may have replaced the refused sign-in before this one heard of it.
+      if (!options.refusedCredential || !storedCredentialReplacedRefused(source, options.refusedCredential)) {
+        throw new Error('connected_service_credential_revision_mismatch');
+      }
+      options = { ...options, expectedCredentialRevision: source.credentialRevision };
     }
 
     if (source.record.kind !== 'oauth') {

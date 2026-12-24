@@ -1,6 +1,12 @@
 import type { ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
 
+/** What a runtime knows about the credential its provider refused. */
+export type RefusedRuntimeCredential = Readonly<{
+  credentialRevision?: string | null;
+  accessTokenFingerprint?: string | null;
+}>;
+
 export type ConnectedServiceDaemonAuthBridgeRefreshRequest = Readonly<{
   sessionId?: string;
   runId?: string;
@@ -8,6 +14,7 @@ export type ConnectedServiceDaemonAuthBridgeRefreshRequest = Readonly<{
   selection: unknown;
   forceRefresh: boolean;
   expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+  refusedCredential?: RefusedRuntimeCredential;
 }> & Readonly<Record<string, unknown>>;
 
 export type ConnectedServiceDaemonAuthBridgeRefreshResult = Readonly<

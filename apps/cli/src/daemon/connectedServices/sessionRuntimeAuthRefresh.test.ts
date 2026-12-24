@@ -139,6 +139,7 @@ describe('createSessionConnectedServiceRuntimeAuthRefreshHandler', () => {
       failingAccessTokenFingerprint: 'sha256:failed',
       expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       reason: 'chatgpt_auth_tokens_refresh',
+      refusedCredential: { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', accessTokenFingerprint: 'sha256:failed' },
       forceRefresh: true,
     }, expect.anything());
   });
