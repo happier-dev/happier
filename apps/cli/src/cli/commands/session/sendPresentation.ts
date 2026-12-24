@@ -102,9 +102,12 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     // The turn's classified issue carries the person-facing reason (billing, a sign-in, …).
     const reason = status === 'failed' ? readString(readRecord(result.runtimeIssueV1).sanitizedPreview) : null;
     const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
+    const needsTakeover = cause === 'takeover_required';
     return {
-      errorCode: code,
-      errorMessage: cause === 'execution_run_not_running'
+      errorCode: needsTakeover ? cause : code,
+      errorMessage: needsTakeover
+        ? 'Your message was not sent. This conversation was started outside Happier: take it over in the app first, then send it again.'
+        : cause === 'execution_run_not_running'
         ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
         : startFailure
         ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`

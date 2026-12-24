@@ -773,6 +773,29 @@ describe('happier session send truthfulness over the canonical admission status'
     expect(process.exitCode).toBe(1);
   });
 
+  it('says that a conversation begun outside must be taken over first, and returns that cause', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const result = { status: 'rejected', code: 'session_input_target_unavailable', failureCause: {
+      phase: 'session.message.target_takeover', errorClass: 'Error', errorCode: 'takeover_required', httpStatus: null } };
+    execute.mockResolvedValueOnce({ ok: true, result }).mockResolvedValueOnce({ ok: true, result });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'hello'], credentials);
+    } finally {
+      text.restore();
+    }
+    expect(text.text()).toMatch(/take it over/i);
+    expect(text.text()).toMatch(/not sent/i);
+    expect(text.text()).not.toContain('session_input_target_unavailable');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'hello', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'takeover_required', details: { status: 'rejected' } } });
+    } finally {
+      output.restore();
+    }
+  });
+
   it('keeps alreadyAccepted as a delivered send', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'alreadyAccepted', localId: 'local-1' } });

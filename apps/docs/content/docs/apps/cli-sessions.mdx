@@ -564,6 +564,9 @@ The pending queue is keyed by `localId`, so a retry rejoins the same durable inp
 queueing a second message. `happier session create` has the same property through
 `--spawn-attempt-id <id> --resume-spawn-attempt`.
 
+In 0.3 development, a message to a conversation that was started outside Happier is refused with
+`takeover_required`: take it over in the app first, then send the message.
+
 If the message was accepted but its Session could not start, the command says that the message is
 waiting and why the start failed. Don't send it again: it stays with the Session. With `--json`,
 `data.startFailure` holds the reason.
