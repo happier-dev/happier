@@ -7,7 +7,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
@@ -345,7 +345,7 @@ it.each([
 it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migration through Environment Settings and its real Action (%s)', async mode => {
   let boundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   const writes: unknown[] = [];
-  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${(mode === 'plain' ? 'd' : 'b').repeat(32)}`,
+  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${(mode === 'plain' ? 'd9' : 'b9').repeat(16)}`,
     handleRequest: async (path, init) => path.startsWith('/v1/deployments/environments/')
       ? Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) })
       : boundary?.handle(new URL(path, context.endpointUrl), init) ?? null });
@@ -617,8 +617,10 @@ it.each([true, false])('opens configured Backups with Database route available: 
       if (path === `/v1/deployments/environments/${environmentId}`) {
         return Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) });
       }
-      if (path === '/v3/automations/query') {
-        return Response.json({ automations: [], nextCursor: null });
+      // The hosted Workflow details ask the same route with a query string.
+      if (path.split('?', 1)[0] === '/v3/automations/query') {
+        const watchers = AutomationSavedHealthWatchersRequestV1Schema.safeParse(JSON.parse(String(init?.body)));
+        return Response.json(watchers.success ? { savedHealthWatchers: [], nextCursor: null } : { automations: [], nextCursor: null });
       }
       return historyBoundary?.handle(new URL(path, context.endpointUrl), init) ?? null;
     } });
@@ -650,7 +652,7 @@ it.each([true, false])('opens configured Backups with Database route available: 
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={hasDatabasePage ? openDatabase : null}
     /></ModalProvider>);
     try {
-      await vi.waitFor(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
+      await waitForHomeGovernance(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
       if (hasDatabasePage) {
         await screen.pressByTestIdAsync(`${section}.database.postgres`);
         expect(openDatabase).toHaveBeenCalledWith('postgres');

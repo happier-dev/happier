@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -61,7 +62,7 @@ describe('Project deployment defaults', () => {
         const baseline = settingsParse({ deploymentDefaultsV1: { buildMachineId: 'account-builder', controllerMachineId: 'account-controller', retainPreviousDeployments: 7 },
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } } });
         const account = await createSecretSettingsTestHarness({ mode, serverIdentityId, settings: baseline, handleRequest: async (path, init) => {
-            if (path.startsWith('/v1/deployments/environments')) return Response.json({ ok: true, items: [], nextCursor: null });
+            if (path.startsWith('/v1/deployments/environments')) return Response.json({ ok: true, items: [], nextCursor: null, artifacts: [] });
             if (path.startsWith('/v1/projects/sources/source-app')) {
                 if (new URL(path, 'https://test.invalid').searchParams.get('serverId') !== serverIdentityId)
                     return Response.json({ ok: false, error: 'source_unavailable' }, { status: 404 });
@@ -91,7 +92,7 @@ describe('Project deployment defaults', () => {
             const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentsView controller={controller} lifetime={context.accountLifetime}
                 sourceId="source-app" serverId={account.scope.serverId} accountId={account.scope.accountId}
                 demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
-            await vi.waitFor(() => expect(screen.findByTestId('project-deployments.empty')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.empty')).not.toBeNull());
             expect(screen.findByTestId('project-deployments.empty.settings')).not.toBeNull();
             await screen.pressByTestIdAsync('project-deployments.empty.settings');
             const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;

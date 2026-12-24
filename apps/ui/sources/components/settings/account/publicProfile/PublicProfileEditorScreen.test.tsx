@@ -10,6 +10,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadResponse } from '@happier-dev/protocol/scm';
 import { buildWidgetSurfaceArtifactIdV1 } from '@happier-dev/protocol/widgets';
 import { UsageCrew, UsagePeriodSummaryBody } from '@happier-dev/plugin-ui/presentation';
 
@@ -17,7 +18,8 @@ import { standardCleanup } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -75,7 +77,7 @@ afterEach(async () => {
 });
 
 async function openEditor(published: boolean, usage?: Readonly<{ eventCount: number;
-  work?: Readonly<{ branch: Promise<unknown>; pullRequests: Promise<unknown> }> }>, lifecycle = false,
+  work?: Promise<ScmWorkEvidenceReadResponse> }>, lifecycle = false,
   publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1) {
   const startMs = Date.parse('2026-10-20T00:00:00Z');
   const endMs = startMs + 86_400_000;
@@ -161,7 +163,8 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
   if (usage) {
     const session = createPlainSessionWithDisplayRecordFixture({
       id: 'profile-work', createdAt: startMs, updatedAt: endMs, seq: 1, active: false, activeAt: endMs,
-      metadataVersion: 1, agentStateVersion: 1, metadata: { path: '/profile-work', host: 'profile-host' },
+      metadataVersion: 1, agentStateVersion: 1,
+      metadata: { path: '/profile-work', host: 'profile-host', ...(usage.work ? { machineId: 'profile-machine' } : {}) },
     });
     const turns = { v: 1, sessionId: 'profile-work', updatedAt: endMs,
       turns: [{ turnId: 'profile-turn', agentId: 'codex', status: 'completed', startedAt: startMs + 100, terminalAt: startMs + 600, updatedAt: startMs + 600 }] };
@@ -182,9 +185,8 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
     storage.getState().applySessions([createSessionFixture({ id: 'profile-work', active: false, serverId, createdAt: startMs, updatedAt: endMs, activeAt: endMs,
       metadataLayoutVersion: 1, metadata: { path: '/profile-work', host: 'profile-host' },
       ownerMetadataView: { machineId: 'profile-machine', path: '/profile-work', host: 'profile-host' } })]);
-    storage.getState().applyMachines([createMachineFixture({ id: 'profile-machine' })]);
-    scmTransport.mockImplementation(async (request: { method: string }) => request.method === RPC_METHODS.SCM_BRANCH_LIST
-      ? usage.work!.branch : usage.work!.pullRequests);
+    await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createMachineFixture({ id: 'profile-machine', activeAt: Date.now() })]);
+    scmTransport.mockImplementation(async () => usage.work);
     vi.spyOn(machineRpcBoundary, 'machineRpcWithServerScope').mockImplementation(scmTransport);
   }
   const writes: unknown[] = [];
@@ -340,23 +342,22 @@ it('keeps open owner pages quiet for Usage and settings changes, then reads once
   } finally { await settings.unmount(); await screen.unmount(); }
 });
 
-it('settles the shared preview after a requested Work branch proves unsupported without acquiring held PR evidence', async () => {
-  const branch = createDeferred<unknown>();
-  const pullRequests = createDeferred<unknown>();
-  const { screen, deliveries } = await openEditor(false, { eventCount: 1,
-    work: { branch: branch.promise, pullRequests: pullRequests.promise } });
+it('settles the shared preview once the one Work read says the folder has no repository', async () => {
+  const work = createDeferred<ScmWorkEvidenceReadResponse>();
+  const noRepository = ScmWorkEvidenceReadResponseSchema.parse({ sessions: [{ sessionId: 'profile-work', status: 'unsupported', evidence: [], branchEvidence: [] }] });
+  const { screen, deliveries } = await openEditor(false, { eventCount: 1, work: work.promise });
   const view = () => screen.findAll(node => node.type === PublicProfileEditor)[0]?.props.ownerView;
   try {
-    await vi.waitFor(() => expect(scmTransport).toHaveBeenCalledTimes(1));
+    await waitForHomeGovernance(() => expect(scmTransport).toHaveBeenCalledTimes(1));
     expect(view()).toBeNull();
-    branch.resolve({ success: false, errorCode: 'NOT_REPOSITORY' });
+    work.resolve(noRepository);
     await vi.waitFor(() => expect(view()?.snapshot.facts).toMatchObject({ tokens: 10, activeDays: 1 }));
     expect(view()?.snapshot.fieldCoverage.mergedPrs.status).toBe('unavailable');
-    expect(scmTransport.mock.calls.every(([request]) => request.method === RPC_METHODS.SCM_BRANCH_LIST)).toBe(true);
+    // Branch and pull-request evidence share this read; nothing asks the Machine again.
+    expect(scmTransport.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.SCM_WORK_EVIDENCE_READ]);
     expect(deliveries).toHaveLength(1);
   } finally {
-    branch.resolve({ success: false, errorCode: 'NOT_REPOSITORY' });
-    pullRequests.resolve({ success: false, errorCode: 'NOT_REPOSITORY' });
+    work.resolve(noRepository);
     await screen.unmount();
   }
 });
@@ -421,9 +422,9 @@ it('first Publish retains its exact prepared copy after the selected page source
   try {
     const profileCosts = () => ({
       ownerReads: harness.requests.filter(request => request.path === '/v1/account/public-profile' && request.method === 'GET').length,
-      usageReads: harness.requests.filter(request => request.path === '/v2/usage/query-batch' && request.method === 'POST').length,
+      usageReads: harness.requests.filter(request => request.path.split('?')[0] === '/v2/usage/query-batch' && request.method === 'POST').length,
     });
-    await vi.waitFor(() => expect(profileCosts().usageReads).toBe(1));
+    await waitForHomeGovernance(() => expect(profileCosts().usageReads).toBe(1));
     console.info('profile-preparation-cost', { phase: 'editor-ready', ...profileCosts() });
     await vi.waitFor(() => expect(screen.findAll(node => node.type === PublicProfileEditor)[0]?.props.ownerView?.snapshot).toBeDefined());
     // A later Home change advances shared Usage; Review keeps the preview this editor admitted.
