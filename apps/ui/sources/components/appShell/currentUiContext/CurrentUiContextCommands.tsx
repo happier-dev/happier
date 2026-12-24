@@ -390,7 +390,7 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
         const execute: CurrentUiContextMountedCommandExecution['execute'] = (actionId, actionInput) => origin
             ? origin.execute(execution, actionId, actionInput)
             : execution.execute(actionId, actionInput);
-        const result = await executeMountedCurrentUiContextCommand({ reader, command, execute, input });
+        const result = await executeMountedCurrentUiContextCommand({ reader, command, execute, input, pressedByPerson: !origin });
         if (state.presentFailure && !callerContext && !invocation && composition.isCurrent()) {
             presentActionExecutionResult(result);
         }

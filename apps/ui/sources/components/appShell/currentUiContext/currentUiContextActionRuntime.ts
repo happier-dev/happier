@@ -47,6 +47,8 @@ export async function executeMountedCurrentUiContextCommand(input: Readonly<{
     reader: CurrentUiContextReader | null;
     command: CurrentUiContextMountedCommand | undefined;
     input?: PluginUiJsonValueV1;
+    /** The person's own press on the mounted control. An open details tab holds the current area for agents only. */
+    pressedByPerson?: boolean;
     execute(actionId: 'ui.current_context.read' | 'ui.current_context.command.invoke', input: unknown): Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
     const unavailable = (): ActionExecuteResult => ({ ok: false, errorCode: 'unsupported_action', error: 'current_ui_command_unavailable' });
@@ -59,6 +61,10 @@ export async function executeMountedCurrentUiContextCommand(input: Readonly<{
         const resolved = input.reader?.resolveCurrentUiCommand(candidate.id);
         return resolved != null && resolved.command === input.command && !resolved.retirementSignal.aborted;
     });
+    if (!descriptor && input.pressedByPerson && snapshot.data.navigation.area === 'workspace' && input.command.kind === 'hostLocal') {
+        return projectCurrentUiContextActionOutcome(await input.command.invoke({ signal: new AbortController().signal, input: input.input,
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }));
+    }
     return descriptor ? input.execute('ui.current_context.command.invoke', { commandId: descriptor.id,
         ...(input.input === undefined ? {} : { input: input.input }) }) : unavailable();
 }
