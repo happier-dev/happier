@@ -4838,25 +4838,28 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const managedEnrollmentWaiterRef = React.useRef<Readonly<{
         machineId: string;
         asleep?: boolean;
-        resolve: () => void;
+        joinedEarlier?: boolean;
+        resolve: (settled?: 'away') => void;
         reject: (error: Error) => void;
         dispose: () => void;
     }> | null>(null);
     const settleManagedEnrollmentWaiter = () => {
         const waiter = managedEnrollmentWaiterRef.current;
-        if (!waiter || selectedMachine?.id !== waiter.machineId || !waiter.asleep && (!projectionCurrent
-            || effectiveAgentPluginSettingsReadiness?.ready === false)) return;
+        if (!waiter || selectedMachine?.id !== waiter.machineId) return;
+        // A computer that only just joined comes online by itself; one from an earlier start may be away until a start wakes it.
+        const away = waiter.asleep || waiter.joinedEarlier && selectedMachineReachability === 'unreachable';
+        if (!away && (!projectionCurrent || effectiveAgentPluginSettingsReadiness?.ready === false)) return;
         managedEnrollmentWaiterRef.current = null;
         waiter.dispose();
-        waiter.resolve();
+        waiter.resolve(away ? 'away' : undefined);
     };
     const settleManagedEnrollmentWaiterRef = React.useRef(settleManagedEnrollmentWaiter);
     settleManagedEnrollmentWaiterRef.current = settleManagedEnrollmentWaiter;
-    const onManagedMachineEnrolled = React.useCallback((machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean }>) => {
+    const onManagedMachineEnrolled = React.useCallback((machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean; joinedEarlier?: boolean }>) => {
         if (signal.aborted) return Promise.reject(new Error('managed_creation_retired'));
         adoptManagedMachineTarget(machineId);
         if (options?.waitForAgent === false) return Promise.resolve();
-        return new Promise<void>((resolve, reject) => {
+        return new Promise<'away' | void>((resolve, reject) => {
             const onAbort = () => {
                 const waiter = managedEnrollmentWaiterRef.current;
                 if (waiter?.machineId !== machineId) return;
@@ -4866,7 +4869,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             };
             signal.addEventListener('abort', onAbort, { once: true });
             managedEnrollmentWaiterRef.current = {
-                machineId, asleep: options?.asleep, resolve, reject,
+                machineId, asleep: options?.asleep, joinedEarlier: options?.joinedEarlier, resolve, reject,
                 dispose: () => signal.removeEventListener('abort', onAbort),
             };
             // On a second Send the computer is chosen and read already, and then nothing changes any more.
@@ -4875,7 +4878,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [adoptManagedMachineTarget]);
     React.useEffect(() => {
         settleManagedEnrollmentWaiterRef.current();
-    }, [selectedMachine, projectionCurrent, effectiveAgentPluginSettingsReadiness]);
+    }, [selectedMachine, selectedMachineReachability, projectionCurrent, effectiveAgentPluginSettingsReadiness]);
     React.useEffect(() => () => {
         const waiter = managedEnrollmentWaiterRef.current;
         managedEnrollmentWaiterRef.current = null;

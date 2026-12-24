@@ -483,7 +483,7 @@ export function useCreateNewSession(params: Readonly<{
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
     /** Session continuation waits for the enrolled Agent; Machine-only creation just adopts the target. */
     /** `asleep`: its Agents can't be read before the start wakes it, so only the selection is waited for. */
-    onManagedMachineEnrolled?: (machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean }>) => Promise<void>;
+    onManagedMachineEnrolled?: (machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean; joinedEarlier?: boolean }>) => Promise<'away' | void>;
     onManagedMachineDeleteRequested?: () => void;
 
     setIsCreating: (v: boolean) => void;
@@ -1329,14 +1329,17 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 const asleep = resolveManagedMachineRuntimeV1(result.machine, result.machine.enrolledMachineId).state !== null;
-                await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal, { asleep });
+                const away = await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal,
+                    { asleep, joinedEarlier: startsOnly !== null }) === 'away';
                 const enrolled = latestParamsRef.current;
                 if (!isCurrent() || enrolled.selectedMachineId !== result.machine.enrolledMachineId
-                    || enrolled.selectedMachine?.id !== result.machine.enrolledMachineId || !asleep && !enrolled.daemonMergedProjectionInputs) {
+                    || enrolled.selectedMachine?.id !== result.machine.enrolledMachineId || !asleep && !away && !enrolled.daemonMergedProjectionInputs) {
                     progress({ kind: 'failed', code: 'enrolled_target_not_ready' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
+                // Not ready: the Home looks at it and wakes it for this start, or says why it can't.
+                if (asleep || away) progress({ kind: 'idle' });
                 // The submitted authoring values stay in ordinary custody; only
                 // the actual enrolled Machine's runtime observations are refreshed.
                 current = { ...submitted,

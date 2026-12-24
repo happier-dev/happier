@@ -963,7 +963,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'prewarm-send', 'prewarm-response-lost'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
+    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('FIX30-COMPOSER-START', { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture, flushHookEffects } = await import('@/dev/testkit');
@@ -1029,7 +1029,7 @@ describe('multi-Home Session creation composition', () => {
             requesterInvocation: 'optional',
             execute: input => {
                 spawned.push(input);
-                if (intent === 'start-refused' && spawned.length <= 2) return { type: 'error', code: 'target_unavailable', retryable: false };
+                if (intent.startsWith('start-refused') && spawned.length <= 2) return { type: 'error', code: 'target_unavailable', retryable: false };
                 return { type: 'success', disposition: 'created', sessionId: 'FIX30-session',
                     executionTarget: { serverId: homeA.serverIdentityId, machineId: guest.id },
                     organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'FIX30-input' } };
@@ -1037,7 +1037,7 @@ describe('multi-Home Session creation composition', () => {
         });
         const guestRow = { ...createPlainMachineRowFixture({ id: guest.id, accountId: 'account-a', machine: guest }),
             installationId: spawnHttp.machine.installationId, installationPublicKey: spawnHttp.machine.installationPublicKey };
-        const managed = ManagedMachineV1Schema.parse({ id: 'FIX30-paid', homeId: homeA.serverIdentityId, controller,
+        let managed = ManagedMachineV1Schema.parse({ id: 'FIX30-paid', homeId: homeA.serverIdentityId, controller,
             custodianAccountId: 'account-a', launch: selection.receipt.launch, allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
             creationState: 'active', enrolledMachineId: guest.id, desired: 'start', desiredWhen: 'now', intentRevision: 1,
@@ -1092,6 +1092,7 @@ describe('multi-Home Session creation composition', () => {
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         routeBoundary.params = { spawnServerId: homeAScopeId, directory: '/workspace/project' };
         let hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        const refusesStart = intent.startsWith('start-refused');
         try {
             const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
             await act(async () => {
@@ -1133,7 +1134,7 @@ describe('multi-Home Session creation composition', () => {
                         });
                     } else {
                         picker().props.onSelectManagedMachine?.(selection, prewarms ? { prewarmAccountId: 'account-a' }
-                            : intent === 'send' || intent === 'cancel-start' || intent === 'start-refused' ? { send: true } : undefined);
+                            : intent === 'send' || intent === 'cancel-start' || refusesStart ? { send: true } : undefined);
                         if (intent === 'cancel') hook.getCurrent().managedMachineDraft?.cancel?.();
                     }
                 });
@@ -1203,8 +1204,29 @@ describe('multi-Home Session creation composition', () => {
                 organizationPlacement: { sectionId: null, tagIds: ['ordinary-managed-label', 'managed-space-tag'] },
             });
             await flushHookEffects();
-            if (intent === 'start-refused') {
+            if (refusesStart) {
                 await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledTimes(1));
+                if (intent !== 'start-refused') {
+                    // Stopped or asleep through Happier, the Home knows it. Stopped at its Provider, it still believes that the
+                    // computer runs, and only a start makes it look.
+                    if (intent === 'start-refused-then-stopped') managed = { ...managed, desired: 'stop', observation: { ...managed.observation!, power: 'stopped' } };
+                    if (intent === 'start-refused-then-sleeping') managed = { ...managed, desired: 'suspend', observation: { ...managed.observation!, power: 'suspended' } };
+                    await hook.unmount();
+                    guestRow.active = false;
+                    guestRow.activeAt = 1;
+                    hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+                    machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [{ ...guest, active: false, activeAt: 1 }]);
+                    await act(async () => { await sync.refreshMachinesThrottled({ staleMs: 0 }); });
+                    // Its Agents can't be read, so the person agrees to the install once more.
+                    modalBoundary.confirm.mockResolvedValueOnce(true);
+                    await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+                    await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 5000 });
+                    expect(spawned[1]).toMatchObject({ executionTarget: { machineId: guest.id } });
+                    await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledTimes(2));
+                    expect(hook.getCurrent().managedMachineDraft?.progress).not.toMatchObject({ kind: 'ready' });
+                    expect(acquisitions).toHaveLength(1);
+                    return;
+                }
                 // Pressed again on the same page: the computer is already chosen and read.
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
                 await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 5000 });
