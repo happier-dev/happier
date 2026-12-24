@@ -1,6 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -50,6 +50,8 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
 }
+
+type AuthoredStructuredInput = Extract<Parameters<SessionMessageDelivery>[0]['authoredInput'], { message: string }>['structuredInput'];
 
 export const preparedSessionMessageTarget = Symbol('preparedSessionMessageTarget');
 export type SessionMessageTargetContext = ActionExecutorContext & {
@@ -207,7 +209,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
           ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
       // The Session takes the person's files; the message then names each by the handle it got for it.
-      const uploadFiles = async (executionMachineId: string, structuredInput: RawIngressStructuredInputV1 | undefined) => {
+      const uploadFiles = async (executionMachineId: string, structuredInput: AuthoredStructuredInput) => {
         const files = composerSubmission?.legacyAttachments;
         if (!files) return null;
         if (!localId) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -334,9 +336,11 @@ export function createSessionMessageDelivery(params: Readonly<{
           { ...context, ...(signal ? { signal } : {}) });
         if (refused) return refused;
       }
-      const files = 'message' in input ? await uploadFiles(machineId, input.structuredInput) : null;
-      if (files && !('message' in files)) return files;
-      if (files) input = { ...input, ...files };
+      if ('message' in input) {
+        const files = await uploadFiles(machineId, input.structuredInput);
+        if (files && !('message' in files)) return files;
+        if (files) input = { ...input, ...files };
+      }
       let preparedAttachments: Awaited<ReturnType<typeof import('@/sync/domains/transfers/ops/prepareTargetComposerAttachments').prepareTargetComposerAttachments>> = null;
       if (composerSubmission && 'message' in input && input.structuredInput?.composerAttachments?.length) {
         if (!localId || !composerSubmission.isCurrent() || signal?.aborted) {
