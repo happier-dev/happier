@@ -244,7 +244,7 @@ describe('semantic database Action runtime', () => {
             expect(invocation.signal.aborted).toBe(false);
             failDelivery();
             expect(await action).toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available' } });
-            expect(warnings).toEqual([{ code: 'action_failed' }]);
+            expect(warnings).toEqual([{ code: 'plugin_service_unavailable' }]);
         } finally { failDelivery(); await action.catch(() => {}); await kit.dispose(); await native.dispose(); }
     });
     it('connects privately using a Saved Secret ref and removes only the connection', async () => {

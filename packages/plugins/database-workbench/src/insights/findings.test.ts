@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import {
     DatabaseFindingsListResultV1Schema,
@@ -261,7 +261,7 @@ describe('selected native finding identity', () => {
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger } });
         const page = { rows: 20, offset: 0 };
-        const selection = group === 'statements' ? { page, order: 'totalTime' } : group === 'activity' ? { page } : { schema: 'public', page };
+        const selection: JsonValue = group === 'statements' ? { page, order: 'totalTime' } : group === 'activity' ? { page } : { schema: 'public', page };
         try {
             const list = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(
                 databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1),

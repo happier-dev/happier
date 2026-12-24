@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { DatabaseOperationResultV1Schema, DatabaseTargetsListInputV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_ACCESS_SET_ACTION_ID_V1,
@@ -308,7 +309,7 @@ it('says an empty schema has no tables instead of leaving its name bare', async 
     deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'app' } as const;
   const connected: DatabaseDescriptorV1 = { ...descriptor, target, label: 'app' };
   const daemon = daemonAnswers([connected]);
-  const executeAction = vi.fn<typeof daemon>(request => {
+  const executeAction = vi.fn((request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
     if (request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
       return Promise.resolve({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
     }
@@ -401,8 +402,8 @@ it('shows provider estimates and billed cost and reports when waiting stops', as
   const preview = 'provider-issued-preview';
   const cancellation = 'BigQuery accepted the cancellation request. The job may still be running.';
   let runs = 0;
-  const pendingExecution = Promise.withResolvers<AbortSignal>();
-  const finishCancellation = Promise.withResolvers<void>();
+  const pendingExecution = createDeferred<AbortSignal>();
+  const finishCancellation = createDeferred<void>();
   const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
     const pricing = (request.input as { pricing?: { kind?: string } })?.pricing;
     if (pricing?.kind === 'estimate') return { ok: true, result: {
@@ -1007,7 +1008,7 @@ describe('Database workbench surfaces', () => {
       surface: context => {
         mountedHost = context.hostApi;
         return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
-          presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench }}>
+          presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null, databaseWorkbench }}>
           {renderPage(reconnect ? { ...context, hostApi: { ...context.hostApi, watchResource: watchMount } } : context)}
         </PluginUiHostPresentationScope>;
       },
