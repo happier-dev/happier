@@ -14,7 +14,7 @@ import {
 
 it('reviews the connection name without exposing its Saved Secret reference', () => {
   expect(databaseActionMetadata[DATABASE_TARGETS_CONNECT_ACTION_ID_V1].confirmation?.inputFields)
-    .toEqual([{ path: 'label', title: 'Connection name' }]);
+    .toMatchObject([{ path: 'label', title: { fallback: 'Connection name' } }]);
 });
 
 describe('the question before a database change', () => {

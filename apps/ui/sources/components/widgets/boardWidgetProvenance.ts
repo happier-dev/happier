@@ -87,7 +87,7 @@ export function resolveBoardWidgetProvenance(
     // technology keeps the qualified plugin id so they stay distinguishable.
     const duplicateDisplayName = Object.entries(projection?.installedPackagesById ?? {}).some((
         [pluginId, entry],
-    ) => pluginId !== surface.pluginId && entry.displayName.trim() === pluginName);
+    ) => pluginId !== surface.pluginId && entry.displayName.trim() === installed?.displayName.trim());
     return provenance(
         pluginName,
         duplicateDisplayName

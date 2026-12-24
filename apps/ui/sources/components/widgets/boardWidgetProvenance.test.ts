@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
@@ -6,6 +6,7 @@ import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board'
 
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { WIDGET_ROLE } from '@/sync/domains/plugins/ui/widgetContract';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
 import { resolveBoardWidgetProvenance } from './boardWidgetProvenance';
 
@@ -65,6 +66,8 @@ const installedSource: SessionSurfaceItemV1['source'] = {
 };
 
 describe('Session widget provenance', () => {
+    afterEach(() => setPreferredLanguageFromSettings('en'));
+
     it('says what an agent visual is: a chart or a table reads as such, a note stays a note', () => {
         const declarative = (root: unknown) => ({ kind: 'declarative', document: { version: 1, root } }) as SessionSurfaceItemV1['source'];
         const data = { kind: 'value', value: [] };
@@ -109,5 +112,17 @@ describe('Session widget provenance', () => {
         const provenance = resolveBoardWidgetProvenance(installedSource, projection);
         expect(provenance.accessibilityLabel).toContain('acme.review');
         expect(provenance.accessibilityLabel).not.toBe(provenance.label);
+    });
+
+    it('still tells them apart when one of them has a translated name', async () => {
+        await preloadTranslationsForSettings('de'); setPreferredLanguageFromSettings('de');
+        const pluginId = 'happier.document-previews';
+        const source: SessionSurfaceItemV1['source'] = { kind: 'widget', instance: { v: 1, id: 'preview-widget',
+            definition: { kind: 'installed', surface: { pluginId, localId: 'preview' } }, bindings: {} } };
+        const provenance = resolveBoardWidgetProvenance(source, projectionWith({
+            installed: { [pluginId]: 'Document previews', 'acme.previews': 'Document previews' },
+        }));
+        expect(provenance.label).not.toBe('Document previews');
+        expect(provenance.accessibilityLabel).toContain(pluginId);
     });
 });
