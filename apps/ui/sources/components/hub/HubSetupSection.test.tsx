@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { HubSetupSection } from './HubSetupSection';
 import { AddPhoneSettingsView } from '@/components/settings/account/AddPhoneSettingsView';
@@ -591,7 +592,17 @@ describe('HubSetupSection on Home (tiles)', () => {
         state.dismissed = true;
         const { resetAskHappierOfferSnoozeForTests } = await import('@/components/sessions/bots/useAskHappierOffer');
         resetAskHappierOfferSnoozeForTests();
-        const screen = await renderSection();
+        // Happier's guide runs on a computer: with none, or none reachable, there is nothing to start.
+        expect((await renderSection()).findByTestId('hub-setup.askHappier')).toBeNull();
+        const machineHome = async (online: boolean) => {
+            state.machines = [createMachineFixture({ id: 'm1', active: online, activeAt: online ? Date.now() : 1 })];
+            const home = await renderSection();
+            await act(async () => { publishMachineActivityForTest(state.machines); });
+            await flushHookEffects({ cycles: 2 });
+            return home;
+        };
+        expect((await machineHome(false)).findByTestId('hub-setup.askHappier')).toBeNull();
+        const screen = await machineHome(true);
         expect(screen.findByTestId('hub-setup.askHappier')).toBeTruthy();
         await act(async () => { screen.pressByTestId('hub-setup.askHappier.notNow'); });
         await flushHookEffects({ cycles: 2 });

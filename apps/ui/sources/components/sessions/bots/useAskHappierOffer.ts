@@ -3,6 +3,7 @@ import * as React from 'react';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { useHomeSetupDismissals } from '@/components/hub/layout/useHomeSetupDismissals';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import type { AskHappierContext } from '@/sync/domains/pending/pendingSetupIntent.shared';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -39,7 +40,8 @@ export function resetAskHappierOfferSnoozeForTests(): void {
 
 /**
  * Whether the offer is shown (empty Bots roster, Home's Get set up). It waits for the Account
- * layout snapshot, so it never flashes before a stored "Don't show again" is known. Dismissal
+ * layout snapshot, so it never flashes before a stored "Don't show again" is known, and for a
+ * computer that can run the guide. Dismissal
  * removes only the offer; the Bots menu, palette and Help entries stay.
  */
 export function useAskHappierOfferVisible(): boolean {
@@ -49,7 +51,9 @@ export function useAskHappierOfferVisible(): boolean {
     readOfferSnooze,
     readOfferSnooze,
   );
-  return hasSnapshot && !snoozed && !hidden.has(ASK_HAPPIER_SETUP_STEP_ID);
+  const offered = hasSnapshot && !snoozed && !hidden.has(ASK_HAPPIER_SETUP_STEP_ID);
+  const { machines } = useHomeMachineReachability({ enabled: offered });
+  return offered && machines.some(({ presence }) => presence.reachability === 'reachable');
 }
 
 /** Start · Not now · Don't show again, wired to their one owner each. */
