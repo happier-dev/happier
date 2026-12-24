@@ -18,7 +18,7 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiActionFailureV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiHostPresentationScope, PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
@@ -763,6 +763,20 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('landing');
     expect(view.text()).not.toContain('/tmp/landing');
     expect(view.text()).not.toContain('web');
+  });
+
+  it('keeps loading and names no count while the computer is off, until the Home has listed the designs', async () => {
+    const offline = { sentence: 'Offline, nothing cached yet', claim: () => () => undefined };
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => { list = resolve; });
+    const view = await mount((context) => (
+      <PluginUiSurfaceNoticeContext.Provider value={offline}>{renderHome(context)}</PluginUiSurfaceNoticeContext.Provider>
+    ), async (id, input) => { await listed; return catalog(id, input); });
+    expect(view.text()).not.toContain(offline.sentence);
+    expect(view.text()).toMatch(/All designs(?!\d)/u);
+    await act(async () => { list(); await listed; });
+    await vi.waitFor(() => expect(view.text()).toContain('Pricing'));
+    expect(view.text()).not.toContain(offline.sentence);
   });
 
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {

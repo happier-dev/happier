@@ -53,6 +53,7 @@ import {
   type TreeItem,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
+import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -326,7 +327,8 @@ const RAIL_NOTE_STYLE = {
 
 /** The rail (lab Home): All designs, then the person's folders as a tree with what each holds, then whose filing it is. */
 function HomeFolderRail(props: Readonly<{
-  total: number;
+  /** Absent until the designs are listed. */
+  total: number | undefined;
   index: FolderIndex;
   tree: DesignFolderTree;
   open: string | null;
@@ -369,10 +371,11 @@ function HomeFolderRail(props: Readonly<{
         <NavigationList.Row
           title={say('plugins.design.ui.allDesigns', 'All designs')}
           icon="grid"
-          detail={String(props.total)}
+          {...(props.total === undefined ? {} : { detail: String(props.total) })}
           selected={props.open === null}
           onPress={() => props.onOpen(null)}
-          accessibilityLabel={say('plugins.design.ui.allDesigns2', 'All designs, {total}', { total: props.total })}
+          accessibilityLabel={props.total === undefined ? say('plugins.design.ui.allDesigns', 'All designs')
+            : say('plugins.design.ui.allDesigns2', 'All designs, {total}', { total: props.total })}
           testID="design.home.folders.all"
         />
       </NavigationList.Group>
@@ -1274,7 +1277,7 @@ export function DesignHomePage({
         testID="design.home.layout"
         list={
           <HomeFolderRail
-            total={rows.length}
+            total={rows.length === 0 && (works.catalog.pending || systems.catalog.pending) ? undefined : rows.length}
             index={folders.index}
             tree={tree}
             open={openFolder}
@@ -1312,11 +1315,14 @@ export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeS
   // Before anything below reads its words.
   setDesignTranslations(surface);
   const socialDraft = readDesignSocialDraft(launchInput);
+  // Designs and folders are saved on the Home, so a computer that is off is not why this page still loads or fails.
   return (
-    <DesignHomePage
-      hostApi={hostApi}
-      {...(socialDraft ? { socialDraft } : {})}
-    />
+    <PluginUiSurfaceNoticeContext.Provider value={null}>
+      <DesignHomePage
+        hostApi={hostApi}
+        {...(socialDraft ? { socialDraft } : {})}
+      />
+    </PluginUiSurfaceNoticeContext.Provider>
   );
 });
 
