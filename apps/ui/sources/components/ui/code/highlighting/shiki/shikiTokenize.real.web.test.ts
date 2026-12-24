@@ -9,6 +9,9 @@ import { generateShikiGrammarAssets } from '../../../../../../scripts/generateSh
 
 import { clearShikiCacheForKey, resolveHappierShikiThemeId, shikiTokenizeLines } from './shikiTokenize';
 
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+    (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock());
+
 describe('shikiTokenizeLines with the real highlighter', () => {
     it('loads the real highlighter and requested grammar on first use in a compiled web bundle', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-shiki-'));
@@ -21,6 +24,7 @@ describe('shikiTokenizeLines with the real highlighter', () => {
                 bundle: true, format: 'cjs', platform: 'node', write: false,
                 metafile: true,
                 resolveExtensions: ['.web.ts', '.web.tsx', '.ts', '.tsx', '.mjs', '.js', '.json'],
+                conditions: ['happier-source'],
                 external: ['react-native', 'expo-asset', 'expo-file-system'],
                 plugins: [{
                     name: 'packaged-asset-filesystem-boundary',

@@ -114,6 +114,10 @@ describe('diff tool definition', () => {
                     '+new',
                 ].join('\n'),
                 _happier: {
+                    v: 2,
+                    protocol: 'codex',
+                    rawToolName: 'Diff',
+                    canonicalToolName: 'Diff',
                     sessionChangeScope: 'turn',
                     turnId: 'turn-1',
                     sessionId: 'session-1',
@@ -152,6 +156,10 @@ describe('diff tool definition', () => {
             },
             result: {
                 _happier: {
+                    v: 2,
+                    protocol: 'codex',
+                    rawToolName: 'Diff',
+                    canonicalToolName: 'Diff',
                     sessionChangeScope: 'turn',
                     turnId: 'turn-1',
                     sessionId: 'session-1',

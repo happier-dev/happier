@@ -309,7 +309,7 @@ describe('WorkflowSaveStatus', () => {
         await screen.pressByTestIdAsync('diff-compare');
         const text = screen.getTextContent();
         // The differing parts, named as the editor names them, each with what differs about it.
-        for (const expected of ['workflows.page.saveStatus.compareName', 'Check the diff', 'workflows.page.saveStatus.compareChanged',
+        for (const expected of ['workflows.page.saveStatus.compareName', 'Review v2', 'Check the diff', 'Look closely', 'Skim it',
             'Tell the team', 'workflows.page.saveStatus.compareOnlyYours', 'Archive the branch', 'workflows.page.saveStatus.compareOnlyNewer']) {
             expect(text).toContain(expected);
         }

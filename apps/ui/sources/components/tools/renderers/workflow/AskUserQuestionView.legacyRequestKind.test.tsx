@@ -87,7 +87,7 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
     beforeEach(() => { focusPlatform.platform = 'web'; });
     afterEach(standardCleanup);
 
-    it.each(['card', 'timeline'] as const)('reveals the %s transcript permission answer even when prompts normally live by the composer', async (rowStyle) => {
+    it.each(['card', 'timeline'] as const)('points a landed %s permission to its answer by the composer instead of offering it twice', async (rowStyle) => {
         const focus = vi.fn();
         const respondToPermission = vi.fn();
         setPendingNavigationLanding({ serverId: 'home-a', sessionId: 's1' }, 'read-1', 'pending', 'transcript');
@@ -113,8 +113,9 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
                     toolViewTimelineFeedDefaultExpanded: false,
                 }} />, source,
         ), { wrapper: PaneWrapper, createNodeMock: (element) => hasHostTestId(element, 'permission-footer.allow') ? { focus } : null });
-        expect(screen.findHostByTestId('permission-footer.allow')).toBeTruthy();
-        expect(focus).toHaveBeenCalledOnce();
+        expect(screen.findHostByTestId('permission-pending-pointer')).toBeTruthy();
+        expect(screen.findHostByTestId('permission-footer.allow')).toBeNull();
+        expect(focus).not.toHaveBeenCalled();
         expect(respondToPermission).not.toHaveBeenCalled();
     });
 

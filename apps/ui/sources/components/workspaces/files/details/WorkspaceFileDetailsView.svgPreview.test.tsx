@@ -236,8 +236,7 @@ describe('SVG File page preview dispatch', () => {
         const selector = { kind: 'mime', value: ' Text/Plain ' };
         expect(await executor.execute('file.view.preference.set', {
             mutation: { kind: 'select', selector, viewer: { kind: 'builtin' } }, expectedSettingsVersion: 0,
-        }, context)).toEqual({ ok: true, result: { status: 'applied', settingsVersion: 1 },
-            automationNotices: [{ code: 'action_automations_not_checked', reason: 'automation_api_request_failed' }] });
+        }, context)).toEqual({ ok: true, result: { status: 'applied', settingsVersion: 1 } });
         expect(WorkspaceFileViewerPreferencesV1Schema.parse(settingsWrites.at(-1)?.viewer)).toEqual({
             v: 1, selections: { 'mime:text/plain': { kind: 'builtin' } },
         });
@@ -247,8 +246,7 @@ describe('SVG File page preview dispatch', () => {
         expect(settingsWrites).toHaveLength(1);
         expect(await executor.execute('file.view.preference.set', {
             mutation: { kind: 'clear', selector }, expectedSettingsVersion: 1,
-        }, context)).toEqual({ ok: true, result: { status: 'applied', settingsVersion: 2 },
-            automationNotices: [{ code: 'action_automations_not_checked', reason: 'automation_api_request_failed' }] });
+        }, context)).toEqual({ ok: true, result: { status: 'applied', settingsVersion: 2 } });
         expect(WorkspaceFileViewerPreferencesV1Schema.parse(settingsWrites.at(-1)?.viewer)).toEqual({ v: 1, selections: {} });
     });
 

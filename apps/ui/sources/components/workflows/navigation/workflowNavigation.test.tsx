@@ -198,7 +198,9 @@ it('keeps Live Events in phone More after moving authoring to Side Chat', () => 
 });
 
 it('reports the page navigation as shown exactly when it draws something, so its row never keeps an empty band (QA-WAVE-1115)', async () => {
-    storage.setState(state => ({ settings: { ...state.settings, mobileWorkspaceExperienceV1: 'cockpit' } }));
+    // The editor stands its pages on top unless the person moved them to the bar.
+    storage.setState(state => ({ settings: { ...state.settings, mobileWorkspaceExperienceV1: 'cockpit' },
+        localSettings: { ...state.localSettings, navigationSurfacePlacementsV1: { pageTabs: { workflowEditor: 'bottom' } } } }));
     let shown: boolean | undefined;
     function Fixture(props: Readonly<{ phone: boolean }>) {
         const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: 'one', scope: null, phone: props.phone, presented: true,
@@ -214,7 +216,8 @@ it('reports the page navigation as shown exactly when it draws something, so its
     // Pages placed on top draw the strip, and the row is shown.
     await act(async () => storage.setState(state => ({ localSettings: { ...state.localSettings,
         navigationSurfacePlacementsV1: { pageTabs: { workflowEditor: 'top' } } } })));
-    expect(shown).toBe(drawn(phone));
+    expect(shown).toBe(true);
+    expect(drawn(phone)).toBe(true);
     await phone.unmount();
     // Wide: the page tabs draw whenever there is more than one page.
     const wide = await renderScreen(<PresentedDetailNavigationProvider><Fixture phone={false} /></PresentedDetailNavigationProvider>);

@@ -31,7 +31,7 @@ describe('NewSessionWizardSettingsView', () => {
             && node.props.testID.startsWith('settings-new-session-wizard-')
             && Array.isArray(node.props.options));
         expect(steps.map((step) => [step.props.testID, step.props.title, step.props.value])).toEqual([
-            ['settings-new-session-wizard-profiles', 'Profile', 'auto'],
+            ['settings-new-session-wizard-profiles', 'Preset', 'auto'],
             ['settings-new-session-wizard-backends', 'Agent', 'auto'],
             ['settings-new-session-wizard-models', 'Model', 'dropdown'],
             ['settings-new-session-wizard-machines', 'Machine', 'auto'],

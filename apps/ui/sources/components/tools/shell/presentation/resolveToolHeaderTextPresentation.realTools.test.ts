@@ -150,7 +150,7 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.subtitle).toBe('Summarize third run');
     });
 
-    it('prefers the last provider-accepted model over the current provider selection', () => {
+    it('names the model the runtime reports now over an older accepted one', () => {
         const model = resolveToolHeaderTextPresentation({
             tool: makeToolCall({ name: 'Task', input: { subagent_type: 'explore' } }),
             metadata: {
@@ -165,16 +165,16 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
                     v: 1,
                     agentId: 'opencode',
                     updatedAt: 3,
-                    currentModelId: 'selected-model',
+                    currentModelId: 'reported-model',
                     availableModels: [
                         { id: 'accepted-model', name: 'Accepted Model' },
-                        { id: 'selected-model', name: 'Selected Model' },
+                        { id: 'reported-model', name: 'Reported Model' },
                     ],
                 },
             } as any,
         });
 
-        expect(model.title).toBe('Accepted Model Explore Agent');
+        expect(model.title).toBe('Reported Model Explore Agent');
     });
 
     it('keeps the generic Subagent fallback when no model, agent, or subagent type is known', () => {

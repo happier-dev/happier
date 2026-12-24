@@ -70,7 +70,7 @@ describe('ChangedFilesReviewDiffBlock PDF changes', () => {
         respondWith({ before: 1, after: 3 });
         const screen = await renderPdfReview({ changeKind: 'modified', beforeBlobId: 'before', afterBlobId: 'after' });
         try {
-            await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/\+\d[\d.,]* ?(B|KB|MB)/));
+            await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/\+\d[\d.,]*\s?(B|KB|MB)/));
             const text = screen.getTextContent();
             expect(text).not.toContain(t('files.binaryFile'));
             expect(text).toContain('PDF');

@@ -291,7 +291,7 @@ describe('native annotation paint and work shape', () => {
     const screen = await mount(annotator);
     const assertLayers = () => {
       const draws = displayedDraws(screen);
-      const raster = draws.findIndex(draw => draw.kind === 'image' && draw.tag === 'preview');
+      const raster = draws.findIndex(draw => draw.kind === 'image' && draw.tag === 'burned');
       expect(raster).toBeGreaterThanOrEqual(0);
       expect(draws.findIndex(draw => draw.kind === 'path')).toBeGreaterThan(raster);
     };

@@ -68,7 +68,11 @@ export function createSkiaModuleMock() {
         ...createReactNativeSkiaMock(),
         Canvas: 'SkiaCanvas', Group: 'SkiaGroup', Path: 'SkiaPath', Picture: 'SkiaPicture',
         useImage: () => source,
-        useRawData: (uri: string, factory: (data: { uri: string }) => TestImage | null) => factory({ uri }),
+        // The platform hook reads a source when it changes, not on each render.
+        useRawData: (uri: string, factory: (data: { uri: string }) => TestImage | null) => {
+            if (boundary.sourceReads.at(-1) !== uri) boundary.sourceReads.push(uri);
+            return factory({ uri });
+        },
         notifyChange() {},
         createPicture: (draw: (value: ReturnType<typeof canvas>) => void) => {
             const picture = { draws: [] as RecordedSkiaDraw[], dispose() {} };

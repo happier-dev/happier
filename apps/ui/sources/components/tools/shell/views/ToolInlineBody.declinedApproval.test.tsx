@@ -18,6 +18,9 @@ installToolShellCommonModuleMocks({
 const { ToolInlineBody } = await import('./ToolInlineBody');
 const { ToolError } = await import('@/components/tools/shell/presentation/ToolError');
 
+/** The MCP body says a typed Action failure itself; its details carry the code. */
+const FAILURE_DETAILS = 'mcp-tool-action-failure-details';
+
 function actionCall(outcome: unknown) {
     const text = JSON.stringify(outcome);
     return {
@@ -39,13 +42,15 @@ describe('ToolInlineBody with a declined approval card at its call', () => {
 
     it('leaves the declined outcome to the card instead of drawing the generic failure block', async () => {
         const tool = actionCall({ errorCode: 'approval_rejected', error: 'approval_rejected' });
-        expect(await renderBody(tool, true).then((screen) => screen.findAllByType(ToolError))).toHaveLength(0);
+        const beside = await renderBody(tool, true);
+        expect(beside.findAllByType(ToolError)).toHaveLength(0);
+        expect(beside.findByTestId(FAILURE_DETAILS)).toBeNull();
         // Without the card the body still states the failure itself.
-        expect(await renderBody(tool, false).then((screen) => screen.findAllByType(ToolError)).then((found) => found.length)).toBeGreaterThan(0);
+        expect((await renderBody(tool, false)).findByTestId(FAILURE_DETAILS)).not.toBeNull();
     });
 
     it('never hides a real execution failure behind the card', async () => {
         const tool = actionCall({ errorCode: 'filesystem_operation_failed', error: 'EISDIR' });
-        expect(await renderBody(tool, true).then((screen) => screen.findAllByType(ToolError).length)).toBeGreaterThan(0);
+        expect((await renderBody(tool, true)).findByTestId(FAILURE_DETAILS)).not.toBeNull();
     });
 });
