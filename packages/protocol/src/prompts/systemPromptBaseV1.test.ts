@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
@@ -102,6 +104,21 @@ The tool may be exposed under different names depending on the provider. Prefer 
 Call the title tool again if the task changes significantly.`;
     expect(readSessionInputPromptUserTextV1(`${prefix}\n\nReview the release branch`)).toBe('Review the release branch');
     expect(isHappierSessionTitleInstructionEchoV1(prefix.split(' once to set')[0] ?? '')).toBe(true);
+  });
+
+  it.each(['0.2.12', '0.2.28'])('shows only what the person typed after the whole prompt that released %s wrote', version => {
+    // Output of that release's own prompt builder with every optional part on.
+    const released = JSON.parse(readFileSync(new URL('./fixtures/releasedBasePromptsV1.json', import.meta.url), 'utf8'));
+    const prefix: string = released[version];
+    for (const text of [prefix, prefix.replace(/\s+/g, ' ')]) {
+      expect(readSessionInputPromptUserTextV1(`${text}\n\nReview the release branch`)).toBe('Review the release branch');
+      expect(readSessionInputPromptUserTextV1(`Explain this prompt:\n\n${text}`)).toBe(`Explain this prompt:\n\n${text}`);
+    }
+  });
+
+  it('shows only what the person typed when the current prompt carries the memory guidance', () => {
+    const plan = buildCodingSessionPromptPlanBaseV1({ settings: {}, memoryRecallGuidanceEnabled: true });
+    expect(readSessionInputPromptUserTextV1(`${renderSessionInputPromptPlanV1(plan)}\n\nReview the release branch`)).toBe('Review the release branch');
   });
 
   it('reads the options prefix emitted by the 0.2 predecessor', () => {

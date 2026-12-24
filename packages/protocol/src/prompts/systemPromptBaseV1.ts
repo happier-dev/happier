@@ -3,6 +3,8 @@ import { trimIdent } from '../strings/trimIdent.js';
 import { hasSessionTitleInMetadata } from '../sessions/metadata/sessionTitle.js';
 import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
+import { buildMemoryRecallGuidanceBlockV1 } from './memoryRecallGuidanceV1.js';
+import { HAPPIER_RELEASED_PROMPT_DISPLAY_BLOCKS_V1 } from './releasedPromptDisplayBlocksV1.js';
 import {
   isCodingPromptResponseOptionsEnabled,
   usesBackgroundSessionTitleV1,
@@ -225,6 +227,8 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
     `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\nCall the title tool again if the task changes significantly.`,
+    // Released 0.2 builds indent this last sentence.
+    `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\n  Call the title tool again if the task changes significantly.`,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1,
@@ -236,6 +240,8 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,
+    buildMemoryRecallGuidanceBlockV1('generic'),
+    ...HAPPIER_RELEASED_PROMPT_DISPLAY_BLOCKS_V1,
   ];
   // Candidate indexes can already contain whitespace-normalized fallback text.
   return blocks.flatMap(block => [block, block.replaceAll('mcp__happier__change_title', 'change_title')])
