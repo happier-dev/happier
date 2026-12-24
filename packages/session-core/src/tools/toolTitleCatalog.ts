@@ -3,7 +3,7 @@ import type { Metadata } from '../state/index.js';
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from '@happier-dev/protocol/activity/shellCommand';
 import { extractHappierToolsShellBridgeCommand } from './normalization/parse/happierToolsShellBridge.js';
 import { getHappierToolsShellBridgeDisplay } from './normalization/parse/happierToolsShellBridgeDisplay.js';
-import { resolveToolPath as resolvePath } from './toolPath.js';
+import { resolveToolTitlePath as resolvePath } from './toolPath.js';
 import { resolveDiffToolTitlePresentation } from './toolTitleSpecializations.js';
 import { createPublishedSubagentToolPresenter } from './toolTitleSpecializations.js';
 import { defaultToolTitleTranslation, type ToolTitleTranslator } from './toolTitleTranslations.js';

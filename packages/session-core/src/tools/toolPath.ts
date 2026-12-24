@@ -22,3 +22,9 @@ export function resolveToolPath(path: string, metadata: Metadata | null): string
     }
     return path;
 }
+
+/** A title is cut at its end. Without the Session's folder to shorten the path, it names the file instead. */
+export function resolveToolTitlePath(path: string, metadata: Metadata | null): string {
+    if (metadata?.path) return resolveToolPath(path, metadata);
+    return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
