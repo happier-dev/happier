@@ -108,6 +108,29 @@ async function createRecipient() {
     };
 }
 
+/** A Home with its own identity, and a recipient whose current enrollment is signed for that Home. */
+async function setupWithSignedRecipient() {
+    const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { decodeBase64 } = await import('@/encryption/base64');
+    const homeId = `srv_${crypto.randomUUID()}`;
+    const env = await setup({ accountEncryption: 'e2ee', homeId });
+    const signed = await makeSignedAccountResourceRecipient({
+        homeId, accountId: 'recipient-1', recoverySecret: new Uint8Array(32).fill(42) });
+    const xWing = await createXWingDraft11Recipient(signed.xWingSeed);
+    const kem = await loadXWingDraft11();
+    return { env, recipient: {
+        page: { contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+            currentRecipient: signed.projection },
+        open: (encryptedDataKey: string) => openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(encryptedDataKey, 'base64'), recipient: xWing, kem, purpose: 'session' }),
+    } };
+}
+
+/** The owner's own sealed record that this Session is shared with the Team. */
+const SHARED_WITH_TEAM = { v: 1, teamShareStatementV1: { v: 1, teamIds: [TEAM_ID] } };
+
 const E2EE_ACCOUNT_ENCRYPTION = JSON.stringify({
     mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
     contentKeyFingerprint: 'content-current', updatedAt: 1,
@@ -129,9 +152,10 @@ function actionExecutor(serverId: string) {
 describe('membership history public Actions', () => {
     it('serves the admitted reverse-client read through the default app encryption host', async () => {
         const env = await setup();
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         env.request.mockImplementation(async url => {
             const path = new URL(url).pathname;
-            if (path.includes('/account/encryption')) return new Response(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+            if (path.includes('/account/encryption')) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') return new Response(JSON.stringify({ content: null, version: 0 }));
             return new Response(JSON.stringify({ status: 'recipient_unavailable', recipientAccountId: 'recipient-1',
                 contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } }));
@@ -146,7 +170,7 @@ describe('membership history public Actions', () => {
         } } });
         expect(env.request.mock.calls.some(([url]) => new URL(url).pathname.includes('/groups/grp%2F7/members/recipient-1/'))).toBe(true);
     });
-    it.each([false, true])('requires human authority for an Agent request (approval waived=%s)', async waived => {
+    it.each([false, true])('asks the person before an Agent request runs, unless they switched the Ask off (switched off=%s)', async waived => {
         const env = await setup();
         let stored: ApprovalRequest | null = null;
         const settings = ActionsSettingsV1Schema.parse({ v: 1,
@@ -168,9 +192,9 @@ describe('membership history public Actions', () => {
             runtimeAccountId: 'target-account', actionRequestId: 'history-request', actionCaller: { kind: 'host' },
         });
         if (waived) {
-            await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            // The person switched the Ask off, so the pass itself runs. This Account is plain and has no key to open history with.
+            await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'session_data_key_unavailable' });
             expect(stored).toBeNull();
-            expect(env.request).not.toHaveBeenCalled();
             return;
         }
         await expect(pending).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created',
@@ -507,11 +531,10 @@ describe('membership history preparation host', () => {
     });
 
     it('prepares real historical envelopes so the recipient opens each exact Session DEK', async () => {
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         const { openEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        const recipient = await createRecipient();
 
         // Two historical Sessions, each with its own DEK already sealed to the manager.
         const sessionDataKeys = new Map([
@@ -525,7 +548,7 @@ describe('membership history preparation host', () => {
                 encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
             ),
             // Each Session's own strict layout-1 shared metadata, sealed with its key.
-            ...await sessionBoundMetadata(dataKey, { v: 1 }),
+            ...await sessionBoundMetadata(dataKey, SHARED_WITH_TEAM),
         })));
 
         const events: string[] = [];
@@ -545,7 +568,7 @@ describe('membership history preparation host', () => {
                 return new Response(JSON.stringify({
                     status: 'ready',
                     recipientAccountId: 'recipient-1',
-                    contentKey: recipient.contentKey,
+                    ...recipient.page,
                     items: pages === 1 ? items : [],
                     exceptions: {
                         callerVisibleNonTransferableSessionCount: pages === 1 ? 3 : 3,
@@ -557,7 +580,7 @@ describe('membership history preparation host', () => {
             throw new Error(`Unexpected request ${path}`);
         });
 
-        const result = await actionExecutor(env.target.id).execute('teams.members.history.prepare', {
+        const result = await actionExecutor(env.targetScopeId).execute('teams.members.history.prepare', {
             teamId: TEAM_ID, target: TEAM_TARGET, recipientAccountId: 'recipient-1',
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             presentUserConfirmation: { actionId: 'teams.members.history.prepare' } });
@@ -582,11 +605,7 @@ describe('membership history preparation host', () => {
         expect(patched).toHaveLength(1);
         expect(patched[0]!.recipientAccountId).toBe('recipient-1');
         for (const entry of patched[0]!.entries) {
-            const opened = openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(entry.encryptedDataKey, 'base64'),
-                recipientSecretKeyOrSeed: recipient.content.secretKey,
-            });
-            expect(opened).toEqual(sessionDataKeys.get(entry.sessionId));
+            expect(await recipient.open(entry.encryptedDataKey)).toEqual(sessionDataKeys.get(entry.sessionId));
             expect(openEncryptedDataKeyEnvelopeV1({
                 envelope: decodeBase64(entry.encryptedDataKey, 'base64'),
                 recipientSecretKeyOrSeed: MANAGER_CONTENT_KEYS.secretKey,
@@ -683,11 +702,9 @@ describe('membership history preparation host', () => {
     });
 
     it('reseals only keys that prove they are their Session\'s, and reports the rest as typed skips', async () => {
-        const env = await setup({ accountEncryption: 'e2ee' });
-        const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
+        const { env, recipient } = await setupWithSignedRecipient();
+        const { encodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
-        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        const recipient = await createRecipient();
         const sealToManager = (key: Uint8Array) => encryptDataKeyForRecipientV0(key, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
 
         const genuineKey = new Uint8Array(32).fill(11);
@@ -698,7 +715,7 @@ describe('membership history preparation host', () => {
         const machineKey = new Uint8Array(32).fill(0x5c);
         const items = [
             { sessionId: 'session-genuine', callerDataKeyEnvelope: sealToManager(genuineKey),
-                ...await sessionBoundMetadata(genuineKey, { v: 1 }) },
+                ...await sessionBoundMetadata(genuineKey, SHARED_WITH_TEAM) },
             // The resource's own non-Session plaintext, claimed as layout-1 shared metadata.
             { sessionId: 'session-saved-secret', callerDataKeyEnvelope: sealToManager(savedSecretKey),
                 ...await sessionBoundMetadata(savedSecretKey, { name: 'deploy token', value: 'redacted' }) },
@@ -725,7 +742,7 @@ describe('membership history preparation host', () => {
             if (path.endsWith('/data-key/envelopes')) {
                 pages += 1;
                 return new Response(JSON.stringify({
-                    status: 'ready', recipientAccountId: 'recipient-1', contentKey: recipient.contentKey,
+                    status: 'ready', recipientAccountId: 'recipient-1', ...recipient.page,
                     items: pages === 1 ? items : items.slice(1),
                     exceptions: { callerVisibleNonTransferableSessionCount: 0, callerEnvelopeRepairRequiredCount: 0 },
                     nextCursor: null,
@@ -734,7 +751,7 @@ describe('membership history preparation host', () => {
             throw new Error(`Unexpected request ${path}`);
         });
 
-        const result = await actionExecutor(env.target.id).execute('teams.members.history.prepare', {
+        const result = await actionExecutor(env.targetScopeId).execute('teams.members.history.prepare', {
             teamId: TEAM_ID, target: TEAM_TARGET, recipientAccountId: 'recipient-1',
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             presentUserConfirmation: { actionId: 'teams.members.history.prepare' } });
@@ -744,10 +761,7 @@ describe('membership history preparation host', () => {
 
         // Only the genuine Session key reached the recipient; nothing else was sealed at all.
         expect(patched.flatMap(page => page.entries.map(entry => entry.sessionId))).toEqual(['session-genuine']);
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(patched[0]!.entries[0]!.encryptedDataKey, 'base64'),
-            recipientSecretKeyOrSeed: recipient.content.secretKey,
-        })).toEqual(genuineKey);
+        expect(await recipient.open(patched[0]!.entries[0]!.encryptedDataKey)).toEqual(genuineKey);
         expect(outcome).toMatchObject({ status: 'incomplete', preparedCount: 1, sessionKeyUnprovenCount: 4, repairRequiredCount: 0 });
     });
 
@@ -780,11 +794,10 @@ describe('membership history preparation host', () => {
     });
 
     it('turns a PATCH-time recipient replacement into the refreshable recipient_changed outcome', async () => {
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         const { prepareMembershipHistoryEnvelopesForScope } = await import('./membershipSessionDataKeyEnvelopesApi');
-        const recipient = await createRecipient();
         let pages = 0;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
@@ -796,14 +809,14 @@ describe('membership history preparation host', () => {
             return new Response(JSON.stringify({
                 status: 'ready',
                 recipientAccountId: 'recipient-1',
-                contentKey: recipient.contentKey,
+                ...recipient.page,
                 items: pages === 1 ? [{
                     sessionId: 'session-1',
                     callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
                         new Uint8Array(32).fill(31),
                         encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
                     ),
-                    ...await sessionBoundMetadata(new Uint8Array(32).fill(31), { v: 1 }),
+                    ...await sessionBoundMetadata(new Uint8Array(32).fill(31), SHARED_WITH_TEAM),
                 }] : [],
                 exceptions: {
                     callerVisibleNonTransferableSessionCount: 0,
@@ -814,8 +827,8 @@ describe('membership history preparation host', () => {
         });
 
         await expect(prepareMembershipHistoryEnvelopesForScope({
-            scope: { serverId: env.target.id, accountId: 'target-account' },
-            address: { serverId: env.target.id, teamId: TEAM_ID },
+            scope: { serverId: env.targetScopeId, accountId: 'target-account' },
+            address: { serverId: env.targetScopeId, teamId: TEAM_ID },
             target: TEAM_TARGET,
             recipientAccountId: 'recipient-1',
             availability: 'available',
@@ -823,12 +836,11 @@ describe('membership history preparation host', () => {
         })).resolves.toMatchObject({ status: 'recipient_changed', preparedCount: 0 });
     });
 
-    it('preserves membership disappearance during PATCH as a refreshnaewele stereable outcome', async () => {
-        const env = await setup({ accountEncryption: 'e2ee' });
+    it('preserves membership disappearance during PATCH as a refreshable outcome', async () => {
+        const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         const { prepareMembershipHistoryEnvelopesForScope } = await import('./membershipSessionDataKeyEnvelopesApi');
-        const recipient = await createRecipient();
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             if (path.includes('/account/encryption')) return new Response(E2EE_ACCOUNT_ENCRYPTION);
@@ -838,14 +850,14 @@ describe('membership history preparation host', () => {
             return new Response(JSON.stringify({
                 status: 'ready',
                 recipientAccountId: 'recipient-1',
-                contentKey: recipient.contentKey,
+                ...recipient.page,
                 items: [{
                     sessionId: 'session-1',
                     callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
                         new Uint8Array(32).fill(41),
                         encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
                     ),
-                    ...await sessionBoundMetadata(new Uint8Array(32).fill(41), { v: 1 }),
+                    ...await sessionBoundMetadata(new Uint8Array(32).fill(41), SHARED_WITH_TEAM),
                 }],
                 exceptions: {
                     callerVisibleNonTransferableSessionCount: 0,
@@ -856,8 +868,8 @@ describe('membership history preparation host', () => {
         });
 
         await expect(prepareMembershipHistoryEnvelopesForScope({
-            scope: { serverId: env.target.id, accountId: 'target-account' },
-            address: { serverId: env.target.id, teamId: TEAM_ID },
+            scope: { serverId: env.targetScopeId, accountId: 'target-account' },
+            address: { serverId: env.targetScopeId, teamId: TEAM_ID },
             target: GROUP_TARGET,
             recipientAccountId: 'recipient-1',
             availability: 'available',

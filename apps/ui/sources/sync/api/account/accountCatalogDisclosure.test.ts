@@ -17,7 +17,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -49,7 +49,6 @@ afterEach(async () => {
 it.each([
     { kind: 'profile', authority: 'matching', pinned: false },
     { kind: 'profile', authority: 'revoked', pinned: false },
-    { kind: 'profile', authority: 'fingerprint-changed', pinned: false },
     { kind: 'importer', authority: 'revoked', pinned: false },
     { kind: 'importer', authority: 'revoked', pinned: true },
 ] as const)('borrows only initial Settings discovery ($kind, $authority, pinned=$pinned)', async ({ kind, authority, pinned }) => {
@@ -61,8 +60,6 @@ it.each([
     if (!material) throw new Error('Expected real E2EE discovery material');
     const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
-    const changedFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
-        tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(25)).publicKey);
     const serverId = await home.addHome({ name: 'Initial source discovery', serverUrl, accountId, credentials,
         accountEncryptionMode: 'e2ee', currentAccount: true });
     const requested = createDeferred<void>();
@@ -71,21 +68,19 @@ it.each([
     let authorityReads = 0;
     let authorityAtFirstSettings: number | undefined;
     let settingsReads = 0;
-    const finalAuthority: string[] = [];
     const afterCommitRequests: string[] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'private-profile', enabled: true, promptStack: [], secretBindings: {},
         definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private-profile', name: 'Privately opened', createdAt: 1, updatedAt: 1 } } });
     setRuntimeFetch(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
         if (committed) afterCommitRequests.push(`${init?.method ?? 'GET'} ${path}`);
+        // A withdrawn sign-in: the Home refuses every request that follows. The admitted one still finishes.
+        if (committed && authority === 'revoked') return Response.json({}, { status: 401 });
         if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
             authorityReads++;
-            if (committed) finalAuthority.push(path);
-            if (committed && authority === 'revoked') return Response.json({}, { status: 401 });
             return Response.json(path.endsWith('/currentness') ? { mode: 'e2ee', version: 1, settingsVersion: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: committed && authority === 'fingerprint-changed'
-                    ? changedFingerprint : fingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } }
-                : { mode: 'e2ee', updatedAt: 1 });
+                signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1,
+                recipientEnvelopeReadiness: { status: 'available' } } : { mode: 'e2ee', updatedAt: 1 });
         }
         if (path === '/v2/account/settings') {
             settingsReads++;
@@ -104,8 +99,6 @@ it.each([
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         if (path === '/v1/account/saved-secrets/resources/materials') {
-            // A missing materials route would stop on HTTP404 before reaching
-            // the fresh authority refusal this held-source test protects.
             return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }));
         }
         return home.request(rawUrl, init);
@@ -132,19 +125,14 @@ it.each([
         if (kind === 'profile') {
             expect(result).toMatchObject(authority === 'matching' ? { catalog: { status: 'ready', records: [{ record }] } }
                 : { catalog: { status: 'unavailable' }, artifactsById: new Map(), source: null });
-            expect(finalAuthority).toEqual(Array(authority === 'matching' ? 2 : 1).fill('/v1/account/encryption/currentness'));
         } else {
-            expect(finalAuthority, JSON.stringify(afterCommitRequests)).toEqual(['/v1/account/encryption/currentness']);
-            // Explicit maintenance reaches its final fresh proof in the history
-            // owner. A refusal there is pending history, never a completed import.
+            // A refused maintenance step is pending history, never a completed import.
             expect(result).toEqual({ status: 'pending', reason: 'history-pending' });
             expect(settingsReads).toBe(1);
-            expect(afterCommitRequests.filter(request => request.includes('/v2/account/settings/history'))).toEqual([]);
             expect(afterCommitRequests.filter(request => !request.startsWith('GET '))).toEqual([]);
         }
-        // The projection keeps its write-bearing outer admission. Only its
-        // nested discovery borrows; a pinned import must still admit afresh.
-        expect(authorityAtFirstSettings).toBe(kind === 'profile' || pinned ? 1 : 0);
+        // A read borrows the state the connection admitted; a pinned import must still admit afresh.
+        expect(authorityAtFirstSettings).toBe(pinned ? 1 : 0);
     } finally {
         bodyReady.resolve(undefined);
         captured.dispose();
@@ -190,12 +178,13 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['cold', 'warm'] as const)
         const warm = await captureLazyActionAccountContext(serverId);
         try { await expect(warm.resolveAccountMode()).resolves.toBe(mode); }
         finally { warm.dispose(); }
-        expect(initialAuthority).toEqual(['/v1/account/encryption/currentness']);
+        // The Home sends a plain Account's state with the connection; this encrypted fixture leaves it to one read.
+        expect(initialAuthority).toEqual(mode === 'plain' ? [] : ['/v1/account/encryption/currentness']);
         initialAuthority.length = 0;
     }
     // This is the production scope entry, not a manually branded test context.
     await expect(readRemoteHostCatalog({ serverId, accountId })).resolves.toMatchObject({ status: 'ready', hosts: [] });
-    expect(initialAuthority).toEqual(warmth === 'warm' ? [] : ['/v1/account/encryption', '/v1/account/encryption/currentness']);
+    expect(initialAuthority).toEqual(warmth === 'warm' ? [] : ['/v1/account/encryption/currentness', '/v1/account/encryption/currentness']);
     // Read-only disclosure borrows the connection's admitted observation; cold reads admit over HTTP.
     expect(finalAuthority).toEqual(warmth === 'warm' ? [] : ['/v1/account/encryption/currentness']);
 });
@@ -261,18 +250,18 @@ it.each([401, 403])('retains typed RemoteHost publication refusal without an ext
         return home.request(rawUrl, init);
     });
     await expect(readRemoteHostCatalogProjection({ serverId, accountId }, undefined, { hasPendingCleanup: () => true }))
-        .resolves.toEqual({ status: 'unavailable', reason: status === 401 ? 'unauthorized' : 'forbidden' });
-    expect(refusedReads).toBe(1);
+        // A 401 ends this sign-in on the Home, so the read reports its retired Account; a 403 leaves it signed in.
+        .resolves.toEqual({ status: 'unavailable', reason: status === 401 ? 'scope-retired' : 'forbidden' });
+    // The retired sign-in asks the Home nothing more.
+    expect(refusedReads).toBe(status === 401 ? 0 : 1);
 });
 
-const disclosureCases = (['saved-secret', 'remote-host'] as const).flatMap(kind =>
-    (['connected', 'reconnect-gap'] as const).map(transport => ({ kind, transport, authority: 'revoked' as const })));
-const encryptedCases = (['matching', 'fingerprint-changed', 'revoked'] as const).map(authority => ({
-    kind: 'encrypted-secret' as const, transport: 'connected' as const, authority,
-}));
-it.each([...disclosureCases, ...encryptedCases])('admits privately opened $kind through held publication ($transport, $authority)', async ({ kind, transport, authority }) => {
-    const accountId = `${kind}-${authority}-${transport}`;
-    const serverUrl = `https://${kind}-${authority}-${transport}.test`;
+const disclosureCases = (['saved-secret', 'encrypted-secret', 'remote-host'] as const).flatMap(kind =>
+    (['connected', 'connection-lost'] as const).map(transport => ({ kind, transport })));
+it.each([...disclosureCases, { kind: 'encrypted-secret', transport: 'key-change-delivered' } as const])(
+    'ends an admitted $kind read at the next boundary after a withdrawal ($transport)', async ({ kind, transport }) => {
+    const accountId = `${kind}-${transport}`;
+    const serverUrl = `https://${kind}-${transport}.test`;
     const ref = 'happier:shared-secret:v1:held';
     const encrypted = kind === 'encrypted-secret';
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -302,12 +291,9 @@ it.each([...disclosureCases, ...encryptedCases])('admits privately opened $kind 
         if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
             identityAuthorityReads++;
             if (committed) authorityAfterCommit.push(path);
-            if (committed && authority === 'revoked') {
-                return Response.json({ error: 'unauthorized' }, { status: 401 });
-            }
+            if (committed) return Response.json({ error: 'unauthorized' }, { status: 401 });
             return Response.json(path.endsWith('/currentness') ? encrypted ? { mode: 'e2ee', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: committed && authority === 'fingerprint-changed'
-                    ? changedFingerprint : fingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } }
+                signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } }
                 : createPlainAccountEncryptionCurrentnessFixture() : { mode: accountMode, updatedAt: 1 });
         }
         if (path === (kind !== 'remote-host' ? '/v1/account/saved-secrets/resources/materials' : '/v1/account/entity-rows/remote-hosts')) {
@@ -349,7 +335,8 @@ it.each([...disclosureCases, ...encryptedCases])('admits privately opened $kind 
         // Socket binding on its real captured HTTP transport.
         const context = { ...captured, request };
         expect(await resolveAccountMode()).toBe(accountMode);
-        expect(identityAuthorityReads).toBe(1);
+        // The Home sends a plain Account's state with the connection.
+        expect(identityAuthorityReads).toBe(encrypted ? 1 : 0);
         const warmedAuthorityReads = identityAuthorityReads;
         expect(await resolveAccountMode()).toBe(accountMode);
         // Prove this is a borrowed observation, not the unbranded HTTP fallback.
@@ -360,23 +347,19 @@ it.each([...disclosureCases, ...encryptedCases])('admits privately opened $kind 
                 onReady: () => { published = true; }, hasPendingCleanup: () => true,
             });
         await Promise.race([requested.promise, read.then(() => { throw new Error('Reader completed before its private response body was held'); })]);
-        // The authority boundary now models a committed token epoch change.
-        // Neither an Account push nor a server disconnect has been delivered.
+        // The Home has withdrawn this sign-in. It had already admitted the request whose answer is still on its way.
         committed = true;
-        if (transport === 'reconnect-gap') {
-            socket!.disconnect();
-            socket!.connect();
-        }
+        // It refuses a new connection too, so a lost one stays lost.
+        if (transport === 'connection-lost') socket!.disconnect();
+        if (transport === 'key-change-delivered') deliverServerSocketUpdate(socket!, { id: 'key-change', seq: 2, createdAt: 2,
+            body: { t: 'update-account', id: accountId, encryptionCurrentness: { mode: 'e2ee', version: 2, signingKeyFingerprint: null,
+                contentKeyFingerprint: changedFingerprint, updatedAt: 2, recipientEnvelopeReadiness: { status: 'available' } } } });
         bodyReady.resolve(undefined);
-        // A read-only catalog row discloses under the connection's admitted observation: a revocation
-        // committed but not yet delivered takes effect at the next boundary (a delivered push, a
-        // reconnect, or the next request). Saved Secret plaintext keeps its fresh authority point.
-        const nextBoundary = kind === 'remote-host' && transport === 'connected';
-        await expect(read).resolves.toMatchObject(authority === 'matching' ? { ok: true, value: 'must-stay-private', revision: 1 }
-            : kind !== 'remote-host' ? { ok: false } : nextBoundary ? { status: 'ready' } : { status: 'unavailable' });
-        expect(published).toBe(nextBoundary);
-        if (nextBoundary) expect(authorityAfterCommit).toEqual([]);
-        else if (encrypted) expect(authorityAfterCommit).toEqual(['/v1/account/encryption/currentness']);
-        else expect(authorityAfterCommit).toContain(kind === 'saved-secret' ? '/v1/account/encryption' : '/v1/account/encryption/currentness');
+        // An admitted read finishes without asking again. A lost connection or a delivered change ends it.
+        const finishes = transport === 'connected';
+        await expect(read).resolves.toMatchObject(kind === 'remote-host' ? { status: finishes ? 'ready' : 'unavailable' }
+            : finishes ? { ok: true, value: 'must-stay-private', revision: 1 } : { ok: false });
+        expect(published).toBe(finishes && kind === 'remote-host');
+        if (finishes) expect(authorityAfterCommit).toEqual([]);
     } finally { bodyReady.resolve(undefined); lifetime.abort(); captured.dispose(); }
 });

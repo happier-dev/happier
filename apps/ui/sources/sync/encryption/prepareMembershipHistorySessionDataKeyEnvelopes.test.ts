@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import type {
     MembershipSessionDataKeyEnvelopePageV1,
@@ -15,6 +15,8 @@ import {
     signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
@@ -29,7 +31,8 @@ import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { SESSION_DATA_KEY_SEAL_CHUNK_SIZE } from './directShareEncryption';
 import { DEFAULT_CRYPTO_BATCH_YIELD_CHUNK_SIZE } from './cryptoBatchYield';
 
-const SERVER_ID = 'home-1';
+const HOME_ID = 'srv_membership_history';
+const SERVER_ID = await saveAccountResourceRecipientTestHome(HOME_ID);
 const TEAM_ID = 'team-1';
 const RECIPIENT_ACCOUNT_ID = 'account-recipient';
 /** The server's atomic page/commit bound. It is a transport bound, never a local crypto budget. */
@@ -38,7 +41,14 @@ const PAGE_MAX = SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1;
 const callerContentKeyPair = tweetnacl.box.keyPair();
 const recipientContentKeyPair = tweetnacl.box.keyPair();
 const recipientSigningKeyPair = tweetnacl.sign.keyPair();
-const otherSigningKeyPair = tweetnacl.sign.keyPair();
+/** The recipient's current signed enrollment, the only key a pass may seal to. */
+const enrolled = await makeSignedAccountResourceRecipient({
+    homeId: HOME_ID, accountId: RECIPIENT_ACCOUNT_ID, recoverySecret: new Uint8Array(32).fill(42),
+});
+const otherSigner = await makeSignedAccountResourceRecipient({
+    homeId: HOME_ID, accountId: RECIPIENT_ACCOUNT_ID, recoverySecret: new Uint8Array(32).fill(42),
+    incumbentSigningSeed: new Uint8Array(32).fill(62),
+});
 
 const scope: MembershipHistoryPreparationScope = {
     serverId: SERVER_ID,
@@ -56,6 +66,8 @@ function dataKeyFor(seed: number): Uint8Array {
  * ciphertext per byte value covers every seed.
  */
 const boundMetadataByKeyByte = new Map<number, string>();
+// Saved Homes are cleared between tests.
+beforeEach(async () => { await saveAccountResourceRecipientTestHome(HOME_ID); });
 beforeAll(async () => {
     for (let byte = 0; byte < 256; byte += 1) {
         const [sealed] = await new AES256Encryption(new Uint8Array(32).fill(byte)).encrypt([
@@ -78,16 +90,15 @@ function callerEnvelopeFor(seed: number): string {
 
 /**
  * The exact wire encodings the shared recipient content-key contract uses: the Account signing key
- * is Hex, the content key and its signature are canonical Base64. `signedBy` lets a test sign with
- * a key other than the advertised one, which is the only forgery the client can actually detect.
+ * is Hex, the content key and its signature are canonical Base64.
  */
-function contentKeyBinding(signedBy: tweetnacl.SignKeyPair = recipientSigningKeyPair) {
+function contentKeyBinding() {
     return {
         status: 'available' as const,
         accountSigningPublicKey: encodeHex(recipientSigningKeyPair.publicKey),
         contentPublicKey: encodeBase64(recipientContentKeyPair.publicKey, 'base64'),
         contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-            accountSigningSecretKey: signedBy.secretKey,
+            accountSigningSecretKey: recipientSigningKeyPair.secretKey,
             contentPublicKey: recipientContentKeyPair.publicKey,
         }), 'base64'),
     };
@@ -97,13 +108,15 @@ function readyPage(params: Readonly<{
     sessionSeeds: readonly number[];
     nextCursor?: string | null;
     recipientAccountId?: string;
-    signedBy?: tweetnacl.SignKeyPair;
+    /** `null` is a page that names only the older content key. */
+    currentRecipient?: typeof enrolled.projection | null;
     exceptions?: Extract<MembershipSessionDataKeyEnvelopePageV1, { status: 'ready' }>['exceptions'];
 }>): MembershipSessionDataKeyEnvelopePageV1 {
     return {
         status: 'ready',
         recipientAccountId: params.recipientAccountId ?? RECIPIENT_ACCOUNT_ID,
-        contentKey: contentKeyBinding(params.signedBy),
+        contentKey: contentKeyBinding(),
+        ...(params.currentRecipient === null ? {} : { currentRecipient: params.currentRecipient ?? enrolled.projection }),
         items: params.sessionSeeds.map((seed) => ({
             sessionId: `session-${seed}`,
             callerDataKeyEnvelope: callerEnvelopeFor(seed),
@@ -191,11 +204,13 @@ describe('prepareMembershipHistorySessionDataKeyEnvelopes', () => {
         expect(request.recipientAccountId).toBe(RECIPIENT_ACCOUNT_ID);
         expect(request.entries.map((entry) => entry.sessionId)).toEqual(['session-1', 'session-2', 'session-3']);
         // The recipient really recovers the same Session DEK from the uploaded envelope.
+        const recipient = await createXWingDraft11Recipient(enrolled.xWingSeed);
+        const kem = await loadXWingDraft11();
         for (const entry of request.entries) {
             const seed = Number(entry.sessionId.slice('session-'.length));
             expect(openEncryptedDataKeyEnvelopeV1({
                 envelope: decodeBase64(entry.encryptedDataKey, 'base64'),
-                recipientSecretKeyOrSeed: recipientContentKeyPair.secretKey,
+                recipient, kem, purpose: 'session',
             })).toEqual(dataKeyFor(seed));
         }
         expect(onProgress).toHaveBeenCalledWith({ preparedCount: 3, pagesCommitted: 1 });
@@ -235,12 +250,15 @@ describe('prepareMembershipHistorySessionDataKeyEnvelopes', () => {
         expect(transport.patchPage).not.toHaveBeenCalled();
     });
 
-    it('refuses to seal against a content key the advertised Account did not sign', async () => {
-        const transport = createTransport([
-            // The page still advertises the recipient's signing key, but the binding was signed by
-            // another key: only the signature can expose that substitution.
-            readyPage({ sessionSeeds: [1], signedBy: otherSigningKeyPair }),
-        ]);
+    it.each([
+        // The page still advertises the recipient's signing key, but another key signed the enrollment:
+        // only the signature can expose that substitution.
+        ['an enrollment the advertised Account did not sign', { ...enrolled.projection, signedXWingRecipient: {
+            ...enrolled.projection.signedXWingRecipient,
+            incumbentSignature: otherSigner.projection.signedXWingRecipient.incumbentSignature } }],
+        ['only the older content key', null],
+    ] as const)('refuses to seal to %s', async (_name, currentRecipient) => {
+        const transport = createTransport([readyPage({ sessionSeeds: [1], currentRecipient })]);
         const encryption = await createEncryption();
 
         const outcome = await prepareMembershipHistorySessionDataKeyEnvelopes({
@@ -353,7 +371,8 @@ describe('prepareMembershipHistorySessionDataKeyEnvelopes', () => {
         // of 32 would swallow a whole 24-entry page into one uninterrupted slice and yield zero
         // times, which is the regression this guards.
         expect(SESSION_DATA_KEY_SEAL_CHUNK_SIZE).toBeLessThan(DEFAULT_CRYPTO_BATCH_YIELD_CHUNK_SIZE);
-        expect(yields).toBe(Math.ceil(PAGE_MAX / SESSION_DATA_KEY_SEAL_CHUNK_SIZE) - 1);
+        // Both passes over the page release it: opening each Session's metadata, then sealing.
+        expect(yields).toBe(2 * (Math.ceil(PAGE_MAX / SESSION_DATA_KEY_SEAL_CHUNK_SIZE) - 1));
     });
 
     it('walks 500 eligible Sessions in protocol-bounded pages, committing each page once', async () => {
