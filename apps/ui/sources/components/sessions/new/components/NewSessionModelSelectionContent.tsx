@@ -272,6 +272,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         settingsScope,
     ]);
 
+    const notes = React.useMemo(() => props.accountCatalog ? [t('agentInput.model.presetAsleepNote')] : undefined, [props.accountCatalog]);
     const picker = (options: Readonly<{
         maxHeight?: number;
         onRequestClose?: () => void;
@@ -285,6 +286,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             sourceBrowse={props.sourceBrowse}
             connectedServices={props.connectedServices}
             purpose={props.accountCatalog ? 'preference' : undefined}
+            notes={notes}
             includeProviderConnectedAccounts={props.onSelectSelection !== undefined && !props.accountCatalog}
             nativeModels={agentTargetKey ? props.modelOptions : []}
             providerGroups={providerGroups}

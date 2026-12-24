@@ -13133,6 +13133,7 @@ const enAgentInput = {
     hiddenFromMainPicker: 'Hidden from the main picker',
     allShownSources: 'All shown sources',
     nativeSubagentNote: 'Native subagent models follow Agent definitions.',
+    presetAsleepNote: 'More models show while a computer of this preset is running.',
     unavailable:
       'Couldn’t list models on this machine.',
     extendedContextToggleLabel: '1M context',

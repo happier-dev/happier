@@ -1,3 +1,4 @@
+import { t } from '@/text';
 import { readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import * as React from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -20,15 +21,17 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
     detail: Omit<DetailParams, 'onSelectionChange'>;
     values: WorkflowStepExecutionSelection;
     teamCredentialUsePrimaryTeamId?: string | null;
+    /** No computer of the chosen cloud preset is awake: Team models come from the Home, and the list says why it is short. */
+    presetAsleep: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection, sourceFields?: Partial<WorkflowStepExecutionSelection>) => void;
 }>) {
-    const { detail, values, onSelectionChange } = props;
+    const { detail, values, presetAsleep, onSelectionChange } = props;
     const serverId = detail.capabilityServerId;
     const machineId = detail.selectedMachineId;
     const agentTargetKey = buildBackendTargetKeyV2(detail.backendTarget);
     const enabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId });
     const catalog = useHomeTeamCredentialModelCatalog({ serverId, machineId, agentTargetKey,
-        enabled: enabled && Boolean(machineId) });
+        enabled: enabled && (Boolean(machineId) || presetAsleep) });
     const coordinate = useTeamCredentialSelectionCoordinator(serverId);
     const current = React.useRef({ catalog, machineId, agentTargetKey, values });
     current.current = { catalog, machineId, agentTargetKey, values };
@@ -43,16 +46,16 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
             && current.current.catalog.resourceStatusByKey.get(resourceKey)?.kind === 'current'
             && current.current.catalog.resources.some(resource => resourceHasAvailableTeamCredentialProviderModel(resource, selection));
         const resource = catalog.resources.find(candidate => candidate.teamId === selection.teamId && candidate.id === selection.resourceId);
-        if (!resource || !machineId || !isCurrent()) return;
+        if (!resource || !isCurrent()) return;
         const outcome = await coordinate({ resource, selection, deliveryMode: selection.deliveryMode, isCurrent });
         if (outcome.kind !== 'continue') return;
         const currentResource = current.current.catalog.resources.find(candidate => candidate.teamId === selection.teamId && candidate.id === selection.resourceId);
         const model = currentResource ? findCurrentTeamCredentialProviderModel(currentResource, outcome.selection) : null;
         if (!model) return;
         const { kind: _kind, ...ref } = outcome.selection;
-        const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...ref } }, {
-            application: model.application, executionMachineId: machineId,
-        });
+        // The computer and its application are named together or not at all; without one the start resolves them.
+        const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...ref } },
+            machineId ? { application: model.application, executionMachineId: machineId } : undefined);
         selectedOtherModel.current = false;
         onSelectionChange({ ...detail.selection, modelId: selection.modelId, modelSelection: null,
             configOverrides: sanitizeNewSessionConfigOverridesForModelSelection({ providerId: agentTargetKey,
@@ -67,6 +70,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
     };
 
     return buildSessionAgentPickerDetailContent({ ...detail,
+        ...(presetAsleep ? { modelSummary: t('agentInput.model.presetAsleepNote') } : {}),
         selection: selectedTeam ? { ...detail.selection, modelId: selectedTeam.modelId, modelSelection: null } : detail.selection,
         teamModels: {
             probe: catalog.probe,

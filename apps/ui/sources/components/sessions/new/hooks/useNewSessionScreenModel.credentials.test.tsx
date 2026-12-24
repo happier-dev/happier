@@ -2175,6 +2175,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             const model = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('model-picker-overlay-option:') && node.props.testID.includes('private-model'))[0];
             await vi.waitFor(() => expect(model()).toBeDefined());
+            expect(screen.findByType(SessionModelPicker).props.notes).toContain(t('agentInput.model.presetAsleepNote'));
             await screen.pressByTestIdAsync(model()!.props.testID);
             await vi.waitFor(() => expect(screen.findByType(SessionModelPicker).props.selected)
                 .toMatchObject({ providerConnectionId: connection.id, modelId: 'private-model' }));

@@ -249,7 +249,11 @@ export type SessionAuthoringControlFacts = Readonly<{
     /** Last-known rows for display. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];
     retryAgentCatalog?: () => void;
-    agentPickerContext?: Readonly<{ machineId: string | null; serverId: string | null; directory: string | null }>;
+    agentPickerContext?: Readonly<{
+        machineId: string | null; serverId: string | null; directory: string | null;
+        /** The work runs on a saved cloud computer and none of that preset is awake, so `machineId` is null. */
+        presetAsleep?: true;
+    }>;
     /**
      * The Agent the canonical New Session resolver would preselect for this
      * exact Machine, present only once that Machine's projection has resolved

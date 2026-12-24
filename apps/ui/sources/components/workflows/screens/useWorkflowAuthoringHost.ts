@@ -67,8 +67,10 @@ export function useWorkflowAuthoringHost(params: Readonly<{
     const machineHomeDir = machine?.metadata?.homeDir ?? null;
 
     const placement = params.projectTarget && 'sessionPlacement' in params.projectTarget ? params.projectTarget.sessionPlacement : undefined;
-    const modelMachineId = useModelCatalogMachineId(serverId, machineId, placement?.kind === 'preset' ? placement.presetId : null);
-    const authoringFacts = useSessionAuthoringControlFacts({ machineId, modelMachineId, serverId, directory });
+    const presetId = placement?.kind === 'preset' ? placement.presetId : null;
+    const modelMachineId = useModelCatalogMachineId(serverId, machineId, presetId);
+    const authoringFacts = useSessionAuthoringControlFacts({ machineId, serverId, directory,
+        ...(presetId === null ? {} : { modelMachineId }) });
 
     const [sessionChooserCount, setSessionChooserCount] = React.useState(0);
     const onSessionOptionsDemandChange = React.useCallback((demanded: boolean) => {

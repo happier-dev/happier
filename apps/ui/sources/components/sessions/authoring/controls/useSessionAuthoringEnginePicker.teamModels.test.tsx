@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowReplayAgentOverrideV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -151,6 +152,29 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     if (!React.isValidElement(reopenedDetail)) throw new Error('missing_reopened_picker_detail');
     const reopened = await renderScreen(reopenedDetail);
     await vi.waitFor(() => expect(reopened.findByTestId(testID.replace('option:', 'option-selected-indicator:'))).not.toBeNull());
+});
+
+it('offers a Team model for a cloud preset with no computer awake, and ties the choice to no computer', async () => {
+    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext();
+    const onChangeFields = vi.fn();
+    const hook = await renderHook(() => useSessionAuthoringEnginePicker({ values, onChangeFields, facts: {
+        agentPickerContext: { machineId: null, serverId, directory: '/repo', presetAsleep: true },
+        agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex', pickerEntry: entry }],
+    } }));
+    const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+    if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
+    const screen = await renderScreen(detail);
+    const testID = `model-picker-overlay-option:${sessionModelSelectionKey(resource.providerModels[0]!.selection)}`;
+    await vi.waitFor(() => expect(screen.findByTestId(testID)?.props.disabled).toBe(false));
+    // The signed-in accounts' models are missing here, so the list says when it is whole.
+    expect(screen.getTextContent()).toContain(t('agentInput.model.presetAsleepNote'));
+    onChangeFields.mockClear();
+    await screen.pressByTestIdAsync(testID);
+    await vi.waitFor(() => expect(onChangeFields).toHaveBeenCalled());
+    const saved = WorkflowStepExecutionSelectionSchema.parse({ ...values, ...onChangeFields.mock.lastCall?.[0] });
+    expect(saved.teamCredentialBindings).toEqual([{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: 'team-b', expectedResourceRevision: 1, deliveryMode: 'brokered',
+        providerModelSelection: { agentTargetKey, modelId: 'muse-spark-1.3-contributor' } }]);
 });
 
 it.each(['native', 'team_resource'] as const)('keeps a %s model when reselected in a Workflow Run override', async source => {

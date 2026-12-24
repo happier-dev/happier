@@ -11848,6 +11848,7 @@ export const zhHans: TranslationStructure = {
       hiddenFromMainPicker: '已从主选择器隐藏',
       allShownSources: '所有显示的来源',
       nativeSubagentNote: '原生子代理遵循代理定义中的模型。',
+      presetAsleepNote: '此预设的电脑运行时会显示更多模型。',
       unavailable: "无法列出此机器上的模型。",
       extendedContextToggleLabel: "100 万令牌上下文",
       extendedContextToggleDescription: "为此模型使用扩展的 100 万令牌上下文窗口。",

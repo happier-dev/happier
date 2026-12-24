@@ -88,7 +88,7 @@ describe('useSessionAuthoringControlFacts', () => {
             machineId: 'machine-1', modelMachineId: null, serverId: 'server-2', directory: '/repo' }));
         const facts = hook.getCurrent();
         await hook.unmount();
-        expect(facts.agentPickerContext).toEqual({ machineId: null, serverId: 'server-2', directory: '/repo' });
+        expect(facts.agentPickerContext).toEqual({ machineId: null, serverId: 'server-2', directory: '/repo', presetAsleep: true });
         expect(facts.agentTargets?.map(option => option.agentId)).toContain('codex');
     });
 

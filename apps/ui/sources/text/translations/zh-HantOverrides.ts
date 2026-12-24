@@ -10062,6 +10062,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               hiddenFromMainPicker: '已從主選擇器隱藏',
               allShownSources: '所有顯示的來源',
               nativeSubagentNote: '原生子代理遵循代理定義中的模型。',
+              presetAsleepNote: '此預設組合的電腦執行時會顯示更多模型。',
               unavailable: '無法列出此機器上的模型。',
               extendedContextToggleLabel: '100 萬權杖上下文',
               extendedContextToggleDescription: '為此模型使用擴充的 100 萬權杖上下文視窗。',

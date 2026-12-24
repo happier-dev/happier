@@ -1149,9 +1149,9 @@ export function PromptAgentRows(props: Readonly<{
 }>) {
     const activeScope = useActiveServerAccountScope();
     const serverId = props.serverId ?? activeScope?.serverId ?? null;
-    const modelMachineId = useModelCatalogMachineId(serverId, props.machineId,
-        props.sessionPlacement?.kind === 'preset' ? props.sessionPlacement.presetId : null);
-    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, modelMachineId,
+    const presetId = props.sessionPlacement?.kind === 'preset' ? props.sessionPlacement.presetId : null;
+    const modelMachineId = useModelCatalogMachineId(serverId, props.machineId, presetId);
+    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, ...(presetId === null ? {} : { modelMachineId }),
         serverId, directory: props.directory, profilesDemanded: false });
     const source = props.then.sourceDefinition;
     const only = source?.blocks.length === 1 ? source.blocks[0] : undefined;

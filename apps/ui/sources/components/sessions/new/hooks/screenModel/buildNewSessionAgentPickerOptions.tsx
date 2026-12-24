@@ -308,7 +308,8 @@ export function buildNewSessionAgentPickerOptions(
                 getEngineSelectionForTargetKey: params.getEngineSelectionForTargetKey,
                 selectBackendTarget: params.selectBackendTarget,
                 selectEngineSelection: params.selectEngineSelection,
-                modelSummary: machineAgentsPaneStatus?.modelSummary,
+                modelSummary: machineAgentsPaneStatus?.modelSummary
+                    ?? (params.modelMachineId === null ? t('agentInput.model.presetAsleepNote') : undefined),
                 ...(machineAgentsPaneStatus?.refreshProbe ? { refreshProbe: machineAgentsPaneStatus.refreshProbe } : {}),
                 });
             },

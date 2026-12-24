@@ -12041,6 +12041,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         hiddenFromMainPicker: 'Скрыто в основном списке',
         allShownSources: 'Все показанные источники',
         nativeSubagentNote: 'Нативные субагенты используют модели из определений агента.',
+        presetAsleepNote: 'Другие модели видны, пока работает компьютер этого пресета.',
         unavailable: "Не удалось получить список моделей на этой машине.",
         extendedContextToggleLabel: "Контекст на 1 млн токенов",
         extendedContextToggleDescription: "Использовать расширенное контекстное окно на 1 млн токенов для этой модели.",
