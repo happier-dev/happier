@@ -347,9 +347,8 @@ describe('Team shared Artifact rows', () => {
       const afterSave = requests().slice(beforeSave);
       console.info('Mounted Team Source save and wake HTTP', operation, JSON.stringify(afterSave));
       expect(afterSave.filter(request => request.method === 'PATCH')).toEqual([{ method: 'PATCH', path: detailPath }]);
-      const preflight = rename ? [] : [{ method: 'GET', path: detailPath }];
       const recovery = gap ? [{ method: 'GET', path: '/v2/changes' }] : [];
-      expect(afterSave).toEqual([...preflight, { method: 'PATCH', path: detailPath }, ...recovery]);
+      expect(afterSave).toEqual([{ method: 'PATCH', path: detailPath }, ...recovery]);
     } finally { releaseDirectory(); }
   });
 

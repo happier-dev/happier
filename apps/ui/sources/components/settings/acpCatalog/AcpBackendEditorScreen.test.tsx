@@ -504,7 +504,7 @@ describe('AcpBackendEditorScreen', () => {
         expect(shared.settingsState.value.backends[0]?.title).toBe(interleaved ? 'Other writer title' : 'Newer uncommitted title');
         expect(input(screen, `${EDITOR}.title`).props.value).toBe('Newer uncommitted title');
         if (interleaved) {
-            expect(errorText(screen, EDITOR)).toBe('common.unavailable');
+            expect(errorText(screen, EDITOR)).toBe('approvals.conflictFailure');
             expectSaveEnabled(screen);
         } else {
             expect(errorText(screen, EDITOR)).toBeNull();
@@ -551,7 +551,8 @@ describe('AcpBackendEditorScreen', () => {
         expect(shared.settingsState.value.backends).toEqual([expect.objectContaining({ id: 'submitted-agent', title: 'Submitted agent' })]);
         expect(input(screen, `${EDITOR}.title`).props.value).toBe('Later agent title');
         expect(input(screen, `${EDITOR}.name`).props.value).toBe('submitted-agent');
-        if (publication === 'refresh unavailable') expect(screen.findByTestId(`${EDITOR}.save`)?.props.disabled).toBe(true);
+        // The acknowledged row stays usable when its refresh fails, so the later edit can be saved.
+        expectSaveEnabled(screen);
         shared.failAcknowledgedRefresh = false;
         await act(async () => { await refreshAcpCatalog(scope); });
         expect(input(screen, `${EDITOR}.title`).props.value).toBe('Later agent title');
