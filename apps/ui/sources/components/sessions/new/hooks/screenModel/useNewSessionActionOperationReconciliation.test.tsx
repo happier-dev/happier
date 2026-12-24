@@ -232,6 +232,20 @@ describe('useNewSessionActionOperationReconciliation', () => {
         },
     );
 
+    it('leaves a failure to the launcher whose own start it was', async () => {
+        mergeOperations([operation('failed')]);
+        const resetLaunchRequestId = vi.fn();
+        const onOperationFailure = vi.fn();
+        const router = { replace: vi.fn() };
+        const hook = await renderHook(({ localCreationInFlight }: { localCreationInFlight: boolean }) => useNewSessionActionOperationReconciliation({
+            draftId: 'draft-a', requestId: 'request-1', draftScope, localCreationInFlight,
+            disableDraftPersistence: vi.fn(), resetLaunchRequestId, onOperationFailure, router,
+        }), { initialProps: { localCreationInFlight: true } });
+        await hook.rerender({ localCreationInFlight: false });
+        await vi.waitFor(() => expect(resetLaunchRequestId).toHaveBeenCalledWith(null));
+        expect(onOperationFailure).not.toHaveBeenCalled();
+    });
+
     it('clears the scoped draft on terminal success before projecting and opening the Session', async () => {
         const presentationOrder: string[] = [];
         clearCapturedDraftMock.mockImplementationOnce(async () => {

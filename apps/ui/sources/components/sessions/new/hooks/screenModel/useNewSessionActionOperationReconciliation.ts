@@ -200,6 +200,11 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         : null;
     const operation = React.useSyncExternalStore(actionOperationStore.subscribe, readOperation, readOperation);
     const handledTerminalOperationIdRef = React.useRef<string | null>(null);
+    // A start this launcher ran itself already said why it failed, in its own place.
+    const startedHereRequestIdRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (params.localCreationInFlight && params.requestId) startedHereRequestIdRef.current = params.requestId;
+    }, [params.localCreationInFlight, params.requestId]);
     const readAcquired = () => {
         const acquired = executionScope && acquisition ? actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
             acquisition.requestId, executionScope.serverId, executionScope.accountId) : null;
@@ -293,7 +298,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         if (params.draftScope) releaseNewSessionDraftLaunchAttempt({
             scope: params.draftScope, draftId: params.draftId, launchUserAttemptId: params.requestId });
         params.resetLaunchRequestId(null);
-        if (operation.state === 'failed' && operation.error) {
+        if (operation.state === 'failed' && operation.error && startedHereRequestIdRef.current !== params.requestId) {
             params.onOperationFailure?.(operation);
         }
         void settleSpawnAttemptCustodyFromActionOperation({ scope: executionScope,
