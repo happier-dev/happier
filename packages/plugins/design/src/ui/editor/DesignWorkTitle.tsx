@@ -8,6 +8,7 @@ import { DesignMenu } from './DesignMenu.js';
 import {
   DESIGN_WORK_CONTROLS_CSS, DesignPanelStartSheet, DesignViewportsPage, type DesignWorkPanel, type DesignWorkViewports,
 } from './DesignWorkControls.js';
+import { say } from '../designText.js';
 
 export type DesignWorkPlacement = Readonly<{
   projectKey?: string;
@@ -78,7 +79,7 @@ export function DesignWorkTitle({
             rows: result.projects.filter((project) => project.listed),
             ...(result.complete
               ? {}
-              : { note: 'Some Projects are unavailable.' }),
+              : { note: say('plugins.design.ui.someProjectsAreUnavailable', 'Some Projects are unavailable.') }),
           });
       },
       (reason: unknown) => {
@@ -89,7 +90,7 @@ export function DesignWorkTitle({
             note:
               reason instanceof Error && reason.message
                 ? reason.message
-                : 'Projects could not be listed.',
+                : say('plugins.design.ui.projectsCouldNotBeListed', 'Projects could not be listed.'),
           });
       },
     );
@@ -100,8 +101,8 @@ export function DesignWorkTitle({
     <>
     <DesignStylesheet css={DESIGN_WORK_CONTROLS_CSS} />
     <DesignMenu
-      label="Name and Project"
-      triggerLabel={`${title}: rename or link to a Project`}
+      label={say('plugins.design.ui.nameAndProject', 'Name and Project')}
+      triggerLabel={say('plugins.design.ui.renameOrLinkToA', '{title}: rename or link to a Project', { title })}
       role="dialog"
       triggerClassName="dce-title"
       menuClassName="dce-workmenu"
@@ -126,7 +127,7 @@ export function DesignWorkTitle({
             }}
           >
             <label className="h" htmlFor={nameId}>
-              Name
+              {say('plugins.design.ui.name2', 'Name')}
             </label>
             <span className="dce-f">
               <input
@@ -139,8 +140,8 @@ export function DesignWorkTitle({
               />
             </span>
           </DesignForm>
-          <div className="h">Project</div>
-          <div role="menu" aria-label="Project" className="dce-workprojects">
+          <div className="h">{say('plugins.design.ui.project', 'Project')}</div>
+          <div role="menu" aria-label={say('plugins.design.ui.project', 'Project')} className="dce-workprojects">
             <button
               type="button"
               role="menuitemradio"
@@ -152,7 +153,7 @@ export function DesignWorkTitle({
               }}
             >
               <DesignIcon name="lock" size={14} />
-              <span className="t">Not linked to a Project</span>
+              <span className="t">{say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')}</span>
               {linked ? null : <DesignIcon name="check" size={14} />}
             </button>
             {linked && !current && projects.state !== 'loading' ? (
@@ -190,40 +191,40 @@ export function DesignWorkTitle({
           </div>
           {place.onDuplicate || place.onAddDarkMode || place.formats || place.panel ? (
             <>
-              <div className="h">Work</div>
-              <div role="menu" aria-label="Work" className="dce-workprojects">
+              <div className="h">{say('plugins.design.ui.work', 'Work')}</div>
+              <div role="menu" aria-label={say('plugins.design.ui.work', 'Work')} className="dce-workprojects">
                 {place.onDuplicate ? (
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); place.onDuplicate?.(); }}>
                     <DesignIcon name="copy" size={14} />
-                    <span className="t">Copy to</span>
+                    <span className="t">{say('plugins.design.ui.copyTo', 'Copy to')}</span>
                   </button>
                 ) : null}
                 {place.onCopyToRepo ? (
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); place.onCopyToRepo?.(); }}>
                     <DesignIcon name="code" size={14} />
-                    <span className="t">Save a copy to a repository…</span>
+                    <span className="t">{say('plugins.design.ui.saveACopyToA', 'Save a copy to a repository…')}</span>
                   </button>
                 ) : null}
                 {place.onAddDarkMode ? (
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); place.onAddDarkMode?.(); }}>
                     <DesignIcon name="moon" size={14} />
-                    <span className="t">Add Dark mode</span>
+                    <span className="t">{say('plugins.design.ui.addDarkMode', 'Add Dark mode')}</span>
                   </button>
                 ) : null}
                 {place.formats ? (
                   <button type="button" role="menuitem" className="dce-mi2" onClick={() => { if (!onViewports) return setPage('viewports'); close(); onViewports(); }}>
                     <DesignIcon name="viewport" size={14} />
-                    <span className="t">Viewports…</span>
+                    <span className="t">{say('plugins.design.ui.viewports2', 'Viewports…')}</span>
                   </button>
                 ) : null}
                 {place.panel ? (
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); setPanelOpen(true); }}>
                     <DesignIcon name="sparkle" size={14} />
-                    <span className="t">Start a Design panel…</span>
+                    <span className="t">{say('plugins.design.ui.startADesignPanel2', 'Start a Design panel…')}</span>
                   </button>
                 ) : null}
               </div>
@@ -232,14 +233,14 @@ export function DesignWorkTitle({
           {projects.state === 'loading' ? (
             <div className="dce-worknote" role="status">
               <i className="dce-spin" />
-              Loading Projects…
+              {say('plugins.design.ui.loadingProjects', 'Loading Projects…')}
             </div>
           ) : null}
           {projects.state === 'ready' && projects.note ? (
             <div className="dce-worknote" role="status">
               {projects.note}
               <button type="button" className="dce-btn ghost" onClick={load}>
-                Retry
+                {say('plugins.design.ui.retry', 'Retry')}
               </button>
             </div>
           ) : null}

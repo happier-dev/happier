@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, FlowSheet, ModalCardFooterActions, TextField } from '@happier-dev/plugin-ui';
 
 import { errorText } from './designNativeActions.js';
+import { say } from '../designText.js';
 
 export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
   onClose(): void;
@@ -19,7 +20,7 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
       await onCreate(title);
       onClose();
     } catch (error) {
-      setIssue(errorText(error, 'The folder could not be created.'));
+      setIssue(errorText(error, say('plugins.design.ui.theFolderCouldNotBe', 'The folder could not be created.')));
       setSaving(false);
     }
   };
@@ -27,11 +28,11 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
     <FlowSheet
       open
       onOpenChange={(open) => { if (!open && !saving) onClose(); }}
-      title="New folder"
+      title={say('plugins.design.ui.newFolder', 'New folder')}
       footer={(
         <ModalCardFooterActions cancel={{ onPress: onClose, disabled: saving }} note={issue}>
           <Button
-            title="Create folder"
+            title={say('plugins.design.ui.createFolder', 'Create folder')}
             variant="primary"
             disabled={!name.trim() || saving}
             busy={saving}
@@ -40,7 +41,7 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
         </ModalCardFooterActions>
       )}
     >
-      <TextField label="Name" value={name} onChange={setName} autoFocus onSubmitEditing={() => void create()}
+      <TextField label={say('plugins.design.ui.name2', 'Name')} value={name} onChange={setName} autoFocus onSubmitEditing={() => void create()}
         testID="design.home.folder.new.name" />
     </FlowSheet>
   );

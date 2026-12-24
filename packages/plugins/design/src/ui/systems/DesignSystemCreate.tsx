@@ -23,6 +23,7 @@ import {
     checklistRows, routeDesignDrop, websiteReference, readWebsiteUrl,
     type DesignDrop, type DesignExtractInput, type DesignReadState, type DesignReference, type DesignSourceKind,
 } from './designSystemsModel.js';
+import { say, sayCount } from '../designText.js';
 
 export type ExecuteDesignAction = (actionId: string, input: JsonValue, options: {
     signal: AbortSignal; sessionAddress?: ActionSessionAddressV1;
@@ -48,7 +49,7 @@ export function readBlendResult(value: unknown): DesignBlendResult {
     const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
     const plan = record.plan && typeof record.plan === 'object' ? record.plan as Record<string, unknown> : {};
     const system = DesignSystemV1Schema.safeParse(record.system);
-    if (!system.success) throw new Error('The proposed design system could not be read.');
+    if (!system.success) throw new Error(say('plugins.design.ui.theProposedDesignSystemCould', 'The proposed design system could not be read.'));
     const choices = plan.choices && typeof plan.choices === 'object' ? plan.choices as Partial<Record<DesignAspectV1, string>> : {};
     return { choices, system: system.data, designMarkdown: typeof record.designMarkdown === 'string' ? record.designMarkdown : system.data.designMarkdown };
 }
@@ -58,7 +59,7 @@ export async function readDesignSourceEvidence(executeAction: ExecuteDesignActio
     const actionId = input.kind === 'repo' ? DESIGN_ACTION_IDS.extractCheckout : DESIGN_ACTION_IDS.extract;
     const result = await executeAction(actionId, input as JsonValue, options) as { evidence?: unknown };
     const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);
-    if (!parsed.success) throw new Error('The source returned evidence this version cannot read.');
+    if (!parsed.success) throw new Error(say('plugins.design.ui.theSourceReturnedEvidenceThis', 'The source returned evidence this version cannot read.'));
     return parsed.data;
 }
 
@@ -76,11 +77,11 @@ export async function blendDesignReferences(executeAction: ExecuteDesignAction,
 }
 
 const SOURCE_CARDS: readonly Readonly<{ kind: DesignSourceKind; title: string; short: string; line: string; see?: boolean }>[] = [
-    { kind: 'repo', title: 'Repo', short: 'Repo', line: 'This Project’s files' },
-    { kind: 'website', title: 'Website', short: 'Website', line: 'Any site or page' },
-    { kind: 'window', title: 'App on this Machine', short: 'App', line: 'One window, see only', see: true },
-    { kind: 'screenshot', title: 'Screenshots', short: 'Images', line: 'PNG or JPEG images' },
-    { kind: 'registry', title: 'Registry', short: 'Registry', line: 'Curated systems' },
+    { kind: 'repo', title: say('plugins.design.ui.repo', 'Repo'), short: say('plugins.design.ui.repo', 'Repo'), line: say('plugins.design.ui.thisProjectsFiles', 'This Project’s files') },
+    { kind: 'website', title: say('plugins.design.ui.website', 'Website'), short: say('plugins.design.ui.website', 'Website'), line: say('plugins.design.ui.anySiteOrPage', 'Any site or page') },
+    { kind: 'window', title: say('plugins.design.ui.appOnThisMachine', 'App on this Machine'), short: say('plugins.design.ui.app', 'App'), line: say('plugins.design.ui.oneWindowSeeOnly', 'One window, see only'), see: true },
+    { kind: 'screenshot', title: say('plugins.design.ui.screenshots', 'Screenshots'), short: say('plugins.design.ui.images2', 'Images'), line: say('plugins.design.ui.pngOrJpegImages', 'PNG or JPEG images') },
+    { kind: 'registry', title: say('plugins.design.ui.registry2', 'Registry'), short: say('plugins.design.ui.registry2', 'Registry'), line: say('plugins.design.ui.curatedSystems', 'Curated systems') },
 ];
 
 function readScreenshotFile(file: File): Promise<{ name: string; imageDataUrl?: string }> {
@@ -117,7 +118,7 @@ export async function pinnedRegistryInput(execute: ExecuteDesignAction, item: De
     if (!version) {
         const read = await execute('registries.items.read', { kind: 'designSystem', sourceId: item.sourceId, itemId: item.itemId }, { signal }) as { item?: { payload?: { ref?: { commit?: string } } } };
         version = read.item?.payload?.ref?.commit;
-        if (!version) throw new Error('This listing has no pinned version yet.');
+        if (!version) throw new Error(say('plugins.design.ui.thisListingHasNoPinned', 'This listing has no pinned version yet.'));
     }
     return { kind: 'registry', sourceId: item.sourceId, itemId: item.itemId, version } as const;
 }
@@ -138,7 +139,7 @@ export type DesignSystemCreateProps = Readonly<{
 }>;
 
 export function repoReference(projectName: string, checkout?: DesignCheckout): DesignReference {
-    return { id: `repo-${checkout?.workspace.workspaceId ?? projectName}`, kind: 'repo', name: projectName, detail: 'Repo · DESIGN.md, tokens.css, Tailwind config',
+    return { id: `repo-${checkout?.workspace.workspaceId ?? projectName}`, kind: 'repo', name: projectName, detail: say('plugins.design.ui.repoDesignMdTokensCss', 'Repo · DESIGN.md, tokens.css, Tailwind config'),
         input: { kind: 'repo', ...(checkout ? { checkout } : {}) } };
 }
 
@@ -163,8 +164,8 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
     useEffect(() => {
         if (kind !== 'window' || !sourceSession) return;
         if (!machineId) {
-            setMessage(props.machineId ? 'Choose a Session on this Project’s Machine.'
-                : 'This Session isn’t on a Machine with windows. Choose another Session.');
+            setMessage(props.machineId ? say('plugins.design.ui.chooseASessionOnThis', 'Choose a Session on this Project’s Machine.')
+                : say('plugins.design.ui.thisSessionIsntOnA', 'This Session isn’t on a Machine with windows. Choose another Session.'));
             return;
         }
         const controller = new AbortController();
@@ -173,10 +174,10 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             if (active.aborted) return;
             const targets = (result as { targets?: { target: { kind: string; displayId: string; pid?: number; windowId?: number | string }; title?: string; appName?: string }[] }).targets ?? [];
             setWindows(targets.flatMap(entry => entry.target.kind === 'window' && entry.target.pid && entry.target.windowId !== undefined
-                ? [{ displayId: entry.target.displayId, pid: entry.target.pid, windowId: entry.target.windowId, title: entry.appName ?? entry.title ?? 'Window' }] : []));
+                ? [{ displayId: entry.target.displayId, pid: entry.target.pid, windowId: entry.target.windowId, title: entry.appName ?? entry.title ?? say('plugins.design.ui.window', 'Window') }] : []));
         }, async (error) => {
             if (active.aborted) return;
-            const message = await failureText(error, 'The open windows could not be listed.', presentFailure, active);
+            const message = await failureText(error, say('plugins.design.ui.theOpenWindowsCouldNot', 'The open windows could not be listed.'), presentFailure, active);
             if (!active.aborted) setMessage(message);
         });
         return () => controller.abort();
@@ -184,48 +185,48 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
 
     const addWebsite = () => {
         const parsed = readWebsiteUrl(url);
-        if (!parsed) { setMessage('Enter a website address, like example.studio.'); return; }
+        if (!parsed) { setMessage(say('plugins.design.ui.enterAWebsiteAddressLike', 'Enter a website address, like example.studio.')); return; }
         onAdd([websiteReference(parsed)]);
         setUrl('');
     };
     const addRegistry = async (item: DesignRegistryItem) => {
         try {
             const input = await pinnedRegistryInput(executeAction, item, signal);
-            onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: `Registry · ${registry.sourceTitle(item.sourceId)}`, input }]);
-        } catch (error) { setMessage(errorMessage(error, 'This listing could not be added.')); }
+            onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
+        } catch (error) { setMessage(errorMessage(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'))); }
     };
     const add = () => {
         if (kind === 'website') return addWebsite();
         if (kind === 'repo') {
-            if (props.checkout) return onAdd([repoReference(props.projectName ?? 'This Project', props.checkout)]);
+            if (props.checkout) return onAdd([repoReference(props.projectName ?? say('plugins.design.ui.thisProject', 'This Project'), props.checkout)]);
             if (!checkout) return;
             return onAdd([repoReference(checkout.label, checkout.checkout)]);
         }
         if (kind === 'window') {
             const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
-            if (!window || !machineId) { setMessage('Pick one window to read.'); return; }
-            return onAdd([{ id: `window-${picked}`, kind: 'window', name: window.title, detail: 'App · one window · see only',
+            if (!window || !machineId) { setMessage(say('plugins.design.ui.pickOneWindowToRead', 'Pick one window to read.')); return; }
+            return onAdd([{ id: `window-${picked}`, kind: 'window', name: window.title, detail: say('plugins.design.ui.appOneWindowSeeOnly', 'App · one window · see only'),
                 input: { kind: 'window', machineId, displayId: window.displayId, pid: window.pid, windowId: window.windowId } }]);
         }
         if (kind === 'registry') {
             const item = registry.items.find(entry => `${entry.sourceId}:${entry.itemId}` === picked);
-            if (!item) { setMessage('Pick one design system to add.'); return; }
+            if (!item) { setMessage(say('plugins.design.ui.pickOneDesignSystemTo', 'Pick one design system to add.')); return; }
             return void addRegistry(item);
         }
         files.current?.click();
     };
-    const footnote = kind === 'website' ? 'Read in the Managed Browser: one capture of the page and its measured styles.'
-        : kind === 'repo' ? 'Reads DESIGN.md, tokens.css and the Tailwind config from the selected checkout.'
-            : kind === 'window' ? 'Happier sees the one window you pick. It never clicks or types in it.'
-                : kind === 'screenshot' ? 'Drop or paste images anywhere in this dialog too.' : 'Each listing is read at its pinned version.';
+    const footnote = kind === 'website' ? say('plugins.design.ui.readInTheManagedBrowser', 'Read in the Managed Browser: one capture of the page and its measured styles.')
+        : kind === 'repo' ? say('plugins.design.ui.readsDesignMdTokensCss', 'Reads DESIGN.md, tokens.css and the Tailwind config from the selected checkout.')
+            : kind === 'window' ? say('plugins.design.ui.happierSeesTheOneWindow', 'Happier sees the one window you pick. It never clicks or types in it.')
+                : kind === 'screenshot' ? say('plugins.design.ui.dropOrPasteImagesAnywhere', 'Drop or paste images anywhere in this dialog too.') : say('plugins.design.ui.eachListingIsReadAt', 'Each listing is read at its pinned version.');
     return (
         <div className="dss-drw" style={{ '--nx': `${(index + 0.5) * 20}%` } as React.CSSProperties}>
             {kind === 'website' ? (
                 <div className="rw">
-                    <label className="dss-fld"><DesignIcon name="globe" /><input aria-label="Website address" placeholder="https://" value={url} autoFocus
+                    <label className="dss-fld"><DesignIcon name="globe" /><input aria-label={say('plugins.design.ui.websiteAddress', 'Website address')} placeholder="https://" value={url} autoFocus
                         onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addWebsite(); } }} />
                         {phone ? null : <span className="dss-k">↵</span>}</label>
-                    {phone ? null : <button type="button" className="dce-btn secondary add" onClick={addWebsite}><DesignIcon name="plus" />Add</button>}
+                    {phone ? null : <button type="button" className="dce-btn secondary add" onClick={addWebsite}><DesignIcon name="plus" />{say('plugins.design.ui.add', 'Add')}</button>}
                 </div>
             ) : null}
             {needsCheckout ? (
@@ -233,11 +234,11 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
                     signal={signal} selected={checkout} onSelect={setCheckout} />
             ) : null}
             {kind === 'window' && windows ? (
-                <div className="dss-opt" role="group" aria-label="Open windows">
+                <div className="dss-opt" role="group" aria-label={say('plugins.design.ui.openWindows', 'Open windows')}>
                     {windows.length ? windows.map(window => {
                         const key = `${window.pid}:${window.windowId}`;
                         return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="desktop" /><span>{window.title}</span></button>;
-                    }) : <button type="button" disabled><span>No windows are open on this Machine.</span></button>}
+                    }) : <button type="button" disabled><span>{say('plugins.design.ui.noWindowsAreOpenOn', 'No windows are open on this Machine.')}</span></button>}
                 </div>
             ) : null}
             {kind === 'registry' ? (
@@ -248,7 +249,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
                         registry.search(query);
                     }} />
                     {registry.items.length ? (
-                        <div className="dss-opt" role="group" aria-label="Design systems">
+                        <div className="dss-opt" role="group" aria-label={say('plugins.design.ui.designSystems', 'Design systems')}>
                             {registry.items.map(item => {
                                 const key = `${item.sourceId}:${item.itemId}`;
                                 return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="swatch" /><span>{item.title}</span><em>{registry.sourceTitle(item.sourceId)}</em></button>;
@@ -256,7 +257,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
                         </div>
                     ) : null}
                     {registry.state === 'ready' && !registry.items.length && !registry.sourceErrors.length
-                        ? <p className="dss-dim">No design systems match.</p> : null}
+                        ? <p className="dss-dim">{say('plugins.design.ui.noDesignSystemsMatch', 'No design systems match.')}</p> : null}
                     <DesignRegistryQueryFeedback registry={registry} />
                 </>
             ) : null}
@@ -268,7 +269,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             {message ? <p className="dss-err" role="alert">{message}</p> : null}
             {kind !== 'website' || phone ? (
                 <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add} disabled={needsCheckout && !checkout}>
-                    <DesignIcon name="plus" />{kind === 'screenshot' ? 'Choose files' : 'Add'}
+                    <DesignIcon name="plus" />{kind === 'screenshot' ? say('plugins.design.ui.chooseFiles', 'Choose files') : say('plugins.design.ui.add', 'Add')}
                 </button>
             ) : null}
         </div>
@@ -302,7 +303,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
     const windowDrawerOpen = open === 'window';
     const listsSessions = needsSession || windowDrawerOpen;
-    const sessionScopeLabel = project ? 'in this Project' : 'on this Home';
+    const sessionScopeLabel = project ? say('plugins.design.ui.inThisProject', 'in this Project') : say('plugins.design.ui.onThisHome', 'on this Home');
     const chosenSource = sourceSessions?.length === 1 ? sourceSessions[0]
         : sourceSessions?.find(session => session.address.sessionId === selectedSessionId);
     const chosenSession = chosenSource?.address;
@@ -323,7 +324,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                         ? [{ address: { serverId: row.serverId, sessionId: row.id }, title: row.title ?? row.id,
                             ...('machineId' in row && typeof row.machineId === 'string' && row.machineId ? { machineId: row.machineId } : {}) }] : []));
             } catch (error) {
-                if (!active.aborted) setSessionError(errorMessage(error, `Could not list Sessions ${sessionScopeLabel}.`));
+                if (!active.aborted) setSessionError(errorMessage(error, say('plugins.design.ui.couldNotListSessions', 'Could not list Sessions {sessionScopeLabel}.', { sessionScopeLabel })));
             }
         })();
         return () => controller.abort();
@@ -385,7 +386,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         } catch (error) {
             if (active.signal.aborted) return;
             publishSynthesis(active, 'blocked');
-            setBlendError(errorMessage(error, 'The design system could not be synthesized.'));
+            setBlendError(errorMessage(error, say('plugins.design.ui.theDesignSystemCouldNotBeSynthesized', 'The design system could not be synthesized.')));
         }
     }
 
@@ -405,7 +406,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
             setReads(active.reads);
         };
         if (!reference.input) {
-            publish({ status: 'failed', message: reference.missing ?? 'This reference cannot be read here.' });
+            publish({ status: 'failed', message: reference.missing ?? say('plugins.design.ui.thisReferenceCannotBeRead', 'This reference cannot be read here.') });
             finishReads(active);
             return;
         }
@@ -420,7 +421,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
             publish({ status: 'done', evidence, order: ++active.order });
         } catch (error) {
             if (active.signal.aborted) return;
-            const message = await failureText(error, 'This reference could not be read.', props.presentFailure, active.signal);
+            const message = await failureText(error, say('plugins.design.ui.thisReferenceCouldNotBe', 'This reference could not be read.'), props.presentFailure, active.signal);
             if (active.signal.aborted) return;
             publish({ status: 'failed', message });
         }
@@ -464,21 +465,21 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const rows = checklistRows({ references, reads, synthesis });
     const blocked = rows.find(row => row.state === 'warn');
     const sheet = phone ? ' sheet' : '';
-    const label = references.length > 1 ? 'Extract & blend' : 'Extract';
+    const label = references.length > 1 ? say('plugins.design.ui.extractBlend', 'Extract & blend') : say('plugins.design.ui.extract', 'Extract');
 
     if (phase === 'run') {
         return (
             <>
                 <div className="dss-scrim" />
-                <div className={`dss-modal run${sheet}${phone ? ' dss-sheetb' : ''}`} role="dialog" aria-label="Extracting your design system">
+                <div className={`dss-modal run${sheet}${phone ? ' dss-sheetb' : ''}`} role="dialog" aria-label={say('plugins.design.ui.extractingYourDesignSystem', 'Extracting your design system')}>
                     {phone ? <div className="dss-grab" /> : null}
                     <div className="dss-mh">
                         <div className="x">
-                            <h2>Extracting your design system</h2>
-                            <p>{blocked ? <><span className="amb"><DesignIcon name="warn" /></span>One reference needs you</>
-                                : `${references.length} ${references.length === 1 ? 'reference' : 'references'}`}</p>
+                            <h2>{say('plugins.design.ui.extractingYourDesignSystem', 'Extracting your design system')}</h2>
+                            <p>{blocked ? <><span className="amb"><DesignIcon name="warn" /></span>{say('plugins.design.ui.oneReferenceNeedsYou', 'One reference needs you')}</>
+                                : sayCount(references.length, ['plugins.design.ui.1Reference', '1 reference'], ['plugins.design.ui.references', '{count} references'])}</p>
                         </div>
-                        <button type="button" className="dce-ib" aria-label="Stop and close" onClick={() => { stop(); props.onClose(); }}><DesignIcon name="x" /></button>
+                        <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.stopAndClose', 'Stop and close')} onClick={() => { stop(); props.onClose(); }}><DesignIcon name="x" /></button>
                     </div>
                     <div className="dss-cks" role="list">
                         {rows.map(row => (
@@ -491,21 +492,21 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                                         <div className="dss-ckx">
                                             <p role="alert">{row.message}</p>
                                             <div className="dss-acts">
-                                                <button type="button" className="dce-btn primary" onClick={() => continueWithout(row.id)}>Continue without it</button>
-                                                {references.find(item => item.id === row.id)?.input ? <button type="button" className="dce-btn secondary" onClick={() => retry(row.id)}><DesignIcon name="refresh" />Try again</button> : null}
+                                                <button type="button" className="dce-btn primary" onClick={() => continueWithout(row.id)}>{say('plugins.design.ui.continueWithoutIt', 'Continue without it')}</button>
+                                                {references.find(item => item.id === row.id)?.input ? <button type="button" className="dce-btn secondary" onClick={() => retry(row.id)}><DesignIcon name="refresh" />{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}
                                             </div>
                                         </div>
                                     ) : null}
                                     {row.id === 'synthesis' && blendError ? <div className="dss-ckx"><p role="alert">{blendError}</p>
-                                        <div className="dss-acts"><button type="button" className="dce-btn secondary" onClick={() => run.current && void blend(run.current)}><DesignIcon name="refresh" />Try again</button></div></div> : null}
+                                        <div className="dss-acts"><button type="button" className="dce-btn secondary" onClick={() => run.current && void blend(run.current)}><DesignIcon name="refresh" />{say('plugins.design.ui.tryAgain2', 'Try again')}</button></div></div> : null}
                                 </span>
                             </div>
                         ))}
                     </div>
                     <div className="dss-mf calm">
-                        <span className="dim"><DesignIcon name="lock" /><span>{phone ? 'Nothing is saved until you save.' : 'Nothing is saved until you choose Save in the preview.'}</span></span>
+                        <span className="dim"><DesignIcon name="lock" /><span>{phone ? say('plugins.design.ui.nothingIsSavedUntilYou', 'Nothing is saved until you save.') : say('plugins.design.ui.nothingIsSavedUntilYouChoose', 'Nothing is saved until you choose Save in the preview.')}</span></span>
                         {phone ? null : <span className="sp" />}
-                        <button type="button" className="dce-btn ghost" onClick={stop}>Stop</button>
+                        <button type="button" className="dce-btn ghost" onClick={stop}>{say('plugins.design.ui.stop', 'Stop')}</button>
                     </div>
                 </div>
             </>
@@ -513,29 +514,29 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     }
 
     const sessionPicker = listsSessions ? (
-                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">Finding Sessions {sessionScopeLabel}…</p>
-                            : sourceSessions.length === 0 ? <p role="status">Open a Session {sessionScopeLabel} to read the website or window.</p>
-                            : <label>Source Session <select aria-label="Source Session" value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
-                                {!chosenSession ? <option value="">Choose a Session</option> : null}
+                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">{say('plugins.design.ui.findingSessions', 'Finding Sessions {sessionScopeLabel}…', { sessionScopeLabel })}</p>
+                            : sourceSessions.length === 0 ? <p role="status">{say('plugins.design.ui.openASessionToRead', 'Open a Session {sessionScopeLabel} to read the website or window.', { sessionScopeLabel })}</p>
+                            : <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
+                                {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}
                                 {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
                             </select></label>
     ) : null;
     return (
         <>
             <div className="dss-scrim" />
-            <div className={`dss-modal${sheet}${phone ? ' large dss-sheetb' : ''}`} role="dialog" aria-label="New design system" onPaste={onPaste}>
+            <div className={`dss-modal${sheet}${phone ? ' large dss-sheetb' : ''}`} role="dialog" aria-label={say('plugins.design.ui.newDesignSystem', 'New design system')} onPaste={onPaste}>
                 {phone ? <div className="dss-grab" /> : null}
                 <div className="dss-mh">
                     <div className="x">
-                        <h2>New design system</h2>
+                        <h2>{say('plugins.design.ui.newDesignSystem', 'New design system')}</h2>
                         <p>{references.length
-                            ? phone ? `${references.length} references · each is read on its own` : `${references.length} ${references.length === 1 ? 'reference' : 'references'}. Each is read on its own, then one source is proposed per aspect; you can swap any of them in the preview.`
-                            : phone ? 'Bring what you love; try it before saving.' : 'Bring what you love. Each reference is read, then you try the result on your own screens before anything is saved.'}</p>
+                            ? phone ? say('plugins.design.ui.referencesEachIsReadOn', '{count} references · each is read on its own', { count: references.length }) : `${sayCount(references.length, ['plugins.design.ui.1Reference', '1 reference'], ['plugins.design.ui.references', '{count} references'])}. ${say('plugins.design.ui.eachIsReadOnIts', 'Each is read on its own, then one source is proposed per aspect; you can swap any of them in the preview.')}`
+                            : phone ? say('plugins.design.ui.bringWhatYouLoveTry', 'Bring what you love; try it before saving.') : say('plugins.design.ui.bringWhatYouLoveEach', 'Bring what you love. Each reference is read, then you try the result on your own screens before anything is saved.')}</p>
                     </div>
-                    <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button>
+                    <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={props.onClose}><DesignIcon name="x" /></button>
                 </div>
                 <div className="dss-cb">
-                    <div className={`dss-dz${references.length ? ' has' : ''}${over ? ' over' : ''}`} aria-label="Drop or paste references"
+                    <div className={`dss-dz${references.length ? ' has' : ''}${over ? ' over' : ''}`} aria-label={say('plugins.design.ui.dropOrPasteReferences', 'Drop or paste references')}
                         onDragOver={event => { event.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
                         {references.length ? (
                             <>
@@ -545,31 +546,31 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                                             <Thumb reference={reference} />
                                             <span className="x"><b>{reference.name}</b><span>{phone ? reference.detail.split(' · ')[0] : reference.detail}</span></span>
                                             {phone ? null : reference.colours?.length ? <span className="dss-read">{reference.colours.map(colour => <i key={colour} style={{ background: colour }} />)}</span>
-                                                : <span className="dss-read q">on Extract</span>}
-                                            <button type="button" className="dce-ib" aria-label={`Remove ${reference.name}`} onClick={() => setReferences(current => current.filter(item => item.id !== reference.id))}><DesignIcon name="x" /></button>
+                                                : <span className="dss-read q">{say('plugins.design.ui.onExtract', 'on Extract')}</span>}
+                                            <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.remove2', 'Remove {name}', { name: reference.name })} onClick={() => setReferences(current => current.filter(item => item.id !== reference.id))}><DesignIcon name="x" /></button>
                                         </div>
                                     ))}
                                 </div>
-                                <div className="dss-more2"><DesignIcon name="drop" /><span>{phone ? 'Add more' : 'Drop or paste to add more · '}{phone ? null : <button type="button" onClick={() => setOpen('screenshot')}>Choose files</button>}</span></div>
+                                <div className="dss-more2"><DesignIcon name="drop" /><span>{phone ? say('plugins.design.ui.addMore', 'Add more') : say('plugins.design.ui.dropOrPasteToAdd', 'Drop or paste to add more')}{phone ? null : <> · <button type="button" onClick={() => setOpen('screenshot')}>{say('plugins.design.ui.chooseFiles', 'Choose files')}</button></>}</span></div>
                             </>
                         ) : (
                             <>
                                 <span className="ic"><DesignIcon name="drop" /></span>
-                                <b>{phone ? 'Add screenshots or a link' : 'Drop screenshots, or paste a URL'}</b>
-                                <span className="s">or pick a source below{phone ? null : <> · <button type="button" onClick={() => setOpen('screenshot')}>Choose files</button> · <span className="dss-k">⌘V</span></>}</span>
-                                {phone ? <span className="ways"><button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="image" />Photos</button>
-                                    <button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="file" />Files</button>
-                                    <button type="button" className="w" onClick={() => setOpen('website')}><DesignIcon name="clip" />Paste</button></span> : null}
+                                <b>{phone ? say('plugins.design.ui.addScreenshotsOrALink', 'Add screenshots or a link') : say('plugins.design.ui.dropScreenshotsOrPasteA', 'Drop screenshots, or paste a URL')}</b>
+                                <span className="s">{say('plugins.design.ui.orPickASourceBelow', 'or pick a source below')}{phone ? null : <> · <button type="button" onClick={() => setOpen('screenshot')}>{say('plugins.design.ui.chooseFiles', 'Choose files')}</button> · <span className="dss-k">⌘V</span></>}</span>
+                                {phone ? <span className="ways"><button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="image" />{say('plugins.design.ui.photos', 'Photos')}</button>
+                                    <button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="file" />{say('plugins.design.ui.files', 'Files')}</button>
+                                    <button type="button" className="w" onClick={() => setOpen('website')}><DesignIcon name="clip" />{say('plugins.design.ui.paste', 'Paste')}</button></span> : null}
                             </>
                         )}
                     </div>
                     {refused ? <p className="dss-err" role="alert">{refused}</p> : null}
-                    <div className="dss-srch">{references.length ? 'Add from a source' : 'Sources'}</div>
+                    <div className="dss-srch">{references.length ? say('plugins.design.ui.addFromASource', 'Add from a source') : say('plugins.design.ui.sources', 'Sources')}</div>
                     <div className="dss-scs">
                         {SOURCE_CARDS.map(card => (
                             <button key={card.kind} type="button" className="dss-sc" aria-expanded={open === card.kind} aria-label={card.title} onClick={() => setOpen(open === card.kind ? null : card.kind)}>
                                 <span className="g"><DesignIcon name={SOURCE_GLYPH[card.kind]} />{card.see ? <em><DesignIcon name="eye" /></em> : null}</span>
-                                <span className="x"><b>{phone ? card.short : card.title}</b><span>{card.kind === 'repo' && props.projectName ? `Found in ${props.projectName}` : card.line}</span></span>
+                                <span className="x"><b>{phone ? card.short : card.title}</b><span>{card.kind === 'repo' && props.projectName ? say('plugins.design.ui.foundIn', 'Found in {projectName}', { projectName: props.projectName }) : card.line}</span></span>
                             </button>
                         ))}
                     </div>
@@ -580,9 +581,9 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                     {windowDrawerOpen ? null : sessionPicker}
                 </div>
                 <div className="dss-mf">
-                    {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>Cancel</button></>}
+                    {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button></>}
                     <button type="button" className={`dce-btn primary${phone ? ' wide' : ''}`} disabled={!references.length || (needsSession && !chosenSession)} onClick={start}><DesignIcon name="wand" />{label}</button>
-                    {phone ? <span className="dim"><DesignIcon name="lock" /><span>Nothing is saved until you save</span></span> : null}
+                    {phone ? <span className="dim"><DesignIcon name="lock" /><span>{say('plugins.design.ui.nothingIsSavedUntilYouSave', 'Nothing is saved until you save')}</span></span> : null}
                 </div>
             </div>
         </>

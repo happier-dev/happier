@@ -58,7 +58,7 @@ import {
   type DesignStudioProject,
 } from '../designStudioRoutes.js';
 import {
-  BREAKPOINT_LEVEL_NOTE,
+  breakpointLevelNote,
   resolveBreakpointView,
   savedDesignSystemOutcome,
 } from '../systems/designSystemsModel.js';
@@ -90,6 +90,7 @@ import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 import { ProjectSharedFoldersSection } from './ProjectSharedFoldersSection.js';
+import { say, setDesignTranslations } from '../designText.js';
 
 type Preferences = Readonly<{
   breakpoints?: readonly number[];
@@ -168,8 +169,8 @@ function provenanceOf(
 ) {
   const references = savedDesignSystemOutcome(system, projectName).references;
   return references.length > 1
-    ? `Blended from ${references.length} references`
-    : `Extracted from ${references[0]?.name ?? 'one source'}`;
+    ? say('plugins.design.ui.blendedFromReferences', 'Blended from {count} references', { count: references.length })
+    : say('plugins.design.ui.extractedFrom2', 'Extracted from {source}', { source: references[0]?.name ?? say('plugins.design.ui.oneSource', 'one source') });
 }
 
 /** The revision this Project's checkout had when the system was extracted from it (`workspace:<server>/<workspace>`). */
@@ -205,7 +206,7 @@ function SystemSection({
   const actions =
     system.state === 'none' ? (
       <Button
-        title="Add from registry"
+        title={say('plugins.design.ui.addFromRegistry', 'Add from registry')}
         variant="secondary"
         size="small"
         onPress={() => onFlow('registry-add')}
@@ -213,7 +214,7 @@ function SystemSection({
       />
     ) : system.state === 'failed' ? (
       <Button
-        title="Change"
+        title={say('plugins.design.ui.change', 'Change')}
         variant="secondary"
         size="small"
         onPress={() => onFlow('registry')}
@@ -222,12 +223,12 @@ function SystemSection({
     ) : undefined;
   let body;
   if (system.state === 'loading')
-    body = <LoadingState title="Loading the design system" layout="line" />;
+    body = <LoadingState title={say('plugins.design.ui.loadingTheDesignSystem', 'Loading the design system')} layout="line" />;
   else if (system.state === 'failed')
     body = (
       <ErrorState
         layout="line"
-        title="The design system could not be opened"
+        title={say('plugins.design.ui.theDesignSystemCouldNotBeOpened', 'The design system could not be opened')}
         description={system.message}
         onRetry={onRetry}
       />
@@ -236,11 +237,11 @@ function SystemSection({
     body = (
       <EmptyState
         icon="edit"
-        title={`Give agents in ${project.name} a sense of taste`}
-        description="A design system tells every session how this product should look: colours, type, spacing and the things it never does."
+        title={say('plugins.design.ui.giveAgentsInASense', 'Give agents in {name} a sense of taste', { name: project.name })}
+        description={say('plugins.design.ui.aDesignSystemTellsEvery', 'A design system tells every session how this product should look: colours, type, spacing and the things it never does.')}
         action={
           <Button
-            title={hasRepo ? 'Extract from repo' : 'New design system'}
+            title={hasRepo ? say('plugins.design.ui.extractFromRepo', 'Extract from repo') : say('plugins.design.ui.newDesignSystem', 'New design system')}
             variant="primary"
             onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
             testID="design.project.new"
@@ -250,7 +251,7 @@ function SystemSection({
           ? {
               secondaryAction: (
                 <Button
-                  title="Other sources"
+                  title={say('plugins.design.ui.otherSources', 'Other sources')}
                   variant="plain"
                   onPress={() => onFlow('create')}
                 />
@@ -264,7 +265,7 @@ function SystemSection({
     const refreshable = hasRepo && card.repoRevision !== undefined;
     const refreshNote =
       refresh.state === 'current'
-        ? { tone: 'secondary' as const, text: 'Already matches the repo.' }
+        ? { tone: 'secondary' as const, text: say('plugins.design.ui.alreadyMatchesTheRepo', 'Already matches the repo.') }
         : refresh.state === 'failed'
           ? { tone: 'danger' as const, text: refresh.message }
           : null;
@@ -281,16 +282,16 @@ function SystemSection({
               {card.face.markdownSections ? (
                 <Badge tone="neutral">{`DESIGN.md · ${designCount(card.face.markdownSections, 'section')}`}</Badge>
               ) : null}
-              <Badge tone="neutral">{`tokens.css · ${designCount(card.face.tokenCount, 'token')}`}</Badge>
+              <Badge tone="neutral">{['tokens.css', designCount(card.face.tokenCount, 'token')].join(' · ')}</Badge>
             </Row>
             <Text
               variant="meta"
               tone="secondary"
-              value="Every new session in this Project starts with it, for everyone here and every agent. Sessions already running keep the version they started with."
+              value={say('plugins.design.ui.everyNewSessionInThis', 'Every new session in this Project starts with it, for everyone here and every agent. Sessions already running keep the version they started with.')}
             />
             <Row gap="small" wrap>
               <Button
-                title="Open preview"
+                title={say('plugins.design.ui.openPreview', 'Open preview')}
                 variant="secondary"
                 size="small"
                 onPress={() => onPreview(card)}
@@ -298,7 +299,7 @@ function SystemSection({
               />
               {refreshable ? (
                 <Button
-                  title="Refresh from repo"
+                  title={say('plugins.design.ui.refreshFromRepo', 'Refresh from repo')}
                   variant="plain"
                   size="small"
                   icon={<Icon name="refresh" size="small" />}
@@ -316,7 +317,7 @@ function SystemSection({
                 testID="design.project.reextract"
               />
               <Button
-                title="Change"
+                title={say('plugins.design.ui.change', 'Change')}
                 variant="plain"
                 size="small"
                 onPress={() => onFlow('registry')}
@@ -338,8 +339,8 @@ function SystemSection({
   }
   return (
     <ItemGroup
-      title="Design system"
-      description="Sessions in this Project design with it."
+      title={say('plugins.design.ui.designSystem', 'Design system')}
+      description={say('plugins.design.ui.sessionsInThisProjectDesign', 'Sessions in this Project design with it.')}
       {...(actions ? { action: actions } : {})}
     >
       {body}
@@ -387,8 +388,8 @@ function BreakpointsSection({
   };
   return (
     <ItemGroup
-      title="Default breakpoints"
-      description={BREAKPOINT_LEVEL_NOTE[view.level]}
+      title={say('plugins.design.ui.defaultBreakpoints', 'Default breakpoints')}
+      description={breakpointLevelNote(view.level)}
     >
       {view.chips.map((chip) => (
         <Item
@@ -396,12 +397,12 @@ function BreakpointsSection({
           icon={<DesignDeviceGlyph width={chip.width} testID={`design.project.breakpoint.${chip.width}`} />}
           title={`${chip.width}`}
           identifier
-          subtitle={chip.personal ? `${chip.label} · yours` : chip.label}
+          subtitle={chip.personal ? say('plugins.design.ui.yours2', '{label} · yours', { label: chip.label }) : chip.label}
           {...(canEdit && !chip.personal && projectWidths.length > 1
             ? {
                 accessory: (
                   <Button
-                    accessibilityLabel={`Remove ${chip.width}`}
+                    accessibilityLabel={say('plugins.design.ui.remove3', 'Remove {width}', { width: chip.width })}
                     variant="plain"
                     size="small"
                     disabled={saving}
@@ -419,15 +420,15 @@ function BreakpointsSection({
       ))}
       {canEdit ? (
         <Item
-          title="Add a width"
+          title={say('plugins.design.ui.addAWidth', 'Add a width')}
           accessoryBelow
           accessory={
             <Row gap="small" align="center">
               <Stack grow>
                 <TextField
                   presentation="field"
-                  label="Width in pixels"
-                  placeholder="Width"
+                  label={say('plugins.design.ui.widthInPixels', 'Width in pixels')}
+                  placeholder={say('plugins.design.ui.width', 'Width')}
                   keyboardType="numeric"
                   value={draft}
                   onChange={(value) => setDraft(value.replace(/[^0-9]/gu, ''))}
@@ -435,8 +436,8 @@ function BreakpointsSection({
                 />
               </Stack>
               <Button
-                title="Add"
-                accessibilityLabel="Add a width"
+                title={say('plugins.design.ui.add', 'Add')}
+                accessibilityLabel={say('plugins.design.ui.addAWidth', 'Add a width')}
                 variant="secondary"
                 size="small"
                 disabled={!draft || saving}
@@ -449,11 +450,11 @@ function BreakpointsSection({
       ) : null}
       {personal.length ? (
         <Item
-          title="Always include my personal breakpoints"
-          subtitle={`Yours: ${personal.join(', ')}.`}
+          title={say('plugins.design.ui.alwaysIncludeMyPersonalBreakpoints', 'Always include my personal breakpoints')}
+          subtitle={say('plugins.design.ui.yours3', 'Yours: {join}.', { join: personal.join(', ') })}
           accessory={
             <Toggle
-              label="Always include my personal breakpoints"
+              label={say('plugins.design.ui.alwaysIncludeMyPersonalBreakpoints', 'Always include my personal breakpoints')}
               value={preferences.alwaysIncludePersonalBreakpoints === true}
               onChange={onAlwaysInclude}
               testID="design.project.breakpoint.include"
@@ -470,9 +471,9 @@ function BreakpointsSection({
       ) : null}
       {onUndo ? (
         <Item
-          title="Project breakpoints saved"
+          title={say('plugins.design.ui.projectBreakpointsSaved', 'Project breakpoints saved')}
           accessory={
-            <Button title="Undo" variant="plain" size="small" disabled={saving} onPress={onUndo} />
+            <Button title={say('plugins.design.ui.undo', 'Undo')} variant="plain" size="small" disabled={saving} onPress={onUndo} />
           }
         />
       ) : null}
@@ -505,7 +506,7 @@ function WorkItem(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers;
     <Item
       title={row.title}
       subtitle={[
-        'Canvas',
+        say('plugins.design.ui.canvas', 'Canvas'),
         cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
         designDateLabel(row.updatedAt),
       ]
@@ -538,11 +539,11 @@ function WorksSection({
 }>) {
   return (
     <ItemGroup
-      title="Account Works"
-      description="Made for this Project in Design."
+      title={say('plugins.design.ui.accountWorks', 'Account Works')}
+      description={say('plugins.design.ui.madeForThisProjectIn', 'Made for this Project in Design.')}
       action={
         <Button
-          title="New work"
+          title={say('plugins.design.ui.newWork', 'New work')}
           variant="secondary"
           size="small"
           icon={<Icon name="add" size="small" />}
@@ -557,24 +558,24 @@ function WorksSection({
       {works.state === 'ready' && !works.rows.length ? (
         <EmptyState
           layout="line"
-          title="No works yet"
-          description="Canvases and screens you make for this Project appear here."
+          title={say('plugins.design.ui.noWorksYet', 'No works yet')}
+          description={say('plugins.design.ui.canvasesAndScreensYouMake', 'Canvases and screens you make for this Project appear here.')}
         />
       ) : null}
       {works.state === 'loading' && !works.rows.length ? (
-        <LoadingState title="Loading design works" layout="line" />
+        <LoadingState title={say('plugins.design.ui.loadingDesignWorks', 'Loading design works')} layout="line" />
       ) : null}
       {works.state === 'failed' ? (
         <ErrorState
           layout="line"
-          title="Design works could not be listed"
+          title={say('plugins.design.ui.designWorksCouldNotBe', 'Design works could not be listed')}
           description={works.message}
           onRetry={onRetry}
         />
       ) : null}
       {works.cursor && works.state === 'ready' ? (
         <Item
-          title="Show more"
+          title={say('plugins.design.ui.showMore', 'Show more')}
           showChevron
           onPress={onMore}
           testID="design.project.more"
@@ -637,7 +638,7 @@ export function ProjectDesignPage({
         const page = readDesignCatalogPage(
           'work',
           result,
-          'Design work could not be listed.',
+          say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.'),
         );
         setWorks((current) => ({
           rows: after ? [...current.rows, ...page.rows] : page.rows,
@@ -648,7 +649,7 @@ export function ProjectDesignPage({
         setWorks((current) => ({
           ...current,
           state: 'failed',
-          message: errorText(error, 'Design work could not be listed.'),
+          message: errorText(error, say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.')),
         }));
       }
     },
@@ -697,7 +698,7 @@ export function ProjectDesignPage({
         if (request.signal.aborted) return;
         setSystem({
           state: 'failed',
-          message: errorText(error, 'The design system could not be opened.'),
+          message: errorText(error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.')),
         });
       }
     },
@@ -765,20 +766,20 @@ export function ProjectDesignPage({
             if (systemAttachmentChanged(source, result.current)) {
               void loadSystem(result.current);
             }
-            setBreakpointMessage('This Project changed. Review its current breakpoints before editing again.');
+            setBreakpointMessage(say('plugins.design.ui.thisProjectChangedReviewIts', 'This Project changed. Review its current breakpoints before editing again.'));
           } else {
-            setBreakpointMessage('This Project changed. Reload the page to edit its breakpoints.');
+            setBreakpointMessage(say('plugins.design.ui.thisProjectChangedReloadThe', 'This Project changed. Reload the page to edit its breakpoints.'));
           }
           return;
         }
         const messages = {
-          source_access_denied: 'You no longer have permission to change these Project breakpoints.',
-          source_backend_unavailable: 'This Project could not be reached. Try again when its Home is available.',
-          source_unavailable: 'This Project is unavailable.',
-          source_invalid: 'These breakpoints could not be saved because the Project Source is invalid.',
-          artifact_unavailable: 'The attached Design system is unavailable.',
-          artifact_wrong_kind: 'The Project attachment is no longer a Design system.',
-          managed_default_machine_not_member_usable: 'The Project’s default Machine is unavailable to its members.',
+          source_access_denied: say('plugins.design.ui.youNoLongerHavePermission', 'You no longer have permission to change these Project breakpoints.'),
+          source_backend_unavailable: say('plugins.design.ui.thisProjectCouldNotBe', 'This Project could not be reached. Try again when its Home is available.'),
+          source_unavailable: say('plugins.design.ui.thisProjectIsUnavailable', 'This Project is unavailable.'),
+          source_invalid: say('plugins.design.ui.theseBreakpointsCouldNotBe', 'These breakpoints could not be saved because the Project Source is invalid.'),
+          artifact_unavailable: say('plugins.design.ui.theAttachedDesignSystemIs', 'The attached Design system is unavailable.'),
+          artifact_wrong_kind: say('plugins.design.ui.theProjectAttachmentIsNo', 'The Project attachment is no longer a Design system.'),
+          managed_default_machine_not_member_usable: say('plugins.design.ui.theProjectsDefaultMachineIs', 'The Project’s default Machine is unavailable to its members.'),
         } satisfies Record<typeof result.error, string>;
         if (result.error === 'source_access_denied') {
           setCanManage(false);
@@ -791,7 +792,7 @@ export function ProjectDesignPage({
       setBreakpointUndo(undo ? undefined : source.designBreakpoints ?? null);
     } catch (error) {
       setBreakpointMessage(
-        errorText(error, 'The breakpoints could not be saved.'),
+        errorText(error, say('plugins.design.ui.theBreakpointsCouldNotBe', 'The breakpoints could not be saved.')),
       );
     } finally {
       setSavingBreakpoints(false);
@@ -813,7 +814,7 @@ export function ProjectDesignPage({
     } catch (error) {
       setPreferences(previous);
       setBreakpointMessage(
-        errorText(error, 'Your Design preferences could not be saved.'),
+        errorText(error, say('plugins.design.ui.yourDesignPreferencesCouldNot', 'Your Design preferences could not be saved.')),
       );
     }
   };
@@ -821,7 +822,7 @@ export function ProjectDesignPage({
   const go = useCallback((subPath: string, launchOverride: DesignStudioLaunch = launch) => {
     setNotice(undefined);
     void openDesignStudio(hostApi, subPath, launchOverride).catch((error) =>
-      setNotice(errorText(error, 'Design could not be opened.')),
+      setNotice(errorText(error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.'))),
     );
   }, [hostApi, launch]);
   const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
@@ -838,7 +839,7 @@ export function ProjectDesignPage({
         checkout: { projectKey: project.projectKey, workspace: project.checkout },
       })) as { evidence?: { revision?: unknown } } | null;
       const revision = result?.evidence?.revision;
-      if (typeof revision !== 'string') throw new Error('The repo could not be read.');
+      if (typeof revision !== 'string') throw new Error(say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.'));
       if (revision === card.repoRevision) {
         setRefresh({ state: 'current' });
         return;
@@ -852,7 +853,7 @@ export function ProjectDesignPage({
           : launch,
       );
     } catch (error) {
-      setRefresh({ state: 'failed', message: errorText(error, 'The repo could not be read.') });
+      setRefresh({ state: 'failed', message: errorText(error, say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.')) });
     }
   };
   const createWork = async (options: DesignCreateWorkOptions) => {
@@ -862,9 +863,9 @@ export function ProjectDesignPage({
     try {
       const created = await createAndOpenDesignWork(hostApi, launch, options);
       if (created.kind === 'approval')
-        setNotice('Approve the request to finish creating your design.');
+        setNotice(say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.'));
     } catch (error) {
-      setNotice(errorText(error, 'Design work could not be created.'));
+      setNotice(errorText(error, say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.')));
     } finally {
       setBusy(false);
     }
@@ -953,8 +954,10 @@ export const renderSurface: RenderSurface = defineUiSurface(function ProjectDesi
   hostApi,
   surface,
 }) {
+  // Before anything below reads its words.
+  setDesignTranslations(surface);
   if (surface.target.kind !== 'project')
-    return <ErrorState kind="unavailable" title="Open Design from a Project" />;
+    return <ErrorState kind="unavailable" title={say('plugins.design.ui.openDesignFromAProject', 'Open Design from a Project')} />;
   return <ProjectDesignPage hostApi={hostApi} target={surface.target} />;
 });
 

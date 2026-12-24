@@ -19,31 +19,32 @@ import {
 } from './designInsertSources.js';
 import type { DesignLibraryControls, DesignLibraryImage, DesignLibraryInsertItem } from './DesignLibrary.js';
 import { DESIGN_TEXTURES, designTextureBytes, designTextureUrl } from './designTextures.js';
+import { say, sayCount, designLocale } from '../designText.js';
 
 export type DesignInsertCategory = 'templates' | 'components' | 'photos' | 'icons' | 'illustrations' | 'stickers' | 'textures' | 'uploads';
 
 const CATEGORIES: ReadonlyArray<readonly [DesignInsertCategory, DesignIconName, string]> = [
-  ['templates', 'template', 'Templates'],
-  ['components', 'component', 'Components'],
-  ['photos', 'image', 'Photos'],
-  ['icons', 'shapes', 'Icons and shapes'],
-  ['illustrations', 'illustration', 'Illustrations'],
-  ['stickers', 'badge', 'Stickers'],
-  ['textures', 'texture', 'Textures'],
-  ['uploads', 'upload', 'Your uploads'],
+  ['templates', 'template', say('plugins.design.ui.templates', 'Templates')],
+  ['components', 'component', say('plugins.design.ui.components', 'Components')],
+  ['photos', 'image', say('plugins.design.ui.photos', 'Photos')],
+  ['icons', 'shapes', say('plugins.design.ui.iconsAndShapes', 'Icons and shapes')],
+  ['illustrations', 'illustration', say('plugins.design.ui.illustrations', 'Illustrations')],
+  ['stickers', 'badge', say('plugins.design.ui.stickers', 'Stickers')],
+  ['textures', 'texture', say('plugins.design.ui.textures', 'Textures')],
+  ['uploads', 'upload', say('plugins.design.ui.yourUploads', 'Your uploads')],
 ];
 /** What can stand in for an image: one picture with its own credit. */
 export const designReplaceCategories: ReadonlySet<DesignInsertCategory> = new Set(['photos', 'icons', 'illustrations', 'stickers', 'textures', 'uploads']);
 
 const SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, string, string?]> = [
-  ['rectangle', 'box', 'Rectangle', 'R'],
-  ['ellipse', 'circle', 'Circle', 'O'],
-  ['line', 'line', 'Line'],
-  ['arrow', 'arrowShape', 'Arrow'],
-  ['star', 'star', 'Star'],
-  ['badge', 'badge', 'Badge'],
-  ['button', 'button', 'Button'],
-  ['stack', 'autoV', 'Vertical stack'],
+  ['rectangle', 'box', say('plugins.design.ui.rectangle', 'Rectangle'), 'R'],
+  ['ellipse', 'circle', say('plugins.design.ui.circle', 'Circle'), 'O'],
+  ['line', 'line', say('plugins.design.ui.line', 'Line')],
+  ['arrow', 'arrowShape', say('plugins.design.ui.arrow', 'Arrow')],
+  ['star', 'star', say('plugins.design.ui.star', 'Star')],
+  ['badge', 'badge', say('plugins.design.ui.badge', 'Badge')],
+  ['button', 'button', say('plugins.design.ui.button', 'Button')],
+  ['stack', 'autoV', say('plugins.design.ui.verticalStack', 'Vertical stack')],
 ];
 
 type WorkMedia = Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'fontFaces'>;
@@ -86,7 +87,6 @@ export function designInsertCategories(sources: DesignInsertSources, commands: D
   return CATEGORIES.filter(([id]) => offered[id] && (!replacing || designReplaceCategories.has(id)));
 }
 
-const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
 
 /** Places one tile at a time and keeps what happened in the panel's foot, where the next choice replaces it. */
 type Place = Readonly<{
@@ -135,9 +135,9 @@ function Section({ title, count, rights, grid, children }: {
       {title ? (
         <div className="dci-sub">
           <span>{title}</span>
-          {count !== undefined ? <em>{count.toLocaleString('en')}</em> : null}
+          {count !== undefined ? <em>{count.toLocaleString(designLocale() ?? 'en')}</em> : null}
           {rights ? rights.termsUrl
-            ? <a href={rights.termsUrl} target="_blank" rel="noreferrer" aria-label={`${title} licence: ${rights.label}`}>{rights.label}</a>
+            ? <a href={rights.termsUrl} target="_blank" rel="noreferrer" aria-label={say('plugins.design.ui.licence2', '{title} licence: {label}', { title, label: rights.label })}>{rights.label}</a>
             : <i>{rights.label}</i> : null}
         </div>
       ) : null}
@@ -152,11 +152,11 @@ function Empty({ title, body, action }: { title: string; body?: ReactNode; actio
 
 function Failure({ message, retry }: { message: string; retry: () => void }) {
   return <div className="dci-empty" role="alert"><p>{message}</p>
-    <button type="button" className="dce-btn secondary" onClick={retry}>Try again</button></div>;
+    <button type="button" className="dce-btn secondary" onClick={retry}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button></div>;
 }
 
 function Waiting({ grid, count }: { grid: 'two' | 'three' | 'icons' | 'pages'; count: number }) {
-  return <div className={`dci-grid ${grid} wait`} role="status" aria-label="Loading">
+  return <div className={`dci-grid ${grid} wait`} role="status" aria-label={say('plugins.design.ui.loading', 'Loading')}>
     {Array.from({ length: count }, (_, index) => <i key={index} className="dci-ph" />)}</div>;
 }
 
@@ -194,10 +194,10 @@ const MEDIA: Record<MediaCategory, Readonly<{
   grid: 'two' | 'three' | 'icons';
   tile: 'card' | 'photo' | 'square' | 'icon';
 }>> = {
-  photos: { kinds: ['photo'], noun: 'photos', glyph: 'image', grid: 'two', tile: 'photo' },
-  icons: { kinds: ['icon'], noun: 'icons', glyph: 'shapes', grid: 'icons', tile: 'icon' },
-  illustrations: { kinds: ['illustration'], noun: 'illustrations', glyph: 'illustration', grid: 'two', tile: 'card' },
-  stickers: { kinds: ['sticker'], noun: 'stickers', glyph: 'badge', grid: 'three', tile: 'square' },
+  photos: { kinds: ['photo'], noun: say('plugins.design.ui.photos2', 'photos'), glyph: 'image', grid: 'two', tile: 'photo' },
+  icons: { kinds: ['icon'], noun: say('plugins.design.ui.icons', 'icons'), glyph: 'shapes', grid: 'icons', tile: 'icon' },
+  illustrations: { kinds: ['illustration'], noun: say('plugins.design.ui.illustrations2', 'illustrations'), glyph: 'illustration', grid: 'two', tile: 'card' },
+  stickers: { kinds: ['sticker'], noun: say('plugins.design.ui.stickers2', 'stickers'), glyph: 'badge', grid: 'three', tile: 'square' },
 };
 
 function MediaTile({ item, source, media, place, onPick }: {
@@ -222,8 +222,8 @@ function MediaTile({ item, source, media, place, onPick }: {
 /** What placing from this source does, in one quiet line. */
 function sourcePolicy(source: DesignMediaSource) {
   return source.delivery === 'linked'
-    ? { glyph: 'link' as const, text: `Linked from ${source.name}. The image stays on ${source.name} and the credit travels with it.` }
-    : { glyph: 'copy' as const, text: 'Copied into this design when placed. Any credit is kept with it.' };
+    ? { glyph: 'link' as const, text: say('plugins.design.ui.linkedFromTheImageStays', 'Linked from {name}. The image stays on {name2} and the credit travels with it.', { name: source.name, name2: source.name }) }
+    : { glyph: 'copy' as const, text: say('plugins.design.ui.copiedIntoThisDesignWhen', 'Copied into this design when placed. Any credit is kept with it.') };
 }
 
 function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, onFoot }: {
@@ -264,16 +264,16 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
   let body: ReactNode;
   if (listing.error) body = <Failure message={listing.error} retry={listing.retry} />;
   else if (listing.sources && !source) {
-    body = <Empty title={`No ${media.noun} here yet`}
-      body={`No ${media.noun} source is on for this Home and no ${media.noun} pack is installed. Packs you add from the Store appear here.`}
+    body = <Empty title={say('plugins.design.ui.noHereYet', 'No {noun} here yet', { noun: media.noun })}
+      body={say('plugins.design.ui.noSourceIsOnFor', 'No {noun} source is on for this Home and no {noun2} pack is installed. Packs you add from the Store appear here.', { noun: media.noun, noun2: media.noun })}
       {...(upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />Upload…</button> } : {})} />;
   } else if (results.error && !results.items.length) body = <Failure message={results.error} retry={results.retry} />;
   else if (!results.settled) body = <Waiting grid={media.grid} count={media.grid === 'icons' ? 24 : 6} />;
   else if (!results.items.length) {
     body = results.query
-      ? <Empty title={`No ${media.noun} match`} body={`Nothing in ${chosenCollection?.title ?? source?.name} is called “${results.query}”. Try a shorter word.`} />
-      : <Empty title={source?.offline ? `No ${media.noun} here yet` : `Search ${source?.name}`}
-          body={source?.offline ? `No ${media.noun} source is on for this Home and no ${media.noun} pack is installed. Packs you add from the Store appear here.` : `Type a word to find ${media.noun}.`}
+      ? <Empty title={say('plugins.design.ui.noMatch', 'No {noun} match', { noun: media.noun })} body={say('plugins.design.ui.nothingInIsCalledTry', 'Nothing in {name} is called “{query}”. Try a shorter word.', { name: chosenCollection?.title ?? source?.name ?? '', query: results.query })} />
+      : <Empty title={source?.offline ? say('plugins.design.ui.noHereYet', 'No {noun} here yet', { noun: media.noun }) : say('plugins.design.ui.search', 'Search {name}', { name: source?.name ?? '' })}
+          body={source?.offline ? say('plugins.design.ui.noSourceIsOnFor', 'No {noun} source is on for this Home and no {noun2} pack is installed. Packs you add from the Store appear here.', { noun: media.noun, noun2: media.noun }) : say('plugins.design.ui.typeAWordToFind', 'Type a word to find {noun}.', { noun: media.noun })}
           {...(source?.offline && upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />Upload…</button> } : {})} />;
   } else {
     body = (
@@ -283,31 +283,31 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
             {items.map(tile)}
           </Section>
         ))}
-        {loose.length ? <Section {...(groups.length ? { title: 'More' } : {})} grid={media.grid}>{loose.map(tile)}</Section> : null}
+        {loose.length ? <Section {...(groups.length ? { title: say('plugins.design.ui.more', 'More') } : {})} grid={media.grid}>{loose.map(tile)}</Section> : null}
         {results.error ? <Failure message={results.error} retry={results.more} /> : null}
         {results.nextCursor ? <button type="button" className="dce-btn secondary dci-more" disabled={results.loading} onClick={results.more}>
-          {results.loading ? <i className="dce-spin" /> : null}Show more</button> : null}
+          {results.loading ? <i className="dce-spin" /> : null}{say('plugins.design.ui.showMore', 'Show more')}</button> : null}
       </div>
     );
   }
   return (
     <>
       {listing.sources && listing.sources.length > 1 ? (
-        <div className="dce-seg" role="radiogroup" aria-label="Source">
+        <div className="dce-seg" role="radiogroup" aria-label={say('plugins.design.ui.source', 'Source')}>
           {listing.sources.map(row => (
             <button key={keyOf(row)} type="button" role="radio" aria-checked={row === source} className={row === source ? 'on' : ''}
               onClick={() => { setChosen(keyOf(row)); setCollection(undefined); }}>{row.name}</button>
           ))}
         </div>
       ) : null}
-      {source ? <SearchField value={query} onChange={setQuery} autoFocus={autoFocus} label={`Search ${chosenCollection?.title ?? (source.offline ? media.noun : source.name)}`} /> : null}
+      {source ? <SearchField value={query} onChange={setQuery} autoFocus={autoFocus} label={say('plugins.design.ui.search', 'Search {name}', { name: chosenCollection?.title ?? (source.offline ? media.noun : source.name) })} /> : null}
       <div className="dci-scroll">
         {lead}
         {offlineOnly ? <p className="dci-quiet"><DesignIcon name="info" size={14} />
-          <span>Online icon search is off on this Home. These icons work offline.</span></p> : null}
+          <span>{say('plugins.design.ui.onlineIconSearchIsOff', 'Online icon search is off on this Home. These icons work offline.')}</span></p> : null}
         {results.collections.length > 1 ? (
-          <div className="dci-chips" role="radiogroup" aria-label={category === 'icons' ? 'Icon set' : 'Pack'}>
-            {[{ id: undefined, title: 'All' }, ...results.collections].map(entry => (
+          <div className="dci-chips" role="radiogroup" aria-label={category === 'icons' ? say('plugins.design.ui.iconSet', 'Icon set') : say('plugins.design.ui.pack', 'Pack')}>
+            {[{ id: undefined, title: say('plugins.design.ui.all', 'All') }, ...results.collections].map(entry => (
               <button key={entry.id ?? ''} type="button" role="radio" aria-checked={collection === entry.id}
                 className={collection === entry.id ? 'on' : ''} onClick={() => setCollection(entry.id)}>{entry.title}</button>
             ))}
@@ -341,9 +341,9 @@ function TemplateTile({ template, opened, failed, onSeen, place, onPress }: {
   return (
     <div ref={ref} className="dci-cell">
       <Tile label={template.title} shape="page" pending={place.pending === template.id}
-        title={`${template.title}${failed ? ' · Could not be read' : ''}`}
+        title={`${template.title}${failed ? say('plugins.design.ui.couldNotBeRead', ' · Could not be read') : ''}`}
         disabled={place.pending !== null || (!failed && (!opened || opened.frameIds.length === 0))} onPress={onPress}
-        meta={failed ? 'Could not be read' : opened && opened.frameIds.length !== 1 ? plural(opened.frameIds.length, 'frame') : null}>
+        meta={failed ? say('plugins.design.ui.couldNotBeRead2', 'Could not be read') : opened && opened.frameIds.length !== 1 ? sayCount(opened.frameIds.length, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames']) : null}>
         {opened ? <TemplatePreview opened={opened} frameId={opened.frameIds[0]} />
           : <i className={failed ? 'none' : 'dci-ph fill'} />}
       </Tile>
@@ -370,7 +370,7 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
     lifetime.current = request;
     setError(undefined);
     void templates.list(request.signal).then(listed => { if (!request.signal.aborted) setRows(listed); }, (reason: unknown) => {
-      if (!request.signal.aborted) setError(errorMessage(reason, 'Your designs could not be listed.'));
+      if (!request.signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.yourDesignsCouldNotBe', 'Your designs could not be listed.')));
     });
     return () => request.abort();
   }, [templates, attempt]);
@@ -399,14 +399,14 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
     return (
       <div className="dci-scroll">
         <div className="dci-back">
-          <button type="button" className="dce-ib" aria-label="Back to templates" onClick={() => setOpenId(undefined)}><DesignIcon name="back" /></button>
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.backToTemplates', 'Back to templates')} onClick={() => setOpenId(undefined)}><DesignIcon name="back" /></button>
           <b>{openRow.title}</b>
           <button type="button" className="dce-btn secondary" disabled={place.pending !== null}
-            onClick={() => insert(openRow, openRow.title, openRow.id)}>{`Insert all ${openWork.frameIds.length}`}</button>
+            onClick={() => insert(openRow, openRow.title, openRow.id)}>{say('plugins.design.ui.insertAll', 'Insert all {count}', { count: openWork.frameIds.length })}</button>
         </div>
-        <Section title="Frames" count={openWork.frameIds.length} grid="two">
+        <Section title={say('plugins.design.ui.frames3', 'Frames')} count={openWork.frameIds.length} grid="two">
           {openWork.frameIds.map(frameId => {
-            const label = openWork.work.nodes[frameId]?.title || 'Frame';
+            const label = openWork.work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame');
             return <Tile key={frameId} label={label} shape="page" pending={place.pending === frameId} disabled={place.pending !== null}
               onPress={() => insert(openRow, label, frameId, [frameId])}><TemplatePreview opened={openWork} frameId={frameId} /></Tile>;
           })}
@@ -417,19 +417,19 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
   return (
     <>
       {both ? (
-        <div className="dce-seg" role="radiogroup" aria-label="Source">
-          {([['project', 'This Project'], ['personal', 'Yours']] as const).map(([id, label]) => (
+        <div className="dce-seg" role="radiogroup" aria-label={say('plugins.design.ui.source', 'Source')}>
+          {([['project', say('plugins.design.ui.thisProject', 'This Project')], ['personal', say('plugins.design.ui.yours', 'Yours')]] as const).map(([id, label]) => (
             <button key={id} type="button" role="radio" aria-checked={scope === id} className={scope === id ? 'on' : ''} onClick={() => setChosen(id)}>{label}</button>
           ))}
         </div>
       ) : null}
-      {usable?.length ? <SearchField value={query} onChange={setQuery} label="Search templates" autoFocus={autoFocus} /> : null}
+      {usable?.length ? <SearchField value={query} onChange={setQuery} label={say('plugins.design.ui.searchTemplates', 'Search templates')} autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
         {error ? <Failure message={error} retry={() => setAttempt(value => value + 1)} />
           : !rows ? <Waiting grid="pages" count={6} />
-            : !usable?.length ? <Empty title="No templates yet" body="Any other design in this Project, and your own designs, can be used as a template. They appear here once you have more than this one." />
-              : !shown.length ? <Empty title="No templates match" body={`No design is called “${query.trim()}”. Try a shorter word.`} />
-                : <Section title={scope === 'project' ? 'Templates in this Project' : 'Your templates'} count={shown.length} grid="two">
+            : !usable?.length ? <Empty title={say('plugins.design.ui.noTemplatesYet', 'No templates yet')} body={say('plugins.design.ui.anyOtherDesignInThis', 'Any other design in this Project, and your own designs, can be used as a template. They appear here once you have more than this one.')} />
+              : !shown.length ? <Empty title={say('plugins.design.ui.noTemplatesMatch', 'No templates match')} body={say('plugins.design.ui.noDesignIsCalledTry', 'No design is called “{trim}”. Try a shorter word.', { trim: query.trim() })} />
+                : <Section title={scope === 'project' ? say('plugins.design.ui.templatesInThisProject', 'Templates in this Project') : say('plugins.design.ui.yourTemplates', 'Your templates')} count={shown.length} grid="two">
                   {shown.map(row => {
                     const value = opened.get(row.id);
                     const work = value === 'failed' ? undefined : value;
@@ -464,10 +464,10 @@ function ComponentTile({ block, place, late, work, onPress, readPreview }: {
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const ref = useFirstSeen(() => { if (!block.preview) void readPreview().then(value => { if (active.current) setPreview(value); }, () => undefined); });
-  return <div ref={ref} className="dci-cell"><Tile label={block.title} title={`${block.title}${late.length ? ' · Update available' : ''}`}
+  return <div ref={ref} className="dci-cell"><Tile label={block.title} title={`${block.title}${late.length ? say('plugins.design.ui.updateAvailable2', ' · Update available') : ''}`}
     pending={place.pending === block.id} disabled={place.pending !== null} onPress={onPress}
-    meta={late.length ? <><span className="upd">Update available</span>{late.map(row =>
-      `${work.nodes[row.frameId]?.title || 'Frame'} · v${row.revision} → v${row.latest}`).join(', ')}</> : null}>
+    meta={late.length ? <><span className="upd">{say('plugins.design.ui.updateAvailable3', 'Update available')}</span>{late.map(row =>
+      `${work.nodes[row.frameId]?.title || say('plugins.design.ui.frame', 'Frame')} · v${row.revision} → v${row.latest}`).join(', ')}</> : null}>
     {preview ? <span className="frame" aria-hidden="true">{preview}</span> : <span className="none"><DesignIcon name="component" size={18} /></span>}
   </Tile></div>;
 }
@@ -501,7 +501,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
     setPaging({ loading: false });
     setError(undefined);
     void readers.current.destinations(request.signal).then(page => { if (!request.signal.aborted) setCatalog(page); }, (reason: unknown) => {
-      if (!request.signal.aborted) setError(errorMessage(reason, 'Your libraries could not be listed.'));
+      if (!request.signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.yourLibrariesCouldNotBe', 'Your libraries could not be listed.')));
     });
     return () => request.abort();
   }, [attempt]);
@@ -515,7 +515,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
       setCatalog({ ...page, destinations: [...catalog.destinations, ...page.destinations] });
       setPaging({ loading: false });
     } catch (reason) {
-      if (!request.signal.aborted) setPaging({ loading: false, error: errorMessage(reason, 'Other libraries could not be listed.') });
+      if (!request.signal.aborted) setPaging({ loading: false, error: errorMessage(reason, say('plugins.design.ui.otherLibrariesCouldNotBe', 'Other libraries could not be listed.')) });
     }
   }
   useEffect(() => {
@@ -523,7 +523,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
     let active = true;
     setError(undefined);
     void readers.current.open(libraryId).then(contents => { if (active) setBlocks({ libraryId, contents }); }, (reason: unknown) => {
-      if (active) setError(errorMessage(reason, 'The library could not be opened.'));
+      if (active) setError(errorMessage(reason, say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.')));
     });
     return () => { active = false; };
   }, [libraryId, attempt]);
@@ -532,7 +532,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
     if (kind !== 'images' || !contents?.readImages) return;
     let active = true;
     void contents.readImages().then(rows => { if (active) setImages({ contents, rows }); }, (reason: unknown) => {
-      if (active) setError(errorMessage(reason, 'The library could not be opened.'));
+      if (active) setError(errorMessage(reason, say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.')));
     });
     return () => { active = false; };
   }, [kind, contents, attempt]);
@@ -542,7 +542,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
   const shownImages = imageRows?.filter(image => !needle || image.title.toLowerCase().includes(needle));
   const categories = new Map<string, LibraryBlock[]>();
   for (const block of rows ?? []) {
-    const category = block.category ?? 'Components';
+    const category = block.category ?? say('plugins.design.ui.components', 'Components');
     if (needle && !block.title.toLowerCase().includes(needle) && !category.toLowerCase().includes(needle)) continue;
     const bucket = categories.get(category);
     if (bucket) bucket.push(block);
@@ -551,36 +551,36 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
   return (
     <>
       {libraries && (libraries.length > 1 || catalog?.next && libraries.length > 0) ? (
-        <div className={`dce-seg${libraries.length > 3 ? ' dci-many' : ''}`} role="radiogroup" aria-label="Library">
+        <div className={`dce-seg${libraries.length > 3 ? ' dci-many' : ''}`} role="radiogroup" aria-label={say('plugins.design.ui.library', 'Library')}>
           {libraries.map(row => <button key={row.artifactId} type="button" role="radio" aria-checked={row === library} title={row.context ?? row.title}
             className={row === library ? 'on' : ''} onClick={() => setChosen(row.artifactId)}>{row.title}</button>)}
         </div>
       ) : null}
       {paging.error ? <Failure message={paging.error} retry={() => void showMore()} />
         : catalog?.next ? <button type="button" className="dce-btn secondary dci-more" disabled={paging.loading} onClick={() => void showMore()}>
-          {paging.loading ? <i className="dce-spin" /> : null}Show more libraries</button> : null}
-      {contents?.readImages ? <div className="dce-seg" role="radiogroup" aria-label="Library content">
+          {paging.loading ? <i className="dce-spin" /> : null}{say('plugins.design.ui.showMoreLibraries', 'Show more libraries')}</button> : null}
+      {contents?.readImages ? <div className="dce-seg" role="radiogroup" aria-label={say('plugins.design.ui.libraryContent', 'Library content')}>
         {(['blocks', 'images'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={kind === value}
           className={kind === value ? 'on' : ''} onClick={() => {
           if (kind === value) return;
           setError(undefined);
           setKind(value);
-        }}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
+        }}>{value === 'blocks' ? say('plugins.design.ui.components', 'Components') : say('plugins.design.ui.images2', 'Images')}</button>)}
       </div> : null}
-      {(kind === 'images' ? imageRows?.length : rows?.length) ? <SearchField value={query} onChange={setQuery} label={kind === 'images' ? 'Search library images' : 'Search components'} autoFocus={autoFocus} /> : null}
+      {(kind === 'images' ? imageRows?.length : rows?.length) ? <SearchField value={query} onChange={setQuery} label={kind === 'images' ? say('plugins.design.ui.searchLibraryImages', 'Search library images') : say('plugins.design.ui.searchComponents', 'Search components')} autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
         {error ? <Failure message={error} retry={() => setAttempt(value => value + 1)} />
           : kind === 'images' ? !libraries || libraryId && !imageRows ? <Waiting grid="two" count={6} />
-            : !imageRows?.length ? <Empty title="No library images yet" body="Images saved in this library appear here." />
-            : !shownImages?.length ? <Empty title="No library images match" body={`No image is called “${query.trim()}”. Try a shorter word.`} />
-            : <Section title="Images" count={shownImages.length} grid="two">{shownImages?.map(image =>
+            : !imageRows?.length ? <Empty title={say('plugins.design.ui.noLibraryImagesYet', 'No library images yet')} body={say('plugins.design.ui.imagesSavedInThisLibrary', 'Images saved in this library appear here.')} />
+            : !shownImages?.length ? <Empty title={say('plugins.design.ui.noLibraryImagesMatch', 'No library images match')} body={say('plugins.design.ui.noImageIsCalledTry', 'No image is called “{trim}”. Try a shorter word.', { trim: query.trim() })} />
+            : <Section title={say('plugins.design.ui.images2', 'Images')} count={shownImages.length} grid="two">{shownImages?.map(image =>
               <Tile key={image.assetId} label={image.title} pending={place.pending === image.assetId} disabled={place.pending !== null}
                 onPress={() => place.run(image.assetId, image.title, () => onInsert({ systemId: libraryId!, assetId: image.assetId, alt: image.title }))}>
                 {image.preview ?? <DesignIcon name="image" size={18} />}
               </Tile>)}</Section>
           : !libraries || libraryId && !rows ? <Waiting grid="two" count={6} />
-            : !rows?.length ? <Empty title="No components yet" body="Select a layer and choose Save to library. It appears here for every design that uses the library." />
-              : !categories.size ? <Empty title="No components match" body={`Nothing in ${library?.title} is called “${query.trim()}”. Try a shorter word.`} />
+            : !rows?.length ? <Empty title={say('plugins.design.ui.noComponentsYet', 'No components yet')} body={say('plugins.design.ui.selectALayerAndChoose', 'Select a layer and choose Save to library. It appears here for every design that uses the library.')} />
+              : !categories.size ? <Empty title={say('plugins.design.ui.noComponentsMatch', 'No components match')} body={say('plugins.design.ui.nothingInIsCalledTryA', 'Nothing in {title} is called “{trim}”. Try a shorter word.', { title: library?.title ?? '', trim: query.trim() })} />
                 : [...categories].map(([category, entries]) => (
                   <Section key={category} title={category} count={entries.length} grid="two">
                     {entries.map(block => {
@@ -621,7 +621,7 @@ function OwnPack({ browse, source, collection, query, place, onPick }: {
         </Tile>)}
       </Section>
       {results.error ? <Failure message={results.error} retry={results.more} /> : null}
-      {results.nextCursor ? <button type="button" className="dce-btn secondary dci-more" disabled={results.loading} onClick={results.more}>Show more</button> : null}
+      {results.nextCursor ? <button type="button" className="dce-btn secondary dci-more" disabled={results.loading} onClick={results.more}>{say('plugins.design.ui.showMore', 'Show more')}</button> : null}
     </>
   );
 }
@@ -660,7 +660,7 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
     void loadUploads(controller.signal).then(assets => {
       if (!controller.signal.aborted) setLoaded({ inventory, attempt, assets });
     }, (cause: unknown) => {
-      if (!controller.signal.aborted) setLoaded({ inventory, attempt, error: errorMessage(cause, 'Checkout uploads could not be opened.') });
+      if (!controller.signal.aborted) setLoaded({ inventory, attempt, error: errorMessage(cause, say('plugins.design.ui.checkoutUploadsCouldNotBe', 'Checkout uploads could not be opened.')) });
     });
     return () => controller.abort();
   }, [attempt, inventory, loadUploads, loaded]);
@@ -681,22 +681,22 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
     const asset = media?.assets?.get(assetId) ?? loaded?.assets?.get(assetId);
     if (!asset) return [];
     const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === asset.mime);
-    const label = names.get(assetId) ?? 'Image';
+    const label = names.get(assetId) ?? say('plugins.design.ui.image', 'Image');
     return mime && (!needle || label.toLowerCase().includes(needle)) ? [{ assetId, mime, label, bytes: asset.bytes }] : [];
   });
   return (
     <>
-      {images.length > 0 || needle || own.length ? <SearchField value={query} onChange={setQuery} label="Search your uploads" autoFocus={false} /> : null}
+      {images.length > 0 || needle || own.length ? <SearchField value={query} onChange={setQuery} label={say('plugins.design.ui.searchYourUploads', 'Search your uploads')} autoFocus={false} /> : null}
       <div className="dci-scroll">
         <button type="button" className="dci-up" onClick={upload} disabled={place.pending !== null}>
-          <DesignIcon name="upload" /><span><b>Upload an image</b><span>{replacing ? 'PNG, JPEG, WebP, GIF or SVG' : 'PNG, JPEG, WebP, GIF, or SVG as editable layers'}</span></span>
+          <DesignIcon name="upload" /><span><b>{say('plugins.design.ui.uploadAnImage', 'Upload an image')}</b><span>{replacing ? say('plugins.design.ui.pngJpegWebpGifOr', 'PNG, JPEG, WebP, GIF or SVG') : say('plugins.design.ui.pngJpegWebpGifOrSvg', 'PNG, JPEG, WebP, GIF, or SVG as editable layers')}</span></span>
         </button>
         {importAssets ? <button type="button" className="dci-up" onClick={importAssets}>
-          <DesignIcon name="box" /><span><b>Import assets…</b><span>Images, SVG files or folders, ZIP, Iconify JSON or an npm package</span></span></button> : null}
+          <DesignIcon name="box" /><span><b>{say('plugins.design.ui.importAssets2', 'Import assets…')}</b><span>{say('plugins.design.ui.imagesSvgFilesOrFolders', 'Images, SVG files or folders, ZIP, Iconify JSON or an npm package')}</span></span></button> : null}
         {uploads?.error ? <Failure message={uploads.error} retry={() => setAttempt(current => current + 1)} /> : null}
         {inventory !== undefined && !uploads ? <Waiting grid="three" count={3} /> : null}
         {images.length ? (
-          <Section title="In this design" count={images.length} grid="three">
+          <Section title={say('plugins.design.ui.inThisDesign', 'In this design')} count={images.length} grid="three">
             {images.map(image => <Tile key={image.assetId} label={image.label} shape="square" pending={place.pending === image.assetId}
               disabled={place.pending !== null} badge={formatBadge(image.mime)}
               onPress={() => onAsset(image.assetId, { mime: image.mime, bytes: image.bytes, label: image.label, ...(sourceAttributes.has(image.assetId) ? { sourceAttributes: sourceAttributes.get(image.assetId)! } : {}) })}>
@@ -705,7 +705,7 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
           </Section>
         ) : null}
         {browse ? own.map(source => <OwnPacks key={source.kind} browse={browse} source={source} query={query.trim()} place={place} onPick={onPick} />) : null}
-        {!images.length && needle && !own.length ? <Empty title="No uploads match" body={`Nothing here is called “${query.trim()}”. Try a shorter word.`} /> : null}
+        {!images.length && needle && !own.length ? <Empty title={say('plugins.design.ui.noUploadsMatch', 'No uploads match')} body={say('plugins.design.ui.nothingHereIsCalledTry', 'Nothing here is called “{trim}”. Try a shorter word.', { trim: query.trim() })} /> : null}
       </div>
     </>
   );
@@ -766,11 +766,11 @@ export function DesignInsertPanel(props: {
         if (result === false) return;
         // A phone sheet covers the canvas and a replacement is one choice: both hand back the design with its new layer.
         if (!dock || replacing) closeRef.current();
-        else setNote({ tone: 'done', text: `Added ${label}.` });
+        else setNote({ tone: 'done', text: say('plugins.design.ui.added3', 'Added {label}.', { label }) });
       }, (error: unknown) => {
         if (!mounted.current) return;
         setPending(null);
-        setNote({ tone: 'failed', text: errorMessage(error, `${label} could not be added.`) });
+        setNote({ tone: 'failed', text: errorMessage(error, say('plugins.design.ui.couldNotBeAdded', '{label} could not be added.', { label })) });
       });
     },
   };
@@ -784,10 +784,10 @@ export function DesignInsertPanel(props: {
   };
   const upload = commands.file ? () => chooser.current?.click() : undefined;
   const shapes = category === 'icons' && !replacing ? (
-    <Section title="Shapes" count={SHAPES.length} grid="shapes">
+    <Section title={say('plugins.design.ui.shapes', 'Shapes')} count={SHAPES.length} grid="shapes">
       {SHAPES.map(([kind, icon, label, key]) => (
         <button key={kind} type="button" className="dci-shape" aria-label={label} title={key ? `${label}  ${key}` : label}
-          onClick={() => { commands.shape(kind); if (!dock) onClose(); else setNote({ tone: 'done', text: `Added ${label}.` }); }}>
+          onClick={() => { commands.shape(kind); if (!dock) onClose(); else setNote({ tone: 'done', text: say('plugins.design.ui.added3', 'Added {label}.', { label }) }); }}>
           <DesignIcon name={icon} size={20} />
         </button>
       ))}
@@ -811,7 +811,7 @@ export function DesignInsertPanel(props: {
       work={work} place={place} onInsert={commands.block} autoFocus={dock && focusSearch} /> : null; break;
     case 'textures': pane = (
       <div className="dci-scroll">
-        <Section title="Textures" count={DESIGN_TEXTURES.length} grid="two">
+        <Section title={say('plugins.design.ui.textures', 'Textures')} count={DESIGN_TEXTURES.length} grid="two">
           {DESIGN_TEXTURES.map(texture => <Tile key={texture.id} label={texture.label} pending={pending === texture.id} disabled={pending !== null}
             onPress={() => place.run(texture.id, texture.label, () => commands.media!({ mime: 'image/svg+xml', label: texture.label,
               bytes: designTextureBytes(texture, 1600, 1200), svgMode: 'keep-original', size: 'cover' }))}>
@@ -826,19 +826,19 @@ export function DesignInsertPanel(props: {
       upload={upload} autoFocus={dock && focusSearch} onFoot={onFoot} /> : <div className="dci-scroll">{shapes}</div>;
   }
   const foot = note?.tone === 'failed' ? null : category === 'components'
-    ? { glyph: 'component' as const, text: 'Placed components stay linked to their library.' }
-    : category === 'templates' ? { glyph: 'copy' as const, text: 'Copied into this design as new frames. The original stays as it is.' }
-      : category === 'textures' ? { glyph: 'copy' as const, text: 'Covers the whole frame. Change its opacity or blend in Style.' } : policy;
+    ? { glyph: 'component' as const, text: say('plugins.design.ui.placedComponentsStayLinkedTo', 'Placed components stay linked to their library.') }
+    : category === 'templates' ? { glyph: 'copy' as const, text: say('plugins.design.ui.copiedIntoThisDesignAs', 'Copied into this design as new frames. The original stays as it is.') }
+      : category === 'textures' ? { glyph: 'copy' as const, text: say('plugins.design.ui.coversTheWholeFrameChange', 'Covers the whole frame. Change its opacity or blend in Style.') } : policy;
   return (
     // Focusable by pointer only, so a click on the panel's own background keeps focus inside the editor and its keys.
-    <div ref={panel} className={`dci ${props.placement}`} role={dock ? 'complementary' : undefined} aria-label={dock ? replacing ? 'Replace image' : 'Insert' : undefined}
+    <div ref={panel} className={`dci ${props.placement}`} role={dock ? 'complementary' : undefined} aria-label={dock ? replacing ? say('plugins.design.ui.replaceImage', 'Replace image') : say('plugins.design.ui.insert', 'Insert') : undefined}
       tabIndex={-1} onKeyDown={event => {
         if (event.key !== 'Escape') return;
         event.preventDefault();
         event.stopPropagation();
         onClose();
       }}>
-      <div className="dci-rail" role="tablist" aria-label="Insert categories" aria-orientation={dock ? 'vertical' : 'horizontal'} onKeyDown={moveTab}>
+      <div className="dci-rail" role="tablist" aria-label={say('plugins.design.ui.insertCategories', 'Insert categories')} aria-orientation={dock ? 'vertical' : 'horizontal'} onKeyDown={moveTab}>
         {categories.map(([id, icon, label]) => (
           <button key={id} type="button" role="tab" id={`${ids}-${id}`} data-category={id} aria-selected={id === category} aria-controls={`${ids}-pane`}
             tabIndex={id === category ? 0 : -1} className={id === category ? 'on' : ''} onClick={() => choose(id)}>
@@ -848,18 +848,18 @@ export function DesignInsertPanel(props: {
       </div>
       <div className="dci-pane" role="tabpanel" id={`${ids}-pane`} aria-labelledby={`${ids}-${category}`}>
         <div className="dci-head">
-          {replace ? <span className="x"><b>Replace image</b><span>{replace.layer} · {replace.frame}</span></span> : <b className="x">{title}</b>}
-          {dock ? <button type="button" className="dce-ib" aria-label={replacing ? 'Cancel replace' : 'Close insert'}
-            title={replacing ? 'Cancel replace' : 'Close insert'} onClick={onClose}><DesignIcon name="x" /></button> : null}
+          {replace ? <span className="x"><b>{say('plugins.design.ui.replaceImage', 'Replace image')}</b><span>{replace.layer} · {replace.frame}</span></span> : <b className="x">{title}</b>}
+          {dock ? <button type="button" className="dce-ib" aria-label={replacing ? say('plugins.design.ui.cancelReplace', 'Cancel replace') : say('plugins.design.ui.closeInsert', 'Close insert')}
+            title={replacing ? say('plugins.design.ui.cancelReplace', 'Cancel replace') : say('plugins.design.ui.closeInsert', 'Close insert')} onClick={onClose}><DesignIcon name="x" /></button> : null}
         </div>
         {pane}
         {note?.tone === 'failed' ? <p className="dci-foot" role="alert"><DesignIcon name="alert" size={14} /><span>{note.text}</span></p> : null}
         {note?.tone !== 'failed' && (foot || note) ? <p className="dci-foot"><DesignIcon name={note ? 'check' : foot!.glyph} size={14} />
           <span><span role="status">{note ? `${note.text} ` : ''}</span>{foot?.text}</span></p> : null}
-        {replacing ? <div className="dci-keep"><span>Focal point, alt text and bindings are kept. One Undo.</span>
-          <button type="button" className="dce-btn ghost" onClick={onClose}>Cancel</button></div> : null}
+        {replacing ? <div className="dci-keep"><span>{say('plugins.design.ui.focalPointAltTextAnd', 'Focal point, alt text and bindings are kept. One Undo.')}</span>
+          <button type="button" className="dce-btn ghost" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button></div> : null}
       </div>
-      {commands.file ? <input ref={chooser} type="file" hidden aria-label={replacing ? 'Replace image file' : 'Insert image'}
+      {commands.file ? <input ref={chooser} type="file" hidden aria-label={replacing ? say('plugins.design.ui.replaceImageFile', 'Replace image file') : say('plugins.design.ui.insertImage', 'Insert image')}
         accept={DESIGN_IMAGE_MIME_TYPES.join(',')} onChange={event => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = '';

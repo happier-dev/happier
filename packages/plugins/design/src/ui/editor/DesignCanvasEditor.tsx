@@ -174,6 +174,7 @@ import {
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
+import { say, sayCount } from '../designText.js';
 
 export type DesignEditorChrome = 'studio' | 'details' | 'touch';
 export type DesignEditorPerson = Readonly<{
@@ -441,7 +442,7 @@ function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: str
             'font-size': '24px', 'line-height': '32px', 'font-weight': '500', color: '#1C1C1E', 'white-space': 'pre',
           },
         },
-        [textId]: { kind: 'text', text: 'Text' },
+        [textId]: { kind: 'text', text: say('plugins.design.ui.text', 'Text') },
       },
     },
   };
@@ -462,12 +463,12 @@ const subscribeWindowWidth = (listener: () => void) => {
 const TOOLS: ReadonlyArray<
   readonly [DesignCanvasTool, DesignIconName, string, string]
 > = [
-  ['select', 'select', 'Select', 'V'],
-  ['hand', 'hand', 'Hand', 'H'],
-  ['frame', 'frame', 'Frame', 'F'],
-  ['text', 'text', 'Text', 'T'],
-  ['draw', 'draw', 'Draw', 'P'],
-  ['comment', 'comment', 'Comment', 'C'],
+  ['select', 'select', say('plugins.design.ui.select', 'Select'), 'V'],
+  ['hand', 'hand', say('plugins.design.ui.hand', 'Hand'), 'H'],
+  ['frame', 'frame', say('plugins.design.ui.frame', 'Frame'), 'F'],
+  ['text', 'text', say('plugins.design.ui.text', 'Text'), 'T'],
+  ['draw', 'draw', say('plugins.design.text.draw', 'Draw'), 'P'],
+  ['comment', 'comment', say('plugins.design.ui.comment', 'Comment'), 'C'],
 ];
 const DETAILS_TOOLS = new Set<DesignCanvasTool>([
   'select',
@@ -484,9 +485,8 @@ const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
 const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
 const REPO_TOOLS = new Set<DesignCanvasTool>(TOOLS.map(([tool]) => tool).filter(tool => tool !== 'comment' && tool !== 'draw'));
 const NO_EDIT = () => undefined;
-const SURFACES: ReadonlyArray<readonly ['fill' | 'design', string]> = [['fill', 'Fill'], ['design', 'Design']];
+const SURFACES: ReadonlyArray<readonly ['fill' | 'design', string]> = [['fill', say('plugins.design.ui.fill', 'Fill')], ['design', say('plugin.design.name', 'Design')]];
 const NO_COMMENTS: readonly DesignCommentThread[] = [];
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const GLYPH_ICON: Readonly<Record<DesignLayerGlyph, DesignIconName>> = {
   frame: 'frame',
   text: 'text',
@@ -613,7 +613,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (next === 'fill') store.setSelection([]);
     setSurface(next);
   };
-  const surfaceSwitch = fillable ? <Segmented name="Fill or Design" value={surface} options={SURFACES} onPick={pickSurface} /> : null;
+  const surfaceSwitch = fillable ? <Segmented name={say('plugins.design.ui.fillOrDesign', 'Fill or Design')} value={surface} options={SURFACES} onPick={pickSurface} /> : null;
   const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
     'auto',
   );
@@ -670,7 +670,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const { markupDraftDevice, onEditError } = props;
   const markupDrafts = useMemo(() => createDesignMarkupDrafts(markupDraftDevice,
-    () => onEditError?.('Could not save this drawing on this device.')), [markupDraftDevice, onEditError]);
+    () => onEditError?.(say('plugins.design.ui.couldNotSaveThisDrawing', 'Could not save this drawing on this device.'))), [markupDraftDevice, onEditError]);
   const [markupSending, setMarkupSending] = useState(false);
   const [thread, setThread] = useState<DesignFeedbackAnchor & { threadId: string | null; openingThreadId: string | null;
     at: { x: number; y: number } | null; audience?: 'agent' | 'discussion' } | null>(() => props.initialFeedback ? {
@@ -811,7 +811,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     });
     return {
       recordRef: { kind: 'design-work', id: contextRecordId },
-      entity: { kind: 'design-work', label: props.title.trim() || 'Design', reference: contextWorkRef },
+      entity: { kind: 'design-work', label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
       detail: contextDetail,
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
@@ -1014,7 +1014,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     // Parsing in a unit box asks only which paint model the projector can consume.
     const gradient = use ? parseDesignGradient(background, { width: 1, height: 1 }) : undefined;
     if (use && /gradient\(/iu.test(background) && (!gradient || gradient.kind === 'conic')) {
-      props.onEditError?.('This gradient cannot be painted as a mask yet. Use a linear or radial gradient.');
+      props.onEditError?.(say('plugins.design.ui.thisGradientCannotBePainted', 'This gradient cannot be painted as a mask yet. Use a linear or radial gradient.'));
     }
     return true;
   };
@@ -1034,7 +1034,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const onInsertImage = async (file: File, target = currentInsertionTarget()): Promise<void> => {
     if (!editable || !props.onInsertImage) return;
     if (!target) {
-      props.onEditError?.('Open a frame to insert an image.');
+      props.onEditError?.(say('plugins.design.ui.openAFrameToInsert', 'Open a frame to insert an image.'));
       return;
     }
     const viewport = viewportRef.current;
@@ -1147,7 +1147,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       placeMedia(target => onInsertMediaSource(item, target, workAssetId), item.size === 'cover') } : {}),
     ...(library?.insert ? { async block(block: DesignLibraryInsertItem) {
       const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
-      if (!target.frameId) throw new Error('Create a frame to place a library block.');
+      if (!target.frameId) throw new Error(say('plugins.design.ui.createAFrameToPlace', 'Create a frame to place a library block.'));
       const { frameId } = target;
       const ids = await library.insert!.onInsert({ ...target, frameId }, block);
       if (ids) select(frameId, ids);
@@ -1170,7 +1170,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (!frame) return;
     if (!insertPanel?.replace && !designReplaceCategories.has(insertCategory)) setInsertCategory('photos');
     setSheet(null);
-    setInsertPanel({ replace: { frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || 'Frame' } });
+    setInsertPanel({ replace: { frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame') } });
   };
   editorCommands.current = {
     duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers, layer: onLayerCommand,
@@ -1190,7 +1190,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         event.clipboardData.setData(DESIGN_LAYER_CLIPBOARD_TYPE, JSON.stringify(tree));
         event.preventDefault();
       } catch {
-        props.onEditError?.('The selected layers could not be copied.');
+        props.onEditError?.(say('plugins.design.ui.theSelectedLayersCouldNot', 'The selected layers could not be copied.'));
       }
     },
     paste(event) {
@@ -1211,7 +1211,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         select(target.frameId, paste.layerTree.roots, viewportRef.current?.id);
       } catch (error) {
         event.preventDefault();
-        props.onEditError?.(error instanceof Error ? error.message : 'These layers could not be pasted.');
+        props.onEditError?.(error instanceof Error ? error.message : say('plugins.design.ui.theseLayersCouldNotBe', 'These layers could not be pasted.'));
       }
     },
   };
@@ -1507,8 +1507,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <button
             type="button"
             className="dce-ib"
-            aria-label={prefs.leftPinned ? 'Unpin panel' : 'Pin to left rail'}
-            title={prefs.leftPinned ? 'Unpin panel' : 'Pin to left rail'}
+            aria-label={prefs.leftPinned ? say('plugins.design.ui.unpinPanel', 'Unpin panel') : say('plugins.design.ui.pinToLeftRail', 'Pin to left rail')}
+            title={prefs.leftPinned ? say('plugins.design.ui.unpinPanel', 'Unpin panel') : say('plugins.design.ui.pinToLeftRail', 'Pin to left rail')}
             onClick={() =>
               setPrefs((current) => ({
                 ...current,
@@ -1567,8 +1567,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <button
             type="button"
             className="dce-ib"
-            aria-label={prefs.rightPinned ? 'Unpin panel' : 'Pin to right rail'}
-            title={prefs.rightPinned ? 'Unpin panel' : 'Pin to right rail'}
+            aria-label={prefs.rightPinned ? say('plugins.design.ui.unpinPanel', 'Unpin panel') : say('plugins.design.ui.pinToRightRail', 'Pin to right rail')}
+            title={prefs.rightPinned ? say('plugins.design.ui.unpinPanel', 'Unpin panel') : say('plugins.design.ui.pinToRightRail', 'Pin to right rail')}
             onClick={() =>
               setPrefs((current) => ({
                 ...current,
@@ -1582,7 +1582,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <button
             type="button"
             className="dce-ib"
-            aria-label="Close inspector"
+            aria-label={say('plugins.design.ui.closeInspector', 'Close inspector')}
             onClick={() =>
               setDrawer((current) => ({ ...current, inspector: false }))
             }
@@ -1597,8 +1597,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
   const threadFrame = thread ? work.frames[thread.frameId] : undefined;
-  const threadLayer = thread && threadFrame ? designLayerName(threadFrame, thread.nodeId) : 'Layer';
-  const threadWhere = thread ? `${work.nodes[thread.frameId]?.title ?? 'Frame'} › ${threadLayer}` : '';
+  const threadLayer = thread && threadFrame ? designLayerName(threadFrame, thread.nodeId) : say('plugins.design.ui.layer', 'Layer');
+  const threadWhere = thread ? `${work.nodes[thread.frameId]?.title ?? say('plugins.design.ui.frame', 'Frame')} › ${threadLayer}` : '';
   useEffect(() => {
     if (thread?.threadId && !openedThread) setThread(current => current === thread ? null : current);
   }, [openedThread, thread]);
@@ -1658,7 +1658,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (markupSending || markupApprovalPending) return;
         setMarkupSending(true);
         try {
-          if (exportRevision === undefined) throw new Error('The Work revision is unavailable. Reopen this Work before sending.');
+          if (exportRevision === undefined) throw new Error(say('plugins.design.ui.theWorkRevisionIsUnavailable', 'The Work revision is unavailable. Reopen this Work before sending.'));
           const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
             const frame = work.frames[placement.frameId]!;
             return { x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
@@ -1668,7 +1668,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
           markupDrafts.recordHandoff(markupScene, result);
         } catch (error) {
-          markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, 'The markup could not be sent.') } });
+          markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } });
         }
         finally { setMarkupSending(false); }
       })}
@@ -1682,18 +1682,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const detailsFoot = (props.onImplement || keepImproving) && navFrameId ? (
     <div className="dce-dfoot">
       {/* The card's own order: Refine leads, Implement ends, and the rarer actions wait in "…" (Design Lab r8 · improve 1b). */}
-      {props.onRefine ? <button type="button" className="dce-btn secondary" onClick={() => { void props.onRefine?.(); }}><DesignIcon name="sparkle" />Refine</button> : null}
+      {props.onRefine ? <button type="button" className="dce-btn secondary" onClick={() => { void props.onRefine?.(); }}><DesignIcon name="sparkle" />{say('plugins.design.ui.refine', 'Refine')}</button> : null}
       <span className="sp" />
       <DesignOverflowMenu items={[
-        keepImproving ? { icon: 'improve', text: 'Keep improving…', detail: 'Judged rounds on any model, in the background', onPress: keepImproving } : null,
-        props.onRegenerate ? { icon: 'regenerate', text: 'Regenerate', onPress: props.onRegenerate } : null,
+        keepImproving ? { icon: 'improve', text: say('plugins.design.ui.keepImproving', 'Keep improving…'), detail: say('plugins.design.ui.judgedRoundsOnAnyModel', 'Judged rounds on any model, in the background'), onPress: keepImproving } : null,
+        props.onRegenerate ? { icon: 'regenerate', text: say('plugins.design.ui.regenerate', 'Regenerate'), onPress: props.onRegenerate } : null,
       ]} />
       {props.onImplement ? <button type="button" className="dce-btn primary" disabled={implementing} aria-busy={implementing} onClick={() => {
         setImplementing(true);
         void props.onImplement!(navFrameId)
-          .catch(error => props.onEditError?.(errorMessage(error, 'This Design frame could not be sent to the Session.')))
+          .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
           .finally(() => setImplementing(false));
-      }}><DesignIcon name="implement" />Implement{variantInView ? ` #${variantInView.index}` : ''}</button> : null}
+      }}><DesignIcon name="implement" />{say('plugins.design.text.implement', 'Implement')}{variantInView ? ` #${variantInView.index}` : ''}</button> : null}
     </div>
   ) : null;
 
@@ -1708,15 +1708,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
       close?.();
       checkoutRefresh.onRefresh();
-    }}>{checkoutRefresh.pending ? 'Refreshing checkout…' : 'Refresh checkout'}</button>
+    }}>{checkoutRefresh.pending ? say('plugins.design.ui.refreshingCheckout', 'Refreshing checkout…') : say('plugins.design.ui.refreshCheckout', 'Refresh checkout')}</button>
   ) : null;
   const duplicateButton = (className: string, close?: () => void) => props.onDuplicate ? (
     <button type="button" className={className} disabled={duplicating} aria-busy={duplicating} onClick={() => {
       setDuplicating(true);
       void props.onDuplicate!()
-        .catch(error => props.onEditError?.(errorMessage(error, 'This design could not be duplicated.')))
+        .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignCouldNotBeDuplicated', 'This design could not be duplicated.'))))
         .finally(() => { setDuplicating(false); close?.(); });
-    }}><DesignIcon name="copy" />Copy to</button>
+    }}><DesignIcon name="copy" />{say('plugins.design.ui.copyTo', 'Copy to')}</button>
   ) : null;
   const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
   const frameBar = studio && !focus && !playing && !historyOpen
@@ -1730,7 +1730,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     top: frameBar ? 56 : 0,
     bottom: 0,
   };
-  const figmaInput = props.onImportFigma ? <input ref={importInput} type="file" aria-label="Import Figma" hidden accept=".fig,.json" onChange={event => {
+  const figmaInput = props.onImportFigma ? <input ref={importInput} type="file" aria-label={say('plugins.design.ui.importFigma', 'Import Figma')} hidden accept=".fig,.json" onChange={event => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (file) props.onImportFigma?.(file);
@@ -1755,11 +1755,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       work={work} media={props.rasterMedia} resolveAsset={props.resolveAsset} onClose={() => setInsertPanel(null)} />
   ) : null;
   const insertSurface = insertBody && chrome === 'touch'
-    ? <DesignSheet label={inserting?.replace ? 'Replace image' : 'Insert'} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
+    ? <DesignSheet label={inserting?.replace ? say('plugins.design.ui.replaceImage', 'Replace image') : say('plugins.design.ui.insert', 'Insert')} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
     : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(false);
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
-    ? editorSheet('Import assets', closeAssetImport, <div className="dce-libsave">
+    ? editorSheet(say('plugins.design.ui.importAssets', 'Import assets'), closeAssetImport, <div className="dce-libsave">
       {props.importAssets ? <div className="dce-libsave-body">
         <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onImport={async ({ items }) => {
           const inserted = await placeMedia(target => props.importAssets!.onImport(items, target), true);
@@ -1768,7 +1768,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         }} />
       </div> : null}
       {props.onImportRepoFolder ? <DesignAssetImportForm onImport={props.onImportRepoFolder} onClose={closeAssetImport} />
-        : <button type="button" className="dce-btn ghost" onClick={closeAssetImport}>Close</button>}
+        : <button type="button" className="dce-btn ghost" onClick={closeAssetImport}>{say('plugins.design.ui.close', 'Close')}</button>}
     </div>) : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
@@ -1788,7 +1788,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const nextProposal = props.proposals?.[0];
   const proposalChip = nextProposal && !reviewing ? (
     <button ref={proposalChipRef} type="button" className="dce-propchip" onClick={() => setReviewId(nextProposal.id)}>
-      <i />{nextProposal.proposer} proposed a change · Review
+      <i />{say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: nextProposal.proposer })}
     </button>
   ) : null;
   const proposalReview = reviewing ? (
@@ -1842,7 +1842,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {!mainPageOpen && props.checkout ? <div className="dce-checkout-strip">
           <DesignCheckoutStatus checkout={props.checkout} />
           <span className="sp" />
-          {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+          {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
         </div> : null}
         {props.notice}
         {props.mainPage}
@@ -1914,47 +1914,47 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             }}
           />
         </div>
-        {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
+        {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
           {pageMachine ? <button type="button" className="dce-btn ghost dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
-            <DesignIcon name="laptop" />Runs on {pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
+            <DesignIcon name="laptop" />{say('plugins.design.ui.runsOn', 'Runs on {label}', { label: pageMachine.label })}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
           </button> : null}
-          {keepImproving ? <button type="button" className="dce-btn ghost" onClick={keepImproving}>Keep improving</button> : null}
-          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>Refine</button> : null}
-          {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>Edit with an agent</button> : null}
+          {keepImproving ? <button type="button" className="dce-btn ghost" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
+          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+          {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
-          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>Export / Code</button> : null}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
-          {props.checkout?.onOpenFile ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>Open file</button> : null}
+          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
+          {props.checkout?.onOpenFile ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
           {checkoutRefreshButton(() => setSheet(null))}
-          {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
-          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
-          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
-          {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
+          {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
+          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>{say('plugins.design.ui.history', 'History')}</button> : null}
+          {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>{say('plugins.design.ui.regenerate', 'Regenerate')}</button> : null}
           {libraryBehind && props.library ? (
             <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.library?.onUpdate(libraryBehind); }}>
-              Update {libraryBehind.length === 1 ? '1 library block' : `${libraryBehind.length} library blocks`}
+              {sayCount(libraryBehind.length, ['plugins.design.ui.update1LibraryBlock', 'Update 1 library block'], ['plugins.design.ui.updateLibraryBlocks', 'Update {count} library blocks'])}
             </button>
           ) : null}
         </DesignSheet> : null}
-        {sheet === 'export' ? <DesignSheet label="Export" detent="large" onClose={() => setSheet(null)}>
+        {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
           {exportBody()}
         </DesignSheet> : null}
-        {sheet === 'viewports' && props.place?.formats ? <DesignSheet label="Viewports" detent="medium" onClose={() => setSheet(null)}>
+        {sheet === 'viewports' && props.place?.formats ? <DesignSheet label={say('plugins.design.ui.viewports', 'Viewports')} detent="medium" onClose={() => setSheet(null)}>
           <DesignViewportsPage viewports={props.place.formats} />
         </DesignSheet> : null}
-        {threadOpen ? <DesignSheet label="Comment thread" title={`${openedThread ? 'Comments' : 'Feedback'} on ${threadLayer}`} detent="fit"
+        {threadOpen ? <DesignSheet label={say('plugins.design.ui.commentThread', 'Comment thread')} title={openedThread ? say('plugins.design.ui.commentsOn', 'Comments on {place}', { place: threadLayer }) : say('plugins.design.ui.feedbackOn2', 'Feedback on {place}', { place: threadLayer })} detent="fit"
           onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
-        {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
-        {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
+        {sheet === 'layers' ? <DesignSheet label={say('plugins.design.ui.layers', 'Layers')} detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
+        {sheet === 'inspector' ? <DesignSheet label={say('plugins.design.ui.inspector', 'Inspector')} detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {improveSheet}
         {librarySave}
         {insertSurface}
         {assetImport}
         </> : null}
-        {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
+        {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
-        {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
+        {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} detent="fit" onClose={() => setSheet(null)}>
           <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
       </div>
@@ -1963,8 +1963,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   const historyPanel = historyOpen && props.history ? <>
     <div ref={setHistoryPreviewHost} />
-    <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
-      <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
+    <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label={say('plugins.design.ui.history', 'History')}>
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeHistory', 'Close History')} onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
       <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
     </div>
   </> : null;
@@ -1978,8 +1978,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {mainPageOpen ? null : <button
             type="button"
             className="dce-ib on"
-            aria-label="Hide panels  ⌘."
-            title="Hide panels  ⌘."
+            aria-label={say('plugins.design.ui.hidePanels', 'Hide panels  ⌘.')}
+            title={say('plugins.design.ui.hidePanels', 'Hide panels  ⌘.')}
             onClick={() => setPrefs((current) => ({ ...current, focus: true }))}
           >
             <DesignIcon name="sidebar" />
@@ -1987,12 +1987,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})} />
           {!mainPageOpen && props.checkout ? <DesignCheckoutIdentity checkout={props.checkout} /> : null}
           {!mainPageOpen && editable && !filling && (props.onUndo || props.onRedo) ? (
-            <span className="dce-undo" role="group" aria-label="Undo and redo">
-              <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
+            <span className="dce-undo" role="group" aria-label={say('plugins.design.ui.undoAndRedo', 'Undo and redo')}>
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.undo', 'Undo')} title={say('plugins.design.ui.undoZ', 'Undo  ⌘Z')} aria-keyshortcuts="Meta+Z Control+Z"
                 disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
                 <DesignIcon name="undo" />
               </button>
-              <button type="button" className="dce-ib" aria-label="Redo" title="Redo  ⇧⌘Z" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.redo', 'Redo')} title={say('plugins.design.ui.redoZ', 'Redo  ⇧⌘Z')} aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
                 disabled={!props.canRedo || !props.onRedo} onClick={() => void props.onRedo?.()}>
                 <DesignIcon name="redo" />
               </button>
@@ -2003,11 +2003,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {!mainPageOpen && props.checkout ? <span className="dce-checkout-group">
             <DesignCheckoutStatus checkout={props.checkout} />
             <DesignCheckoutFile checkout={props.checkout} />
-            {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+            {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           </span> : null}
           {pageMachine && !mainPageOpen ? (
-            <button type="button" className="dce-btn ghost dce-machine" title={`Plugin runs on ${pageMachine.label}`}
-              aria-label={`Plugin runs on ${pageMachine.label}${pageMachine.note ? `, ${pageMachine.note}` : ''}`}
+            <button type="button" className="dce-btn ghost dce-machine" title={say('plugins.design.ui.pluginRunsOn', 'Plugin runs on {label}', { label: pageMachine.label })}
+              aria-label={`${say('plugins.design.ui.pluginRunsOn2', 'Plugin runs on {machine}', { machine: pageMachine.label })}${pageMachine.note ? `, ${pageMachine.note}` : ''}`}
               onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect();
                 pageMachine.open({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }); }}>
               <DesignIcon name="laptop" /><span className="dce-machine-label">{pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}</span>
@@ -2016,19 +2016,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {!mainPageOpen ? <>
           {proposalChip}
           {props.frozenPreview ? (
-            <span className="dce-frozen"><DesignIcon name="link" size={12} />Public preview · revision {props.frozenPreview.revision}</span>
+            <span className="dce-frozen"><DesignIcon name="link" size={12} />{say('plugins.design.ui.publicPreviewRevision', 'Public preview · revision {revision}', { revision: props.frozenPreview.revision })}</span>
           ) : collaboration ? (
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           ) : null}
           {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
-          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>Refine</button> : null}
-          {editWithAgent ? <button type="button" className="dce-btn ghost" title="Edit with an agent" onClick={editWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
+          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+          {editWithAgent ? <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')} onClick={editWithAgent}><DesignIcon name="sparkle" />{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
           </> : null}
-          {props.history ? <button type="button" className={`dce-btn ghost${mainPageOpen ? '' : ' dce-band-secondary'}`} onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
+          {props.history ? <button type="button" className={`dce-btn ghost${mainPageOpen ? '' : ' dce-band-secondary'}`} onClick={() => setHistoryOpen(open => !open)}>{say('plugins.design.ui.history', 'History')}</button> : null}
           {share && share.length > 1 ? (
             <DesignMenu
-              label="Share"
-              trigger={<><DesignIcon name="share" />Share</>}
+              label={say('plugins.design.ui.share', 'Share')}
+              trigger={<><DesignIcon name="share" />{say('plugins.design.ui.share', 'Share')}</>}
               triggerClassName="dce-btn ghost"
               menuClassName="dce-sharemenu"
               align="end"
@@ -2036,34 +2036,34 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {(close) => <DesignShareChoices choices={share} onChosen={close} />}
             </DesignMenu>
           ) : shareNow ? (
-            <button type="button" className="dce-btn ghost" title="Share" onClick={(event) => shareNow(shareAnchorOf(event.currentTarget))}>
+            <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.share', 'Share')} onClick={(event) => shareNow(shareAnchorOf(event.currentTarget))}>
               <DesignIcon name="share" />
-              Share
+              {say('plugins.design.ui.share', 'Share')}
             </button>
           ) : null}
           {!mainPageOpen ? <>
           {duplicateButton('dce-btn secondary')}
           {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
-            onClick={() => importInput.current?.click()}>Import Figma</button> : null}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+            onClick={() => importInput.current?.click()}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           {checkoutRefreshButton(undefined, 'dce-btn ghost dce-band-secondary')}
           {studioMenuAvailable ? <button type="button" className="dce-ib dce-band-more"
-            aria-label="More" popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
+            aria-label={say('plugins.design.ui.more', 'More')} popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
           {(placements.length || playing) && !filling ? (
             <button
               type="button"
               className={`dce-btn ${playing ? 'secondary' : 'ghost'}`}
               aria-pressed={playing}
-              title={playing ? 'Stop  Esc' : 'Play the flow'}
+              title={playing ? say('plugins.design.ui.stopEsc', 'Stop  Esc') : say('plugins.design.ui.playTheFlow', 'Play the flow')}
               onClick={() => (playing ? setPlayTrail([]) : startPlay())}
             >
-              {playing ? 'Stop' : 'Play'}
+              {playing ? say('plugins.design.ui.stop', 'Stop') : say('plugins.design.ui.play', 'Play')}
             </button>
           ) : null}
           {live && !playing && !filling ? (
-            <DesignMenu label="Export" triggerLabel="Export / Code" role="dialog" align="end"
+            <DesignMenu label={say('plugins.design.ui.export', 'Export')} triggerLabel={say('plugins.design.ui.exportCode', 'Export / Code')} role="dialog" align="end"
               triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!exportPlacement}
-              trigger={<><DesignIcon name="code" />Export / Code</>}>
+              trigger={<><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</>}>
               {exportBody}
             </DesignMenu>
           ) : null}
@@ -2078,26 +2078,26 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => {
             studioMenu.current?.hidePopover();
             props.onCommitCheckout?.();
-          }}>Commit…</button> : null}
+          }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => {
             studioMenu.current?.hidePopover();
             importInput.current?.click();
-          }}>Import Figma</button> : null}
+          }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => {
             studioMenu.current?.hidePopover();
             setHistoryOpen(true);
-          }}>History</button> : null}
+          }}>{say('plugins.design.ui.history', 'History')}</button> : null}
         </div>
       ) : null}
       {chrome === 'details' ? (
         <header className="dce-dhead">
-          {props.onBack ? <button type="button" className="dce-ib" aria-label={props.backLabel ?? 'Back'} title={props.backLabel ?? 'Back'}
+          {props.onBack ? <button type="button" className="dce-ib" aria-label={props.backLabel ?? say('plugins.design.ui.back', 'Back')} title={props.backLabel ?? say('plugins.design.ui.back', 'Back')}
             onClick={props.onBack}><DesignIcon name="back" /></button> : null}
           <button
             type="button"
             className={`dce-ib${drawer.layers ? ' on' : ''}`}
-            aria-label="Layers"
-            title="Layers"
+            aria-label={say('plugins.design.ui.layers', 'Layers')}
+            title={say('plugins.design.ui.layers', 'Layers')}
             aria-pressed={drawer.layers}
             onClick={() =>
               setDrawer((current) => ({ ...current, layers: !current.layers }))
@@ -2109,21 +2109,21 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <b>{props.title}</b>
             <span>
               {nav && nav.shape !== 'none'
-                ? [nav.levels.length > 2 ? count(nav.levels[1]?.options.length ?? 0, 'step', 'steps') : null, count(nav.position.total, 'screen', 'screens'), nav.variants.length > 1 ? `${nav.variants.length} variants` : null].filter(Boolean).join(' · ')
-                : count(placements.length, 'frame', 'frames')}
+                ? [nav.levels.length > 2 ? sayCount(nav.levels[1]?.options.length ?? 0, ['plugins.design.ui.1Step', '1 step'], ['plugins.design.ui.steps', '{count} steps']) : null, sayCount(nav.position.total, ['plugins.design.ui.1Screen', '1 screen'], ['plugins.design.ui.screens', '{count} screens']), nav.variants.length > 1 ? say('plugins.design.ui.variants', '{count} variants', { count: nav.variants.length }) : null].filter(Boolean).join(' · ')
+                : sayCount(placements.length, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames'])}
             </span>
           </span>
           {editCount ? (
-            <span className="dce-edits"><DesignIcon name="pen" size={13} />Your edits · {count(editCount, 'change', 'changes')}</span>
+            <span className="dce-edits"><DesignIcon name="pen" size={13} />{say('plugins.design.ui.yourEdits', 'Your edits')} · {sayCount(editCount, ['plugins.design.ui.1Change', '1 change'], ['plugins.design.ui.changes', '{count} changes'])}</span>
           ) : null}
-          {props.onRefine && !detailsFoot ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>Refine</button> : null}
+          {props.onRefine && !detailsFoot ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {proposalChip}
           <ModeSwitch work={work} modeId={modeId} onMode={setModeId} />
           <button
             type="button"
             className={`dce-ib${drawer.inspector ? ' on' : ''}`}
-            aria-label="Inspector"
-            title="Inspector"
+            aria-label={say('plugins.design.ui.inspector', 'Inspector')}
+            title={say('plugins.design.ui.inspector', 'Inspector')}
             aria-pressed={drawer.inspector}
             onClick={() =>
               setDrawer((current) => ({
@@ -2148,7 +2148,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <>
               {newFrame || addViewport ? (
                 <button type="button" className="dce-btn ghost sm" aria-expanded={frameMenu} onClick={() => setFrameMenu((open) => !open)}>
-                  <DesignIcon name="plus" />Add frame
+                  <DesignIcon name="plus" />{say('plugins.design.ui.addFrame', 'Add frame')}
                 </button>
               ) : null}
               <DesignZoomControl store={store} onFit={() => canvasCommands.current.fit()} onActualSize={() => canvasCommands.current.actualSize()} />
@@ -2217,13 +2217,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {playing && playFrameId ? (
             <div className="dce-flt dce-playbar" role="status">
               {playTrail.length > 1 ? (
-                <button type="button" className="dce-ib" aria-label="Previous frame" title="Previous frame"
+                <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.previousFrame', 'Previous frame')} title={say('plugins.design.ui.previousFrame', 'Previous frame')}
                   onClick={() => setPlayTrail((trail) => trail.slice(0, -1))}>
                   <DesignIcon name="back" />
                 </button>
               ) : null}
-              <b>{work.nodes[playFrameId]?.title ?? 'Frame'}</b>
-              <span className="dce-kbd">Esc</span>
+              <b>{work.nodes[playFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}</b>
+              <span className="dce-kbd">{say('plugins.design.ui.esc', 'Esc')}</span>
             </div>
           ) : null}
           {frameBar ? <DesignFrameBar viewports={frameBar} right={canvasInsets.right} onOpenChange={setFormatsOpen} /> : null}
@@ -2240,18 +2240,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               }
             >
               <span className="dce-kbd">⌘</span>
-              <span className="dce-kbd">.</span>Show interface
+              <span className="dce-kbd">.</span>{say('plugins.design.ui.showInterface', 'Show interface')}
             </button>
           ) : null}
           {studio && !focus && !prefs.leftPinned ? (
             <FloatingPanel
-              title="Pages & layers"
+              title={say('plugins.design.ui.pagesLayers', 'Pages & layers')}
               rect={prefs.leftFloat}
               onRect={(leftFloat) =>
                 setPrefs((current) => ({ ...current, leftFloat }))
               }
               pinIcon="pin"
-              pinLabel="Pin to left rail"
+              pinLabel={say('plugins.design.ui.pinToLeftRail', 'Pin to left rail')}
               onPin={() =>
                 setPrefs((current) => ({ ...current, leftPinned: true }))
               }
@@ -2261,13 +2261,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {studio && !focus && !prefs.rightPinned ? (
             <FloatingPanel
-              title="Inspector"
+              title={say('plugins.design.ui.inspector', 'Inspector')}
               rect={prefs.rightFloat}
               onRect={(rightFloat) =>
                 setPrefs((current) => ({ ...current, rightFloat }))
               }
               pinIcon="pinR"
-              pinLabel="Pin to right rail"
+              pinLabel={say('plugins.design.ui.pinToRightRail', 'Pin to right rail')}
               onPin={() =>
                 setPrefs((current) => ({ ...current, rightPinned: true }))
               }
@@ -2287,13 +2287,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <aside
             className="dce-rail r dce-rail-strip"
             data-testid="design-inspector-strip"
-            aria-label="Inspector"
+            aria-label={say('plugins.design.ui.inspector', 'Inspector')}
           >
             <button
               type="button"
               className={`dce-ib${inspectorTab === 'style' ? ' on' : ''}`}
-              aria-label="Expand Style inspector"
-              title="Style"
+              aria-label={say('plugins.design.ui.expandStyleInspector', 'Expand Style inspector')}
+              title={say('plugins.design.ui.style', 'Style')}
               onClick={() => {
                 setInspectorTab('style');
                 setInspectorExpandedOverStrip(true);
@@ -2304,8 +2304,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <button
               type="button"
               className="dce-ib"
-              aria-label="Expand Code inspector"
-              title="Code"
+              aria-label={say('plugins.design.ui.expandCodeInspector', 'Expand Code inspector')}
+              title={say('plugins.design.ui.code', 'Code')}
               onClick={() => {
                 setInspectorTab('export');
                 setInspectorExpandedOverStrip(true);
@@ -2374,7 +2374,7 @@ function Rail({
         className={`dce-grab ${side === 'l' ? 'l' : 'r'}${dragging ? ' on' : ''}`}
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize panel"
+        aria-label={say('plugins.design.ui.resizePanel', 'Resize panel')}
         onPointerDown={onPointerDown}
         onDoubleClick={() => onWidth(side === 'l' ? RAIL.left : RAIL.right)}
       >
@@ -2470,7 +2470,7 @@ function FloatingPanel(props: {
       <span
         className="rsz"
         role="separator"
-        aria-label="Resize panel"
+        aria-label={say('plugins.design.ui.resizePanel', 'Resize panel')}
         onPointerDown={drag('resize')}
       >
         <DesignIcon name="resize" size={14} />
@@ -2521,7 +2521,7 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
       if (!label.current || label.current.textContent === text) return;
       label.current.textContent = text;
       // The readout is the trigger's name too, so the level is announced with the button.
-      label.current.closest('button')?.setAttribute('aria-label', `Zoom level ${text}`);
+      label.current.closest('button')?.setAttribute('aria-label', say('plugins.design.ui.zoomLevel', 'Zoom level {text}', { text }));
     };
     paint();
     return store.subscribe('camera', paint);
@@ -2531,9 +2531,9 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
     store.zoomAt((box?.width ?? 0) / 2, (box?.height ?? 0) / 2, factor);
   };
   return (
-    <div className="dce-zoomctl" role="group" aria-label="Zoom">
-      <button type="button" className="dce-ib" aria-label="Zoom out" onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
-      <DesignMenu label="Zoom" triggerLabel="Zoom level" triggerClassName="fit" menuClassName="dce-zoommenu" side={side} align="end"
+    <div className="dce-zoomctl" role="group" aria-label={say('plugins.design.ui.zoom', 'Zoom')}>
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.zoomOut', 'Zoom out')} onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
+      <DesignMenu label={say('plugins.design.ui.zoom', 'Zoom')} triggerLabel={say('plugins.design.ui.zoomLevel2', 'Zoom level')} triggerClassName="fit" menuClassName="dce-zoommenu" side={side} align="end"
         trigger={<><span ref={label} className="v" /><DesignIcon name="chevD" size={12} /></>}>
         {(close) => (
           <>
@@ -2541,12 +2541,12 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
               <span className="t">100%</span><span className="dce-kbd">⌘1</span>
             </button>
             <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onFit(); }}>
-              <span className="t">Fit</span><span className="dce-kbd">⌘0</span>
+              <span className="t">{say('plugins.design.ui.fit', 'Fit')}</span><span className="dce-kbd">⌘0</span>
             </button>
           </>
         )}
       </DesignMenu>
-      <button type="button" className="dce-ib" aria-label="Zoom in" onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.zoomIn', 'Zoom in')} onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
     </div>
   );
 }
@@ -2557,7 +2557,7 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
 }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  return <DesignForm aria-label="Import assets" className="dce-libsave" onSubmit={form => {
+  return <DesignForm aria-label={say('plugins.design.ui.importAssets', 'Import assets')} className="dce-libsave" onSubmit={form => {
     const data = new FormData(form);
     const path = String(data.get('folder') ?? '').trim();
     const svgMode = data.get('folder-svg-mode') === 'keep-original' ? 'keep-original' : 'editable';
@@ -2566,27 +2566,27 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
     setError(undefined);
     void onImport(path, svgMode).then(imported => {
       if (imported) onClose();
-    }, reason => setError(errorMessage(reason, 'The repo folder could not be imported.'))).finally(() => setBusy(false));
+    }, reason => setError(errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')))).finally(() => setBusy(false));
   }}>
     <div className="dce-libsave-head">
-      <h2>Import assets</h2>
-      <button type="button" className="dce-ib" aria-label="Close" onClick={onClose}><DesignIcon name="x" /></button>
+      <h2>{say('plugins.design.ui.importAssets', 'Import assets')}</h2>
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={onClose}><DesignIcon name="x" /></button>
     </div>
     <div className="dce-libsave-body">
       <label className="dce-fld">
-        <span className="dce-lbl">Repo folder</span>
-        <input name="folder" className="dce-fbox" type="text" placeholder="Path relative to the checkout" required autoFocus disabled={busy} />
+        <span className="dce-lbl">{say('plugins.design.ui.repoFolder', 'Repo folder')}</span>
+        <input name="folder" className="dce-fbox" type="text" placeholder={say('plugins.design.ui.pathRelativeToTheCheckout', 'Path relative to the checkout')} required autoFocus disabled={busy} />
       </label>
-      <label className="dce-fld">Folder SVGs
+      <label className="dce-fld">{say('plugins.design.ui.folderSvgs', 'Folder SVGs')}
         <select name="folder-svg-mode" defaultValue="editable" disabled={busy}>
-          <option value="editable">Sanitized SVG artwork</option>
-          <option value="keep-original">Keep original</option>
+          <option value="editable">{say('plugins.design.ui.sanitizedSvgArtwork', 'Sanitized SVG artwork')}</option>
+          <option value="keep-original">{say('plugins.design.ui.keepOriginal', 'Keep original')}</option>
         </select>
       </label>
       {error ? <p role="alert">{error}</p> : null}
     </div>
     <div className="dce-libsave-foot">
-      <button type="submit" className="dce-btn primary" disabled={busy} aria-busy={busy}>{busy ? 'Importing…' : 'Import'}</button>
+      <button type="submit" className="dce-btn primary" disabled={busy} aria-busy={busy}>{busy ? say('plugins.design.ui.importing', 'Importing…') : say('plugins.design.text.import', 'Import')}</button>
     </div>
   </DesignForm>;
 }
@@ -2602,7 +2602,7 @@ function ModeSwitch({
 }) {
   if (work.themeModes.length < 2) return null;
   return (
-    <div className="dce-dir" role="radiogroup" aria-label="Mode">
+    <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
       {work.themeModes.map((mode) => (
         <button
           key={mode.id}
@@ -2836,7 +2836,7 @@ function Canvas(props: CanvasProps) {
           button.type = 'button';
           button.className = 'dce-pin';
           const author = comment.messages[0]?.author;
-          button.setAttribute('aria-label', `Comment by ${author?.name ?? 'someone'} on ${comment.where}`);
+          button.setAttribute('aria-label', say('plugins.design.ui.commentByOn', 'Comment by {someone} on {where}', { someone: author?.name ?? say('plugins.design.ui.someone', 'someone'), where: comment.where }));
           const face = document.createElement('span');
           // An agent's or a review's note carries the agent mark, as its row in Comments does.
           if (author?.agent) {
@@ -3454,7 +3454,7 @@ function Canvas(props: CanvasProps) {
       data-tool={props.tool}
       data-readonly={props.readOnly ? '' : undefined}
       tabIndex={-1}
-      aria-label="Design canvas"
+      aria-label={say('plugins.design.ui.designCanvas', 'Design canvas')}
     >
       <div ref={worldRef} className="dce-world">
         {placements.map((placement) => (
@@ -3484,9 +3484,9 @@ function Canvas(props: CanvasProps) {
               <span>{placement.viewport.width}</span>
               {props.agent?.frameId === placement.frameId &&
               placement.primary ? (
-                <span className="ed" title={`${props.agent.name} is editing`}>
+                <span className="ed" title={say('plugins.design.ui.isEditing', '{name} is editing', { name: props.agent.name })}>
                   <i />
-                  <em>{props.agent.name} is editing</em>
+                  <em>{say('plugins.design.ui.isEditing', '{name} is editing', { name: props.agent.name })}</em>
                 </span>
               ) : null}
             </div>}
@@ -3514,7 +3514,7 @@ function Canvas(props: CanvasProps) {
             key={`slot-${slot.frameId}`}
             type="button"
             className="dce-addvp"
-            aria-label="Add viewport"
+            aria-label={say('plugins.design.ui.addViewport', 'Add viewport')}
             style={{ left: slot.x, top: slot.y, width: slot.width, height: slot.height, ['--sw' as string]: slot.width }}
             onClick={() => onAddViewport(slot.frameId)}
           >
@@ -3522,7 +3522,7 @@ function Canvas(props: CanvasProps) {
               <span className="pl">
                 <DesignIcon name="plus" />
               </span>
-              <b>Add viewport</b>
+              <b>{say('plugins.design.ui.addViewport', 'Add viewport')}</b>
               <span>{nextViewport.name} · {nextViewport.width}</span>
             </div>
           </button>
@@ -3531,13 +3531,13 @@ function Canvas(props: CanvasProps) {
       <div ref={overlayRef} className="dce-ov" />
       {placements.length === 0 ? (
         <div className="dce-canvas-empty">
-          <b>Nothing on this page yet</b>
+          <b>{say('plugins.design.ui.nothingOnThisPageYet', 'Nothing on this page yet')}</b>
           {props.onNewFrame ? (
             <>
-              <span>Start with a frame, then ask the agent to fill it.</span>
+              <span>{say('plugins.design.ui.startWithAFrameThen', 'Start with a frame, then ask the agent to fill it.')}</span>
               <button type="button" className="dce-btn secondary" onClick={props.onNewFrame}>
                 <DesignIcon name="frame" />
-                New frame
+                {say('plugins.design.ui.newFrame', 'New frame')}
               </button>
             </>
           ) : null}
@@ -3547,7 +3547,7 @@ function Canvas(props: CanvasProps) {
         className={`dce-flt dce-tools${props.compact ? ' compact' : ''}`}
         hidden={props.hideTools}
         role="toolbar"
-        aria-label="Canvas tools"
+        aria-label={say('plugins.design.ui.canvasTools', 'Canvas tools')}
         // Centred in the part of the canvas left visible by floating chrome.
         style={{ left: `calc(50% + ${(props.insets.left - props.insets.right) / 2}px)` }}
       >
@@ -3570,8 +3570,8 @@ function Canvas(props: CanvasProps) {
               <DesignIcon name={icon} />
             </button>,
             id === 'text' && insert && !props.compact ? (
-              <button key="insert" type="button" className={`tb${insert.open ? ' on' : ''}`} aria-label="Insert" aria-pressed={insert.open}
-                title="Insert  I" onClick={() => { props.onFrameMenu(false); insert.toggle(); }}><DesignIcon name="plus" /></button>
+              <button key="insert" type="button" className={`tb${insert.open ? ' on' : ''}`} aria-label={say('plugins.design.ui.insert', 'Insert')} aria-pressed={insert.open}
+                title={say('plugins.design.ui.insertI', 'Insert  I')} onClick={() => { props.onFrameMenu(false); insert.toggle(); }}><DesignIcon name="plus" /></button>
             ) : null,
           ],
         )}
@@ -3582,7 +3582,7 @@ function Canvas(props: CanvasProps) {
           </>
         )}
         {props.frameMenu && (props.onNewFrame || (onAddViewport && viewportTarget)) ? (
-          <div className="dce-flt dce-menu" role="menu" aria-label="Frame">
+          <div className="dce-flt dce-menu" role="menu" aria-label={say('plugins.design.ui.frame', 'Frame')}>
             {props.onNewFrame ? (
               <button
                 type="button"
@@ -3597,8 +3597,8 @@ function Canvas(props: CanvasProps) {
                   <DesignIcon name="frame" />
                 </span>
                 <span className="t">
-                  <b>New frame</b>
-                  <em>An independent scene on this page</em>
+                  <b>{say('plugins.design.ui.newFrame', 'New frame')}</b>
+                  <em>{say('plugins.design.ui.anIndependentSceneOnThis', 'An independent scene on this page')}</em>
                 </span>
                 <span className="dce-kbd">F</span>
               </button>
@@ -3617,8 +3617,8 @@ function Canvas(props: CanvasProps) {
                   <DesignIcon name="viewport" />
                 </span>
                 <span className="t">
-                  <b>Add viewport</b>
-                  <em>Linked to {viewportTarget.title} · {nextViewport.name} {nextViewport.width}</em>
+                  <b>{say('plugins.design.ui.addViewport', 'Add viewport')}</b>
+                  <em>{say('plugins.design.ui.linkedTo', 'Linked to {title} · {name} {width}', { title: viewportTarget.title, name: nextViewport.name, width: nextViewport.width })}</em>
                 </span>
               </button>
             ) : null}
@@ -3676,8 +3676,8 @@ function LayersBody(props: LayersBodyProps) {
     <button
       type="button"
       className={`dce-ib${query !== null ? ' on' : ''}`}
-      aria-label="Find a layer"
-      title="Find a layer"
+      aria-label={say('plugins.design.ui.findALayer', 'Find a layer')}
+      title={say('plugins.design.ui.findALayer', 'Find a layer')}
       aria-pressed={query !== null}
       onClick={() => setQuery((current) => (current === null ? '' : null))}
     >
@@ -3690,8 +3690,8 @@ function LayersBody(props: LayersBodyProps) {
       <input
         autoFocus
         value={query}
-        aria-label="Find pages, frames and layers"
-        placeholder="Find pages, frames and layers"
+        aria-label={say('plugins.design.ui.findPagesFramesAndLayers', 'Find pages, frames and layers')}
+        placeholder={say('plugins.design.ui.findPagesFramesAndLayers', 'Find pages, frames and layers')}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
@@ -3700,7 +3700,7 @@ function LayersBody(props: LayersBodyProps) {
           setQuery(null);
         }}
       />
-      {query ? <button type="button" className="dce-ib" aria-label="Clear search" onClick={() => setQuery('')}><DesignIcon name="x" size={12} /></button> : null}
+      {query ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.clearSearch', 'Clear search')} onClick={() => setQuery('')}><DesignIcon name="x" size={12} /></button> : null}
     </div>
   ) : null;
   if (props.variant === 'sheet') {
@@ -3708,8 +3708,8 @@ function LayersBody(props: LayersBodyProps) {
     return (
       <>
         <div className="dce-sheethead">
-          <b>Layers</b>
-          <button type="button" className="dce-pagepick" aria-label="Page"><DesignIcon name="pages" size={14} />{page?.title ?? 'Page'}<DesignIcon name="chevD" size={12} /></button>
+          <b>{say('plugins.design.ui.layers', 'Layers')}</b>
+          <button type="button" className="dce-pagepick" aria-label={say('plugins.design.ui.page2', 'Page')}><DesignIcon name="pages" size={14} />{page?.title ?? say('plugins.design.ui.page2', 'Page')}<DesignIcon name="chevD" size={12} /></button>
           {findToggle}
         </div>
         {findField}
@@ -3729,7 +3729,7 @@ function LayersBody(props: LayersBodyProps) {
               className={props.tab === 'layers' ? 'on' : ''}
               onClick={() => props.onTab('layers')}
             >
-              Layers
+              {say('plugins.design.ui.layers', 'Layers')}
             </button>
             <button
               type="button"
@@ -3738,11 +3738,11 @@ function LayersBody(props: LayersBodyProps) {
               className={props.tab === 'comments' ? 'on' : ''}
               onClick={() => props.onTab('comments')}
             >
-              Comments{props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
+              {say('plugins.design.ui.comments', 'Comments')}{props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
             </button>
           </div>
         ) : (
-          <b className="dce-railtitle">Layers</b>
+          <b className="dce-railtitle">{say('plugins.design.ui.layers', 'Layers')}</b>
         )}
         {props.headerAction}
       </div>
@@ -3752,9 +3752,9 @@ function LayersBody(props: LayersBodyProps) {
         <>
           {findField}
           <div className="dce-sh">
-            <span>Pages</span>
+            <span>{say('plugins.design.ui.pages', 'Pages')}</span>
             {props.onCreatePage ? (
-              <button type="button" className="dce-ib" aria-label="New page" title="New page" onClick={props.onCreatePage}>
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.newPage', 'New page')} title={say('plugins.design.ui.newPage', 'New page')} onClick={props.onCreatePage}>
                 <DesignIcon name="plus" />
               </button>
             ) : null}
@@ -3772,15 +3772,15 @@ function LayersBody(props: LayersBodyProps) {
               <span className="t">{page.title}</span>
               <span className="m">
                 {page.frameCount === 1
-                  ? '1 frame'
-                  : `${page.frameCount} frames`}
+                  ? say('plugins.design.ui.1Frame', '1 frame')
+                  : say('plugins.design.ui.frames2', '{frameCount} frames', { frameCount: page.frameCount })}
               </span>
             </button>
           ))}
-          {needle && !pages.length ? <div className="dce-empty">No pages match</div> : null}
+          {needle && !pages.length ? <div className="dce-empty">{say('plugins.design.ui.noPagesMatch', 'No pages match')}</div> : null}
           <div className="dce-hr" />
           <div className="dce-sh">
-            <span>Layers</span>
+            <span>{say('plugins.design.ui.layers', 'Layers')}</span>
             {findToggle}
           </div>
           <LayerRows {...props} query={needle} />
@@ -3889,7 +3889,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
       className="dce-layers"
       onScroll={onScroll}
       role="tree"
-      aria-label="Layers"
+      aria-label={say('plugins.design.ui.layers', 'Layers')}
     >
       <div className="win" style={{ height: rows.length * rowHeight }}>
         {visible.map((row, index) => (
@@ -4037,7 +4037,7 @@ function LayerRow(props: {
         row.id && store.hover() === row.id && store.setHover(null)
       }
     >
-      {row.masked ? <i className="lk" role="img" aria-label="Masked by the layer above" /> : null}
+      {row.masked ? <i className="lk" role="img" aria-label={say('plugins.design.ui.maskedByTheLayerAbove', 'Masked by the layer above')} /> : null}
       <span
         className={`car${row.expanded ? ' open' : ''}`}
         onClick={(event) => {
@@ -4052,17 +4052,17 @@ function LayerRow(props: {
         <DesignIcon name={row.icon} />
       </span>
       <span className="t">{row.name}</span>
-      {props.libraryUpdate ? <i className="dce-libdot" role="img" aria-label="Library update available" title="Library update available" /> : null}
-      {props.actions?.masking ? <span className="mk" role="img" aria-label="Mask" title="Mask"><DesignIcon name="mask" size={14} /></span> : null}
+      {props.libraryUpdate ? <i className="dce-libdot" role="img" aria-label={say('plugins.design.ui.libraryUpdateAvailable', 'Library update available')} title={say('plugins.design.ui.libraryUpdateAvailable', 'Library update available')} /> : null}
+      {props.actions?.masking ? <span className="mk" role="img" aria-label={say('plugins.design.ui.mask', 'Mask')} title={say('plugins.design.ui.mask', 'Mask')}><DesignIcon name="mask" size={14} /></span> : null}
       {props.agent ? (
-        <span className="ag" title="Agent is editing">
+        <span className="ag" title={say('plugins.design.ui.agentIsEditing', 'Agent is editing')}>
           <i />
         </span>
       ) : null}
       {props.actions ? <LayerRowActions name={row.name} actions={props.actions} /> : null}
       {props.onToggleHidden ? (
         // The eye is its own press: it does not select the row.
-        <button type="button" className="eye" aria-label={row.hidden ? 'Show layer' : 'Hide layer'} aria-pressed={row.hidden}
+        <button type="button" className="eye" aria-label={row.hidden ? say('plugins.design.ui.showLayer', 'Show layer') : say('plugins.design.ui.hideLayer', 'Hide layer')} aria-pressed={row.hidden}
           onClick={(event) => { event.stopPropagation(); props.onToggleHidden!(); }}>
           <DesignIcon name="eye" size={14} />
         </button>
@@ -4079,23 +4079,23 @@ function LayerRow(props: {
  */
 function LayerRowActions({ name, actions }: { name: string; actions: NonNullable<Parameters<typeof LayerRow>[0]['actions']> }) {
   const choices: ReadonlyArray<readonly [string, DesignIconName, (() => void) | undefined, string | null]> = [
-    ['Use as mask', 'mask', actions.useAsMask, '⌃⌘M'],
-    ['Release mask', 'unmask', actions.releaseMask, null],
-    ...(actions.saveToLibrary ? [['Save to library…', 'books', actions.saveToLibrary, null] as const] : []),
-    ['Duplicate', 'copy', actions.duplicate, '⌘D'],
-    ['Move up', 'arrowUp', actions.up, null],
-    ['Move down', 'arrowDown', actions.down, null],
-    ['Delete', 'trash', actions.remove, '⌫'],
+    [say('plugins.design.ui.useAsMask', 'Use as mask'), 'mask', actions.useAsMask, '⌃⌘M'],
+    [say('plugins.design.ui.releaseMask', 'Release mask'), 'unmask', actions.releaseMask, null],
+    ...(actions.saveToLibrary ? [[say('plugins.design.ui.saveToLibrary', 'Save to library…'), 'books', actions.saveToLibrary, null] as const] : []),
+    [say('plugins.design.ui.duplicate', 'Duplicate'), 'copy', actions.duplicate, '⌘D'],
+    [say('plugins.design.ui.moveUp', 'Move up'), 'arrowUp', actions.up, null],
+    [say('plugins.design.ui.moveDown', 'Move down'), 'arrowDown', actions.down, null],
+    [say('plugins.design.ui.delete', 'Delete'), 'trash', actions.remove, '⌫'],
   ];
   return (
     // The row selects on a press; a press in its menu belongs to the menu.
     <span className="act" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <DesignMenu label={`${name} actions`} triggerLabel={`Actions for ${name}`} trigger={<DesignIcon name="more" size={14} />}
+      <DesignMenu label={say('plugins.design.ui.actions', '{name} actions', { name })} triggerLabel={say('plugins.design.ui.actionsFor', 'Actions for {name}', { name })} trigger={<DesignIcon name="more" size={14} />}
         triggerClassName="dce-ib" menuClassName="dce-rowmenu" align="end" onOpen={actions.open}>
         {(close) => choices.map(([label, icon, run, key]) => (
-          <button key={label} type="button" role={label === 'Use as mask' ? 'menuitemcheckbox' : 'menuitem'}
-            aria-checked={label === 'Use as mask' ? Boolean(actions.masking) : undefined}
-            className={`dce-mi2${label === 'Delete' ? ' danger' : ''}`} disabled={!run}
+          <button key={icon} type="button" role={icon === 'mask' ? 'menuitemcheckbox' : 'menuitem'}
+            aria-checked={icon === 'mask' ? Boolean(actions.masking) : undefined}
+            className={`dce-mi2${icon === 'trash' ? ' danger' : ''}`} disabled={!run}
             onClick={() => { close(); run?.(); }}>
             <DesignIcon name={icon} />
             <span className="t">{label}</span>
@@ -4166,15 +4166,16 @@ function InspectorBody(props: InspectorProps) {
   // A selection of several layers in this frame arranges and sizes them together.
   const selected = frame ? props.selection.filter((id) => frame.layerTree.nodes[id]?.kind === 'element') : [];
   const multi = selected.length > 1 && props.tab !== 'tokens' && !props.exportFrame;
-  const name = multi ? `${selected.length} layers` : frame && layerId ? designLayerName(frame, layerId) : 'Tokens';
+  const name = multi ? say('plugins.design.ui.layers2', '{count} layers', { count: selected.length }) : frame && layerId ? designLayerName(frame, layerId) : say('plugins.design.ui.tokens2', 'Tokens');
   const layerFacts = frame && frameId && layerId && element
-    ? designLayerFacts(frame, layerId, work.nodes[frameId]?.title || 'Frame', props.stylesOf(frameId))
+    ? designLayerFacts(frame, layerId, work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame'), props.stylesOf(frameId))
     : null;
   const facts = multi
-    ? 'Selection'
+    ? say('plugins.design.ui.selection', 'Selection')
     : layerFacts
       ? layerFacts.text
-      : `${work.themeModes.length ? `${work.themeModes.length} modes · ` : ''}${Object.keys(props.tokens).length} tokens`;
+      : [...(work.themeModes.length ? [say('plugins.design.ui.modes', '{count} modes', { count: work.themeModes.length })] : []),
+        sayCount(Object.keys(props.tokens).length, ['plugins.design.ui.1Token', '1 token'], ['plugins.design.ui.tokens3', '{count} tokens'])].join(' · ');
   const tabs: InspectorProps['tab'][] = props.readCode ? ['tokens', 'style', 'code'] : ['tokens', 'style'];
   const librarySelection = frameId && layerId ? designLibrarySelection(work, props.library?.placements ?? [], frameId, layerId) : undefined;
   const placement = librarySelection?.placement;
@@ -4216,7 +4217,7 @@ function InspectorBody(props: InspectorProps) {
             className={props.tab === tab ? 'on' : ''}
             onClick={() => props.onTab(tab)}
           >
-            {tab === 'tokens' ? 'Tokens' : tab === 'style' ? 'Style' : 'Code'}
+            {tab === 'tokens' ? say('plugins.design.ui.tokens2', 'Tokens') : tab === 'style' ? say('plugins.design.ui.style', 'Style') : say('plugins.design.ui.code', 'Code')}
           </button>
         ))}
       </div>
@@ -4240,7 +4241,7 @@ function InspectorBody(props: InspectorProps) {
             {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (
-          <p className="dce-empty">Select a layer</p>
+          <p className="dce-empty">{say('plugins.design.ui.selectALayer', 'Select a layer')}</p>
         ) : multi && frame ? (
           <DesignMultiSelectionStyle
             frame={frame}
@@ -4252,7 +4253,7 @@ function InspectorBody(props: InspectorProps) {
             onEdit={props.onEdit}
           />
         ) : !element ? (
-          <>{librarySection}<p className="dce-empty">This layer has no styles.</p></>
+          <>{librarySection}<p className="dce-empty">{say('plugins.design.ui.thisLayerHasNoStyles', 'This layer has no styles.')}</p></>
         ) : (
           <>
             {librarySection}
@@ -4297,7 +4298,7 @@ function colorLead(name: string, value: string | undefined, tokens: Readonly<Rec
 }
 
 type DesignSizing = 'fixed' | 'fill' | 'hug';
-const SIZINGS: ReadonlyArray<readonly [DesignSizing, string]> = [['fixed', 'Fixed'], ['fill', 'Fill'], ['hug', 'Hug']];
+const SIZINGS: ReadonlyArray<readonly [DesignSizing, string]> = [['fixed', say('plugins.design.ui.fixed', 'Fixed')], ['fill', say('plugins.design.ui.fill', 'Fill')], ['hug', say('plugins.design.ui.hug', 'Hug')]];
 const HUG_SIZES = new Set(['auto', 'fit-content', 'max-content', 'min-content']);
 const FILL_SIZES = new Set(['100%', 'stretch', '-webkit-fill-available']);
 
@@ -4330,7 +4331,7 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
   onPatch: ((styles: Record<string, string | null>) => void) | undefined;
   requestPaint: () => void;
 }) {
-  const name = axis === 'width' ? 'Width' : 'Height';
+  const name = axis === 'width' ? say('plugins.design.ui.width', 'Width') : say('plugins.design.ui.height', 'Height');
   const mode = designSizingOf(value, grows);
   const resolved = useRef<HTMLElement>(null);
   // Fixed with no measured size yet waits for a typed length instead of inventing one.
@@ -4358,10 +4359,10 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
           else setTyping(false);
         } : undefined} />
       ) : (
-        <span className="v">{shown === 'fill' ? 'Fill' : 'Hug'}</span>
+        <span className="v">{shown === 'fill' ? say('plugins.design.ui.fill', 'Fill') : say('plugins.design.ui.hug', 'Hug')}</span>
       )}
       <em ref={resolved} data-dce-resolved={axis} aria-hidden="true" />
-      <DesignMenu label={`${name} sizing options`} triggerLabel={`${name} sizing`} trigger={<DesignIcon name="chevD" size={12} />}
+      <DesignMenu label={say('plugins.design.ui.sizingOptions', '{name} sizing options', { name })} triggerLabel={say('plugins.design.ui.sizing', '{name} sizing', { name })} trigger={<DesignIcon name="chevD" size={12} />}
         triggerClassName="dce-sizepick" menuClassName="dce-sizemenu" align="end" disabled={!onPatch}>
         {(close) => SIZINGS.map(([value, label]) => (
           <button key={value} type="button" role="menuitemradio" aria-checked={shown === value} className={`dce-mi2${shown === value ? ' on' : ''}`}
@@ -4400,7 +4401,7 @@ function StyleSectionHead({ title, name, open, onOpen, canAdd }: {
     <div className="dce-sh">
       <span>{title}</span>
       {canAdd ? (
-        <button type="button" className="dce-ib" aria-label={open ? `Hide unset ${name} properties` : `Add ${name} property`} aria-expanded={open} onClick={onOpen}>
+        <button type="button" className="dce-ib" aria-label={open ? say('plugins.design.ui.hideUnsetProperties', 'Hide unset {name} properties', { name }) : say('plugins.design.ui.addProperty', 'Add {name} property', { name })} aria-expanded={open} onClick={onOpen}>
           <DesignIcon name={open ? 'minus' : 'plus'} />
         </button>
       ) : null}
@@ -4530,20 +4531,20 @@ function StyleSections({
   const render = (list: readonly Row[]) => list.map((row) => row.node(styles[row.property] ?? ''));
 
   const layout = rows('layout', [
-    field('gap', <DesignIcon name="gap" />, { normalize: asPx, label: 'Gap' }),
-    field('padding', <DesignIcon name="padding" />, { normalize: asPx, label: 'Padding' }),
-    ...(flex ? [field('flex-wrap', 'Wrap')] : []),
-    ...(styles.display === 'grid' ? [field('grid-template-columns', 'Columns'), field('grid-template-rows', 'Rows')] : []),
-    field('align-items', 'Align'),
-    field('justify-content', 'Justify'),
+    field('gap', <DesignIcon name="gap" />, { normalize: asPx, label: say('plugins.design.ui.gap', 'Gap') }),
+    field('padding', <DesignIcon name="padding" />, { normalize: asPx, label: say('plugins.design.ui.padding', 'Padding') }),
+    ...(flex ? [field('flex-wrap', say('plugins.design.ui.wrap', 'Wrap'))] : []),
+    ...(styles.display === 'grid' ? [field('grid-template-columns', say('plugins.design.ui.columns', 'Columns')), field('grid-template-rows', say('plugins.design.ui.rows', 'Rows'))] : []),
+    field('align-items', say('plugins.design.ui.align', 'Align')),
+    field('justify-content', say('plugins.design.ui.justify', 'Justify')),
   ]);
   // Every layer offers its Fill, set or not, as one row opening the Fill editor (DesignFillRow).
   const fill = rows('fill', [
-    field('opacity', 'Opacity', { num: true }),
+    field('opacity', say('plugins.design.ui.opacity', 'Opacity'), { num: true }),
   ]);
   // An SVG layer's stroke belongs to its Stroke section; the Border section keeps the box border.
   const border = rows('border', [
-    field(borderProperty, colorLead('Border', styles[borderProperty], tokens), { label: 'Border' }),
+    field(borderProperty, colorLead(say('plugins.design.ui.border', 'Border'), styles[borderProperty], tokens), { label: say('plugins.design.ui.border', 'Border') }),
   ]);
   const radius = styles['border-radius'];
   const effects = rows('effects', [
@@ -4551,7 +4552,7 @@ function StyleSections({
       property: 'border-radius',
       node: () => (
         <div key="border-radius" className="dce-grid2">
-          <Field lead={<DesignIcon name="corner" />} label="Radius" value={px(resolveToken(radius, tokens))} onCommit={set('border-radius', asPx)} />
+          <Field lead={<DesignIcon name="corner" />} label={say('plugins.design.ui.radius', 'Radius')} value={px(resolveToken(radius, tokens))} onCommit={set('border-radius', asPx)} />
           {tokenOf(radius) ? <TokenChip value={radius!} tokens={tokens} /> : <span />}
         </div>
       ),
@@ -4562,13 +4563,13 @@ function StyleSections({
   const typeRows: readonly Row[] = [
     // A text layer always names its font, inherited or set, as the first Typography row.
     { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
-    field('color', colorLead('Text', styles.color, tokens), { label: 'Text', colorTokens: true }),
-    field('font-size', 'Size', { normalize: asPx }),
-    field('font-weight', 'Weight'),
-    field('line-height', 'Leading'),
-    field('letter-spacing', 'Spacing', { normalize: asPx }),
-    field('font-variation-settings', 'Variation'),
-    field('font-feature-settings', 'Features'),
+    field('color', colorLead(say('plugins.design.ui.text', 'Text'), styles.color, tokens), { label: say('plugins.design.ui.text', 'Text'), colorTokens: true }),
+    field('font-size', say('plugins.design.ui.size', 'Size'), { normalize: asPx }),
+    field('font-weight', say('plugins.design.ui.weight', 'Weight')),
+    field('line-height', say('plugins.design.ui.leading', 'Leading')),
+    field('letter-spacing', say('plugins.design.ui.spacing', 'Spacing'), { normalize: asPx }),
+    field('font-variation-settings', say('plugins.design.ui.variation', 'Variation')),
+    field('font-feature-settings', say('plugins.design.ui.features', 'Features')),
   ];
   const type = rows('type', typeRows);
   const [layoutGrid, layoutRest] = [layout.shown.filter((row) => row.property === 'gap' || row.property === 'padding'), layout.shown.filter((row) => row.property !== 'gap' && row.property !== 'padding')];
@@ -4581,7 +4582,7 @@ function StyleSections({
     : designEffectStyleProperties(values));
   const typographySection = type.shown.length || type.canAdd ? (
     <section className="dce-sec">
-      <StyleSectionHead title="Typography" name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
+      <StyleSectionHead title={say('plugins.design.ui.typography', 'Typography')} name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
       {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
       {pairs(render(typePairs))}
       {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
@@ -4592,14 +4593,14 @@ function StyleSections({
       {layer.namespace === 'html' && layer.tag === 'img' ? framing : null}
       {isTextLead ? typographySection : null}
       <section className="dce-sec">
-        <StyleSectionHead title="Layout" name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
+        <StyleSectionHead title={say('plugins.design.ui.layout', 'Layout')} name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
         <div className="dce-row2">
-          <div className="dce-dir" role="radiogroup" aria-label="Direction">
+          <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.direction', 'Direction')}>
             <button
               type="button"
               role="radio"
               aria-checked={flex && !column}
-              aria-label="Horizontal"
+              aria-label={say('plugins.design.ui.horizontal', 'Horizontal')}
               disabled={!patch}
               className={flex && !column ? 'on' : ''}
               onClick={() => patch?.({ display: 'flex', 'flex-direction': 'row' })}
@@ -4610,14 +4611,14 @@ function StyleSections({
               type="button"
               role="radio"
               aria-checked={flex && column}
-              aria-label="Vertical"
+              aria-label={say('plugins.design.ui.vertical', 'Vertical')}
               disabled={!patch}
               className={flex && column ? 'on' : ''}
               onClick={() => patch?.({ display: 'flex', 'flex-direction': 'column' })}
             >
               <DesignIcon name="autoV" />
             </button>
-            <button type="button" role="radio" aria-checked={styles.display === 'grid'} aria-label="Grid" disabled={!patch}
+            <button type="button" role="radio" aria-checked={styles.display === 'grid'} aria-label={say('plugins.design.ui.grid', 'Grid')} disabled={!patch}
               className={styles.display === 'grid' ? 'on' : ''} onClick={() => patch?.({ display: 'grid' })}>
               <DesignIcon name="grid" />
             </button>
@@ -4634,20 +4635,20 @@ function StyleSections({
       {vector ? framing : (
         <>
           <section className="dce-sec">
-            <StyleSectionHead title="Fill" name="fill" open={open.has('fill')} onOpen={() => toggle('fill')} canAdd={fill.canAdd} />
+            <StyleSectionHead title={say('plugins.design.ui.fill', 'Fill')} name="fill" open={open.has('fill')} onOpen={() => toggle('fill')} canAdd={fill.canAdd} />
             <DesignFillRow styles={styles} tokens={tokens}
               {...(patch ? { onPatch: patch, onPreview: (preview: Readonly<Record<string, string>> | null) => previewLayer(frameId, layerId, preview) } : {})} />
             {pairs(render(fillPairs))}
-            {patch && !colorTokens.length ? <p className="dce-none">Link a design system to fill from its colour tokens.</p> : null}
+            {patch && !colorTokens.length ? <p className="dce-none">{say('plugins.design.ui.linkADesignSystemTo', 'Link a design system to fill from its colour tokens.')}</p> : null}
           </section>
           <section className="dce-sec">
-            <StyleSectionHead title="Border" name="border" open={open.has('border')} onOpen={() => toggle('border')} canAdd={border.canAdd} />
+            <StyleSectionHead title={say('plugins.design.ui.border', 'Border')} name="border" open={open.has('border')} onOpen={() => toggle('border')} canAdd={border.canAdd} />
             {render(border.shown)}
           </section>
         </>
       )}
       <section className="dce-sec">
-        <StyleSectionHead title="Corner radius" name="radius" open={open.has('effects')} onOpen={() => toggle('effects')} canAdd={effects.canAdd} />
+        <StyleSectionHead title={say('plugins.design.ui.cornerRadius', 'Corner radius')} name="radius" open={open.has('effects')} onOpen={() => toggle('effects')} canAdd={effects.canAdd} />
         {render(effects.shown)}
       </section>
       <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset}

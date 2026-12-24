@@ -15,6 +15,7 @@ import {
   type DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
 import { designLayerMask } from './designLayerCommands.js';
+import { say } from '../designText.js';
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
 /** A layer's effective styles; callers pass the cascade (`inlineDesignCascade`) to read class rules too. */
@@ -60,7 +61,7 @@ export function frameIdsUnder(
 function breakpointViewport(width: number, id = `bp-${width}`): DesignViewport {
   return {
     id,
-    name: width >= 1024 ? 'Desktop' : width >= 600 ? 'Tablet' : 'Mobile',
+    name: width >= 1024 ? say('plugins.design.ui.desktop', 'Desktop') : width >= 600 ? say('plugins.design.ui.tablet', 'Tablet') : say('plugins.design.ui.mobile', 'Mobile'),
     width,
     height: width >= 1024 ? 900 : width >= 600 ? 1024 : 844,
   };
@@ -199,7 +200,7 @@ function hasElementChild(frame: DesignFrameV1, layer: ElementLayer): boolean {
 /** Name a changed layer independently of the text that changed. */
 export function designLayerRoleName(tree: DesignLayerTreeV1, layerId: string): string {
   const layer = tree.nodes[layerId];
-  return layer?.kind === 'element' ? designElementName(layer, null) : 'Text';
+  return layer?.kind === 'element' ? designElementName(layer, null) : say('plugins.design.ui.text', 'Text');
 }
 
 function glyphOfElement(
@@ -231,14 +232,14 @@ export function designLayerGlyph(
 }
 
 const GLYPH_KIND: Readonly<Record<DesignLayerGlyph, string>> = {
-  frame: 'Frame',
-  box: 'Frame',
-  autoV: 'Frame',
-  autoH: 'Frame',
-  text: 'Text',
-  image: 'Image',
-  vector: 'Vector',
-  component: 'Component',
+  frame: say('plugins.design.ui.frame', 'Frame'),
+  box: say('plugins.design.ui.frame', 'Frame'),
+  autoV: say('plugins.design.ui.frame', 'Frame'),
+  autoH: say('plugins.design.ui.frame', 'Frame'),
+  text: say('plugins.design.ui.text', 'Text'),
+  image: say('plugins.design.ui.image', 'Image'),
+  vector: say('plugins.design.ui.vector', 'Vector'),
+  component: say('plugins.design.ui.component', 'Component'),
 };
 
 /**
@@ -255,9 +256,9 @@ export function designLayerFacts(
   if (layer?.kind !== 'element') return null;
   const glyph = designLayerGlyph(frame, layerId, layer, stylesOf);
   const parentId = designLayerLocation(frame.layerTree, layerId)?.parentId ?? null;
-  const where = glyph === 'autoV' ? 'vertical auto layout'
-    : glyph === 'autoH' ? 'horizontal auto layout'
-      : parentId === null ? frameTitle : `in ${designLayerName(frame, parentId)}`;
+  const where = glyph === 'autoV' ? say('plugins.design.ui.verticalAutoLayout', 'vertical auto layout')
+    : glyph === 'autoH' ? say('plugins.design.ui.horizontalAutoLayout', 'horizontal auto layout')
+      : parentId === null ? frameTitle : say('plugins.design.ui.in2', 'in {value}', { value: designLayerName(frame, parentId) });
   return { glyph, text: `${GLYPH_KIND[glyph]} · ${where}` };
 }
 
@@ -502,10 +503,10 @@ export function designDefaultModeId(work: DesignWorkV1, appearance: 'light' | 'd
 
 /** The common widths Add viewport offers, in order; the first one the work is not drawn at is added. */
 const NEXT_VIEWPORTS = [
-  { width: 768, height: 1024, name: 'Tablet' },
-  { width: 1024, height: 768, name: 'Laptop' },
-  { width: 1280, height: 800, name: 'Desktop' },
-  { width: 1920, height: 1080, name: 'Wide' },
+  { width: 768, height: 1024, name: say('plugins.design.ui.tablet', 'Tablet') },
+  { width: 1024, height: 768, name: say('plugins.design.ui.laptop', 'Laptop') },
+  { width: 1280, height: 800, name: say('plugins.design.ui.desktop', 'Desktop') },
+  { width: 1920, height: 1080, name: say('plugins.design.ui.wide', 'Wide') },
 ] as const;
 
 /**
@@ -517,7 +518,7 @@ export function designNextViewports(work: DesignWorkV1, projection?: DesignBreak
   const current = designViewports(work, projection).map(({ id, name, width, height }) => ({ id, name, width, height }));
   const taken = new Set(current.map((viewport) => viewport.width));
   const next = NEXT_VIEWPORTS.find((candidate) => !taken.has(candidate.width))
-    ?? { width: Math.max(...taken) + 160, height: 1024, name: 'Custom' };
+    ?? { width: Math.max(...taken) + 160, height: 1024, name: say('plugins.design.ui.custom', 'Custom') };
   let id = `vp-${next.width}`;
   for (let n = 2; current.some((viewport) => viewport.id === id); n++) id = `vp-${next.width}-${n}`;
   return [...current, { id, name: next.name, width: next.width, height: next.height }];

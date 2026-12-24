@@ -7,12 +7,13 @@
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
 import type { DesignBrandLock } from './designLayerCommands.js';
+import { say } from '../designText.js';
 
 type Choice = 'none' | 'style' | 'full';
 const CHOICES: ReadonlyArray<readonly [Choice, string]> = [
-  ['none', 'Unlocked'],
-  ['style', 'Style locked'],
-  ['full', 'Full lock'],
+  ['none', say('plugins.design.ui.unlocked', 'Unlocked')],
+  ['style', say('plugins.design.ui.styleLocked', 'Style locked')],
+  ['full', say('plugins.design.ui.fullLock', 'Full lock')],
 ];
 const toLock = (choice: Choice): DesignBrandLock | null =>
   choice === 'none' ? null : choice === 'style' ? 'content' : 'full';
@@ -48,11 +49,11 @@ export function DesignBrandLockSection({
   return (
     <section className="dce-sec dce-lockable">
       <div className="dce-sh">
-        <span>Keep unchanged</span>
+        <span>{say('plugins.design.ui.keepUnchanged', 'Keep unchanged')}</span>
       </div>
       <div className="dce-lockseg">
         <Segmented
-          name="Keep unchanged"
+          name={say('plugins.design.ui.keepUnchanged', 'Keep unchanged')}
           value={current}
           options={CHOICES}
           disabled={!write}
@@ -77,11 +78,11 @@ export function DesignBrandLockPill({
       <span className="dce-lockpill">
         <DesignIcon name="lock" size={11} />
         {lock === 'full'
-          ? 'Full lock · text and style'
-          : 'Position & style locked'}
+          ? say('plugins.design.ui.fullLockTextAndStyle', 'Full lock · text and style')
+          : say('plugins.design.ui.positionStyleLocked', 'Position & style locked')}
         {onUnlock ? (
           <button type="button" className="ln" onClick={onUnlock}>
-            Unlock
+            {say('plugins.design.ui.unlock', 'Unlock')}
           </button>
         ) : null}
       </span>

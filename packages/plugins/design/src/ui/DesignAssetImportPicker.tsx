@@ -20,6 +20,7 @@ import {
 import { serializeDesignMarkup } from '../artifacts/designCode.js';
 import { DesignForm } from './DesignForm.js';
 import { errorMessage, failureText, type PresentDesignFailure } from './designMessages.js';
+import { say, sayCount } from './designText.js';
 
 export type DesignAssetImportSelection = Readonly<{
   title: string;
@@ -35,9 +36,9 @@ export type DesignAssetImportSelection = Readonly<{
 type PickedFile = DesignAssetImportFileV1 & Readonly<{ originalFile?: File }>;
 
 const diagnosticMessages: Record<DesignAssetImportDiagnosticV1['code'], string> = {
-  invalid_iconify_icon: 'could not be read as an Iconify icon',
-  invalid_iconify_json: 'could not be read as an Iconify collection',
-  unsupported_selection: 'is not a supported image or asset package',
+  invalid_iconify_icon: say('plugins.design.ui.couldNotBeReadAs', 'could not be read as an Iconify icon'),
+  invalid_iconify_json: say('plugins.design.ui.couldNotBeReadAsAn', 'could not be read as an Iconify collection'),
+  unsupported_selection: say('plugins.design.ui.isNotASupportedImage', 'is not a supported image or asset package'),
 };
 
 export type DesignAssetImportExecuteAction = (action: 'artifact.create', input: JsonValue,
@@ -76,7 +77,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
         return { media, prepared, issues, metadata: item.metadata, originalFile: item.originalFile };
       }) } };
     } catch (reason) {
-      return { error: errorMessage(reason, 'The assets could not be read.') };
+      return { error: errorMessage(reason, say('plugins.design.ui.theAssetsCouldNotBe', 'The assets could not be read.')) };
     }
   }, [picked, mode]);
   const issueCount = selection.value?.items.reduce((count, item) => count + item.issues.length, 0) ?? 0;
@@ -89,17 +90,17 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     setNotice(undefined);
     try {
       const inputs = folder ? files.filter(file => designImageMimeFromFilename(file.name)) : files;
-      if (inputs.length === 0) throw new Error('The selected folder has no supported images.');
+      if (inputs.length === 0) throw new Error(say('plugins.design.ui.theSelectedFolderHasNo', 'The selected folder has no supported images.'));
       const selected = await Promise.all(inputs.map(async file => ({ file, filename: file.webkitRelativePath || file.name,
         mime: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })));
       const result = await readDesignAssetImportSelectionV1(selected, signal);
       if (signal.aborted) return;
       const fileByBytes = new Map<Uint8Array, File>(selected.map(input => [input.bytes, input.file]));
       const title = folder ? files[0]?.webkitRelativePath?.split('/')[0] : files.length === 1 ? files[0]?.name.replace(/\.(?:tar\.gz|[^.]+)$/iu, '') : undefined;
-      setPicked({ title: title || 'Imported assets', diagnostics: result.diagnostics,
+      setPicked({ title: title || say('plugins.design.ui.importedAssets', 'Imported assets'), diagnostics: result.diagnostics,
         images: result.files.map(image => ({ ...image, ...(image.source === 'selected' ? { originalFile: fileByBytes.get(image.bytes) } : {}) })) });
     } catch (reason) {
-      if (!signal.aborted) setError(errorMessage(reason, 'The assets could not be read.'));
+      if (!signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.theAssetsCouldNotBe', 'The assets could not be read.')));
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -113,7 +114,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
       if (await onImport(selection.value) !== false && !signal.aborted) setPicked(undefined);
     } catch (reason) {
       if (signal.aborted) return;
-      const message = await failureText(reason, 'The assets could not be imported.', presentFailure, signal);
+      const message = await failureText(reason, say('plugins.design.ui.theAssetsCouldNotBeImported', 'The assets could not be imported.'), presentFailure, signal);
       if (!signal.aborted) setError(message);
     } finally {
       if (!signal.aborted) setBusy(false);
@@ -156,13 +157,13 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
         });
         const created = await executeAction('artifact.create', input, { signal });
         if (signal.aborted) return;
-        if (isPluginActionApprovalRequestCreated(created)) throw new Error('Approve the request to finish saving the Asset Pack.');
-        if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error('The saved Asset Pack could not be confirmed.');
+        if (isPluginActionApprovalRequestCreated(created)) throw new Error(say('plugins.design.ui.approveTheRequestToFinish', 'Approve the request to finish saving the Asset Pack.'));
+        if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error(say('plugins.design.ui.theSavedAssetPackCould', 'The saved Asset Pack could not be confirmed.'));
       }
-      setNotice(`${name} saved to Your library.`);
+      setNotice(say('plugins.design.ui.savedToYourLibrary', '{name} saved to Your library.', { name }));
       setPicked(undefined);
     } catch (reason) {
-      if (!signal.aborted) setError(errorMessage(reason, 'The Asset Pack could not be saved.'));
+      if (!signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.theAssetPackCouldNot', 'The Asset Pack could not be saved.')));
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -174,40 +175,41 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     if (files.length > 0) void read(files, event.currentTarget === folderInput.current);
   };
   return <>
-    <input ref={fileInput} type="file" aria-label="Import assets" accept={[...DESIGN_IMAGE_MIME_TYPES, '.zip', '.json', '.tgz', '.tar.gz'].join(',')} multiple hidden onChange={pick} />
-    <input ref={folderInput} type="file" aria-label="Import SVG folder" {...{ webkitdirectory: '' }} multiple hidden onChange={pick} />
+    <input ref={fileInput} type="file" aria-label={say('plugins.design.ui.importAssets', 'Import assets')} accept={[...DESIGN_IMAGE_MIME_TYPES, '.zip', '.json', '.tgz', '.tar.gz'].join(',')} multiple hidden onChange={pick} />
+    <input ref={folderInput} type="file" aria-label={say('plugins.design.ui.importSvgFolder', 'Import SVG folder')} {...{ webkitdirectory: '' }} multiple hidden onChange={pick} />
     <div>
-      <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => fileInput.current?.click()}>Choose files</button>
-      <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => folderInput.current?.click()}>Choose SVG folder</button>
+      <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => fileInput.current?.click()}>{say('plugins.design.ui.chooseFiles', 'Choose files')}</button>
+      <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => folderInput.current?.click()}>{say('plugins.design.ui.chooseSvgFolder', 'Choose SVG folder')}</button>
     </div>
     {hasSvg ? <fieldset disabled={busy}>
-      <legend>SVG files</legend>
-      <label><input type="radio" name={radioGroup} value="editable" checked={mode === 'editable'} onChange={() => setMode('editable')} />Editable layers</label>
-      <label><input type="radio" name={radioGroup} value="keep-original" checked={mode === 'keep-original'} onChange={() => setMode('keep-original')} />Keep original</label>
+      <legend>{say('plugins.design.ui.svgFiles', 'SVG files')}</legend>
+      <label><input type="radio" name={radioGroup} value="editable" checked={mode === 'editable'} onChange={() => setMode('editable')} />{say('plugins.design.ui.editableLayers', 'Editable layers')}</label>
+      <label><input type="radio" name={radioGroup} value="keep-original" checked={mode === 'keep-original'} onChange={() => setMode('keep-original')} />{say('plugins.design.ui.keepOriginal', 'Keep original')}</label>
     </fieldset> : null}
-    {selection.value ? <div aria-label="Import preview">
-      {picked?.diagnostics.length ? <ul role="status" aria-label="Files skipped">{picked.diagnostics.map(({ path, code }, index) => <li key={index}>
+    {selection.value ? <div aria-label={say('plugins.design.ui.importPreview', 'Import preview')}>
+      {picked?.diagnostics.length ? <ul role="status" aria-label={say('plugins.design.ui.filesSkipped', 'Files skipped')}>{picked.diagnostics.map(({ path, code }, index) => <li key={index}>
         {path} {diagnosticMessages[code]}.
       </li>)}</ul> : null}
-      {issueCount ? <p role="status">{issueCount} unsupported {issueCount === 1 ? 'feature' : 'features'} will be dropped. Choose Keep original to retain the artwork as an image.</p> : null}
+      {issueCount ? <p role="status">{sayCount(issueCount, ['plugins.design.ui.1UnsupportedFeatureWillBe', '1 unsupported feature will be dropped. Choose Keep original to retain the artwork as an image.'],
+        ['plugins.design.ui.unsupportedFeaturesWillBeDropped', '{count} unsupported features will be dropped. Choose Keep original to retain the artwork as an image.'])}</p> : null}
       <ul>{selection.value.items.map(({ media, issues, prepared }, index) => <li key={index}>
-        {media.label} <span>{prepared.asset ? media.mime === 'image/svg+xml' ? 'Original SVG' : 'Image' : 'Editable layers'}</span>
-        {issues.length ? <details><summary>{issues.length} dropped</summary>
+        {media.label} <span>{prepared.asset ? media.mime === 'image/svg+xml' ? say('plugins.design.ui.originalSvg', 'Original SVG') : say('plugins.design.ui.image', 'Image') : say('plugins.design.ui.editableLayers', 'Editable layers')}</span>
+        {issues.length ? <details><summary>{say('plugins.design.ui.dropped', '{count} dropped', { count: issues.length })}</summary>
           <ul>{issues.map((message, itemIndex) => <li key={itemIndex}>{message}</li>)}</ul>
         </details> : null}
       </li>)}</ul>
-      <button type="button" className="dce-btn primary" disabled={busy} aria-busy={busy} onClick={() => void confirm()}>Import into Work</button>
-      {canSavePack ? <DesignForm aria-label="Save Asset Pack" onSubmit={form => void savePack(form)}>
+      <button type="button" className="dce-btn primary" disabled={busy} aria-busy={busy} onClick={() => void confirm()}>{say('plugins.design.ui.importIntoWork', 'Import into Work')}</button>
+      {canSavePack ? <DesignForm aria-label={say('plugins.design.ui.saveAssetPack', 'Save Asset Pack')} onSubmit={form => void savePack(form)}>
         <fieldset disabled={busy}>
-          <legend>Save to Your library</legend>
-          <label>Pack name <input name="name" defaultValue={selection.value.title} required /></label>
-          <label>Licence <input name="licence" defaultValue={packAttribution?.licence?.label} /></label>
-          <label>Type <select name="type" defaultValue={hasSvg ? 'illustration' : 'photo'}>
+          <legend>{say('plugins.design.ui.saveToYourLibrary', 'Save to Your library')}</legend>
+          <label>{say('plugins.design.ui.packName', 'Pack name')} <input name="name" defaultValue={selection.value.title} required /></label>
+          <label>{say('plugins.design.ui.licence', 'Licence')} <input name="licence" defaultValue={packAttribution?.licence?.label} /></label>
+          <label>{say('plugins.design.ui.packType', 'Type')} <select name="type" defaultValue={hasSvg ? 'illustration' : 'photo'}>
             {RegistryAssetItemTypeV1Schema.options.map(type => <option value={type} key={type}>{type}</option>)}
           </select></label>
-          <button type="submit" className="dce-btn ghost">Save as Asset Pack</button>
+          <button type="submit" className="dce-btn ghost">{say('plugins.design.ui.saveAsAssetPack', 'Save as Asset Pack')}</button>
         </fieldset>
-      </DesignForm> : <p>GIF files can be imported into a Work. Choose PNG, JPEG, WebP or SVG files to save an Asset Pack.</p>}
+      </DesignForm> : <p>{say('plugins.design.ui.gifFilesCanBeImported', 'GIF files can be imported into a Work. Choose PNG, JPEG, WebP or SVG files to save an Asset Pack.')}</p>}
     </div> : null}
     {notice ? <p role="status">{notice}</p> : null}
     {error || selection.error ? <p role="alert">{error ?? selection.error}</p> : null}

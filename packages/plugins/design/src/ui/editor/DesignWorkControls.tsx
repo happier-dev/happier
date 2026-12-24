@@ -19,6 +19,7 @@ import {
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { Segmented } from './designEffectControls.js';
+import { say, sayCount } from '../designText.js';
 
 /** The Work menu's Viewports page: the sizes every frame of this Work comes in (`viewports/update`). */
 export type DesignWorkViewports = Readonly<{
@@ -90,15 +91,15 @@ function SizeForm({
     >
       <input
         className="dce-fbox"
-        aria-label="Viewport name"
-        placeholder="Name"
+        aria-label={say('plugins.design.ui.viewportName', 'Viewport name')}
+        placeholder={say('plugins.design.ui.name2', 'Name')}
         value={name}
         autoComplete="off"
         onChange={(event) => setName(event.currentTarget.value)}
       />
       <input
         className="dce-fbox num"
-        aria-label="Width"
+        aria-label={say('plugins.design.ui.width', 'Width')}
         placeholder="W"
         inputMode="numeric"
         value={width}
@@ -107,7 +108,7 @@ function SizeForm({
       <span aria-hidden="true">×</span>
       <input
         className="dce-fbox num"
-        aria-label="Height"
+        aria-label={say('plugins.design.ui.height', 'Height')}
         placeholder="H"
         inputMode="numeric"
         value={height}
@@ -115,7 +116,7 @@ function SizeForm({
       />
       {onCancel ? (
         <button type="button" className="dce-btn ghost" onClick={onCancel}>
-          Cancel
+          {say('plugins.design.ui.cancel', 'Cancel')}
         </button>
       ) : null}
       <button type="submit" className="dce-btn secondary" disabled={!valid}>
@@ -137,6 +138,16 @@ function FormatShape({ row }: { row: DesignFormatRow }) {
 
 const sizeLabel = (row: DesignFormatRow) => `${row.width} × ${row.height}`;
 
+/** Where each preset goes (`DESIGN_FRAME_PRESETS`), in the App language. */
+const PRESET_USES: Readonly<Record<string, string>> = {
+  'social-og-card': say('plugins.design.ui.linkCards', 'Link cards'),
+  'social-landscape-post': say('plugins.design.ui.landscapePost', 'Landscape post'),
+  'social-instagram-portrait': say('plugins.design.ui.feedPost', 'Feed post'),
+  'social-story-reel': say('plugins.design.ui.fullScreenCover', 'Full-screen cover'),
+  'social-carousel-square': say('plugins.design.ui.oneSlide', 'One slide'),
+  'social-youtube-thumb': say('plugins.design.ui.videoCover', 'Video cover'),
+};
+
 /** The social presets as a checklist: shape, name, where it goes and its size. A size in use says why it stays. */
 function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }) {
   const [refused, setRefused] = useState<string | null>(null);
@@ -144,7 +155,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
   const kept = viewports.rows.find((row) => row.id === refused && row.kept);
   return (
     <>
-      <div role="menu" aria-label="Presets" className="dce-fmtlist">
+      <div role="menu" aria-label={say('plugins.design.ui.presets', 'Presets')} className="dce-fmtlist">
         {viewports.rows.filter((row) => !row.custom).map((row) => (
           <button
             key={row.id}
@@ -162,7 +173,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
             <FormatShape row={row} />
             <span className="x">
               <b>{row.name}</b>
-              <span>{row.use} · <span className="num">{sizeLabel(row)}</span></span>
+              <span>{PRESET_USES[row.id] ?? row.use} · <span className="num">{sizeLabel(row)}</span></span>
             </span>
             <span className={`dce-fmtcheck${row.on ? ' on' : ''}`} aria-hidden="true">
               {row.on ? <DesignIcon name="check" size={12} /> : null}
@@ -172,7 +183,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
       </div>
       <p className="dce-fmtnote" role="status">
         {kept
-          ? on.length === 1 ? 'Keep at least one format.' : `A frame is drawn only in ${kept.name}, so it stays.`
+          ? on.length === 1 ? say('plugins.design.ui.keepAtLeastOneFormat', 'Keep at least one format.') : say('plugins.design.ui.aFrameIsDrawnOnly', 'A frame is drawn only in {name}, so it stays.', { name: kept.name })
           : ''}
       </p>
     </>
@@ -182,7 +193,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
 /** How many sizes the Work comes in, as the frame bar and the sheet say it. */
 function designFormatCount(viewports: DesignWorkViewports): string {
   const count = viewports.rows.filter((row) => row.on).length;
-  return `${count} ${count === 1 ? 'format' : 'formats'}`;
+  return sayCount(count, ['plugins.design.ui.1Format', '1 format'], ['plugins.design.ui.formats2', '{count} formats']);
 }
 
 /** The list's width, which the canvas keeps its frames clear of while it is open. */
@@ -197,13 +208,13 @@ function DesignSocialFormats({ viewports, onOpenChange }: { viewports: DesignWor
   return (
     <div className="dce-fmts">
       <div className="dce-fmthead">
-        <b>Social formats</b>
-        <span>One template, every size. Pick where this goes.</span>
+        <b>{say('plugins.design.ui.socialFormats', 'Social formats')}</b>
+        <span>{say('plugins.design.ui.oneTemplateEverySizePick', 'One template, every size. Pick where this goes.')}</span>
       </div>
       <DesignFormatChecklist viewports={viewports} />
       <div className="dce-fmtfoot">
         <DesignIcon name="link" size={14} />
-        <span>An edit to the design reaches every size.</span>
+        <span>{say('plugins.design.ui.anEditToTheDesign', 'An edit to the design reaches every size.')}</span>
       </div>
     </div>
   );
@@ -217,15 +228,15 @@ export function DesignFrameBar({ viewports, right, onOpenChange }: {
   onOpenChange(open: boolean): void;
 }) {
   return (
-    <div className="dce-flt dce-framebar" role="group" aria-label="Formats" style={{ right: right + 12 }}>
+    <div className="dce-flt dce-framebar" role="group" aria-label={say('plugins.design.ui.formats', 'Formats')} style={{ right: right + 12 }}>
       <span className="n">{designFormatCount(viewports)}</span>
       <DesignMenu
-        label="Social formats"
+        label={say('plugins.design.ui.socialFormats', 'Social formats')}
         role="dialog"
         align="end"
         triggerClassName="dce-btn ghost"
         menuClassName="dce-socialmenu"
-        trigger={<><DesignIcon name="viewport" />Social formats…</>}
+        trigger={<><DesignIcon name="viewport" />{say('plugins.design.ui.socialFormats2', 'Social formats…')}</>}
       >
         {() => <DesignSocialFormats viewports={viewports} onOpenChange={onOpenChange} />}
       </DesignMenu>
@@ -257,28 +268,28 @@ export function DesignViewportsPage({
           <button
             type="button"
             className="dce-ib"
-            aria-label="Back"
+            aria-label={say('plugins.design.ui.back', 'Back')}
             onClick={onBack}
           >
             <DesignIcon name="back" />
           </button>
         ) : null}
         <span className="x">
-          <b>Viewports</b>
-          <span>Every frame comes in these sizes</span>
+          <b>{say('plugins.design.ui.viewports', 'Viewports')}</b>
+          <span>{say('plugins.design.ui.everyFrameComesInThese', 'Every frame comes in these sizes')}</span>
         </span>
         <em>{designFormatCount(viewports)}</em>
       </div>
-      <div className="h">Social formats</div>
+      <div className="h">{say('plugins.design.ui.socialFormats', 'Social formats')}</div>
       <DesignFormatChecklist viewports={viewports} />
-      <div className="h">Custom</div>
-      <div className="dce-workprojects" role="list" aria-label="Custom sizes">
+      <div className="h">{say('plugins.design.ui.custom', 'Custom')}</div>
+      <div className="dce-workprojects" role="list" aria-label={say('plugins.design.ui.customSizes', 'Custom sizes')}>
         {custom.map((row) =>
           editing === row.id ? (
             <SizeForm
               key={row.id}
-              label={`Edit ${row.name}`}
-              submit="Save"
+              label={say('plugins.design.ui.edit', 'Edit {name}', { name: row.name })}
+              submit={say('plugins.design.ui.save', 'Save')}
               initial={row}
               onCancel={() => setEditing(null)}
               onSubmit={(size) => {
@@ -294,7 +305,7 @@ export function DesignViewportsPage({
               <button
                 type="button"
                 className="dce-ib"
-                aria-label={`Edit ${row.name}`}
+                aria-label={say('plugins.design.ui.edit', 'Edit {name}', { name: row.name })}
                 onClick={() => setEditing(row.id)}
               >
                 <DesignIcon name="pen" size={14} />
@@ -302,11 +313,11 @@ export function DesignViewportsPage({
               <button
                 type="button"
                 className="dce-ib"
-                aria-label={`Delete ${row.name}`}
+                aria-label={say('plugins.design.ui.delete2', 'Delete {name}', { name: row.name })}
                 disabled={row.kept}
                 title={
                   row.kept
-                    ? 'A frame is drawn in this size, so it stays.'
+                    ? say('plugins.design.ui.aFrameIsDrawnIn', 'A frame is drawn in this size, so it stays.')
                     : undefined
                 }
                 onClick={() =>
@@ -320,8 +331,8 @@ export function DesignViewportsPage({
         )}
       </div>
       <SizeForm
-        label="Add a size"
-        submit="Add"
+        label={say('plugins.design.ui.addASize', 'Add a size')}
+        submit={say('plugins.design.ui.add', 'Add')}
         onSubmit={(size) => viewports.onUpdate(designAddedViewport(size))}
       />
     </div>
@@ -369,7 +380,7 @@ export function useDesignPanelEngines(
       (error: unknown) => {
         if (request.signal.aborted) return;
         setEngines([]);
-        setFailed(error instanceof Error && error.message ? error.message : 'The models for this placement could not be listed.');
+        setFailed(error instanceof Error && error.message ? error.message : say('plugins.design.ui.theModelsForThisPlacement', 'The models for this placement could not be listed.'));
       },
     );
     return () => request.abort();
@@ -421,7 +432,7 @@ export function DesignPanelStartSheet({
       setProject(choice);
     } catch (error) {
       if (!request.signal.aborted) {
-        setFailed(error instanceof Error ? error.message : 'The Run placement could not be selected.');
+        setFailed(error instanceof Error ? error.message : say('plugins.design.ui.theRunPlacementCouldNot', 'The Run placement could not be selected.'));
       }
     } finally {
       placementRequest.current = null;
@@ -429,7 +440,7 @@ export function DesignPanelStartSheet({
   }
   const frame = panel.frames.find((candidate) => candidate.frameId === frameId);
   const judgeLabel =
-    engines?.find((row) => row.value === judge)?.label ?? 'No judge';
+    engines?.find((row) => row.value === judge)?.label ?? say('plugins.design.ui.noJudge', 'No judge');
   const ready = Boolean(brief.trim() && frame && engines?.length && chosen.length && !starting && (!panel.choosePlacement || project));
   const submit = () => {
     if (!ready) return;
@@ -443,13 +454,13 @@ export function DesignPanelStartSheet({
         setFailed(
           error instanceof Error && error.message
             ? error.message
-            : 'The Design panel could not be started.',
+            : say('plugins.design.ui.theDesignPanelCouldNot', 'The Design panel could not be started.'),
         );
       });
   };
   const where = panel.choosePlacement
-    ? project ? `in ${project.directory}` : 'as a detached Run'
-    : panel.sessionTitle ? `in ${panel.sessionTitle}` : 'in this Session';
+    ? project ? say('plugins.design.ui.in', 'in {place}', { place: project.directory }) : say('plugins.design.ui.asADetachedRun', 'as a detached Run')
+    : panel.sessionTitle ? say('plugins.design.ui.in', 'in {place}', { place: panel.sessionTitle }) : say('plugins.design.ui.inThisSession', 'in this Session');
   return (
     <div
       className="dce-libmodal"
@@ -465,15 +476,14 @@ export function DesignPanelStartSheet({
     >
       <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
-          <h2 id={`${ids}-title`}>Start a Design panel</h2>
+          <h2 id={`${ids}-title`}>{say('plugins.design.ui.startADesignPanel', 'Start a Design panel')}</h2>
           <p>
-            Several models each design a variant of{' '}
-            {frame?.title ?? 'this frame'} {where}. A judge can leave feedback.
+            {say('plugins.design.ui.severalModelsEachDesignA', 'Several models each design a variant of {frame} {where}. A judge can leave feedback.', { frame: frame?.title ?? say('plugins.design.ui.thisFrame', 'this frame'), where })}
           </p>
           <button
             type="button"
             className="dce-ib"
-            aria-label="Close"
+            aria-label={say('plugins.design.ui.close', 'Close')}
             onClick={onClose}
           >
             <DesignIcon name="x" />
@@ -481,34 +491,34 @@ export function DesignPanelStartSheet({
         </div>
         <div className="dce-libsave-body">
           <label className="dce-fld">
-            <span className="dce-lbl">Brief</span>
+            <span className="dce-lbl">{say('plugins.design.text.brief', 'Brief')}</span>
             <textarea
               className="dce-fbox dce-brief"
               rows={3}
               value={brief}
               required
               autoFocus
-              placeholder="What should the variants try?"
+              placeholder={say('plugins.design.ui.whatShouldTheVariantsTry', 'What should the variants try?')}
               onChange={(event) => setBrief(event.currentTarget.value)}
             />
           </label>
           <div className="dce-fld">
-            <span className="dce-lbl">Explore</span>
-            <Segmented name="Explore" value={mode} options={[['approaches', 'Approaches'], ['styles', 'Styles']]} onPick={setMode} describedBy={`${ids}-mode`} />
-            <span className="dce-none" id={`${ids}-mode`}>{mode === 'styles' ? 'Same structure, different visual treatments.' : 'Different answers to the same problem.'}</span>
+            <span className="dce-lbl">{say('plugins.design.ui.explore', 'Explore')}</span>
+            <Segmented name={say('plugins.design.ui.explore', 'Explore')} value={mode} options={[['approaches', say('plugins.design.ui.approaches', 'Approaches')], ['styles', say('plugins.design.ui.styles', 'Styles')]]} onPick={setMode} describedBy={`${ids}-mode`} />
+            <span className="dce-none" id={`${ids}-mode`}>{mode === 'styles' ? say('plugins.design.ui.sameStructureDifferentVisualTreatments', 'Same structure, different visual treatments.') : say('plugins.design.ui.differentAnswersToTheSame', 'Different answers to the same problem.')}</span>
           </div>
           {panel.frames.length > 1 ? (
             <div className="dce-fld">
-              <span className="dce-lbl">Frame</span>
+              <span className="dce-lbl">{say('plugins.design.ui.frame', 'Frame')}</span>
               <DesignMenu
-                label="Frame"
-                triggerLabel={`Frame: ${frame?.title ?? 'Choose…'}`}
+                label={say('plugins.design.ui.frame', 'Frame')}
+                triggerLabel={say('plugins.design.ui.frame2', 'Frame: {Choose}', { Choose: frame?.title ?? say('plugins.design.ui.choose', 'Choose…') })}
                 role="menu"
                 triggerClassName="dce-fbox"
                 menuClassName="dce-libdest"
                 trigger={
                   <>
-                    <span className="v">{frame?.title ?? 'Choose…'}</span>
+                    <span className="v">{frame?.title ?? say('plugins.design.ui.choose', 'Choose…')}</span>
                     <DesignIcon name="chevD" size={12} />
                   </>
                 }
@@ -535,23 +545,23 @@ export function DesignPanelStartSheet({
           ) : null}
           {panel.choosePlacement ? (
             <button type="button" className="dce-btn ghost" disabled={starting} onClick={() => void choosePlacement()}>
-              {project ? `Change placement: ${project.directory}` : 'Choose where it runs'}
+              {project ? say('plugins.design.ui.changePlacement', 'Change placement: {directory}', { directory: project.directory }) : say('plugins.design.ui.chooseWhereItRuns', 'Choose where it runs')}
             </button>
           ) : null}
           {!panel.choosePlacement || project ? <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
-              Models
+              {say('plugins.design.ui.models', 'Models')}
               <span>
-                {chosen.length} variant{chosen.length === 1 ? '' : 's'}
+                {sayCount(chosen.length, ['plugins.design.ui.1Variant', '1 variant'], ['plugins.design.ui.variants', '{count} variants'])}
               </span>
             </span>
             {engines === null ? (
               <span className="dce-fbox quiet">
                 <i className="dce-spin" />
-                Reading available models…
+                {say('plugins.design.ui.readingAvailableModels', 'Reading available models…')}
               </span>
             ) : engines.length ? (
-              <div className="dce-libparams" role="group" aria-label="Models">
+              <div className="dce-libparams" role="group" aria-label={say('plugins.design.ui.models', 'Models')}>
                 {engines.map((row) => {
                   const on = chosen.includes(row.value);
                   return (
@@ -582,16 +592,16 @@ export function DesignPanelStartSheet({
               </div>
             ) : !failed ? (
               <span className="dce-fbox quiet">
-                No models are set up for this placement yet.
+                {say('plugins.design.ui.noModelsAreSetUp', 'No models are set up for this placement yet.')}
               </span>
             ) : null}
           </div> : null}
           {engines?.length ? (
             <div className="dce-fld">
-              <span className="dce-lbl">Judge</span>
+              <span className="dce-lbl">{say('plugins.design.ui.judge', 'Judge')}</span>
               <DesignMenu
-                label="Judge"
-                triggerLabel={`Judge: ${judgeLabel}`}
+                label={say('plugins.design.ui.judge', 'Judge')}
+                triggerLabel={say('plugins.design.ui.judge2', 'Judge: {judgeLabel}', { judgeLabel })}
                 role="menu"
                 triggerClassName="dce-fbox"
                 menuClassName="dce-libdest"
@@ -604,7 +614,7 @@ export function DesignPanelStartSheet({
               >
                 {(close) =>
                   [
-                    { value: NO_JUDGE, label: 'No judge' },
+                    { value: NO_JUDGE, label: say('plugins.design.ui.noJudge', 'No judge') },
                     ...engines.filter((row) => !row.disabled),
                   ].map((row) => (
                     <button
@@ -636,7 +646,7 @@ export function DesignPanelStartSheet({
                     className="dce-btn ghost"
                     onClick={retry}
                   >
-                    Retry
+                    {say('plugins.design.ui.retry', 'Retry')}
                   </button>
                 </>
               ) : null}
@@ -645,13 +655,13 @@ export function DesignPanelStartSheet({
         </div>
         <div className="dce-libsave-foot">
           <span className="note">
-            {panel.choosePlacement ? 'Follow the results in Workflow Runs.' : "Results land on the Session's Design panel."}
+            {panel.choosePlacement ? say('plugins.design.ui.followTheResultsInWorkflow', 'Follow the results in Workflow Runs.') : say('plugins.design.ui.resultsLandOnTheSessions', "Results land on the Session's Design panel.")}
           </span>
           <button type="button" className="dce-btn ghost" onClick={onClose}>
-            Cancel
+            {say('plugins.design.ui.cancel', 'Cancel')}
           </button>
           <button type="submit" className="dce-btn primary" disabled={!ready}>
-            {starting ? <i className="dce-spin" /> : null}Start panel
+            {starting ? <i className="dce-spin" /> : null}{say('plugins.design.ui.startPanel', 'Start panel')}
           </button>
         </div>
       </DesignForm>
@@ -696,16 +706,16 @@ function EngineField({ label, help, engines, value, onPick, detail, machine }: R
     <div className="dce-fld">
       <span className="dce-lbl" id={`${ids}-l`}>{label}</span>
       <DesignMenu
-        label={machine ? `Models on ${machine}` : label}
-        triggerLabel={`${label}: ${chosen?.label ?? 'Choose…'}`}
+        label={machine ? say('plugins.design.ui.modelsOn', 'Models on {machine}', { machine }) : label}
+        triggerLabel={`${label}: ${chosen?.label ?? say('plugins.design.ui.choose', 'Choose…')}`}
         role="menu"
         triggerClassName="dce-fbox"
         menuClassName="dce-libdest"
-        trigger={<>{chosen ? <EngineName label={chosen.label} /> : <span className="v">Choose…</span>}<DesignIcon name="chevD" size={12} /></>}
+        trigger={<>{chosen ? <EngineName label={chosen.label} /> : <span className="v">{say('plugins.design.ui.choose', 'Choose…')}</span>}<DesignIcon name="chevD" size={12} /></>}
       >
         {(close) => (
           <>
-            {machine ? <div className="dce-sh" role="presentation">Models on {machine}</div> : null}
+            {machine ? <div className="dce-sh" role="presentation">{say('plugins.design.ui.modelsOn', 'Models on {machine}', { machine })}</div> : null}
             {engines.map((row) => {
               const line = detail(row);
               return (
@@ -751,7 +761,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const sessionRow = engines?.find((row) => row.session);
   const judge = pickedJudge || pick(sessionRow?.value);
   const detail = (row: DesignPanelEngine) => row.disabled ? row.description
-    : row.value === drew?.value ? 'Drew this design' : row.session ? 'This session’s agent' : undefined;
+    : row.value === drew?.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : row.session ? say('plugins.design.ui.thisSessionsAgent', 'This session’s agent') : undefined;
   const ready = Boolean(engine && judge && !starting);
   const submit = () => {
     if (!ready) return;
@@ -762,49 +772,49 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
     const engineLabels = improveLabel && judgeLabel ? { improve: improveLabel, judge: judgeLabel } : undefined;
     setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, (error: unknown) => {
       setStarting(false);
-      setStartFailed(error instanceof Error && error.message ? error.message : 'Keep improving could not be started.');
+      setStartFailed(error instanceof Error && error.message ? error.message : say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'));
     });
   };
-  const start = rounds === 1 ? 'Start 1 round' : `Start ${rounds} rounds`;
+  const start = sayCount(rounds, ['plugins.design.ui.start1Round', 'Start 1 round'], ['plugins.design.ui.startRounds', 'Start {count} rounds']);
   return (
     <div className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
       onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
-          <h2 id={`${ids}-title`}>Keep improving {setup.name}?</h2>
-          <p>Each round redraws the best version so far, and the review compares the two. Every round stays in the card.</p>
-          <button type="button" className="dce-ib" aria-label="Close" onClick={onClose}><DesignIcon name="x" /></button>
+          <h2 id={`${ids}-title`}>{say('plugins.design.ui.keepImproving2', 'Keep improving {name}?', { name: setup.name })}</h2>
+          <p>{say('plugins.design.ui.eachRoundRedrawsTheBest', 'Each round redraws the best version so far, and the review compares the two. Every round stays in the card.')}</p>
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={onClose}><DesignIcon name="x" /></button>
         </div>
         <div className="dce-libsave-body">
           {engines === null ? (
-            <span className="dce-fbox quiet"><i className="dce-spin" />Reading the Session's models…</span>
+            <span className="dce-fbox quiet"><i className="dce-spin" />{say('plugins.design.ui.readingTheSessionsModels', "Reading the Session's models…")}</span>
           ) : engines.length ? (
             <>
-              <EngineField label="Improve with" engines={engines} value={engine} onPick={setEngine} detail={detail} machine={setup.machine}
-                help={!drew ? undefined : engine === drew.value ? 'Drew this design' : `Another model than the one that drew it (${drew.label})`} />
-              <EngineField label="Review with" engines={engines} value={judge} onPick={setJudge} detail={detail} machine={setup.machine}
-                help="Sees each round rendered and leaves its notes on the design" />
+              <EngineField label={say('plugins.design.text.improveWith', 'Improve with')} engines={engines} value={engine} onPick={setEngine} detail={detail} machine={setup.machine}
+                help={!drew ? undefined : engine === drew.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : say('plugins.design.ui.anotherModelThanTheOne', 'Another model than the one that drew it ({label})', { label: drew.label })} />
+              <EngineField label={say('plugins.design.text.reviewWith', 'Review with')} engines={engines} value={judge} onPick={setJudge} detail={detail} machine={setup.machine}
+                help={say('plugins.design.ui.seesEachRoundRenderedAnd', 'Sees each round rendered and leaves its notes on the design')} />
               <div className="dce-fld">
-                <span className="dce-lbl">Rounds, at most</span>
-                <Segmented name="Rounds, at most" value={String(rounds)} options={IMPROVE_ROUNDS.map((n) => [String(n), String(n)] as const)}
+                <span className="dce-lbl">{say('plugins.design.text.roundsAtMost', 'Rounds, at most')}</span>
+                <Segmented name={say('plugins.design.text.roundsAtMost', 'Rounds, at most')} value={String(rounds)} options={IMPROVE_ROUNDS.map((n) => [String(n), String(n)] as const)}
                   onPick={(value) => setRounds(Number(value) as (typeof IMPROVE_ROUNDS)[number])} describedBy={`${ids}-rounds`} />
-                <span className="dce-hint" id={`${ids}-rounds`}>The review can stop sooner when it has nothing left to push.</span>
+                <span className="dce-hint" id={`${ids}-rounds`}>{say('plugins.design.ui.theReviewCanStopSooner', 'The review can stop sooner when it has nothing left to push.')}</span>
               </div>
             </>
           ) : !failed ? (
-            <span className="dce-fbox quiet">No models are set up for this Session yet.</span>
+            <span className="dce-fbox quiet">{say('plugins.design.ui.noModelsAreSetUpFor', 'No models are set up for this Session yet.')}</span>
           ) : null}
           {failed ? (
             <p className="dce-liberr" role="alert">
               {failed}
-              {engines?.length === 0 ? <>{' '}<button type="button" className="dce-btn ghost" onClick={retry}>Retry</button></> : null}
+              {engines?.length === 0 ? <>{' '}<button type="button" className="dce-btn ghost" onClick={retry}>{say('plugins.design.ui.retry', 'Retry')}</button></> : null}
             </p>
           ) : null}
         </div>
         <div className="dce-libsave-foot">
-          {sessionRow ? <span className="note">Your session stays on {sessionRow.label}</span> : <span className="sp" />}
-          <button type="button" className="dce-btn ghost" onClick={onClose}>Cancel</button>
+          {sessionRow ? <span className="note">{say('plugins.design.ui.yourSessionStaysOn', 'Your session stays on {label}', { label: sessionRow.label })}</span> : <span className="sp" />}
+          <button type="button" className="dce-btn ghost" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
           <button type="submit" className="dce-btn primary" disabled={!ready}>
             {starting ? <i className="dce-spin" /> : <DesignIcon name="improve" />}{start}
           </button>

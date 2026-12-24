@@ -29,6 +29,7 @@ import { DesignMenu } from './DesignMenu.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
 import { designLayerName } from './designWorkProjection.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
+import { say, sayCount } from '../designText.js';
 
 /* ───────── presence ───────── */
 
@@ -63,7 +64,7 @@ const AVATAR_COLORS = ['#E0567C', '#2BA88A', '#E0862D', '#7C6CF2', '#3D8BD9', '#
 export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAccountId: string | null): readonly DesignPresenceViewer[] {
     if (!snapshot || snapshot.state !== 'active') return [];
     return snapshot.viewers.filter(({ account }) => account.accountId !== selfAccountId).map(({ account, typing }) => {
-        const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || 'Happier member';
+        const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || say('plugins.design.ui.happierMember', 'Happier member');
         const initials = name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase();
         let hash = 0;
         for (const char of account.accountId) hash = (hash * 31 + char.charCodeAt(0)) | 0;
@@ -79,7 +80,7 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
     const more = viewers.length - shown.length;
     if (!shown.length && !props.agentName) return null;
     return (
-        <span className={`dce-pres${props.reconnecting ? ' stale' : ''}`} role="group" aria-label={`Here now: ${viewers.map((viewer) => viewer.name).join(', ')}${props.agentName ? `, ${props.agentName}` : ''}`}>
+        <span className={`dce-pres${props.reconnecting ? ' stale' : ''}`} role="group" aria-label={say('plugins.design.ui.hereNow', 'Here now: {people}', { people: [...viewers.map((viewer) => viewer.name), ...(props.agentName ? [props.agentName] : [])].join(', ') })}>
             {shown.map((viewer) => (
                 <span key={viewer.id} className="dce-av" style={{ background: viewer.color }} title={viewer.name}>
                     {viewer.avatarUrl ? <img alt="" src={viewer.avatarUrl} /> : viewer.initials}
@@ -141,7 +142,7 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
                 attachment: { pluginId: 'happier.core', localId: 'expression' },
                 key,
                 value: expression,
-                presentation: { label: expression.label, typeLabel: expression.kind === 'linked_gif' ? 'GIF' : 'Expression' },
+                presentation: { label: expression.label, typeLabel: expression.kind === 'linked_gif' ? 'GIF' : say('plugins.design.ui.expression', 'Expression') },
             },
         });
     }
@@ -237,27 +238,27 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     const row = (thread: DesignCommentThread, index: number | null) => (
         <Fragment key={thread.id}>
             <DesignCommentRow thread={thread} index={index} onOpen={props.onOpen} />
-            {thread.resolved && thread.canRestore && demand?.reopenThread ? <button type="button" className="dce-btn ghost sm" aria-label="Reopen discussion"
-                onClick={() => void demand.reopenThread?.(thread.id)}>Reopen</button> : null}
+            {thread.resolved && thread.canRestore && demand?.reopenThread ? <button type="button" className="dce-btn ghost sm" aria-label={say('plugins.design.ui.reopenDiscussion', 'Reopen discussion')}
+                onClick={() => void demand.reopenThread?.(thread.id)}>{say('plugins.design.ui.reopen', 'Reopen')}</button> : null}
         </Fragment>
     );
     const previousReviews = demand?.previousLinkReviews;
     const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
-    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
+    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">{say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div>;
     let pinned = 0;
     return (
         <div className="dce-cms" role="list">
-            {demand?.selectState ? <div className="dce-seg" role="group" aria-label="Discussion state">
-                <button type="button" aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>Open</button>
-                <button type="button" aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>Resolved</button>
+            {demand?.selectState ? <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.discussionState', 'Discussion state')}>
+                <button type="button" aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>{say('plugins.design.ui.openDiscussions', 'Open')}</button>
+                <button type="button" aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>{say('plugins.design.ui.resolved', 'Resolved')}</button>
             </div> : null}
-            {demand?.loading ? <div role="status" className="dce-empty">Loading discussions…</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label="Retry discussions" onClick={demand.retry}>Retry</button></div> : null}
+            {demand?.loading ? <div role="status" className="dce-empty">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.retryDiscussions', 'Retry discussions')} onClick={demand.retry}>{say('plugins.design.ui.retry', 'Retry')}</button></div> : null}
             {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
-                ? <div className="dce-empty">{resolved ? 'No resolved discussions.' : 'No comments yet. Press C and click a layer to leave one.'}</div> : null}
+                ? <div className="dce-empty">{resolved ? say('plugins.design.ui.noResolvedDiscussions', 'No resolved discussions.') : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div> : null}
             {open.map((thread) => row(thread, thread.unpinned || resolved ? null : ++pinned))}
-            {demand?.locked && !demand.loading ? <div className="dce-empty">Some earlier comments can’t be read here yet. They open once someone who can read them opens this design.</div> : null}
-            {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>Load more comments</button> : null}
-            {earlier.length ? <div className="dce-cmh" role="presentation">On an earlier version</div> : null}
+            {demand?.locked && !demand.loading ? <div className="dce-empty">{say('plugins.design.ui.someEarlierCommentsCantBe', 'Some earlier comments can’t be read here yet. They open once someone who can read them opens this design.')}</div> : null}
+            {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>{say('plugins.design.ui.loadMoreComments', 'Load more comments')}</button> : null}
+            {earlier.length ? <div className="dce-cmh" role="presentation">{say('plugins.design.ui.onAnEarlierVersion', 'On an earlier version')}</div> : null}
             {earlier.map((thread) => row(thread, null))}
             {previousReviews ? (
                 <DesignPreviousLinkReviews
@@ -336,11 +337,11 @@ function DesignPostedGif({ expression: { providerId, vendorId, label, attributio
             <span className="dce-expr-gif-consent">
                 <span>{state.label}</span>
                 {' '}
-                <button type="button" className="dce-b" data-action="load-gif" onClick={grantConsent}>Load GIF</button>
+                <button type="button" className="dce-b" data-action="load-gif" onClick={grantConsent}>{say('plugins.design.ui.loadGif', 'Load GIF')}</button>
             </span>
         );
     }
-    return <span>{state.label}{state.kind === 'unavailable' ? ' · GIF unavailable' : ''}</span>;
+    return <span>{state.label}{state.kind === 'unavailable' ? say('plugins.design.ui.gifUnavailable', ' · GIF unavailable') : ''}</span>;
 }
 
 const NO_PEOPLE: ReadonlyMap<string, string> = new Map();
@@ -348,10 +349,10 @@ const NO_PEOPLE: ReadonlyMap<string, string> = new Map();
 /** Who a reaction is from: you first, then the people we can name, then how many others. */
 function designReactors(actorIds: readonly string[], viewerAccountId: string | null, people: ReadonlyMap<string, string>): string {
     const names = actorIds.flatMap(id => id === viewerAccountId ? [] : people.get(id) ?? []);
-    if (viewerAccountId !== null && actorIds.includes(viewerAccountId)) names.unshift('You');
+    if (viewerAccountId !== null && actorIds.includes(viewerAccountId)) names.unshift(say('plugins.design.ui.you', 'You'));
     const others = actorIds.length - names.length;
-    if (others) names.push(names.length ? `${others} other${others === 1 ? '' : 's'}` : `${others} ${others === 1 ? 'person' : 'people'}`);
-    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '';
+    if (others) names.push(names.length ? sayCount(others, ['plugins.design.ui.1Other', '1 other'], ['plugins.design.ui.others', '{count} others']) : sayCount(others, ['plugins.design.ui.1Person', '1 person'], ['plugins.design.ui.people', '{count} people']));
+    return names.length > 1 ? say('plugins.design.ui.and', '{list} and {last}', { list: names.slice(0, -1).join(', '), last: names.at(-1)! }) : names[0] ?? '';
 }
 
 function DesignCommentReactions({ reactions, viewerAccountId, people, expressionHost, changeReaction, pickReaction }: {
@@ -374,16 +375,16 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
         ? { operation: 'remove', equalityToken: viewerToken }
         : { operation: 'add', reaction }));
     return (
-        <div className="reactions" role="list" aria-label="Reactions">
+        <div className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
             {pills.map(({ key, reaction, count, mine, viewerToken, actorIds }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
-                const summary = `${label}, ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}`;
+                const summary = `${label}, ${sayCount(count, ['plugins.design.ui.1Reaction', '1 reaction'], ['plugins.design.ui.reactions2', '{count} reactions'])}${mine ? say('plugins.design.ui.includingYours', ', including yours') : ''}`;
                 const expression = reaction.kind === 'unicode' ? label
                     : <DesignCommentPartView part={{ text: label, expression: reaction }} expressionHost={expressionHost} />;
                 const who = designReactors(actorIds, viewerAccountId, people);
                 if (changeReaction) {
                     return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
-                        aria-pressed={mine} aria-label={`${mine ? 'Remove' : 'Add'} reaction ${label}, ${count}`} title={who}
+                        aria-pressed={mine} aria-label={mine ? say('plugins.design.ui.removeReaction', 'Remove reaction {reaction}, {count}', { reaction: label, count }) : say('plugins.design.ui.addReaction', 'Add reaction {reaction}, {count}', { reaction: label, count })} title={who}
                         disabled={pending} onClick={() => toggle({ reaction, viewerToken })}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
                 }
                 return (
@@ -395,16 +396,16 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
             {changeReaction ? <div role="listitem">
                 {/* ☺+ as in Session and Discussion rows (Plan E): a quiet glyph after the pills. It opens the six quick
                     reactions, the full picker behind +, and who reacted so far (a phone has no tooltip to say it). */}
-                <DesignMenu label="Add reaction" role="dialog" triggerClassName="react" menuClassName="dce-react" disabled={pending}
+                <DesignMenu label={say('plugins.design.ui.addReaction2', 'Add reaction')} role="dialog" triggerClassName="react" menuClassName="dce-react" disabled={pending}
                     trigger={<DesignIcon name="react" size={14} />}>
                     {(close) => <>
-                        <div className="quick" role="group" aria-label="Quick reactions">
+                        <div className="quick" role="group" aria-label={say('plugins.design.ui.quickReactions', 'Quick reactions')}>
                             {DISCUSSION_QUICK_REACTIONS.map((emoji) => {
                                 const own = pills.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
                                 return <button key={emoji} type="button" aria-label={emoji} aria-pressed={Boolean(own)}
                                     onClick={() => { close(); toggle(own ?? { reaction: { kind: 'unicode', emoji }, viewerToken: null }); }}>{emoji}</button>;
                             })}
-                            {pickReaction ? <button type="button" className="more" aria-label="More reactions" aria-haspopup="dialog" onClick={() => {
+                            {pickReaction ? <button type="button" className="more" aria-label={say('plugins.design.ui.moreReactions', 'More reactions')} aria-haspopup="dialog" onClick={() => {
                                 close();
                                 void run(async () => {
                                     const picked = await pickReaction();
@@ -412,7 +413,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                                 });
                             }}><DesignIcon name="plus" size={14} /></button> : null}
                         </div>
-                        {pills.length ? <ul className="who-reacted" aria-label="Who reacted">{pills.map(({ key, reaction, actorIds }) => <li key={key}>
+                        {pills.length ? <ul className="who-reacted" aria-label={say('plugins.design.ui.whoReacted', 'Who reacted')}>{pills.map(({ key, reaction, actorIds }) => <li key={key}>
                             <span>{reaction.kind === 'unicode' ? reaction.emoji
                                 : <DesignCommentPartView part={{ text: formatExpressionFallbackV1(reaction), expression: reaction }} expressionHost={expressionHost} />}</span>
                             {designReactors(actorIds, viewerAccountId, people)}
@@ -430,22 +431,22 @@ export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; thread
 type DesignFeedbackTarget = 'agent' | 'comment';
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
 function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
-    if (target === 'comment') return thread?.source === 'link' ? 'Everyone with the preview link can read it.'
-        : 'Everyone who can open this design can read it. Agents following the discussion can see it.';
-    if (thread) return 'Opens a Side Chat about this thread. It doesn’t ask for a new design.';
-    return inSession ? 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.' : 'Opens a draft in a new Session. It doesn’t ask for a new design.';
+    if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'Everyone with the preview link can read it.')
+        : say('plugins.design.ui.everyoneWhoCanOpenThis', 'Everyone who can open this design can read it. Agents following the discussion can see it.');
+    if (thread) return say('plugins.design.ui.opensASideChatAbout', 'Opens a Side Chat about this thread. It doesn’t ask for a new design.');
+    return inSession ? say('plugins.design.ui.goesToThisSessionAnd', 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.') : say('plugins.design.ui.opensADraftInA', 'Opens a draft in a new Session. It doesn’t ask for a new design.');
 }
 type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string }>;
 function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
     const handoff = result?.handoff;
     if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome };
     if (!result?.accepted) return handoff?.delivered ? { tone: 'waiting', text: handoff.outcome }
-        : { tone: 'failed', text: `${handoff?.outcome ?? 'Couldn’t send it.'} Your note is kept.` };
+        : { tone: 'failed', text: `${handoff?.outcome ?? say('plugins.design.ui.couldntSendIt', 'Couldn’t send it.')} ${say('plugins.design.ui.yourNoteIsKept', 'Your note is kept.')}` };
     // Only the Session's own answer says "delivered"; a host that opened something else has already shown it.
-    if (!handoff) return inThread ? { tone: 'done', text: 'Opened in Side Chat' } : null;
-    if (handoff.newDraftOpened || !inSession) return { tone: 'done', text: 'Opened as a draft in a new Session' };
+    if (!handoff) return inThread ? { tone: 'done', text: say('plugins.design.ui.openedInSideChat', 'Opened in Side Chat') } : null;
+    if (handoff.newDraftOpened || !inSession) return { tone: 'done', text: say('plugins.design.ui.openedAsADraftIn', 'Opened as a draft in a new Session') };
     return handoff.sendResult && 'status' in handoff.sendResult && (handoff.sendResult.status === 'held' || handoff.sendResult.status === 'failed')
-        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: 'Delivered to this session' };
+        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: say('plugins.design.ui.deliveredToThisSession', 'Delivered to this session') };
 }
 
 /** One line until the words need more; the height limit is the stylesheet's. */
@@ -572,7 +573,7 @@ export function DesignCommentPopover(props: {
     const send = async () => {
         if (!canSend) return;
         setSubmitting(true);
-        setStatus(telling ? { tone: 'busy', text: threadId ? 'Opening a Side Chat…' : inSession ? 'Sending to this session…' : 'Opening a draft…' } : null);
+        setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
         try {
             result = await (telling ? props.onAskAgent(draft)
@@ -618,23 +619,23 @@ export function DesignCommentPopover(props: {
     const changeReaction = discussionDemand?.changeReaction;
     const reactionDiscussionId = props.thread?.source === 'link' ? props.thread.reactionDiscussionId : threadId;
     const sheet = props.placement === 'sheet';
-    const sendLabel = telling && threadId && !hasContent ? 'Send this thread to the agent' : telling ? 'Send' : 'Post comment';
+    const sendLabel = telling && threadId && !hasContent ? say('plugins.design.ui.sendThisThreadToThe', 'Send this thread to the agent') : telling ? say('plugins.design.ui.send', 'Send') : say('plugins.design.ui.postComment', 'Post comment');
     const clear = telling && draft.length > 0 ? <button type="button" className="dce-btn ghost" disabled={submitting} onClick={() => {
         updateDraft({ ...latestDraft.current, text: '' });
         setStatus(null);
         composer.current?.focus();
-    }}>Clear</button> : null;
-    const submit = <button type="button" className={sheet ? 'dce-btn primary' : 'send'} aria-label={!sheet || telling ? 'Send' : undefined}
+    }}>{say('plugins.design.ui.clear', 'Clear')}</button> : null;
+    const submit = <button type="button" className={sheet ? 'dce-btn primary' : 'send'} aria-label={!sheet || telling ? say('plugins.design.ui.send', 'Send') : undefined}
         title={sheet ? undefined : sendLabel} disabled={!canSend} onClick={() => void send()}>
-        {sheet ? (telling ? 'Send' : 'Post comment') : <DesignIcon name="arrowUp" size={15} />}
+        {sheet ? (telling ? say('plugins.design.ui.send', 'Send') : say('plugins.design.ui.postComment', 'Post comment')) : <DesignIcon name="arrowUp" size={15} />}
     </button>;
     return (
-        <div className={sheet ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={sheet ? undefined : 'dialog'} aria-label={sheet ? undefined : `${props.thread ? 'Comments' : 'Feedback'} on ${props.where}`} style={props.style}>
+        <div className={sheet ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={sheet ? undefined : 'dialog'} aria-label={sheet ? undefined : props.thread ? say('plugins.design.ui.commentsOn', 'Comments on {place}', { place: props.where }) : say('plugins.design.ui.feedbackOn2', 'Feedback on {place}', { place: props.where })} style={props.style}>
             {(!sheet || props.onResolve) ? <div className="th">
                 {!sheet ? <span className="where"><DesignIcon name="frame" size={12} />{props.where}</span> : null}
                 <span className="sp" />
-                {props.onResolve ? <button type="button" className="dce-ib" aria-label="Resolve" title="Resolve" onClick={props.onResolve}><DesignIcon name="check" /></button> : null}
-                {!sheet ? <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button> : null}
+                {props.onResolve ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.resolve', 'Resolve')} title={say('plugins.design.ui.resolve', 'Resolve')} onClick={props.onResolve}><DesignIcon name="check" /></button> : null}
+                {!sheet ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={props.onClose}><DesignIcon name="x" /></button> : null}
             </div> : null}
             {props.thread ? <div className="msgs">
                 {props.thread.messages.map((message) => (
@@ -644,11 +645,11 @@ export function DesignCommentPopover(props: {
                         </span>
                         <div className="body">
                             <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}
-                                {message.hidden ? <span className="rel">Hidden from guests</span> : null}<span className="tm">{message.at}</span>
+                                {message.hidden ? <span className="rel">{say('plugins.design.ui.hiddenFromGuests', 'Hidden from guests')}</span> : null}<span className="tm">{message.at}</span>
                                 {props.onModerate && message.hidden !== undefined ? <span className="mod">
-                                    <button type="button" className="dce-ib" aria-label={message.hidden ? 'Show to guests' : 'Hide from guests'} title={message.hidden ? 'Show to guests' : 'Hide from guests'}
+                                    <button type="button" className="dce-ib" aria-label={message.hidden ? say('plugins.design.ui.showToGuests', 'Show to guests') : say('plugins.design.ui.hideFromGuests', 'Hide from guests')} title={message.hidden ? say('plugins.design.ui.showToGuests', 'Show to guests') : say('plugins.design.ui.hideFromGuests', 'Hide from guests')}
                                         aria-pressed={message.hidden} onClick={() => props.onModerate?.(message.id, message.hidden ? 'show' : 'hide')}><DesignIcon name="eye" size={13} /></button>
-                                    <button type="button" className="dce-ib" aria-label="Delete comment" title="Delete comment" onClick={() => props.onModerate?.(message.id, 'delete')}><DesignIcon name="trash" size={13} /></button>
+                                    <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.deleteComment', 'Delete comment')} title={say('plugins.design.ui.deleteComment', 'Delete comment')} onClick={() => props.onModerate?.(message.id, 'delete')}><DesignIcon name="trash" size={13} /></button>
                                 </span> : null}</div>
                             {message.email ? <div className="em">{message.email}</div> : null}
                             <p>{message.parts ? message.parts.map((part, index) => (
@@ -667,16 +668,16 @@ export function DesignCommentPopover(props: {
                 ))}
             </div> : null}
             {props.onRefineNote ? <div className="aud">
-                <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>Refine with this</button>
+                <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>{say('plugins.design.ui.refineWithThis', 'Refine with this')}</button>
             </div> : null}
             {props.tell && !props.thread?.resolved ? <div className="aud">
-                {props.canComment ? <Segmented name="Who it’s for" value={target} describedBy={audience} disabled={submitting}
-                    options={[['agent', 'Tell the agent'], ['comment', 'Comment on design']]}
+                {props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting}
+                    options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['comment', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]}
                     onPick={(next) => { setTarget(next); setStatus(null); }} /> : null}
                 <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
             </div> : null}
             {!telling && pendingExpressions.length > 0 ? (
-                <div className="dce-expr-tray" role="list" aria-label="Attached expressions">
+                <div className="dce-expr-tray" role="list" aria-label={say('plugins.design.ui.attachedExpressions', 'Attached expressions')}>
                     {pendingExpressions.map((expr, index) => (
                         <button
                             key={index}
@@ -690,8 +691,8 @@ export function DesignCommentPopover(props: {
                     ))}
                 </div>
             ) : null}
-            {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
-            {shortcodes.rows.length ? <div className="dce-expr-suggestions" id={shortcodes.listId} role="listbox" aria-label="Expressions">
+            {pickerFailed ? <div role="status">{say('plugins.design.ui.expressionsAreUnavailableTryAgain', 'Expressions are unavailable. Try again.')}</div> : null}
+            {shortcodes.rows.length ? <div className="dce-expr-suggestions" id={shortcodes.listId} role="listbox" aria-label={say('plugins.design.ui.expressions', 'Expressions')}>
                 {shortcodes.rows.map((row, index) => {
                     const active = shortcodes.activeIndex === index;
                     return <button key={row.key} id={`${shortcodes.listId}-${index}`} type="button" role="option" tabIndex={-1}
@@ -703,8 +704,8 @@ export function DesignCommentPopover(props: {
             </div> : null}
             {!props.thread?.resolved ? <div className="compose">
                 <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
-                    aria-label={telling ? 'Feedback for the agent' : 'Comment'} aria-describedby={props.tell ? audience : undefined}
-                    placeholder={telling ? 'Tell the agent what you think' : props.thread ? 'Reply or @mention' : 'Add a comment'}
+                    aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={props.tell ? audience : undefined}
+                    placeholder={telling ? say('plugins.design.ui.tellTheAgentWhatYou', 'Tell the agent what you think') : props.thread ? say('plugins.design.ui.replyOrMention', 'Reply or @mention') : say('plugins.design.ui.addAComment', 'Add a comment')}
                     role={suggestExpressions ? 'combobox' : undefined}
                     aria-expanded={suggestExpressions ? shortcodes.rows.length > 0 : undefined}
                     aria-autocomplete={suggestExpressions ? 'list' : undefined}
@@ -725,7 +726,7 @@ export function DesignCommentPopover(props: {
                         if (event.key === 'Escape') props.onClose();
                     }} />
                 {canAttachExpression && !telling ? (
-                    <button type="button" className="dce-ib" disabled={submitting} aria-label="Add expression" title="Add expression" onClick={openPicker}>
+                    <button type="button" className="dce-ib" disabled={submitting} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}
@@ -737,7 +738,7 @@ export function DesignCommentPopover(props: {
             {sheet && !props.thread?.resolved ? <div className="dce-feedback-actions">
                 {submit}
                 {clear}
-                <button type="button" className="dce-btn ghost" onClick={props.onClose}>Cancel</button>
+                <button type="button" className="dce-btn ghost" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
             </div> : null}
         </div>
     );
@@ -772,8 +773,8 @@ export function designProposedFrame(work: DesignWorkV1, proposal: DesignProposal
 }
 
 type DesignProposalView = 'side' | 'slider' | 'before' | 'after';
-const PAGE_VIEWS = [['side', 'Side by side', 'split'], ['slider', 'Slider', 'slider']] as const;
-const PHONE_VIEWS = [['before', 'Before'], ['slider', 'Compare'], ['after', 'After']] as const;
+const PAGE_VIEWS = [['side', say('plugins.design.ui.sideBySide', 'Side by side'), 'split'], ['slider', say('plugins.design.ui.slider', 'Slider'), 'slider']] as const;
+const PHONE_VIEWS = [['before', say('plugins.design.ui.before', 'Before')], ['slider', say('plugins.design.ui.compare', 'Compare')], ['after', say('plugins.design.ui.after', 'After')]] as const;
 
 /** A proposal in the design's place: before and after, each change by name, and the person's decision. */
 export function DesignProposalReview(props: DesignPanelPreview & {
@@ -824,11 +825,11 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     };
     const sendAsk = async () => {
         if (!onAskForAnotherChange || !ask.trim() || asked?.tone === 'busy') return;
-        setAsked({ tone: 'busy', text: 'Sending…' });
+        setAsked({ tone: 'busy', text: say('plugins.design.ui.sending', 'Sending…') });
         const result = await onAskForAnotherChange(ask).catch(() => undefined);
         if (!result?.accepted) return setAsked(designTellStatus(result, true, true));
         setAsk('');
-        closeAsk({ tone: 'done', text: 'Sent to Side Chat' });
+        closeAsk({ tone: 'done', text: say('plugins.design.ui.sentToSideChat', 'Sent to Side Chat') });
     };
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
@@ -880,8 +881,8 @@ export function DesignProposalReview(props: DesignPanelPreview & {
             resolveAsset={props.resolveAsset} fonts={props.fonts}
             {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
     );
-    const before = <span><b>Before</b> · revision {proposal.baseRevision.bodyVersion}</span>;
-    const proposed = <span><b>After</b> · proposal</span>;
+    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'revision {revision}', { revision: proposal.baseRevision.bodyVersion })}</span>;
+    const proposed = <span><b>{say('plugins.design.ui.after', 'After')}</b> · {say('plugins.design.ui.proposal', 'proposal')}</span>;
     const figure = (work: DesignWorkV1, caption: React.ReactNode, marked: boolean) => (
         <figure className="dce-propfig" style={size}>
             <figcaption>{caption}</figcaption>
@@ -889,18 +890,22 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         </figure>
     );
     const count = proposal.changes.length;
-    const changes = count === 1 ? '1 change' : `${count || 'New'} changes`;
-    const basis = `based on revision ${proposal.baseRevision.bodyVersion}`;
+    const headingHere = count ? sayCount(count, ['plugins.design.ui.1ChangeProposed', '1 change proposed'], ['plugins.design.ui.changesProposed', '{count} changes proposed']) : say('plugins.design.ui.newChangesProposed', 'New changes proposed');
+    const proposedFor = { frame: proposal.frameTitle };
+    const heading = phone ? headingHere : count
+        ? sayCount(count, ['plugins.design.ui.1ChangeProposedFor', '1 change proposed for {frame}'], ['plugins.design.ui.changesProposedFor', '{count} changes proposed for {frame}'], proposedFor)
+        : say('plugins.design.ui.newChangesProposedFor', 'New changes proposed for {frame}', proposedFor);
+    const basis = say('plugins.design.ui.basedOnRevision', 'based on revision {bodyVersion}', { bodyVersion: proposal.baseRevision.bodyVersion });
     const details = refusal?.details;
     const lockedNodeId = locked && isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : null;
     const lockedName = lockedNodeId === null ? null
         : { id: lockedNodeId, name: designLayerName(props.work.frames[proposal.frameId]!, lockedNodeId) };
     const sendingAsk = asked?.tone === 'busy';
     const choices = (
-        <Segmented<DesignProposalView> name="Compare" value={view} options={phone ? PHONE_VIEWS : PAGE_VIEWS} onPick={setView} />
+        <Segmented<DesignProposalView> name={say('plugins.design.ui.compare', 'Compare')} value={view} options={phone ? PHONE_VIEWS : PAGE_VIEWS} onPick={setView} />
     );
     return (
-        <section ref={pageRef} className={`dce-propview ${props.placement}`} aria-label="Proposal" tabIndex={-1}
+        <section ref={pageRef} className={`dce-propview ${props.placement}`} aria-label={say('plugins.design.ui.proposal2', 'Proposal')} tabIndex={-1}
             onKeyDown={(event) => {
                 // The canvas under the review moves and deletes layers on the same keys.
                 event.stopPropagation();
@@ -909,18 +914,18 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                 props.onClose();
             }}>
             {phone ? (
-                <button type="button" className="dce-btn ghost back" aria-label="Close review" onClick={props.onClose}>
+                <button type="button" className="dce-btn ghost back" aria-label={say('plugins.design.ui.closeReview', 'Close review')} onClick={props.onClose}>
                     <DesignIcon name="back" size={18} />{proposal.frameTitle}
                 </button>
             ) : null}
             <header className="dce-propbar">
                 <span className="dce-av agent lg"><DesignIcon name="sparkle" size={14} /></span>
                 <div className="x">
-                    <b>{changes} proposed{phone ? '' : ` for ${proposal.frameTitle}`}</b>
+                    <b>{heading}</b>
                     <span>{proposal.proposer} · {basis}</span>
                 </div>
                 {phone || !after ? null : choices}
-                {phone ? null : <button type="button" className="dce-ib" aria-label="Close review" onClick={props.onClose}><DesignIcon name="x" /></button>}
+                {phone ? null : <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeReview', 'Close review')} onClick={props.onClose}><DesignIcon name="x" /></button>}
             </header>
             {phone && after ? choices : null}
             <div ref={bodyRef} className="dce-propbody">
@@ -928,13 +933,13 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                     <div className="dce-proprefused" role="alert">
                         <DesignIcon name={locked ? 'lock' : 'alert'} size={16} />
                         <div>
-                            <b>{lockedName ? `${lockedName.name} is locked.` : 'The proposal preview is unavailable.'}</b>
-                            <span>{lockedName ? `Ask the agent to adjust the surrounding layout, or unlock ${lockedName.name} to change it.`
-                                : readableDesignMessage(refusal?.message) ?? 'You can still decide on the changes listed here.'}</span>
+                            <b>{lockedName ? say('plugins.design.ui.isLocked', '{name} is locked.', { name: lockedName.name }) : say('plugins.design.ui.theProposalPreviewIsUnavailable', 'The proposal preview is unavailable.')}</b>
+                            <span>{lockedName ? say('plugins.design.ui.askTheAgentToAdjust', 'Ask the agent to adjust the surrounding layout, or unlock {name} to change it.', { name: lockedName.name })
+                                : readableDesignMessage(refusal?.message) ?? say('plugins.design.ui.youCanStillDecideOn', 'You can still decide on the changes listed here.')}</span>
                             {lockedName && props.canDecide && (onAskForAnotherChange || onUnlock) ? (
                                 <span className="ac">
-                                    {onAskForAnotherChange ? <button type="button" className="dce-btn secondary" onClick={() => openAsk(`Adjust the surrounding layout and leave ${lockedName.name} unchanged.`)}>Adjust around it</button> : null}
-                                    {onUnlock ? <button type="button" className="dce-btn ghost" onClick={() => onUnlock(lockedName.id)}><DesignIcon name="unlock" size={14} />Unlock {lockedName.name}</button> : null}
+                                    {onAskForAnotherChange ? <button type="button" className="dce-btn secondary" onClick={() => openAsk(say('plugins.design.ui.adjustTheSurroundingLayoutAnd', 'Adjust the surrounding layout and leave {name} unchanged.', { name: lockedName.name }))}>{say('plugins.design.ui.adjustAroundIt', 'Adjust around it')}</button> : null}
+                                    {onUnlock ? <button type="button" className="dce-btn ghost" onClick={() => onUnlock(lockedName.id)}><DesignIcon name="unlock" size={14} />{say('plugins.design.ui.unlock2', 'Unlock {name}', { name: lockedName.name })}</button> : null}
                                 </span>
                             ) : null}
                         </div>
@@ -951,7 +956,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                         <div ref={sliderRef} className="dce-propframe slider" onPointerDown={drag}>
                             {drawing(props.work, false)}
                             <div className="after" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>{drawing(after, true, split / 100)}</div>
-                            <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label="Compare before and after" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
+                            <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label={say('plugins.design.ui.compareBeforeAndAfter', 'Compare before and after')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
                                 onKeyDown={(event) => {
                                     const step = event.key === 'ArrowLeft' ? -5 : event.key === 'ArrowRight' ? 5 : 0;
                                     if (step) setSplit((value) => Math.max(0, Math.min(100, value + step)));
@@ -966,7 +971,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                             <span className="num">{index + 1}</span><span><b>{change.label}</b><em>{change.detail}</em></span>
                         </button>
                     ))}
-                    {proposal.why ? <p className="why"><b>Why</b> · {proposal.why}</p> : null}
+                    {proposal.why ? <p className="why"><b>{say('plugins.design.text.why', 'Why')}</b> · {proposal.why}</p> : null}
                 </div>
             </div>
             {asking ? (
@@ -974,7 +979,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                     <div className="field">
                         <div className="compose">
                             <textarea ref={askField} className="dce-prompt" rows={1} value={ask} readOnly={sendingAsk} autoFocus
-                                aria-label="Ask for another change" placeholder="What should change?"
+                                aria-label={say('plugins.design.ui.askForAnotherChange', 'Ask for another change')} placeholder={say('plugins.design.ui.whatShouldChange', 'What should change?')}
                                 onChange={(event) => { setAsk(event.target.value); setAsked(null); }}
                                 onKeyDown={(event) => {
                                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendAsk(); }
@@ -983,28 +988,28 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                                     event.stopPropagation();
                                     closeAsk();
                                 }} />
-                            {phone ? <button type="button" className="send" aria-label="Send" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
+                            {phone ? <button type="button" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
                         </div>
                         {asked && !sendingAsk ? <p role="alert">{asked.text}</p> : null}
                     </div>
-                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => closeAsk()}>Cancel</button>
+                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => closeAsk()}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
                     {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}>
-                        <DesignIcon name="arrowUp" size={14} />Send</button>}
+                        <DesignIcon name="arrowUp" size={14} />{say('plugins.design.ui.send', 'Send')}</button>}
                 </footer>
             ) : (
                 <footer className="dce-propfoot">
                     {asked ? <span className="st" role="status"><DesignIcon name="check" size={14} />{asked.text}</span> : stale
-                        ? <span className="st warn"><DesignIcon name="history" size={14} />Based on revision {proposal.baseRevision.bodyVersion} · the work is now at {proposal.currentRevision.bodyVersion}</span>
-                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />Accepting saves revision {proposal.currentRevision.bodyVersion + 1}</span> : null}
+                        ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on revision {bodyVersion} · the work is now at {bodyVersion2}', { bodyVersion: proposal.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
+                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves revision {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />
                     {props.canDecide ? (
                         <>
-                            <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>Decline</button>
-                            {onAskForAnotherChange && !lockedName ? <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>Ask for another change</button> : null}
-                            {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button> : null}
-                            {stale ? null : <button type="button" className="dce-btn primary" disabled={locked || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
+                            <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>{say('plugins.design.ui.decline', 'Decline')}</button>
+                            {onAskForAnotherChange && !lockedName ? <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>{say('plugins.design.ui.askForAnotherChange', 'Ask for another change')}</button> : null}
+                            {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? say('plugins.design.ui.askToUpdateIt', 'Ask {proposer} to update it', { proposer: proposal.proposer }) : say('plugins.design.ui.requestTweak', 'Request tweak')}</button> : null}
+                            {stale ? null : <button type="button" className="dce-btn primary" disabled={locked || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />{say('plugins.design.ui.accept', 'Accept')}</button>}
                         </>
-                    ) : <span className="dce-none">Only people who can edit this work decide proposals.</span>}
+                    ) : <span className="dce-none">{say('plugins.design.ui.onlyPeopleWhoCanEdit', 'Only people who can edit this work decide proposals.')}</span>}
                 </footer>
             )}
         </section>

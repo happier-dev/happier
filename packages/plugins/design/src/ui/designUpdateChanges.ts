@@ -5,6 +5,7 @@ import type { DesignLayerTreeV1, DesignLayerV1 } from '../artifacts/designMarkup
 import type { DesignSystemV1, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { collectDesignLayerSubtree, designLayerLocation, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { designLayerRoleName, designTokenLabel } from './editor/designWorkProjection.js';
+import { say } from './designText.js';
 
 export type DesignUpdateChangeKind = 'added' | 'removed' | 'moved' | 'changed';
 export type DesignUpdateChange = Readonly<{
@@ -30,7 +31,7 @@ const idsOf = (items: readonly Readonly<{ id: string }>[]) => items.map(item => 
 function treesOf(body: DesignBody, positions: ReadonlyMap<string, Position> | undefined): Trees {
     if (body.kind === DESIGN_WORK_ARTIFACT_KIND_V1) {
         return new Map(Object.entries(body.frames).map(([id, { frameRevision: _revision, ...frame }]) => [
-            `frame:${id}`, { title: body.nodes[id]?.title ?? 'Frame', tree: frame.layerTree, content: [frame, body.nodes[id]], position: positions?.get(id) },
+            `frame:${id}`, { title: body.nodes[id]?.title ?? say('plugins.design.ui.frame', 'Frame'), tree: frame.layerTree, content: [frame, body.nodes[id]], position: positions?.get(id) },
         ]));
     }
     const specimenIds = idsOf(body.specimens);
@@ -48,7 +49,7 @@ const modesOf = (body: DesignBody): readonly DesignTokenModeV1[] =>
 
 function recordChanges(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, label = (key: string) => key) {
     return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key])
-        .map(key => ({ key, text: `${label(key)} ${before[key] === undefined ? `${after[key]} added`
+        .map(key => ({ key, text: `${label(key)} ${before[key] === undefined ? say('plugins.design.ui.added2', '{key} added', { key: after[key] })
             : after[key] === undefined ? 'removed' : fromTo(before[key], after[key])}` }));
 }
 
@@ -59,7 +60,7 @@ function orderChange(id: string, title: string, before: readonly string[], after
     const newOrder = after.filter(child => oldIds.has(child));
     if (same(oldOrder, newOrder)) return [];
     const savedOrder = saved?.filter(child => oldIds.has(child) && newIds.has(child));
-    return [{ id, title, kind: 'moved', detail: 'New order', editedToo: hasBase && loses(savedOrder, oldOrder, newOrder) }];
+    return [{ id, title, kind: 'moved', detail: say('plugins.design.ui.newOrder', 'New order'), editedToo: hasBase && loses(savedOrder, oldOrder, newOrder) }];
 }
 
 function changedField(changes: DesignUpdateChange[], id: string, title: string, before: unknown, after: unknown,
@@ -106,7 +107,7 @@ function layerChanges(before: DesignLayerV1, after: DesignLayerV1, saved: Design
         editedToo: hasBase && loses(saved?.kind === 'text' ? saved.text : undefined, before.text, after.text),
     };
     if (before.kind !== 'element' || after.kind !== 'element') return {
-        detail: 'Replaced', editedToo: hasBase && loses(saved, before, after),
+        detail: say('plugins.design.ui.replaced', 'Replaced'), editedToo: hasBase && loses(saved, before, after),
     };
     const savedElement = saved?.kind === 'element' ? saved : undefined;
     const parts = recordChanges(before.styles, after.styles);
@@ -116,8 +117,8 @@ function layerChanges(before: DesignLayerV1, after: DesignLayerV1, saved: Design
     const nextElement = [after.namespace, after.tag];
     const elementChanged = !same(element, nextElement);
     return {
-        detail: [...parts.map(change => change.text), ...(imageChanged ? ['Image changed'] : []),
-            ...(elementChanged ? ['Element changed'] : []), ...(attributes.length ? ['Attributes changed'] : [])].join(', '),
+        detail: [...parts.map(change => change.text), ...(imageChanged ? [say('plugins.design.ui.imageChanged', 'Image changed')] : []),
+            ...(elementChanged ? [say('plugins.design.ui.elementChanged', 'Element changed')] : []), ...(attributes.length ? [say('plugins.design.ui.attributesChanged', 'Attributes changed')] : [])].join(', '),
         editedToo: hasBase && (parts.some(({ key }) => loses(savedElement?.styles[key], before.styles[key], after.styles[key]))
             || attributes.some(({ key }) => loses(savedElement?.attributes[key], before.attributes[key], after.attributes[key]))
             || (imageChanged && loses(savedElement?.assetId, before.assetId, after.assetId))
@@ -127,7 +128,7 @@ function layerChanges(before: DesignLayerV1, after: DesignLayerV1, saved: Design
 
 function treeChanges(key: string, title: string, before: DesignLayerTreeV1, after: DesignLayerTreeV1,
     saved: DesignLayerTreeV1 | undefined, hasBase: boolean): DesignUpdateChange[] {
-    const changes = orderChange(`${key}/roots`, `${title} · Layer order`, before.roots, after.roots, saved?.roots, hasBase);
+    const changes = orderChange(`${key}/roots`, say('plugins.design.ui.layerOrder', '{title} · Layer order', { title }), before.roots, after.roots, saved?.roots, hasBase);
     const add = (id: string, kind: DesignUpdateChangeKind, editedToo: boolean, detail?: string) => {
         const tree = kind === 'removed' ? before : after;
         // A text layer speaks for the element that holds it.
@@ -199,7 +200,7 @@ export function describeDesignUpdateChanges(versions: Readonly<{ base: DesignBod
         const change = (id: string, title: string, read: (work: DesignWorkV1) => unknown, detail?: string) => {
             changedField(changes, id, title, read(before), read(upstream), read(saved), hasBase, detail);
         };
-        changes.push(...orderChange('pages/order', 'Page order', before.roots, upstream.roots, saved.roots, hasBase));
+        changes.push(...orderChange('pages/order', say('plugins.design.ui.pageOrder', 'Page order'), before.roots, upstream.roots, saved.roots, hasBase));
         for (const [id, node] of Object.entries(upstream.nodes)) {
             const old = before.nodes[id];
             if (!old) {
@@ -212,17 +213,17 @@ export function describeDesignUpdateChanges(versions: Readonly<{ base: DesignBod
             if (was?.parentId !== now?.parentId) {
                 const local = savedPositions.get(id);
                 changes.push({ id: `page:${id}/moved`, kind: 'moved', title: node.title,
-                    detail: now?.parentId ? `Moved to ${upstream.nodes[now.parentId]?.title ?? 'page'}` : 'Moved to top level',
+                    detail: now?.parentId ? say('plugins.design.ui.movedTo', 'Moved to {page}', { page: upstream.nodes[now.parentId]?.title ?? say('plugins.design.ui.page', 'page') }) : say('plugins.design.ui.movedToTopLevel', 'Moved to top level'),
                     editedToo: hasBase && !samePosition(local, was) && !samePosition(local, now) });
             }
             change(`${id}/title`, node.title, work => work.nodes[id]?.title, fromTo(quoted(old.title), quoted(node.title)));
-            change(`${id}/kind`, `${node.title} · Page type`, work => work.nodes[id]?.kind);
-            changes.push(...orderChange(`page:${id}/order`, `${node.title} · Page order`, old.children, node.children, saved.nodes[id]?.children, hasBase));
+            change(`${id}/kind`, say('plugins.design.ui.pageType', '{title} · Page type', { title: node.title }), work => work.nodes[id]?.kind);
+            changes.push(...orderChange(`page:${id}/order`, say('plugins.design.ui.pageOrder2', '{title} · Page order', { title: node.title }), old.children, node.children, saved.nodes[id]?.children, hasBase));
             if (before.frames[id] && upstream.frames[id]) {
-                change(`${id}/stylesheet`, `${node.title} · Stylesheet`, work => work.frames[id]?.stylesheet);
-                change(`${id}/styles`, `${node.title} · Frame styles`, work => work.frames[id]?.styles);
-                change(`${id}/size`, `${node.title} · Screen size`, work => work.frames[id]?.viewportId);
-                change(`${id}/mode`, `${node.title} · Color mode`, work => work.frames[id]?.modeId);
+                change(`${id}/stylesheet`, say('plugins.design.ui.stylesheet', '{title} · Stylesheet', { title: node.title }), work => work.frames[id]?.stylesheet);
+                change(`${id}/styles`, say('plugins.design.ui.frameStyles', '{title} · Frame styles', { title: node.title }), work => work.frames[id]?.styles);
+                change(`${id}/size`, say('plugins.design.ui.screenSize', '{title} · Screen size', { title: node.title }), work => work.frames[id]?.viewportId);
+                change(`${id}/mode`, say('plugins.design.ui.colorMode', '{title} · Color mode', { title: node.title }), work => work.frames[id]?.modeId);
             }
         }
         for (const [id, node] of Object.entries(before.nodes)) {
@@ -230,42 +231,42 @@ export function describeDesignUpdateChanges(versions: Readonly<{ base: DesignBod
             if (!upstream.nodes[id] && !before.frames[id]) changes.push({ id: `page:${id}/removed`, kind: 'removed', title: node.title,
                 editedToo: hasBase && local !== undefined && (!same(local, node) || !samePosition(savedPositions.get(id), oldPositions.get(id))) });
         }
-        change('viewports', 'Screen sizes', work => work.viewports);
-        change('breakpoints', 'Breakpoints', work => work.breakpoints);
+        change('viewports', say('plugins.design.ui.screenSizes', 'Screen sizes'), work => work.viewports);
+        change('breakpoints', say('plugins.design.settings.breakpoints', 'Breakpoints'), work => work.breakpoints);
     }
     if (before.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 && upstream.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 && saved.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) {
         const guidelines: DesignUpdateChange[] = [];
-        changedField(guidelines, 'guidelines', 'Guidelines', before.designMarkdown, upstream.designMarkdown, saved.designMarkdown, hasBase);
+        changedField(guidelines, 'guidelines', say('plugins.design.ui.guidelines', 'Guidelines'), before.designMarkdown, upstream.designMarkdown, saved.designMarkdown, hasBase);
         changes.unshift(...guidelines);
         const change = (id: string, title: string, read: (system: DesignSystemV1) => unknown) =>
             changedField(changes, id, title, read(before), read(upstream), read(saved), hasBase);
         for (const specimen of upstream.specimens) {
             if (before.specimens.some(item => item.id === specimen.id)) {
-                change(`specimen:${specimen.id}/title`, `${specimen.title} · Name`, system => system.specimens.find(item => item.id === specimen.id)?.title);
+                change(`specimen:${specimen.id}/title`, say('plugins.design.ui.name', '{title} · Name', { title: specimen.title }), system => system.specimens.find(item => item.id === specimen.id)?.title);
             }
         }
         const blocks = (system: DesignSystemV1) => new Map((system.blocks ?? []).map(block => [block.id, block]));
-        changes.push(...orderChange('blocks/order', 'Block order', idsOf(before.blocks ?? []), idsOf(upstream.blocks ?? []), idsOf(saved.blocks ?? []), hasBase),
-            ...orderChange('specimens/order', 'Specimen order', idsOf(before.specimens), idsOf(upstream.specimens), idsOf(saved.specimens), hasBase));
+        changes.push(...orderChange('blocks/order', say('plugins.design.ui.blockOrder', 'Block order'), idsOf(before.blocks ?? []), idsOf(upstream.blocks ?? []), idsOf(saved.blocks ?? []), hasBase),
+            ...orderChange('specimens/order', say('plugins.design.ui.specimenOrder', 'Specimen order'), idsOf(before.specimens), idsOf(upstream.specimens), idsOf(saved.specimens), hasBase));
         const oldBlocks = blocks(before);
         const savedBlocks = blocks(saved);
         for (const block of upstream.blocks ?? []) {
             const old = oldBlocks.get(block.id);
             if (!old) continue;
             const local = savedBlocks.get(block.id);
-            for (const [field, label] of [['title', 'Name'], ['category', 'Category'], ['description', 'Description'], ['parameters', 'Parameters']] as const) {
+            for (const [field, label] of [['title', say('plugins.design.ui.name2', 'Name')], ['category', say('plugins.design.ui.category', 'Category')], ['description', say('plugins.design.ui.description', 'Description')], ['parameters', say('plugins.design.ui.parameters', 'Parameters')]] as const) {
                 changedField(changes, `block:${block.id}/${field}`, `${block.title} · ${label}`, old[field], block[field], local?.[field], hasBase);
             }
         }
-        change('asset-roles', 'Asset roles', system => system.assetRoles);
+        change('asset-roles', say('plugins.design.ui.assetRoles', 'Asset roles'), system => system.assetRoles);
     }
-    changedField(changes, 'assets', 'Assets', before.assets, upstream.assets, saved.assets, hasBase);
+    changedField(changes, 'assets', say('plugins.design.ui.assets', 'Assets'), before.assets, upstream.assets, saved.assets, hasBase);
     const tokens = (body: DesignBody) => new Map(modesOf(body).map(mode => [mode.id, mode]));
     const [oldModes, savedModes] = [tokens(before), tokens(saved)];
     for (const mode of modesOf(upstream)) {
         const old = oldModes.get(mode.id);
         const local = savedModes.get(mode.id);
-        const title = `Tokens · ${mode.name}`;
+        const title = say('plugins.design.ui.tokens', 'Tokens · {name}', { name: mode.name });
         if (!old) {
             changes.push({ id: `tokens/${mode.id}`, kind: 'added', title, editedToo: hasBase && loses(local, undefined, mode) });
             continue;
@@ -281,7 +282,7 @@ export function describeDesignUpdateChanges(versions: Readonly<{ base: DesignBod
                 || edits.some(({ key }) => loses(local?.tokens[key], old.tokens[key], mode.tokens[key]))) });
     }
     for (const mode of oldModes.values()) {
-        if (!modesOf(upstream).some(next => next.id === mode.id)) changes.push({ id: `tokens/${mode.id}/removed`, kind: 'removed', title: `Tokens · ${mode.name}`,
+        if (!modesOf(upstream).some(next => next.id === mode.id)) changes.push({ id: `tokens/${mode.id}/removed`, kind: 'removed', title: say('plugins.design.ui.tokens', 'Tokens · {name}', { name: mode.name }),
             editedToo: hasBase && loses(savedModes.get(mode.id), mode, undefined) });
     }
     return changes;

@@ -68,6 +68,7 @@ import {
 import { DESIGN_SWITCH_CSS, DesignSwitch, EffectRow, numberField, RemoveButton, Segmented, Slider } from './designEffectControls.js';
 import { canUseDesignLayerAsMask, designLayerMask, designMaskSourceIds, setDesignMaskMode } from './designLayerCommands.js';
 import { designMaskGradientCss } from '../../render/designGradients.js';
+import { say, inSentence } from '../designText.js';
 
 export type DesignEffectsProps = {
   work: DesignWorkV1;
@@ -94,8 +95,18 @@ const DEFAULT_PROGRESSIVE = {
   amount: 24,
   fade: { angle: 180, from: 10, to: 90 },
 } as const;
+const WORDS: Readonly<Record<string, string>> = {
+  soft: say('plugins.design.ui.soft', 'Soft'), elevated: say('plugins.design.ui.elevated', 'Elevated'), crisp: say('plugins.design.ui.crisp', 'Crisp'), custom: say('plugins.design.ui.custom', 'Custom'),
+  blur: say('plugins.design.ui.blur', 'Blur'), spread: say('plugins.design.ui.spread', 'Spread'),
+  bottom: say('plugins.design.ui.bottom', 'Bottom'), top: say('plugins.design.ui.top', 'Top'), left: say('plugins.design.ui.left', 'Left'), right: say('plugins.design.ui.right', 'Right'),
+  normal: say('plugins.design.ui.normal', 'Normal'), multiply: say('plugins.design.ui.multiply', 'Multiply'), screen: say('plugins.design.ui.screen', 'Screen'), overlay: say('plugins.design.ui.overlay', 'Overlay'),
+  darken: say('plugins.design.ui.darken', 'Darken'), lighten: say('plugins.design.ui.lighten', 'Lighten'), 'color-dodge': say('plugins.design.ui.colorDodge', 'Color dodge'), 'color-burn': say('plugins.design.ui.colorBurn', 'Color burn'),
+  'soft-light': say('plugins.design.ui.softLight', 'Soft light'), 'hard-light': say('plugins.design.ui.hardLight', 'Hard light'), difference: say('plugins.design.ui.difference', 'Difference'),
+  exclusion: say('plugins.design.ui.exclusion', 'Exclusion'), hue: say('plugins.design.ui.hue', 'Hue'), saturation: say('plugins.design.ui.saturation', 'Saturation'), color: say('plugins.design.ui.color', 'Color'),
+  luminosity: say('plugins.design.ui.luminosity', 'Luminosity'),
+};
 const label = (value: string) =>
-  value[0]!.toUpperCase() + value.slice(1).replace(/-/gu, ' ');
+  WORDS[value] ?? value[0]!.toUpperCase() + value.slice(1).replace(/-/gu, ' ');
 
 /** A colour with its opacity: the raw well, the mode's colour tokens, and the opacity as a percentage. */
 function ColorAlpha({
@@ -122,7 +133,7 @@ function ColorAlpha({
             style={{ background: swatchOf(color, tokens) ?? color }}
           />
         }
-        label={`${name} colour value`}
+        label={say('plugins.design.ui.colourValue', '{name} colour value', { name })}
         value={color}
         tokens={tokens}
         {...(onChange
@@ -151,7 +162,7 @@ function ColorAlpha({
       ) : null}
       <span className="dce-fx-alpha">
         {numberField(
-          `${name} opacity`,
+          say('plugins.design.ui.opacity2', '{name} opacity', { name }),
           alpha,
           onChange
             ? (next) =>
@@ -183,8 +194,8 @@ function DialogHead({
       <button
         type="button"
         className="dce-ib"
-        aria-label="Close"
-        title="Close"
+        aria-label={say('plugins.design.ui.close', 'Close')}
+        title={say('plugins.design.ui.close', 'Close')}
         onClick={onClose}
       >
         <DesignIcon name="x" size={14} />
@@ -211,14 +222,14 @@ function ShadowEditor({
   const preset = designShadowPreset(shadow);
   return (
     <div className="dce-fx-pop">
-      <DialogHead title="Shadow" onClose={onClose} />
+      <DialogHead title={say('plugins.design.ui.shadow', 'Shadow')} onClose={onClose} />
       <Segmented
-        name="Shadow type"
+        name={say('plugins.design.ui.shadowType', 'Shadow type')}
         value={shadow.inset ? 'inner' : 'drop'}
         disabled={!onChange}
         options={[
-          ['drop', 'Drop'],
-          ['inner', 'Inner'],
+          ['drop', say('plugins.design.ui.drop', 'Drop')],
+          ['inner', say('plugins.design.ui.inner', 'Inner')],
         ]}
         onPick={(kind) =>
           set({ inset: kind === 'inner' }, kind === 'inner' ? false : follow)
@@ -254,7 +265,7 @@ function ShadowEditor({
               {key === 'x' || key === 'y' ? key.toUpperCase() : label(key)}
             </span>
             {numberField(
-              `Shadow ${key === 'x' || key === 'y' ? key.toUpperCase() : key}`,
+              say('plugins.design.ui.shadow2', 'Shadow {property}', { property: key === 'x' || key === 'y' ? key.toUpperCase() : inSentence(label(key)) }),
               shadow[key],
               onChange && !(key === 'spread' && follow)
                 ? (next) =>
@@ -266,7 +277,7 @@ function ShadowEditor({
         ))}
       </div>
       <ColorAlpha
-        name="Shadow"
+        name={say('plugins.design.ui.shadow', 'Shadow')}
         value={shadow.color}
         tokens={tokens}
         onChange={onChange ? (color) => set({ color }) : undefined}
@@ -274,11 +285,11 @@ function ShadowEditor({
       {shadow.inset ? null : (
         <div className="dce-fx-line">
           <span className="x">
-            <b>Follow shape</b>
-            <span>Shadows the visible pixels, not the box</span>
+            <b>{say('plugins.design.ui.followShape', 'Follow shape')}</b>
+            <span>{say('plugins.design.ui.shadowsTheVisiblePixelsNot', 'Shadows the visible pixels, not the box')}</span>
           </span>
           <DesignSwitch
-            name="Follow shape"
+            name={say('plugins.design.ui.followShape', 'Follow shape')}
             on={follow}
             disabled={!onChange}
             onFlip={() => set({}, !follow)}
@@ -357,18 +368,18 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     ...(hasText
       ? [
           [
-            'Text',
+            say('plugins.design.ui.text', 'Text'),
             [
               {
                 icon: 'textShadow',
-                title: 'Text shadow',
+                title: say('plugins.design.ui.textShadow', 'Text shadow'),
                 run: () =>
                   patch?.({ 'text-shadow': `0 3px 10px ${TEXT_SHADOW_INK}` }),
               },
               {
                 icon: 'textOutline',
-                title: 'Outline',
-                hint: 'A stroke around each glyph',
+                title: say('plugins.design.ui.outline', 'Outline'),
+                hint: say('plugins.design.ui.aStrokeAroundEachGlyph', 'A stroke around each glyph'),
                 run: () =>
                   patch?.(
                     designTextStrokePatch({ width: 1, color: OUTLINE_INK }),
@@ -376,8 +387,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               },
               {
                 icon: 'gradient',
-                title: 'Gradient text',
-                hint: 'Fill the letters with a gradient',
+                title: say('plugins.design.ui.gradientText', 'Gradient text'),
+                hint: say('plugins.design.ui.fillTheLettersWithA', 'Fill the letters with a gradient'),
                 run: () => patch?.(gradientText()),
               },
             ],
@@ -385,28 +396,28 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         ]
       : []),
     [
-      'Shadow',
+      say('plugins.design.ui.shadow', 'Shadow'),
       [
         {
           icon: 'shadow',
-          title: 'Drop shadow',
-          hint: 'Add another; they stack',
+          title: say('plugins.design.ui.dropShadow', 'Drop shadow'),
+          hint: say('plugins.design.ui.addAnotherTheyStack', 'Add another; they stack'),
           run: entries ? () => addShadow(false) : undefined,
         },
         {
           icon: 'innerShadow',
-          title: 'Inner shadow',
-          hint: 'Inside the edge',
+          title: say('plugins.design.ui.innerShadow', 'Inner shadow'),
+          hint: say('plugins.design.ui.insideTheEdge', 'Inside the edge'),
           run: entries ? () => addShadow(true) : undefined,
         },
       ],
     ],
     [
-      'Blur',
+      say('plugins.design.ui.blur', 'Blur'),
       [
         {
           icon: 'blur',
-          title: 'Layer blur',
+          title: say('plugins.design.ui.layerBlur', 'Layer blur'),
           run: blur
             ? undefined
             : () =>
@@ -414,7 +425,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         },
         {
           icon: 'blur',
-          title: 'Background glass',
+          title: say('plugins.design.ui.backgroundGlass', 'Background glass'),
           run: blur
             ? undefined
             : () =>
@@ -422,8 +433,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         },
         {
           icon: 'progressiveBlur',
-          title: 'Progressive blur',
-          hint: 'Fades in across the layer',
+          title: say('plugins.design.ui.progressiveBlur', 'Progressive blur'),
+          hint: say('plugins.design.ui.fadesInAcrossTheLayer', 'Fades in across the layer'),
           run: !progressive && canAddDesignProgressiveBlur(tree, layerId)
             ? () =>
                 batch?.(
@@ -439,34 +450,34 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
       ],
     ],
     [
-      'Adjust',
+      say('plugins.design.ui.adjust', 'Adjust'),
       [
         {
           icon: 'filters',
-          title: 'Filters',
-          hint: 'Brightness, contrast, hue and 6 more',
+          title: say('plugins.design.ui.filters', 'Filters'),
+          hint: say('plugins.design.ui.brightnessContrastHueAnd6', 'Brightness, contrast, hue and 6 more'),
           run: filter ? () => open('filters') : undefined,
         },
         {
           icon: 'grade',
-          title: 'Color grading',
-          hint: 'Levels or duotone',
+          title: say('plugins.design.ui.colorGrading', 'Color grading'),
+          hint: say('plugins.design.ui.levelsOrDuotone', 'Levels or duotone'),
           run: grading.add,
         },
       ],
     ],
     [
-      'Clip & mask',
+      say('plugins.design.ui.clipMask', 'Clip & mask'),
       [
         ...(props.onMaskLayer && (layerMask || canUseDesignLayerAsMask(tree, layerId)) ? [{
           icon: layerMask ? 'unmask' as const : 'mask' as const,
-          title: layerMask ? 'Release mask' : 'Use as mask',
+          title: layerMask ? say('plugins.design.ui.releaseMask', 'Release mask') : say('plugins.design.ui.useAsMask', 'Use as mask'),
           run: () => props.onMaskLayer?.(!layerMask),
         }] : []),
         {
           icon: 'clipShape',
-          title: 'Clip',
-          hint: 'Inset or ellipse',
+          title: say('plugins.design.ui.clip', 'Clip'),
+          hint: say('plugins.design.ui.insetOrEllipse', 'Inset or ellipse'),
           run:
             clip.kind === 'none'
               ? () => patch?.(designClipPatch({ kind: 'inset', amount: 8 }))
@@ -474,8 +485,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         },
         {
           icon: 'mask',
-          title: 'Gradient fade',
-          hint: 'An alpha mask',
+          title: say('plugins.design.ui.gradientFade', 'Gradient fade'),
+          hint: say('plugins.design.ui.anAlphaMask', 'An alpha mask'),
           run: maskAvailable ? () => patch?.(designMaskFadePatch(DEFAULT_FADE)) : undefined,
         },
       ],
@@ -502,7 +513,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     if (next) patch?.(next);
   };
   const shadowName = (entry: DesignShadowEntry) =>
-    entry.shadow.inset ? 'Inner shadow' : 'Drop shadow';
+    entry.shadow.inset ? say('plugins.design.ui.innerShadow', 'Inner shadow') : say('plugins.design.ui.dropShadow', 'Drop shadow');
   const gradientFill = designGradientTextOf(styles);
   const stroke = designTextStrokeOf(styles);
   const textShadow = parseDesignShadows(styles['text-shadow'])?.[0];
@@ -511,13 +522,13 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     <>
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>Rotation</span>
+          <span>{say('plugins.design.ui.rotation', 'Rotation')}</span>
           <span className="dce-fx-acts">
             <button
               type="button"
               className="dce-ib"
-              aria-label="Rotate 90°"
-              title="Rotate 90°"
+              aria-label={say('plugins.design.ui.rotate90', 'Rotate 90°')}
+              title={say('plugins.design.ui.rotate90', 'Rotate 90°')}
               disabled={!patch}
               onClick={() => patch?.(designRotationPatch(rotation + 90))}
             >
@@ -526,8 +537,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             <button
               type="button"
               className="dce-ib"
-              aria-label="Flip horizontal"
-              title="Flip horizontal"
+              aria-label={say('plugins.design.ui.flipHorizontal', 'Flip horizontal')}
+              title={say('plugins.design.ui.flipHorizontal', 'Flip horizontal')}
               disabled={!patch}
               onClick={() => flip('x')}
             >
@@ -536,8 +547,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             <button
               type="button"
               className="dce-ib"
-              aria-label="Flip vertical"
-              title="Flip vertical"
+              aria-label={say('plugins.design.ui.flipVertical', 'Flip vertical')}
+              title={say('plugins.design.ui.flipVertical', 'Flip vertical')}
               disabled={!patch}
               onClick={() => flip('y')}
             >
@@ -547,7 +558,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         </div>
         <div className="dce-row2">
           <Slider
-            name="Angle"
+            name={say('plugins.design.ui.angle', 'Angle')}
             value={rotation}
             min={-180}
             max={180}
@@ -560,9 +571,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
 
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>Effects</span>
+          <span>{say('plugins.design.ui.effects', 'Effects')}</span>
           <DesignMenu
-            label="Add effect"
+            label={say('plugins.design.ui.addEffect', 'Add effect')}
             trigger={<DesignIcon name="plus" />}
             triggerClassName="dce-ib"
             menuClassName="dce-fx-add"
@@ -602,7 +613,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         <div className="dce-fx-list">
           {entries ? (
             entries.map((entry, index) => {
-              const name = `${shadowName(entry).toLowerCase()} ${index + 1}`;
+              const name = `${inSentence(shadowName(entry))} ${index + 1}`;
               const replace = (next: DesignShadowEntry) =>
                 writeShadows(
                   entries.map((current, at) => (at === index ? next : current)),
@@ -614,14 +625,14 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                   title={shadowName(entry)}
                   summary={
                     entry.follow
-                      ? 'Follows shape'
+                      ? say('plugins.design.ui.followsShape', 'Follows shape')
                       : label(designShadowPreset(entry.shadow) ?? 'custom')
                   }
                   actions={
                     <>
                       <DesignMenu
-                        label="Shadow"
-                        triggerLabel={`Edit ${name}`}
+                        label={say('plugins.design.ui.shadow', 'Shadow')}
+                        triggerLabel={say('plugins.design.ui.edit', 'Edit {name}', { name })}
                         role="dialog"
                         trigger={<DesignIcon name="sliders" size={14} />}
                         triggerClassName="dce-ib"
@@ -657,7 +668,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           ) : (
             // A shadow list this editor cannot read stays editable as written.
             <Field
-              lead="Shadow"
+              lead={say('plugins.design.ui.shadow', 'Shadow')}
               value={styles['box-shadow'] ?? ''}
               {...(patch
                 ? {
@@ -670,7 +681,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           {blur ? (
             <EffectRow
               icon="blur"
-              title={blur.mode === 'glass' ? 'Background glass' : 'Layer blur'}
+              title={blur.mode === 'glass' ? say('plugins.design.ui.backgroundGlass', 'Background glass') : say('plugins.design.ui.layerBlur', 'Layer blur')}
               summary={blur.amount}
               actions={
                 <RemoveButton
@@ -684,19 +695,19 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               }
             >
               <Segmented
-                name="Blur type"
+                name={say('plugins.design.ui.blurType', 'Blur type')}
                 value={blur.mode}
                 disabled={!patch}
                 options={[
-                  ['glass', 'Background glass'],
-                  ['layer', 'Layer blur'],
+                  ['glass', say('plugins.design.ui.backgroundGlass', 'Background glass')],
+                  ['layer', say('plugins.design.ui.layerBlur', 'Layer blur')],
                 ]}
                 onPick={(mode) =>
                   patch?.(designBlurPatch(styles, { ...blur, mode }))
                 }
               />
               <Slider
-                name="Amount"
+                name={say('plugins.design.ui.amount', 'Amount')}
                 unit="px"
                 value={blur.amount}
                 min={0}
@@ -711,12 +722,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           {progressive ? (
             <EffectRow
               icon="progressiveBlur"
-              title="Progressive blur"
+              title={say('plugins.design.ui.progressiveBlur', 'Progressive blur')}
               summary={`${progressive.fade.angle}° · ${progressive.fade.from}→${progressive.fade.to}%`}
               actions={
                 <>
                   {props.onFocusGradient ? (
-                    <button type="button" className="dce-ib" aria-label="Progressive blur canvas handles" title="Progressive blur canvas handles"
+                    <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.progressiveBlurCanvasHandles', 'Progressive blur canvas handles')} title={say('plugins.design.ui.progressiveBlurCanvasHandles', 'Progressive blur canvas handles')}
                       onClick={() => props.onFocusGradient?.('progressive')}><DesignIcon name="gradient" size={14} /></button>
                   ) : null}
                   <RemoveButton name="progressive blur"
@@ -735,17 +746,17 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 return (
                   <>
                     <Segmented
-                      name="Progressive blur type"
+                      name={say('plugins.design.ui.progressiveBlurType', 'Progressive blur type')}
                       value={progressive.mode}
                       disabled={!batch}
                       options={[
-                        ['layer', 'Layer blur'],
-                        ['glass', 'Background glass'],
+                        ['layer', say('plugins.design.ui.layerBlur', 'Layer blur')],
+                        ['glass', say('plugins.design.ui.backgroundGlass', 'Background glass')],
                       ]}
                       onPick={(mode) => set({ mode })}
                     />
                     <Slider
-                      name="Amount"
+                      name={say('plugins.design.ui.amount', 'Amount')}
                       unit="px"
                       value={progressive.amount}
                       min={0}
@@ -754,9 +765,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                       onCommit={(amount) => set({ amount })}
                     />
                     <div className="dce-fx-line">
-                      <span>Angle</span>
+                      <span>{say('plugins.design.ui.angle', 'Angle')}</span>
                       {numberField(
-                        'Blur fade angle',
+                        say('plugins.design.ui.blurFadeAngle', 'Blur fade angle'),
                         progressive.fade.angle,
                         batch
                           ? (angle) =>
@@ -766,7 +777,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                       )}
                     </div>
                     <Slider
-                      name="Clear until"
+                      name={say('plugins.design.ui.clearUntil', 'Clear until')}
                       unit="%"
                       value={progressive.fade.from}
                       min={0}
@@ -777,7 +788,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                       }
                     />
                     <Slider
-                      name="Full at"
+                      name={say('plugins.design.ui.fullAt', 'Full at')}
                       unit="%"
                       value={progressive.fade.to}
                       min={0}
@@ -795,13 +806,13 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           {filter && showFilters ? (
             <EffectRow
               icon="filters"
-              title="Filters"
-              summary={adjusted.length ? `${adjusted.length} adjusted` : 'None'}
+              title={say('plugins.design.ui.filters', 'Filters')}
+              summary={adjusted.length ? say('plugins.design.ui.adjusted', '{count} adjusted', { count: adjusted.length }) : say('plugins.design.ui.none', 'None')}
               actions={
                 <>
                   <DesignMenu
-                    label="Filters"
-                    triggerLabel="Edit filters"
+                    label={say('plugins.design.ui.filters', 'Filters')}
+                    triggerLabel={say('plugins.design.ui.editFilters', 'Edit filters')}
                     role="dialog"
                     trigger={<DesignIcon name="sliders" size={14} />}
                     triggerClassName="dce-ib"
@@ -811,7 +822,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                   >
                     {(close) => (
                       <div className="dce-fx-pop">
-                        <DialogHead title="Filters" onClose={close}>
+                        <DialogHead title={say('plugins.design.ui.filters', 'Filters')} onClose={close}>
                           <button
                             type="button"
                             className="dce-fx-link"
@@ -828,7 +839,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                               })
                             }
                           >
-                            Reset
+                            {say('plugins.design.ui.reset2', 'Reset')}
                           </button>
                         </DialogHead>
                         {DESIGN_FILTER_ADJUSTMENTS.map((adjustment) => (
@@ -889,7 +900,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           />
           {!filter ? (
             <Field
-              lead="Filter"
+              lead={say('plugins.design.ui.filter', 'Filter')}
               value={styles.filter ?? ''}
               {...(patch
                 ? {
@@ -905,16 +916,16 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
       {showClip ? (
         <section className="dce-sec">
           <div className="dce-sh">
-            <span>Clip &amp; mask</span>
+            <span>{say('plugins.design.ui.clipMask', 'Clip & mask')}</span>
             {fade && props.onFocusGradient ? (
-              <button type="button" className="dce-ib" aria-label="Gradient mask canvas handles" title="Gradient mask canvas handles"
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.gradientMaskCanvasHandles', 'Gradient mask canvas handles')} title={say('plugins.design.ui.gradientMaskCanvasHandles', 'Gradient mask canvas handles')}
                 onClick={() => props.onFocusGradient?.('mask')}><DesignIcon name="gradient" size={14} /></button>
             ) : null}
           </div>
           {layerMask ? (
             <div className="dce-fx-stack">
-              <span>Masked by</span>
-              <DesignMenu label="Masked by" triggerLabel={`Masked by ${nameOf(layerId)}`} menuClassName="dce-fx-blends" triggerClassName="dce-f dce-fx-select"
+              <span>{say('plugins.design.ui.maskedBy', 'Masked by')}</span>
+              <DesignMenu label={say('plugins.design.ui.maskedBy', 'Masked by')} triggerLabel={say('plugins.design.ui.maskedBy2', 'Masked by {value}', { value: nameOf(layerId) })} menuClassName="dce-fx-blends" triggerClassName="dce-f dce-fx-select"
                 disabled={!props.onMaskLayer || maskSources.length < 2}
                 trigger={<><DesignIcon name="mask" size={14} /><span className="v">{nameOf(layerId)}</span><DesignIcon name="chevD" size={12} /></>}>
                 {(close) => maskSources.map((id) => (
@@ -925,25 +936,25 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                   </button>
                 ))}
               </DesignMenu>
-              <Segmented name="Layer mask mode" value={layerMask.mode} disabled={!batch}
-                options={ [['alpha', 'Alpha'], ['luminance', 'Luminance']] }
+              <Segmented name={say('plugins.design.ui.layerMaskMode', 'Layer mask mode')} value={layerMask.mode} disabled={!batch}
+                options={ [['alpha', say('plugins.design.ui.alpha', 'Alpha')], ['luminance', say('plugins.design.ui.luminance', 'Luminance')]] }
                 onPick={mode => batch?.(setDesignMaskMode(tree, layerId, mode))} />
               <div className="dce-fx-line">
-                <span className="x"><span>Masks {nameOf(layerMask.targetId)}</span></span>
-                {props.onMaskLayer ? <button type="button" className="dce-btn ghost" onClick={() => props.onMaskLayer?.(false)}>Release mask</button> : null}
+                <span className="x"><span>{say('plugins.design.ui.masks', 'Masks {value}', { value: nameOf(layerMask.targetId) })}</span></span>
+                {props.onMaskLayer ? <button type="button" className="dce-btn ghost" onClick={() => props.onMaskLayer?.(false)}>{say('plugins.design.ui.releaseMask', 'Release mask')}</button> : null}
               </div>
             </div>
           ) : null}
           <div className="dce-fx-stack">
-            <span>Clip</span>
+            <span>{say('plugins.design.ui.clip', 'Clip')}</span>
             <Segmented
-              name="Clip"
+              name={say('plugins.design.ui.clip', 'Clip')}
               value={clip.kind === 'other' ? undefined : clip.kind}
               disabled={!patch}
               options={[
-                ['none', 'None'],
-                ['inset', 'Inset'],
-                ['ellipse', 'Ellipse'],
+                ['none', say('plugins.design.ui.none', 'None')],
+                ['inset', say('plugins.design.ui.inset', 'Inset')],
+                ['ellipse', say('plugins.design.ui.ellipse', 'Ellipse')],
               ]}
               onPick={(kind) =>
                 patch?.(
@@ -956,7 +967,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           </div>
           {clip.kind === 'inset' ? (
             <Slider
-              name="Inset"
+              name={say('plugins.design.ui.inset', 'Inset')}
               unit="%"
               value={clip.amount}
               min={0}
@@ -968,14 +979,14 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             />
           ) : null}
           <div className="dce-fx-stack">
-            <span>Alpha mask</span>
+            <span>{say('plugins.design.ui.alphaMask', 'Alpha mask')}</span>
             <Segmented
-              name="Alpha mask"
+              name={say('plugins.design.ui.alphaMask', 'Alpha mask')}
               value={fade ? 'fade' : 'none'}
               disabled={!patch || (!maskAvailable && !fade)}
               options={[
-                ['none', 'None'],
-                ['fade', 'Gradient fade'],
+                ['none', say('plugins.design.ui.none', 'None')],
+                ['fade', say('plugins.design.ui.gradientFade', 'Gradient fade')],
               ]}
               onPick={(kind) =>
                 patch?.(
@@ -987,9 +998,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           {fade ? (
             <>
               <div className="dce-fx-stack">
-                <span>Fades toward</span>
+                <span>{say('plugins.design.ui.fadesToward', 'Fades toward')}</span>
                 <Segmented
-                  name="Fade direction"
+                  name={say('plugins.design.ui.fadeDirection', 'Fade direction')}
                   value={
                     DESIGN_FADE_DIRECTIONS.find(
                       ([, angle]) => angle === fade.angle,
@@ -1012,9 +1023,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 />
               </div>
               <div className="dce-fx-line">
-                <span>Angle</span>
+                <span>{say('plugins.design.ui.angle', 'Angle')}</span>
                 {numberField(
-                  'Fade angle',
+                  say('plugins.design.ui.fadeAngle', 'Fade angle'),
                   fade.angle,
                   patch
                     ? (angle) => patch(designMaskFadePatch({ ...fade, angle }))
@@ -1023,7 +1034,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 )}
               </div>
               <Slider
-                name="Starts"
+                name={say('plugins.design.ui.starts', 'Starts')}
                 unit="%"
                 value={fade.from}
                 min={0}
@@ -1034,7 +1045,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 }
               />
               <Slider
-                name="Clear at"
+                name={say('plugins.design.ui.clearAt', 'Clear at')}
                 unit="%"
                 value={fade.to}
                 min={0}
@@ -1051,15 +1062,15 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         <>
         <section className="dce-sec">
           <div className="dce-sh">
-            <span>Text fill</span>
+            <span>{say('plugins.design.ui.textFill', 'Text fill')}</span>
           </div>
           <Segmented
-            name="Text fill"
+            name={say('plugins.design.ui.textFill', 'Text fill')}
             value={gradientFill ? 'gradient' : 'solid'}
             disabled={!patch}
             options={[
-              ['solid', 'Solid'],
-              ['gradient', 'Gradient'],
+              ['solid', say('plugins.design.ui.solid', 'Solid')],
+              ['gradient', say('plugins.design.ui.gradient', 'Gradient')],
             ]}
             onPick={(fill) =>
               patch?.(
@@ -1072,16 +1083,16 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         </section>
         <section className="dce-sec">
           <div className="dce-sh">
-            <span>Text effects</span>
+            <span>{say('plugins.design.ui.textEffects', 'Text effects')}</span>
           </div>
           <div className="dce-fx-list">
             <EffectRow
               icon="textOutline"
-              title="Outline"
-              summary={stroke ? `${stroke.width} px` : 'Off'}
+              title={say('plugins.design.ui.outline', 'Outline')}
+              summary={stroke ? `${stroke.width} px` : say('plugins.design.ui.off', 'Off')}
               actions={
                 <DesignSwitch
-                  name="Outline"
+                  name={say('plugins.design.ui.outline', 'Outline')}
                   on={stroke !== undefined}
                   disabled={!patch}
                   onFlip={() =>
@@ -1097,7 +1108,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               {stroke ? (
                 <>
                   <Slider
-                    name="Width"
+                    name={say('plugins.design.ui.width', 'Width')}
                     unit="px"
                     value={stroke.width}
                     min={0}
@@ -1113,7 +1124,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     }
                   />
                   <ColorAlpha
-                    name="Outline"
+                    name={say('plugins.design.ui.outline', 'Outline')}
                     value={stroke.color}
                     tokens={tokens}
                     onChange={
@@ -1128,15 +1139,15 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             </EffectRow>
             <EffectRow
               icon="textShadow"
-              title="Text shadow"
+              title={say('plugins.design.ui.textShadow', 'Text shadow')}
               summary={
                 textShadow
                   ? label(designShadowPreset(textShadow) ?? 'soft')
-                  : 'Off'
+                  : say('plugins.design.ui.off', 'Off')
               }
               actions={
                 <DesignSwitch
-                  name="Text shadow"
+                  name={say('plugins.design.ui.textShadow', 'Text shadow')}
                   on={textShadow !== undefined}
                   disabled={!patch}
                   onFlip={() =>
@@ -1155,10 +1166,10 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     {(['x', 'y', 'blur'] as const).map((key) => (
                       <label key={key} className="dce-fx-cell">
                         <span>
-                          {key === 'blur' ? 'Blur' : key.toUpperCase()}
+                          {key === 'blur' ? say('plugins.design.ui.blur', 'Blur') : key.toUpperCase()}
                         </span>
                         {numberField(
-                          `Text shadow ${key}`,
+                          say('plugins.design.ui.textShadow2', 'Text shadow {key}', { key }),
                           textShadow[key],
                           patch
                             ? (next) =>
@@ -1181,7 +1192,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     ))}
                   </div>
                   <ColorAlpha
-                    name="Text shadow"
+                    name={say('plugins.design.ui.textShadow', 'Text shadow')}
                     value={textShadow.color}
                     tokens={tokens}
                     onChange={
@@ -1205,12 +1216,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
 
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>Blend</span>
+          <span>{say('plugins.design.ui.blend', 'Blend')}</span>
         </div>
         <div className="dce-row2">
           <DesignMenu
-            label="Blend modes"
-            triggerLabel="Blend mode"
+            label={say('plugins.design.ui.blendModes', 'Blend modes')}
+            triggerLabel={say('plugins.design.ui.blendMode', 'Blend mode')}
             align="start"
             menuClassName="dce-fx-blends"
             disabled={!patch}

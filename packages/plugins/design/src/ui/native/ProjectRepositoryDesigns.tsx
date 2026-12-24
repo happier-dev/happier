@@ -7,6 +7,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoRef } from '../../actions/designRepoContracts.js';
 import { designActionFailureWords, failureText, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
+import { say } from '../designText.js';
 
 type RepoWork = z.infer<typeof DesignRepoListResultSchema>['works'][number];
 type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null }>;
@@ -65,27 +66,27 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
   const renderWork = useCallback((work: RepoWork) => (
     <Item title={work.title} subtitle={work.ref.path} identifier="subtitle"
       icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
-      <Badge tone="neutral">In repo</Badge>
+      <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>
     </Item>
   ), [onOpen]);
 
   return (
-    <ItemGroup title={`In repository (${DESIGN_REPO_DIRECTORY})`}>
+    <ItemGroup title={say('plugins.design.ui.inRepository2', 'In repository ({DESIGN_REPO_DIRECTORY})', { DESIGN_REPO_DIRECTORY })}>
       {catalog?.rows.length ? (
         <List
-          accessibilityLabel="Repository designs"
+          accessibilityLabel={say('plugins.design.ui.repositoryDesigns', 'Repository designs')}
           items={catalog.rows}
           keyForItem={repoWorkKey}
           renderItem={renderWork}
         />
       ) : null}
       {catalog?.error !== undefined ? (
-        <ErrorState layout="line" title="Repository designs could not be listed" description={catalog.error ?? undefined} onRetry={refresh} />
+        <ErrorState layout="line" title={say('plugins.design.ui.repositoryDesignsCouldNotBe', 'Repository designs could not be listed')} description={catalog.error ?? undefined} onRetry={refresh} />
       ) : catalog === undefined ? (
-        <LoadingState layout="line" title="Loading repository designs" />
+        <LoadingState layout="line" title={say('plugins.design.ui.loadingRepositoryDesigns', 'Loading repository designs')} />
       ) : catalog.rows.length === 0 ? (
-        <EmptyState layout="line" title="No designs in this checkout"
-          description="To keep one here, open it and choose Save a copy to a repository in the menu beside its name." />
+        <EmptyState layout="line" title={say('plugins.design.ui.noDesignsInThisCheckout', 'No designs in this checkout')}
+          description={say('plugins.design.ui.toKeepOneHereOpen', 'To keep one here, open it and choose Save a copy to a repository in the menu beside its name.')} />
       ) : null}
     </ItemGroup>
   );

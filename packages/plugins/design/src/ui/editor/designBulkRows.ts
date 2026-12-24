@@ -9,6 +9,7 @@ import type {
   DesignParameterV1,
   DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
+import { say } from '../designText.js';
 
 /** A parameter value as `template/apply` takes it (the owner's JSON input). */
 export type DesignParameterValue = Parameters<typeof applyDesignParameters>[2]['rows'][number]['values'][string];
@@ -64,7 +65,7 @@ function parseCsv(text: string): string[][] {
       field += char;
     }
   }
-  if (quoted) throw new Error('A quoted value is never closed.');
+  if (quoted) throw new Error(say('plugins.design.ui.aQuotedValueIsNever', 'A quoted value is never closed.'));
   if (usedQuotes || fieldStart < text.length || row.length) {
     finishField(text.length);
     rows.push(row);
@@ -82,17 +83,17 @@ export function parseDesignBulkRows(
   name: string,
 ): DesignBulkSource {
   const trimmed = text.trim();
-  if (!trimmed) throw new Error('There are no rows to use.');
+  if (!trimmed) throw new Error(say('plugins.design.ui.thereAreNoRowsTo', 'There are no rows to use.'));
   if (trimmed.startsWith('[')) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      throw new Error('The JSON could not be read.');
+      throw new Error(say('plugins.design.ui.theJsonCouldNotBe', 'The JSON could not be read.'));
     }
     if (!Array.isArray(parsed) || !parsed.every(isRecord))
-      throw new Error('Use a JSON list of objects, one per row.');
-    if (!parsed.length) throw new Error('There are no rows to use.');
+      throw new Error(say('plugins.design.ui.useAJsonListOf', 'Use a JSON list of objects, one per row.'));
+    if (!parsed.length) throw new Error(say('plugins.design.ui.thereAreNoRowsTo', 'There are no rows to use.'));
     const columns = [
       ...new Set(parsed.flatMap((record) => Object.keys(record))),
     ];
@@ -101,15 +102,15 @@ export function parseDesignBulkRows(
   const [header, ...body] = parseCsv(trimmed);
   const columns = header!.map((column) => column.trim());
   if (columns.some((column) => !column))
-    throw new Error('Every column needs a name in the first row.');
+    throw new Error(say('plugins.design.ui.everyColumnNeedsAName', 'Every column needs a name in the first row.'));
   if (new Set(columns).size !== columns.length)
-    throw new Error('Two columns share a name in the first row.');
+    throw new Error(say('plugins.design.ui.twoColumnsShareAName', 'Two columns share a name in the first row.'));
   if (!body.length)
-    throw new Error('There are no rows under the column names.');
+    throw new Error(say('plugins.design.ui.thereAreNoRowsUnder', 'There are no rows under the column names.'));
   const records = body.map((cells, index) => {
     if (cells.length > columns.length)
       throw new Error(
-        `Row ${index + 1} has more values than there are columns.`,
+        say('plugins.design.ui.rowHasMoreValuesThan', 'Row {value} has more values than there are columns.', { value: index + 1 }),
       );
     return Object.fromEntries(
       cells.map((cell, column) => [columns[column]!, cell]),

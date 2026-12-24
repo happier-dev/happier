@@ -16,6 +16,7 @@ import { DesignIcon } from './editor/designIcons.js';
 import { designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { failureText, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { say } from './designText.js';
 
 type ExecuteAction = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 type FeedbackTarget = Readonly<{ frameId: string; nodeId: string }>;
@@ -36,7 +37,7 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 }>, options: { signal: AbortSignal }) {
   const { serverId, sessionId, title, work, target, note } = feedback;
   const frame = work.frames[target.frameId];
-  const location = frame ? designLayerName(frame, target.nodeId) : 'Canvas';
+  const location = frame ? designLayerName(frame, target.nodeId) : say('plugins.design.ui.canvas', 'Canvas');
   return readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
     v: 1,
     ...(sessionId
@@ -96,7 +97,7 @@ export function DesignFeedbackSheet(props: Readonly<{
   const rootId = frame?.layerTree.roots[0];
   if (!subject || !frame || !rootId) return null;
   const target = designCanvasNodeRef(subject.work, subject, { frameId: subject.frameId, nodeId: rootId });
-  const where = subject.title.trim() || 'Design';
+  const where = subject.title.trim() || say('plugin.design.name', 'Design');
   const close = () => { setPosted(undefined); props.onClose(); };
   async function tell(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
     const note = designCommentInputText(draft).trim();
@@ -107,7 +108,7 @@ export function DesignFeedbackSheet(props: Readonly<{
       return { accepted: handoff.delivered && handoff.sendResult !== undefined, handoff };
     } catch (error) {
       return { accepted: false, handoff: { delivered: false,
-        outcome: await failureText(error, 'The feedback was not sent.', props.presentFailure, signal) } };
+        outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };
     }
   }
   async function comment(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
@@ -117,20 +118,20 @@ export function DesignFeedbackSheet(props: Readonly<{
       if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(target, draft, null, target.ref.serverId) };
       const result = await postDesignComment(props.executeAction, prepared.current.action, null, { signal });
       if (result.kind === 'approval') {
-        setPosted({ tone: 'waiting', text: 'Approve the request to post this comment.' });
+        setPosted({ tone: 'waiting', text: say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.') });
         return { accepted: false };
       }
       prepared.current = undefined;
       close();
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {
-      setPosted({ tone: 'failed', text: await failureText(error, 'The comment was not posted.', props.presentFailure, signal) });
+      setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'), props.presentFailure, signal) });
       return { accepted: false };
     }
   }
   return (
     <PluginUiProvider hostApi={props.presentation.hostApi} context={props.presentation.surface}>
-      <FlowSheet open onOpenChange={open => { if (!open) close(); }} title={`Feedback on ${where}`}>
+      <FlowSheet open onOpenChange={open => { if (!open) close(); }} title={say('plugins.design.ui.feedbackOn', 'Feedback on {where}', { where })}>
         <div className="dce">
           <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
           <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment

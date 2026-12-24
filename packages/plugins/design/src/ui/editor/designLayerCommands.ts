@@ -18,6 +18,7 @@ import {
   type DesignDistribution,
 } from '../../render/designGestureGeometry.js';
 import { designMaskGradientCss, designMaskGradientStyles } from '../../render/designGradients.js';
+import { say } from '../designText.js';
 
 /** Where an image goes: into `parentId` (the frame root when absent), or in place of image layer `replace` (`set_asset`). */
 export type DesignLayerInsertTarget = Readonly<{ frameId: string; parentId?: string | null; replace?: string }>;
@@ -268,7 +269,7 @@ const SHAPES: Readonly<Record<Exclude<DesignShapeKind, DesignVectorKind>, Readon
   rectangle: { name: 'Rectangle', tag: 'div', styles: { width: '160px', height: '100px', 'border-radius': '12px', background: '#D9D9DE' } },
   ellipse: { name: 'Ellipse', tag: 'div', styles: { width: '96px', height: '96px', 'border-radius': '9999px', background: '#D9D9DE' } },
   button: {
-    name: 'Button', tag: 'button', label: 'Button',
+    name: 'Button', tag: 'button', label: say('plugins.design.ui.button', 'Button'),
     styles: {
       display: 'inline-flex', 'align-items': 'center', 'justify-content': 'center', gap: '8px', height: '40px', padding: '0 16px',
       border: '0', 'border-radius': '10px', background: '#1C1C1E', color: '#FFFFFF', 'font-size': '15px', 'line-height': '20px',
@@ -479,7 +480,7 @@ export function readDesignLayerClipboard(data: DataTransfer, assets: readonly st
     const tree = DesignLayerTreeV1Schema.parse(JSON.parse(copied));
     const assetSet = new Set(assets);
     if (Object.values(tree.nodes).some(layer => layer.kind === 'element' && layer.assetId && !assetSet.has(layer.assetId))) {
-      throw new Error('The copied layers use images that are outside this Design Work.');
+      throw new Error(say('plugins.design.ui.theCopiedLayersUseImages', 'The copied layers use images that are outside this Design Work.'));
     }
     return remapDesignLayerCopy(tree, () => crypto.randomUUID());
   }
@@ -491,7 +492,7 @@ export function readDesignLayerClipboard(data: DataTransfer, assets: readonly st
       const node = tree.nodes[id]!;
       return node.kind === 'element' || node.text.trim();
     })) return { layerTree: tree };
-    throw new Error('Paste a supported layer, HTML fragment, or SVG.');
+    throw new Error(say('plugins.design.ui.pasteASupportedLayerHtml', 'Paste a supported layer, HTML fragment, or SVG.'));
   }
   if (!text) return;
   const id = crypto.randomUUID();

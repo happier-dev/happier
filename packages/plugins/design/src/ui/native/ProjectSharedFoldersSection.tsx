@@ -7,6 +7,7 @@ import type { PluginUiActionResultFor, PluginUiHostApi } from '@happier-dev/plug
 
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import { errorText } from './designNativeActions.js';
+import { say } from '../designText.js';
 
 type Folder = PluginUiActionResultFor<typeof folderActions.list>['folders'][number];
 type Artifacts = PluginUiActionResultFor<'artifact.list'>;
@@ -43,7 +44,7 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
       })
       .catch((error: unknown) => {
         if (!request.signal.aborted) setFolders({ folders: [], pending: false,
-          issue: errorText(error, 'Shared folders could not be listed.') });
+          issue: errorText(error, say('plugins.design.ui.sharedFoldersCouldNotBe', 'Shared folders could not be listed.')) });
       });
     return () => request.abort();
   }, [active, attempt, hostApi, projectKey]);
@@ -59,7 +60,7 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
       })
       .catch((error: unknown) => {
         if (!request.signal.aborted) setArtifacts({ folderId: selected, pending: false,
-          issue: errorText(error, 'The folder’s Artifacts could not be listed.') });
+          issue: errorText(error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.')) });
       });
     return () => request.abort();
   }, [active, artifactAttempt, hostApi, selected]);
@@ -84,12 +85,12 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
     } catch (error) {
       if (signal.aborted) return;
       setArtifacts(previous => previous?.folderId === folderId ? { ...previous, pending: false,
-        issue: errorText(error, 'The folder’s Artifacts could not be listed.') } : previous);
+        issue: errorText(error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.')) } : previous);
     }
   };
   const openResource = useCallback((resource: Parameters<PluginUiHostApi['openResource']>[0]) => {
     setIssue(undefined);
-    void hostApi.openResource(resource).catch((error: unknown) => setIssue(errorText(error, 'The item could not be opened.')));
+    void hostApi.openResource(resource).catch((error: unknown) => setIssue(errorText(error, say('plugins.design.ui.theItemCouldNotBe', 'The item could not be opened.'))));
   }, [hostApi]);
   const renderFolder = useCallback((folder: Folder) => {
     const audience = folder.summary?.audience.map(row => row.principal.kind === 'group'
@@ -99,7 +100,7 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
     return <Item title={folder.name} subtitle={subtitle} showChevron onPress={() => setSelected(folder.id)} />;
   }, [groupNames]);
   const renderArtifact = useCallback((artifact: Artifacts['items'][number]) => (
-    <Item title={typeof artifact.header.title === 'string' ? artifact.header.title : 'Untitled Artifact'} showChevron
+    <Item title={typeof artifact.header.title === 'string' ? artifact.header.title : say('plugins.design.ui.untitledArtifact', 'Untitled Artifact')} showChevron
       onPress={() => artifact.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1
         ? onOpenWork(artifact.artifactId)
         : openResource({ kind: 'artifact', artifactId: artifact.artifactId })} />
@@ -108,21 +109,21 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
   const current = artifacts?.folderId === selected ? artifacts : undefined;
 
   return <Stack gap="small">
-    <ItemGroup title="Shared folders" action={<Button title="New shared folder" size="small" variant="plain" onPress={() => setCreating(true)} />}>
-      <List accessibilityLabel="Shared folders" items={folders.folders} keyForItem={folderKey} renderItem={renderFolder} />
-      {folders.issue ? <ErrorState layout="line" title="Shared folders could not be listed" description={folders.issue} onRetry={reload} />
-        : folders.pending ? <LoadingState layout="line" title="Loading shared folders" />
-          : folders.folders.length === 0 ? <EmptyState layout="line" title="No shared folders yet" /> : null}
+    <ItemGroup title={say('plugins.design.ui.sharedFolders', 'Shared folders')} action={<Button title={say('plugins.design.ui.newSharedFolder', 'New shared folder')} size="small" variant="plain" onPress={() => setCreating(true)} />}>
+      <List accessibilityLabel={say('plugins.design.ui.sharedFolders', 'Shared folders')} items={folders.folders} keyForItem={folderKey} renderItem={renderFolder} />
+      {folders.issue ? <ErrorState layout="line" title={say('plugins.design.ui.sharedFoldersCouldNotBeListed', 'Shared folders could not be listed')} description={folders.issue} onRetry={reload} />
+        : folders.pending ? <LoadingState layout="line" title={say('plugins.design.ui.loadingSharedFolders', 'Loading shared folders')} />
+          : folders.folders.length === 0 ? <EmptyState layout="line" title={say('plugins.design.ui.noSharedFoldersYet', 'No shared folders yet')} /> : null}
     </ItemGroup>
-    {folder ? <ItemGroup title={folder.name} action={<Button title="Share" size="small" variant="plain"
+    {folder ? <ItemGroup title={folder.name} action={<Button title={say('plugins.design.ui.share', 'Share')} size="small" variant="plain"
       onPress={() => openResource({ kind: 'artifact_shared_folder', presentation: 'share', folder: { id: folder.id, name: folder.name } })} />}>
       {current?.page ? <>
-        <List accessibilityLabel="Folder Artifacts" items={current.page.items} keyForItem={artifactKey} renderItem={renderArtifact} />
-        {current.page.items.length === 0 ? <EmptyState layout="line" title="No Artifacts in this folder" /> : null}
-        {current.page.nextCursor ? <Button title="Show more" size="small" variant="plain" busy={current.pending} disabled={current.pending} onPress={() => void loadMore()} /> : null}
-        {current.page.sharedFolder?.coverage === 'partial' ? <Text variant="meta" tone="secondary" value="Some Artifacts could not be listed." /> : null}
-      </> : current?.issue ? null : <LoadingState layout="line" title="Loading Artifacts" />}
-      {current?.issue ? <ErrorState layout="line" title="The folder’s Artifacts could not be listed" description={current.issue} onRetry={reloadArtifacts} /> : null}
+        <List accessibilityLabel={say('plugins.design.ui.folderArtifacts', 'Folder Artifacts')} items={current.page.items} keyForItem={artifactKey} renderItem={renderArtifact} />
+        {current.page.items.length === 0 ? <EmptyState layout="line" title={say('plugins.design.ui.noArtifactsInThisFolder', 'No Artifacts in this folder')} /> : null}
+        {current.page.nextCursor ? <Button title={say('plugins.design.ui.showMore', 'Show more')} size="small" variant="plain" busy={current.pending} disabled={current.pending} onPress={() => void loadMore()} /> : null}
+        {current.page.sharedFolder?.coverage === 'partial' ? <Text variant="meta" tone="secondary" value={say('plugins.design.ui.someArtifactsCouldNotBe', 'Some Artifacts could not be listed.')} /> : null}
+      </> : current?.issue ? null : <LoadingState layout="line" title={say('plugins.design.ui.loadingArtifacts', 'Loading Artifacts')} />}
+      {current?.issue ? <ErrorState layout="line" title={say('plugins.design.ui.theFoldersArtifactsCouldNotBe', 'The folder’s Artifacts could not be listed')} description={current.issue} onRetry={reloadArtifacts} /> : null}
     </ItemGroup> : null}
     {issue ? <Text variant="meta" tone="danger" value={issue} /> : null}
     {creating ? <DesignCreateFolderSheet onClose={() => setCreating(false)} onCreate={create} /> : null}

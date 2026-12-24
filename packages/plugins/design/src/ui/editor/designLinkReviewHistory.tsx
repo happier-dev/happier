@@ -5,8 +5,9 @@ import type { DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectDesignCommentParts } from '../../actions/designCommentActions.js';
 import { formatDesignTime } from '../designIntlCache.js';
 import type { DesignCommentThread } from './designCollaboration.js';
+import { say, sayCount } from '../designText.js';
 
-const GUEST_RELATION = 'Guest (unverified)';
+const GUEST_RELATION = say('plugins.design.ui.guestUnverified', 'Guest (unverified)');
 
 export type HistoricalReviewMessageInput = Readonly<{
     id: string;
@@ -63,14 +64,14 @@ export function projectHistoricalLinkReviewMessages(
         id: `link-history:${discussionId}:${rootId}`,
         frameId: '',
         nodeId: '',
-        where: 'Previous link',
+        where: say('plugins.design.ui.previousLink', 'Previous link'),
         resolved: true,
         parent: null,
         messages: threadMessages.map(message => {
             const isGuest = message.producer?.kind === 'public_share_guest';
-            const name = message.content?.publicReview?.name ?? (isGuest ? 'Guest' : 'Owner');
+            const name = message.content?.publicReview?.name ?? (isGuest ? say('plugins.design.ui.guest', 'Guest') : say('plugins.design.ui.owner', 'Owner'));
             const text = projectDesignCommentParts(message.content?.parts ?? []).map(part => part.text).join('')
-                || (isGuest ? 'Unreadable guest comment' : 'Unreadable reply');
+                || (isGuest ? say('plugins.design.ui.unreadableGuestComment', 'Unreadable guest comment') : say('plugins.design.ui.unreadableReply', 'Unreadable reply'));
             return {
                 id: message.id,
                 text,
@@ -79,7 +80,7 @@ export function projectHistoricalLinkReviewMessages(
                     initials: initialsOf(name),
                     color: 'var(--dce-accent)',
                     agent: false,
-                    relation: isGuest ? GUEST_RELATION : 'Owner',
+                    relation: isGuest ? GUEST_RELATION : say('plugins.design.ui.owner', 'Owner'),
                 },
                 at: formatDesignTime(message.createdAt),
             };
@@ -198,9 +199,9 @@ export function DesignPreviousLinkReviews(props: Readonly<{
     if (totalThreads === 0 && !props.loading && !props.hasMore && !props.error) return null;
 
     return (
-        <section className="dce-prev-links" aria-label="Previous link reviews">
+        <section className="dce-prev-links" aria-label={say('plugins.design.ui.previousLinkReviews', 'Previous link reviews')}>
             <div className="dce-cmh" role="presentation">
-                Previous link reviews{totalThreads > 0 ? ` (${totalThreads})` : ''}
+                {say('plugins.design.ui.previousLinkReviews', 'Previous link reviews')}{totalThreads > 0 ? ` (${totalThreads})` : ''}
             </div>
             {props.error ? <div className="dce-empty">{props.error}</div> : null}
             {props.entries.flatMap(entry => entry.threads.map(thread => {
@@ -229,7 +230,7 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                                 <span className="p">{first.text}</span>
                                 <span className="f">
                                     {thread.where}
-                                    {replyCount > 0 ? <><i>·</i>{replyCount} {replyCount === 1 ? 'reply' : 'replies'}</> : null}
+                                    {replyCount > 0 ? <><i>·</i>{sayCount(replyCount, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}
                                 </span>
                             </span>
                         </button>
@@ -253,10 +254,10 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                     </div>
                 );
             }))}
-            {props.loading ? <div className="dce-empty">Loading previous link reviews…</div> : null}
+            {props.loading ? <div className="dce-empty">{say('plugins.design.ui.loadingPreviousLinkReviews', 'Loading previous link reviews…')}</div> : null}
             {!props.loading && props.hasMore && props.onLoadMore ? (
                 <button type="button" className="dce-btn ghost" onClick={props.onLoadMore}>
-                    Load older link reviews
+                    {say('plugins.design.ui.loadOlderLinkReviews', 'Load older link reviews')}
                 </button>
             ) : null}
         </section>

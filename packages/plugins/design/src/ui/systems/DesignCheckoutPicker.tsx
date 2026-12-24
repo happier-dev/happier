@@ -6,6 +6,7 @@ import { failureText, type PresentDesignFailure } from '../designMessages.js';
 import { designProjectLabel, readDesignProjectRows } from '../designProjects.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import { say } from '../designText.js';
 
 export type DesignCheckout = Readonly<{ projectKey: string; workspace: WorkspaceAddressV1 }>;
 export type DesignCheckoutChoice = Readonly<{ label: string; checkout: DesignCheckout }>;
@@ -32,16 +33,16 @@ export function DesignCheckoutPicker({ executeAction, serverId, projectKey, sign
                 label: designProjectLabel(row.label ?? row.rootPath),
                 checkout: { projectKey: row.project.projectKey, workspace: row.workspaceAddress },
             }]));
-            if (page.coverage !== 'complete' || page.truncated) setMessage('Some checkouts could not be listed.');
+            if (page.coverage !== 'complete' || page.truncated) setMessage(say('plugins.design.ui.someCheckoutsCouldNotBe', 'Some checkouts could not be listed.'));
         }, async error => {
-            const text = await failureText(error, 'The Project checkouts could not be listed.', presentFailure, lifetime);
+            const text = await failureText(error, say('plugins.design.ui.theProjectCheckoutsCouldNot', 'The Project checkouts could not be listed.'), presentFailure, lifetime);
             if (!lifetime.aborted) setMessage(text);
         });
         return () => request.abort();
     }, [executeAction, presentFailure, projectKey, serverId, signal]);
 
     return (
-        <div className="dss-opt" role="group" aria-label="Project checkouts">
+        <div className="dss-opt" role="group" aria-label={say('plugins.design.ui.projectCheckouts', 'Project checkouts')}>
             {choices?.map(choice => (
                 <button key={choice.checkout.workspace.workspaceId} type="button" disabled={disabled}
                     aria-pressed={selected?.checkout.workspace.workspaceId === choice.checkout.workspace.workspaceId}
@@ -50,8 +51,8 @@ export function DesignCheckoutPicker({ executeAction, serverId, projectKey, sign
                 </button>
             ))}
             {message ? <p className="dss-err" role="alert">{message}</p>
-                : !choices ? <p className="dss-dim" role="status">Loading Project checkouts…</p>
-                    : !choices.length ? <p className="dss-dim">Open a Project checkout to read its Design files.</p> : null}
+                : !choices ? <p className="dss-dim" role="status">{say('plugins.design.ui.loadingProjectCheckouts', 'Loading Project checkouts…')}</p>
+                    : !choices.length ? <p className="dss-dim">{say('plugins.design.ui.openAProjectCheckoutTo', 'Open a Project checkout to read its Design files.')}</p> : null}
         </div>
     );
 }

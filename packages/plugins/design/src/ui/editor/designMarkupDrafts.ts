@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 
 import { DESIGN_MARKUP_APPROVAL_INBOX, type DesignHandoff } from '../designMessages.js';
 import type { DesignMarkupStroke } from './designEditorParts.js';
+import { say } from '../designText.js';
 
 export type DesignDraftDevice = Readonly<{
   request: NonNullable<PluginUiHostApi['deviceState']>;
@@ -67,7 +68,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
         finish({ ...draft, approvalPending: typeof approvalPending === 'object' ? approvalPending : null,
           // Earlier drafts recorded a lock without its Ask identity. Retain the
           // marks and give the person a safe recovery with an Inbox check.
-          failure: approvalPending === true ? 'Check Inbox for the earlier request before retrying.' : draft.failure });
+          failure: approvalPending === true ? say('plugins.design.ui.checkInboxForTheEarlier', 'Check Inbox for the earlier request before retrying.') : draft.failure });
       }, () => finish(EMPTY));
     }
     return entry;

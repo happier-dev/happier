@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
+import { say, sayCount } from '../designText.js';
 
 type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview }>;
 
@@ -36,7 +37,7 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
         void actions.list(request.signal).then(result => {
             if (!request.signal.aborted) setHistory(result);
         }, error => {
-            if (!request.signal.aborted) setFailure(error instanceof Error ? error.message : 'History could not be opened.');
+            if (!request.signal.aborted) setFailure(error instanceof Error ? error.message : say('plugins.design.ui.historyCouldNotBeOpened', 'History could not be opened.'));
         });
         return () => request.abort();
     }, [actions]);
@@ -51,7 +52,7 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
             const snapshot = await actions.read({ ...history.current, bodyVersion: version });
             setSelected({ version, ...snapshot });
         } catch (error) {
-            setFailure(error instanceof Error ? error.message : 'This version could not be opened.');
+            setFailure(error instanceof Error ? error.message : say('plugins.design.ui.thisVersionCouldNotBe', 'This version could not be opened.'));
         } finally {
             setBusy(false);
         }
@@ -77,26 +78,26 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
     }
 
     const restoreRefusal = restoreResult?.kind === 'refused' || restoreResult?.kind === 'conflict'
-        ? restoreResult.error instanceof Error ? restoreResult.error.message : 'This version could not be restored.'
+        ? restoreResult.error instanceof Error ? restoreResult.error.message : say('plugins.design.ui.thisVersionCouldNotBeRestored', 'This version could not be restored.')
         : undefined;
     const showRetry = restoreResult?.kind === 'conflict' && restoreResult.current !== undefined;
     const retainedFrames = selected ? Object.keys(selected.preview.work.frames) : [];
     const retainedFrameId = frameId && retainedFrames.includes(frameId) ? frameId : retainedFrames[0];
 
     return <section className="dce-history" aria-busy={busy}>
-        <strong>Version history</strong>
+        <strong>{say('plugins.design.ui.versionHistory', 'Version history')}</strong>
         {failure ? <p role="alert">{failure}</p> : null}
         {restoreRefusal ? <p role="alert">{restoreRefusal}</p> : null}
-        {restoreResult?.kind === 'approval' ? <p role="status">Approve the request to restore this version.</p> : null}
-        {!history && !failure ? <p role="status">Loading versions…</p> : null}
-        {history && !history.versions.length ? <p>No earlier versions are available.</p> : null}
+        {restoreResult?.kind === 'approval' ? <p role="status">{say('plugins.design.ui.approveTheRequestToRestore', 'Approve the request to restore this version.')}</p> : null}
+        {!history && !failure ? <p role="status">{say('plugins.design.ui.loadingVersions', 'Loading versions…')}</p> : null}
+        {history && !history.versions.length ? <p>{say('plugins.design.ui.noEarlierVersionsAreAvailable', 'No earlier versions are available.')}</p> : null}
         {history?.versions.map(version => <button key={version} type="button" className="dce-btn ghost"
-            disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>Version {version}</button>)}
+            disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>{say('plugins.design.ui.version', 'Version {version}', { version })}</button>)}
         {selected ? <div className="dce-history-selection">
-            <span>{selected.title} · {retainedFrames.length} {retainedFrames.length === 1 ? 'frame' : 'frames'}</span>
+            <span>{selected.title} · {sayCount(retainedFrames.length, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames'])}</span>
             {previewHost ? createPortal(
-                <section className="dce-history-preview" aria-label={`Historical version ${selected.version}`}>
-                    <p role="status">Viewing version {selected.version} · {selected.title}</p>
+                <section className="dce-history-preview" aria-label={say('plugins.design.ui.historicalVersion', 'Historical version {version}', { version: selected.version })}>
+                    <p role="status">{say('plugins.design.ui.viewingVersion', 'Viewing version {version} · {title}', { version: selected.version, title: selected.title })}</p>
                     {retainedFrameId ? <DesignFramePreview {...selected.preview} frameId={retainedFrameId} modeId={modeId}
                         height={240} fit="content" /> : null}
                 </section>, previewHost,
@@ -104,10 +105,10 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
             <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => {
                 setSelected(undefined);
                 setRestoreResult(undefined);
-            }}>Back to current</button>
+            }}>{say('plugins.design.ui.backToCurrent', 'Back to current')}</button>
             <button type="button" className="dce-btn primary"
                 disabled={busy || (restoreResult?.kind === 'conflict' && !restoreResult.current)}
-                onClick={() => void restore()}>{showRetry ? 'Retry restore' : `Restore version ${selected.version}`}</button>
+                onClick={() => void restore()}>{showRetry ? say('plugins.design.ui.retryRestore', 'Retry restore') : say('plugins.design.ui.restoreVersion', 'Restore version {version}', { version: selected.version })}</button>
         </div> : null}
     </section>;
 }

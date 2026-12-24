@@ -28,6 +28,7 @@ import {
   type DesignLevels,
 } from './designGrading.js';
 import { readDesignImageHistogram } from './designHistogram.js';
+import { say } from '../designText.js';
 
 type Batch =
   | ((operations: DesignLayerEditV1[] | undefined) => void)
@@ -98,7 +99,7 @@ function Histogram({
   const last = Math.max(1, bins.length - 1);
   const path = `M0 40 ${bins.map((count, i) => `L${((i / last) * 128).toFixed(2)} ${(40 - (count / peak) * 36).toFixed(2)}`).join(' ')} L128 40 Z`;
   return (
-    <div className="dce-hist" role="img" aria-label="Tonal histogram">
+    <div className="dce-hist" role="img" aria-label={say('plugins.design.ui.tonalHistogram', 'Tonal histogram')}>
       <svg viewBox="0 0 128 40" preserveAspectRatio="none" aria-hidden="true">
         <path d={path} fill="currentColor" />
       </svg>
@@ -221,8 +222,8 @@ export function DesignGradingRow({
   return (
     <EffectRow
       icon="grade"
-      title="Color grading"
-      summary={`${grading.kind === 'duotone' ? 'Duotone' : 'Levels'} · ${grading.opacity}%`}
+      title={say('plugins.design.ui.colorGrading', 'Color grading')}
+      summary={`${grading.kind === 'duotone' ? say('plugins.design.ui.duotone', 'Duotone') : say('plugins.design.ui.levels', 'Levels')} · ${grading.opacity}%`}
       actions={
         <RemoveButton
           name="color grading"
@@ -235,12 +236,12 @@ export function DesignGradingRow({
       }
     >
       <Segmented
-        name="Grading"
+        name={say('plugins.design.ui.grading', 'Grading')}
         value={grading.kind}
         disabled={disabled}
         options={[
-          ['levels', 'Levels'],
-          ['duotone', 'Duotone'],
+          ['levels', say('plugins.design.ui.levels', 'Levels')],
+          ['duotone', say('plugins.design.ui.duotone', 'Duotone')],
         ]}
         onPick={(kind) =>
           set(
@@ -261,21 +262,21 @@ export function DesignGradingRow({
           ) : null}
           <div className="dce-lvt">
             <LevelPoint
-              name="Black point"
+              name={say('plugins.design.ui.blackPoint', 'Black point')}
               kind="black"
               value={grading.black}
               disabled={disabled}
               {...drag((black) => ({ ...grading, black: clamp(black, 0, grading.white - 2) }))}
             />
             <LevelPoint
-              name="Mid point (gamma)"
+              name={say('plugins.design.ui.midPointGamma', 'Mid point (gamma)')}
               kind="mid"
               value={midPosition(grading)}
               disabled={disabled}
               {...drag((position) => ({ ...grading, mid: gammaAt(grading, position) }))}
             />
             <LevelPoint
-              name="White point"
+              name={say('plugins.design.ui.whitePoint', 'White point')}
               kind="white"
               value={grading.white}
               disabled={disabled}
@@ -284,9 +285,9 @@ export function DesignGradingRow({
           </div>
           <div className="dce-fx-xy three">
             <label className="dce-fx-cell">
-              <span>Black</span>
+              <span>{say('plugins.design.ui.black', 'Black')}</span>
               {numberField(
-                'Black',
+                say('plugins.design.ui.black', 'Black'),
                 grading.black,
                 disabled
                   ? undefined
@@ -299,9 +300,9 @@ export function DesignGradingRow({
               )}
             </label>
             <label className="dce-fx-cell">
-              <span>Mid</span>
+              <span>{say('plugins.design.ui.mid', 'Mid')}</span>
               {numberField(
-                'Mid',
+                say('plugins.design.ui.mid', 'Mid'),
                 grading.mid,
                 disabled
                   ? undefined
@@ -310,9 +311,9 @@ export function DesignGradingRow({
               )}
             </label>
             <label className="dce-fx-cell">
-              <span>White</span>
+              <span>{say('plugins.design.ui.white', 'White')}</span>
               {numberField(
-                'White',
+                say('plugins.design.ui.white', 'White'),
                 grading.white,
                 disabled
                   ? undefined
@@ -326,7 +327,7 @@ export function DesignGradingRow({
             </label>
           </div>
           <Slider
-            name="Exposure"
+            name={say('plugins.design.ui.exposure', 'Exposure')}
             value={grading.exposure}
             min={-3}
             max={3}
@@ -335,7 +336,7 @@ export function DesignGradingRow({
             {...drag((exposure) => ({ ...grading, exposure }))}
           />
           <Slider
-            name="Tint"
+            name={say('plugins.design.ui.tint', 'Tint')}
             value={grading.tint}
             min={-100}
             max={100}
@@ -364,7 +365,7 @@ export function DesignGradingRow({
                   />
                 )}
                 <span className="x">
-                  <b>{tone === 'shadows' ? 'Shadows' : 'Highlights'}</b>
+                  <b>{tone === 'shadows' ? say('plugins.design.ui.shadows', 'Shadows') : say('plugins.design.ui.highlights', 'Highlights')}</b>
                   <span className="mono">{grading[tone].toUpperCase()}</span>
                 </span>
               </div>
@@ -373,7 +374,7 @@ export function DesignGradingRow({
         </>
       )}
       <Slider
-        name="Opacity"
+        name={say('plugins.design.ui.opacity', 'Opacity')}
         unit="%"
         value={grading.opacity}
         min={0}

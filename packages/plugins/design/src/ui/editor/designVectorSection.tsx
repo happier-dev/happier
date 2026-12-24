@@ -19,6 +19,7 @@ import {
 } from './designEffects.js';
 import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
+import { say } from '../designText.js';
 
 type Styles = Readonly<Record<string, string>>;
 type Patch = Record<string, string | null>;
@@ -110,23 +111,23 @@ export function DesignVectorSections({
     <>
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>Stroke</span>
+          <span>{say('plugins.design.ui.stroke2', 'Stroke')}</span>
         </div>
         <div className="dce-vstroke">
           <ColorRow
-            name="Stroke"
+            name={say('plugins.design.ui.stroke2', 'Stroke')}
             property="stroke"
             value={stroke === 'none' ? '' : stroke}
             tokens={tokens}
             onPatch={onPatch}
           />
           <DesignStepper
-            name="Stroke width"
+            name={say('plugins.design.ui.strokeWidth', 'Stroke width')}
             value={width}
             min={0}
             max={99}
-            less="Thinner"
-            more="Thicker"
+            less={say('plugins.design.ui.thinner', 'Thinner')}
+            more={say('plugins.design.ui.thicker', 'Thicker')}
             onStep={
               onPatch
                 ? (next) => onPatch({ 'stroke-width': `${next}px` })
@@ -135,21 +136,21 @@ export function DesignVectorSections({
           />
         </div>
         <Segmented
-          name="Caps"
+          name={say('plugins.design.ui.caps', 'Caps')}
           value={cap === 'round' || cap === 'square' ? cap : undefined}
           options={[
-            ['round', 'Round caps'],
-            ['square', 'Square caps'],
+            ['round', say('plugins.design.ui.roundCaps', 'Round caps')],
+            ['square', say('plugins.design.ui.squareCaps', 'Square caps')],
           ]}
           disabled={!onPatch}
           onPick={(next) => onPatch?.({ 'stroke-linecap': next })}
         />
         <Segmented
-          name="Stroke style"
+          name={say('plugins.design.ui.strokeStyle', 'Stroke style')}
           value={dash ? 'dashed' : 'solid'}
           options={[
-            ['solid', 'Solid'],
-            ['dashed', 'Dashed'],
+            ['solid', say('plugins.design.ui.solid', 'Solid')],
+            ['dashed', say('plugins.design.ui.dashed', 'Dashed')],
           ]}
           disabled={!onPatch}
           onPick={(next) =>
@@ -160,7 +161,7 @@ export function DesignVectorSections({
           <div className="dce-vdash">
             {(['dash', 'gap', 'offset'] as const).map((key) => {
               const name =
-                key === 'dash' ? 'Dash' : key === 'gap' ? 'Gap' : 'Offset';
+                key === 'dash' ? say('plugins.design.ui.dash', 'Dash') : key === 'gap' ? say('plugins.design.ui.gap', 'Gap') : say('plugins.design.ui.offset', 'Offset');
               return (
                 <label key={key}>
                   <span>{name}</span>
@@ -188,14 +189,14 @@ export function DesignVectorSections({
       </section>
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>Fill</span>
+          <span>{say('plugins.design.ui.fill', 'Fill')}</span>
         </div>
         {fill === 'none' ? (
           <div className="dce-fpick">
-            <Field lead="" label="Fill" value="None" />
+            <Field lead="" label={say('plugins.design.ui.fill', 'Fill')} value={say('plugins.design.ui.none', 'None')} />
             {onPatch ? (
               <DesignColorWell
-                name="Fill"
+                name={say('plugins.design.ui.fill', 'Fill')}
                 colour={null}
                 onPick={(picked) => onPatch({ fill: picked })}
               />
@@ -203,7 +204,7 @@ export function DesignVectorSections({
           </div>
         ) : (
           <ColorRow
-            name="Fill"
+            name={say('plugins.design.ui.fill', 'Fill')}
             property="fill"
             value={fill ?? ''}
             tokens={tokens}
@@ -213,8 +214,8 @@ export function DesignVectorSections({
                 <button
                   type="button"
                   className="dce-ib"
-                  aria-label="Remove fill"
-                  title="Remove fill"
+                  aria-label={say('plugins.design.ui.removeFill', 'Remove fill')}
+                  title={say('plugins.design.ui.removeFill', 'Remove fill')}
                   onClick={() => onPatch({ fill: 'none' })}
                 >
                   <DesignIcon name="minus" size={14} />

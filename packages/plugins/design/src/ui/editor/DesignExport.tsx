@@ -16,6 +16,7 @@ import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useNearView } from './useFirstSeen.js';
 import { designFramePlacements, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
+import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
 type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
@@ -31,13 +32,13 @@ export type DesignRenderExports = Readonly<{
 }>;
 
 const DESIGN_CHECKS = {
-  contrast: 'Contrast AA',
-  safeZone: 'Safe zone',
-  imageResolution: 'Image resolution',
-  altText: 'ALT text',
+  contrast: say('plugins.design.ui.contrastAa', 'Contrast AA'),
+  safeZone: say('plugins.design.ui.safeZone', 'Safe zone'),
+  imageResolution: say('plugins.design.ui.imageResolution', 'Image resolution'),
+  altText: say('plugins.design.ui.altText', 'ALT text'),
 } satisfies Record<keyof DesignLintChecksV1, string>;
 
-const CHECK_STATUS = { passed: 'Passed', issues: 'Issues', not_checked: 'Not checked' } satisfies Record<DesignLintChecksV1[keyof DesignLintChecksV1], string>;
+const CHECK_STATUS = { passed: say('plugins.design.ui.passed', 'Passed'), issues: say('plugins.design.ui.issues', 'Issues'), not_checked: say('plugins.design.ui.notChecked', 'Not checked') } satisfies Record<DesignLintChecksV1[keyof DesignLintChecksV1], string>;
 
 /** The Design render owner's typed refusal when no connected Machine has managed Chromium (`designRenderActions.ts`). */
 const PDF_NEEDS_MACHINE = 'design_pdf_requires_chromium';
@@ -45,10 +46,10 @@ const PDF_NEEDS_MACHINE = 'design_pdf_requires_chromium';
 type CodeFile = Readonly<{ name: string; hint: string; format: DesignEditorExportFormat; type: string }>;
 
 const CODE_DOWNLOADS: readonly CodeFile[] = ([
-  ['html-css', 'Standalone page'],
-  ['svg', 'Vector image'],
-  ['css-tokens', 'CSS custom properties'],
-  ['design-md', 'Design notes and tokens'],
+  ['html-css', say('plugins.design.ui.standalonePage', 'Standalone page')],
+  ['svg', say('plugins.design.ui.vectorImage', 'Vector image')],
+  ['css-tokens', say('plugins.design.ui.cssCustomProperties', 'CSS custom properties')],
+  ['design-md', say('plugins.design.ui.designNotesAndTokens', 'Design notes and tokens')],
 ] as const).map(([format, hint]) => {
   const { filename, mimeType } = designExportFormatFacts(format);
   return { name: filename, format, type: mimeType, hint };
@@ -129,8 +130,8 @@ function DownloadMenu({ files, download }: {
   download(file: CodeFile): Promise<void>;
 }) {
   return (
-    <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn primary sm" menuClassName="dce-dlmenu" align="end"
-      trigger={<><DesignIcon name="drop" size={14} />Download</>}>
+    <DesignMenu label={say('plugins.design.ui.downloadFiles', 'Download files')} triggerLabel={say('plugins.design.ui.download', 'Download')} triggerClassName="dce-btn primary sm" menuClassName="dce-dlmenu" align="end"
+      trigger={<><DesignIcon name="drop" size={14} />{say('plugins.design.ui.download', 'Download')}</>}>
       {(close) => files.map(file => (
         <button key={file.name} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); void download(file); }}>
           <span className="t mono">{file.name}</span>
@@ -177,7 +178,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       (code) => live && setState({ key, revision, code, failure: null }),
       async (error: unknown) => {
         const failure = await presentFailure?.(error)
-          ?? (error instanceof Error && error.message ? error.message : 'Your design is unchanged.');
+          ?? (error instanceof Error && error.message ? error.message : say('plugins.design.ui.yourDesignIsUnchanged', 'Your design is unchanged.'));
         if (live) setState({ key, revision, code: null, failure });
       },
     );
@@ -197,14 +198,14 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       setCopyFailed(true);
     }
   };
-  const where = facts.tokens ? 'Whole Work · all modes'
+  const where = facts.tokens ? say('plugins.design.ui.wholeWorkAllModes', 'Whole Work · all modes')
     : [scopeName || frameTitle, modeName, viewportSize].filter(Boolean).join(' · ');
   const body = (
     <>
       <div className="dce-row2">
-        <DesignMenu label="Export formats" triggerLabel="Export format" triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
+        <DesignMenu label={say('plugins.design.ui.exportFormats', 'Export formats')} triggerLabel={say('plugins.design.ui.exportFormat', 'Export format')} triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
           trigger={<><span className="v">{facts.label}</span><DesignIcon name="chevD" size={12} /></>}>
-          {(close) => ([['Frame', DESIGN_CODE_EXPORT_FORMATS], ['Tokens', DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
+          {(close) => ([[say('plugins.design.ui.frame', 'Frame'), DESIGN_CODE_EXPORT_FORMATS], [say('plugins.design.ui.tokens2', 'Tokens'), DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
             <div key={group} role="group" aria-label={group}>
               <div className="h" aria-hidden="true">{group}</div>
               {formats.map((value) => {
@@ -225,24 +226,24 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       </div>
       {failure !== null ? (
         <div className="dce-xerr" role="alert">
-          <b>Couldn’t read {facts.label}{frameTitle ? ` for ${frameTitle}` : ''}.</b>
+          <b>{frameTitle ? say('plugins.design.ui.couldntReadFor', 'Couldn’t read {format} for {frame}.', { format: facts.label, frame: frameTitle }) : say('plugins.design.ui.couldntRead', 'Couldn’t read {format}.', { format: facts.label })}</b>
           <span>{failure}</span>
-          <button type="button" className="dce-btn secondary sm" onClick={() => setAttempt(value => value + 1)}>Try again</button>
+          <button type="button" className="dce-btn secondary sm" onClick={() => setAttempt(value => value + 1)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
         </div>
       ) : <pre className="dce-code" aria-busy={!current}>{code ?? ''}</pre>}
-      <div className="dce-xcodef" aria-label="Code facts">
+      <div className="dce-xcodef" aria-label={say('plugins.design.ui.codeFacts', 'Code facts')}>
         <span className="mono">{facts.filename}</span>
         {where ? <span className="where">· {where}</span> : null}
-        {typeof revision === 'number' ? <span>· revision {revision}</span> : null}
+        {typeof revision === 'number' ? <span>{say('plugins.design.ui.revision2', '· revision {revision}', { revision })}</span> : null}
       </div>
-      {copyFailed ? <p className="dce-xcodew" role="status">Copy was blocked. Select the code and copy it.</p> : null}
+      {copyFailed ? <p className="dce-xcodew" role="status">{say('plugins.design.ui.copyWasBlockedSelectThe', 'Copy was blocked. Select the code and copy it.')}</p> : null}
     </>
   );
   const actions = (
     <>
-      <span className="dim">Each file is read at this revision</span>
+      <span className="dim">{say('plugins.design.ui.eachFileIsReadAt', 'Each file is read at this revision')}</span>
       <span className="sp" />
-      <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
+      <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>{say('plugins.design.ui.copy', 'Copy')}</button>
       {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} /> : null}
     </>
   );
@@ -256,10 +257,10 @@ type ImageScope = 'size' | 'sizes' | 'frames';
 type RasterType = 'image/png' | 'image/jpeg';
 type RasterOptions = Readonly<{ scale: DesignRasterScale; type: RasterType; transparent: boolean; quality: number }>;
 
-const PANES: readonly Readonly<{ name: ExportPane; icon: DesignIconName; detail: string }>[] = [
-  { name: 'Code', icon: 'code', detail: 'React, Vue, Svelte, HTML, SVG and tokens' },
-  { name: 'Image', icon: 'image', detail: 'PNG or JPEG here · PDF on a Machine' },
-  { name: 'Send to Social', icon: 'share', detail: 'PNGs and alt text into a Social draft' },
+const PANES: readonly Readonly<{ name: ExportPane; title: string; icon: DesignIconName; detail: string }>[] = [
+  { name: 'Code', title: say('plugins.design.ui.code', 'Code'), icon: 'code', detail: say('plugins.design.ui.reactVueSvelteHtmlSvg', 'React, Vue, Svelte, HTML, SVG and tokens') },
+  { name: 'Image', title: say('plugins.design.ui.image', 'Image'), icon: 'image', detail: say('plugins.design.ui.pngOrJpegHerePdf', 'PNG or JPEG here · PDF on a Machine') },
+  { name: 'Send to Social', title: say('plugins.design.ui.sendToSocial', 'Send to Social'), icon: 'share', detail: say('plugins.design.ui.pngsAndAltTextInto', 'PNGs and alt text into a Social draft') },
 ];
 
 function fileStem(title: string) {
@@ -281,7 +282,7 @@ function RasterPreview({ image, transparent }: { image: Blob; transparent: boole
   }, [image]);
   return (
     <div className={`img${transparent ? ' tbg' : ''}`}>
-      {url ? <img src={url} alt="Export preview" /> : null}
+      {url ? <img src={url} alt={say('plugins.design.ui.exportPreview', 'Export preview')} /> : null}
     </div>
   );
 }
@@ -294,15 +295,15 @@ function NearFramePreview({ height, ...preview }: ComponentProps<typeof DesignFr
 
 function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?: () => void; busy: boolean }) {
   return (
-    <div className="dce-xchecks" aria-label="Design checks">
-      <span className="h">Design checks</span>
+    <div className="dce-xchecks" aria-label={say('plugins.design.ui.designChecks', 'Design checks')}>
+      <span className="h">{say('plugins.design.ui.designChecks', 'Design checks')}</span>
       {checks ? (Object.keys(DESIGN_CHECKS) as Array<keyof DesignLintChecksV1>).map(check => (
         <span key={check} className={checks[check] === 'issues' ? 'warn' : 'ok'}>
           {checks[check] === 'passed' ? <DesignIcon name="check" size={12} /> : null}
           {DESIGN_CHECKS[check]}: {CHECK_STATUS[checks[check]]}
         </span>
       )) : null}
-      {run ? <button type="button" className="dce-btn ghost sm" disabled={busy} onClick={run}>{checks ? 'Check again' : 'Run checks'}</button> : null}
+      {run ? <button type="button" className="dce-btn ghost sm" disabled={busy} onClick={run}>{checks ? say('plugins.design.ui.checkAgain', 'Check again') : say('plugins.design.ui.runChecks', 'Run checks')}</button> : null}
     </div>
   );
 }
@@ -375,7 +376,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
         return;
       }
       setStatus({ work, key, failed: true, message: await presentFailure?.(error)
-        ?? (error instanceof Error ? error.message : 'The Design action could not be completed.') });
+        ?? (error instanceof Error ? error.message : say('plugins.design.ui.theDesignActionCouldNot', 'The Design action could not be completed.')) });
     } finally {
       setChecking(false);
     }
@@ -383,7 +384,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
 
   function raster(id: string, viewportId: string, options: RasterOptions) {
     const scene = resolveDesignRenderScene(work, targetOf(id, viewportId), undefined, repoTokenModes);
-    if (!scene.ok) throw new Error('The selected frame is unavailable.');
+    if (!scene.ok) throw new Error(say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.'));
     return rasterizeMountedDesignFrame(document, {
       frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
     }, { scale: options.scale, mime: options.type, transparent: options.transparent || undefined,
@@ -443,7 +444,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     })));
   }
 
-  const downloadImage = () => run(`Preparing ${outputName}…`, async () => {
+  const downloadImage = () => run(say('plugins.design.ui.preparing', 'Preparing {outputName}…', { outputName }), async () => {
     let output: Blob;
     if (imageFormat === 'pdf') {
       const [first, ...rest] = pdfPages();
@@ -454,32 +455,32 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       output = await encodeSingle(imagePlacements[0]!);
     }
     saveDesignFile(outputName, output);
-  }, `Downloaded ${outputName}.`);
+  }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }));
 
-  const downloadCode = (file: CodeFile) => run(`Preparing ${file.name}…`, async () => {
+  const downloadCode = (file: CodeFile) => run(say('plugins.design.ui.preparing2', 'Preparing {name}…', { name: file.name }), async () => {
     saveDesignFile(file.name, new Blob([await readCode(frameId, file.format, modeId, viewport.id)], { type: file.type }));
-  }, `Downloaded ${file.name}.`);
+  }, say('plugins.design.ui.downloaded2', 'Downloaded {name}.', { name: file.name }));
 
-  const runChecks = renderExports ? () => void run('Checking frame…', async () => {
+  const runChecks = renderExports ? () => void run(say('plugins.design.ui.checkingFrame', 'Checking frame…'), async () => {
     setPreflight(undefined);
     const result = await renderExports.preflight(targetOf(frameId, viewport.id), scale);
     if (result.checks) setPreflight({ work, key: checkKey, checks: result.checks });
     return result.issues;
-  }, 'Checks complete.') : undefined;
+  }, say('plugins.design.ui.checksComplete', 'Checks complete.')) : undefined;
 
   const socialFile = selected.length === 1
     ? `${fileStem(selected[0]!.title)}.png` : `${fileStem(placement.title)}-${selected.length}-images.zip`;
-  const downloadSocialPngs = () => run(`Preparing ${socialFile}…`, async () => {
+  const downloadSocialPngs = () => run(say('plugins.design.ui.preparing3', 'Preparing {socialFile}…', { socialFile }), async () => {
     const png: RasterOptions = { scale, type: 'image/png', transparent: false, quality };
     const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
     saveDesignFile(socialFile, ordered.length === 1
       ? await raster(ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(ordered, png));
-  }, `Downloaded ${socialFile}.`);
+  }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }));
 
   const modeName = work.themeModes.find(mode => mode.id === modeId)?.name;
   const nodeName = nodeId && codeScope === 'selection' ? designLayerName(work.frames[frameId]!, nodeId) : undefined;
-  const downloadLabel = imageFormat === 'pdf' ? 'Download PDF'
-    : imagePlacements.length > 1 ? 'Download .zip' : `Download ${imageFormat.toUpperCase()}`;
+  const downloadLabel = imageFormat === 'pdf' ? say('plugins.design.ui.downloadPdf', 'Download PDF')
+    : imagePlacements.length > 1 ? say('plugins.design.ui.downloadZip', 'Download .zip') : say('plugins.design.ui.download2', 'Download {format}', { format: imageFormat.toUpperCase() });
 
   const statusLine = current && !current.needsMachine ? (
     <div role={current.failed ? 'alert' : 'status'} className="dce-xfacts">
@@ -495,7 +496,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
               <button type="button" className="dce-btn secondary sm" onClick={() => {
                 onIssue(item);
                 setFix({ item, alt: node.attributes.alt ?? '' });
-              }}>Edit alt text</button>
+              }}>{say('plugins.design.ui.editAltText', 'Edit alt text')}</button>
             ) : null}
             {canFix && fix?.item === item ? (
               <DesignForm onSubmit={() => {
@@ -505,8 +506,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
                 setFix(undefined);
                 setAppliedAlt(true);
               }}>
-                <label>Alt text <input aria-label="Alt text" value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
-                <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>Apply alt text</button>
+                <label>{say('plugins.design.ui.altText2', 'Alt text')} <input aria-label={say('plugins.design.ui.altText2', 'Alt text')} value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
+                <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>{say('plugins.design.ui.applyAltText', 'Apply alt text')}</button>
               </DesignForm>
             ) : null}
           </li>
@@ -521,7 +522,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     <>
       <div className="pv">
         {body}
-        {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>Undo edit</button> : null}
+        {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>{say('plugins.design.ui.undoEdit', 'Undo edit')}</button> : null}
         {statusLine}
       </div>
       <div className="acts dce-xacts">{actions}</div>
@@ -529,12 +530,12 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   );
   const shell = (content: ReactNode) => (
     <section className="dce-xp" aria-busy={checking}>
-      <div className="fm" role="radiogroup" aria-label="Export types">
-        {PANES.filter(({ name }) => name !== 'Send to Social' || renderExports?.sendToSocial).map(({ name, icon, detail }) => (
-          <button key={name} type="button" role="radio" aria-checked={pane === name} aria-label={name} className="dce-xfmt"
+      <div className="fm" role="radiogroup" aria-label={say('plugins.design.ui.exportTypes', 'Export types')}>
+        {PANES.filter(({ name }) => name !== 'Send to Social' || renderExports?.sendToSocial).map(({ name, title, icon, detail }) => (
+          <button key={name} type="button" role="radio" aria-checked={pane === name} aria-label={title} className="dce-xfmt"
             onClick={() => setPane(name)}>
             <span className="g"><DesignIcon name={icon} size={16} /></span>
-            <span className="x"><b>{name}</b><span>{detail}</span></span>
+            <span className="x"><b>{title}</b><span>{detail}</span></span>
             {pane === name ? <span className="ck"><DesignIcon name="check" size={14} /></span> : null}
           </button>
         ))}
@@ -548,8 +549,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
         nodeId={codeScope === 'selection' ? nodeId : undefined} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode}
-        scope={nodeId ? <Segmented name="Code scope" value={codeScope}
-          options={[['selection', 'Selection'], ['frame', 'Frame']]} onPick={setCodeScope} /> : null}
+        scope={nodeId ? <Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={codeScope}
+          options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} /> : null}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,
     );
   }
@@ -557,12 +558,12 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   if (pane === 'Image') {
     const sizeById = new Map([...designViewports(work), viewport, ...allPlacements.map(frame => frame.viewport)].map(size => [size.id, size]));
     const exportSizes = new Set(imagePlacements.map(item => sizeById.get(item.viewportId)).map(size => size && `${size.width * scale} × ${size.height * scale}`));
-    const pixels = exportSizes.size === 1 ? ` · ${[...exportSizes][0] ?? `${viewport.width * scale} × ${viewport.height * scale}`}` : ` · ${exportSizes.size} sizes`;
+    const pixels = exportSizes.size === 1 ? ` · ${[...exportSizes][0] ?? `${viewport.width * scale} × ${viewport.height * scale}`}` : ` · ${say('plugins.design.ui.sizes', '{count} sizes', { count: exportSizes.size })}`;
     return shell(paneBody(
       <>
         <div className="dce-xr">
-          <span className="l">Format</span>
-          <Segmented name="Image format" value={imageFormat} onPick={setFormat}
+          <span className="l">{say('plugins.design.ui.format', 'Format')}</span>
+          <Segmented name={say('plugins.design.ui.imageFormat', 'Image format')} value={imageFormat} onPick={setFormat}
             options={[['png', 'PNG'], ['jpeg', 'JPEG'], ...(pdfAvailable ? [['pdf', 'PDF'] as const] : [])]} />
         </div>
         {imageFormat === 'jpeg' ? (
@@ -570,38 +571,38 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
         ) : null}
         {imageFormat === 'pdf' ? null : (
           <div className="dce-xr">
-            <span className="l">Scale</span>
-            <Segmented name="Image scale" value={String(scale)}
+            <span className="l">{say('plugins.design.ui.scale', 'Scale')}</span>
+            <Segmented name={say('plugins.design.ui.imageScale', 'Image scale')} value={String(scale)}
               onPick={value => setScale(current => DESIGN_RASTER_SCALES.find(option => String(option) === value) ?? current)}
               options={DESIGN_RASTER_SCALES.map(option => [String(option), `${option}×`] as const)} />
           </div>
         )}
         <div className="dce-xr tg">
-          <span className="l">Transparent background{imageFormat === 'png' ? null : <em>PNG only</em>}</span>
-          <DesignSwitch name="Transparent background" on={transparent} disabled={imageFormat !== 'png'}
+          <span className="l">{say('plugins.design.ui.transparentBackground', 'Transparent background')}{imageFormat === 'png' ? null : <em>{say('plugins.design.ui.pngOnly', 'PNG only')}</em>}</span>
+          <DesignSwitch name={say('plugins.design.ui.transparentBackground', 'Transparent background')} on={transparent} disabled={imageFormat !== 'png'}
             onFlip={() => setTransparent(value => !value)} />
         </div>
         <div className="dce-xr">
-          <span className="l">{imageFormat === 'pdf' ? 'Pages' : 'Frames'}</span>
-          <Segmented name="Frames to export" value={imageScope} onPick={setImageScope}
-            options={[['size', 'This size'], ['sizes', 'All sizes'], ['frames', 'All frames']]} />
+          <span className="l">{imageFormat === 'pdf' ? say('plugins.design.ui.pages', 'Pages') : say('plugins.design.ui.frames3', 'Frames')}</span>
+          <Segmented name={say('plugins.design.ui.framesToExport', 'Frames to export')} value={imageScope} onPick={setImageScope}
+            options={[['size', say('plugins.design.ui.thisSize', 'This size')], ['sizes', say('plugins.design.ui.allSizes', 'All sizes')], ['frames', say('plugins.design.ui.allFrames', 'All frames')]]} />
         </div>
         {imageFormat === 'pdf' ? (
           <>
             {current?.needsMachine ? (
               <p className="dce-xnote warn" role="alert"><DesignIcon name="warn" size={14} />
-                <span>No connected Machine can render PDF right now. PNG, JPEG and .zip still work here.</span></p>
+                <span>{say('plugins.design.ui.noConnectedMachineCanRender', 'No connected Machine can render PDF right now. PNG, JPEG and .zip still work here.')}</span></p>
             ) : (
               <p className="dce-xnote"><DesignIcon name="info" size={14} />
-                <span>PDF is rendered on a connected Machine with managed Chromium.</span></p>
+                <span>{say('plugins.design.ui.pdfIsRenderedOnA', 'PDF is rendered on a connected Machine with managed Chromium.')}</span></p>
             )}
             <p className="dce-xfacts" data-export-facts><span className="mono">{outputName}</span>
-              {` · ${imageCount} ${imageCount === 1 ? 'page' : 'pages'}`}</p>
+              {` · ${sayCount(imageCount, ['plugins.design.ui.1Page', '1 page'], ['plugins.design.ui.pages2', '{count} pages'])}`}</p>
           </>
         ) : (
           <figure className="dce-xpv">
             {imagePlacements.length > 1 ? (
-              <div className={`dce-xstrip${transparent ? ' tbg' : ''}`} aria-label="Images in this export">
+              <div className={`dce-xstrip${transparent ? ' tbg' : ''}`} aria-label={say('plugins.design.ui.imagesInThisExport', 'Images in this export')}>
                 {imagePlacements.map(item => {
                   const size = sizeById.get(item.viewportId);
                   return (
@@ -615,10 +616,10 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
               </div>
             ) : shown?.image ? <RasterPreview image={shown.image} transparent={transparent} />
               : <div className={`img${transparent ? ' tbg' : ''}`} aria-busy={!shown}>
-                {shown?.failed ? <span className="dce-xfacts">Preview unavailable</span> : null}</div>}
+                {shown?.failed ? <span className="dce-xfacts">{say('plugins.design.ui.previewUnavailable', 'Preview unavailable')}</span> : null}</div>}
             <figcaption className="dce-xfacts" data-export-facts>
               <span className="mono">{outputName}</span>
-              {` · ${imageCount} ${imageCount === 1 ? 'image' : 'images'}${pixels}`}
+              {` · ${sayCount(imageCount, ['plugins.design.ui.1Image', '1 image'], ['plugins.design.ui.images', '{count} images'])}${pixels}`}
               {shown?.image ? ` · ${byteSize(shown.image.size)}` : ''}
             </figcaption>
           </figure>
@@ -626,10 +627,10 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
         <ChecksStrip checks={checks} run={runChecks} busy={checking} />
       </>,
       <>
-        <span className="dim">Current revision</span>
+        <span className="dim">{say('plugins.design.ui.currentRevision', 'Current revision')}</span>
         <span className="sp" />
         {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-          onClick={() => void run('Saving image…', () => renderExports.saveImage!(targetOf(frameId, viewport.id)), 'Image saved to Artifacts.')}>Save as image</button> : null}
+          onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), () => renderExports.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}
         <button type="button" className="dce-btn primary sm" disabled={checking} onClick={() => void downloadImage()}>
           <DesignIcon name="drop" size={14} />{downloadLabel}
         </button>
@@ -641,10 +642,10 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   for (const frame of allPlacements) sizesOf.set(frame.frameId, (sizesOf.get(frame.frameId) ?? 0) + 1);
   const chosenSizes = [...new Map(selected.map(frame => [frame.viewport.id, frame.viewport])).values()];
   const sizeFacts = chosenSizes.length === 1 ? ` · ${chosenSizes[0]!.name} · ${chosenSizes[0]!.width} × ${chosenSizes[0]!.height}`
-    : chosenSizes.length > 1 ? ` · ${chosenSizes.length} sizes` : '';
+    : chosenSizes.length > 1 ? ` · ${say('plugins.design.ui.sizes', '{count} sizes', { count: chosenSizes.length })}` : '';
   return shell(paneBody(
     <>
-      <div className="dce-xtiles" role="group" aria-label="Frames to attach">
+      <div className="dce-xtiles" role="group" aria-label={say('plugins.design.ui.framesToAttach', 'Frames to attach')}>
         {allPlacements.map(frame => {
           const on = chosen.has(frame.key);
           return (
@@ -667,22 +668,22 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
           );
         })}
       </div>
-      <ul className="dce-xlist" aria-label="Social draft facts">
+      <ul className="dce-xlist" aria-label={say('plugins.design.ui.socialDraftFacts', 'Social draft facts')}>
         <li><DesignIcon name="image" size={14} /><span><b>{selected.length} {selected.length === 1 ? 'PNG' : 'PNGs'}</b>{sizeFacts}</span></li>
-        <li><DesignIcon name="text" size={14} /><span>Alt text drafted from each frame’s text</span></li>
-        <li><DesignIcon name="info" size={14} /><span>Opens a draft in Social. Nothing posts until you press Post.</span></li>
+        <li><DesignIcon name="text" size={14} /><span>{say('plugins.design.ui.altTextDraftedFromEach', 'Alt text drafted from each frame’s text')}</span></li>
+        <li><DesignIcon name="info" size={14} /><span>{say('plugins.design.ui.opensADraftInSocial', 'Opens a draft in Social. Nothing posts until you press Post.')}</span></li>
       </ul>
       <ChecksStrip checks={checks} run={runChecks} busy={checking} />
     </>,
     <>
-      <span className="dim">PNGs keep the Work’s frame order</span>
+      <span className="dim">{say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the Work’s frame order')}</span>
       <span className="sp" />
-      <button type="button" className="dce-btn secondary sm icon" aria-label="Download PNGs" disabled={checking || !selected.length}
-        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">Download PNGs</span></button>
+      <button type="button" className="dce-btn secondary sm icon" aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
+        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>
       <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
-        onClick={() => void run('Preparing Social attachments…',
+        onClick={() => void run(say('plugins.design.ui.preparingSocialAttachments', 'Preparing Social attachments…'),
           () => renderExports!.sendToSocial!(selected.map(frame => targetOf(frame.frameId, frame.viewport.id))),
-          'Images ready in Social.')}>Open in Social Composer</button>
+          say('plugins.design.ui.imagesReadyInSocial', 'Images ready in Social.'))}>{say('plugins.design.ui.openInSocialComposer', 'Open in Social Composer')}</button>
     </>,
   ));
 }

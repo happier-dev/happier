@@ -3,6 +3,7 @@ import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreated
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { say } from './designText.js';
 
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
@@ -77,51 +78,51 @@ export type DesignHandoff = Readonly<{ outcome: string; delivered: boolean; sess
 
 /** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
 export function readDesignHandoff(result: unknown): DesignHandoff {
-    if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: result, outcome: 'Waiting for approval before it is sent.' };
+    if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: result, outcome: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') };
     const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
-    if (!parsed.success) return { delivered: false, outcome: 'The request could not be sent.' };
+    if (!parsed.success) return { delivered: false, outcome: say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.') };
     const handoff = parsed.data;
     switch (handoff.kind) {
         case 'sendResult': {
             const admission = readSessionComposerMessageAdmission(handoff.result);
             if (admission.kind === 'unaccepted') return { delivered: false, sendResult: handoff.result,
                 outcome: 'status' in handoff.result && handoff.result.status === 'outcomeUnknown'
-                    ? 'Delivery could not be confirmed. Check your Session before retrying.'
-                    : 'This Session could not accept the request.' };
+                    ? say('plugins.design.ui.deliveryCouldNotBeConfirmed', 'Delivery could not be confirmed. Check your Session before retrying.')
+                    : say('plugins.design.ui.thisSessionCouldNotAccept', 'This Session could not accept the request.') };
             const { receipt } = admission;
-            return { delivered: true, outcome: receipt.status === 'held' ? 'Waiting in your Session.'
+            return { delivered: true, outcome: receipt.status === 'held' ? say('plugins.design.ui.waitingInYourSession', 'Waiting in your Session.')
                 : receipt.status === 'failed' && receipt.code === 'resume_failed'
-                    ? 'Waiting in your Session; it could not resume.' : 'Sent to your Session.',
+                    ? say('plugins.design.ui.waitingInYourSessionIt', 'Waiting in your Session; it could not resume.') : say('plugins.design.ui.sentToYourSession', 'Sent to your Session.'),
                 session: handoff.session, sendResult: handoff.result };
         }
         case 'composed': return {
             delivered: true,
-            outcome: 'Ready in the composer; send it when you are.',
+            outcome: say('plugins.design.ui.readyInTheComposerSend', 'Ready in the composer; send it when you are.'),
             ...(handoff.destination.kind === 'existing' ? { session: handoff.destination.session } : {}),
         };
         // The destination owner returns this arm only for failed birth; successful birth
         // continues to composed/sendResult (runSessionInputHandoffV1). The wire union is wider.
-        case 'creationResult': return { delivered: false, outcome: 'A new Session could not be opened for this request.' };
+        case 'creationResult': return { delivered: false, outcome: say('plugins.design.ui.aNewSessionCouldNot', 'A new Session could not be opened for this request.') };
         case 'authoringResult':
             // Only the ordinary new-Session composer receipt proves an editable draft opened.
             return handoff.result.kind === 'opened'
-                ? { delivered: true, newDraftOpened: true, outcome: 'Opened for you to finish and send.' }
+                ? { delivered: true, newDraftOpened: true, outcome: say('plugins.design.ui.openedForYouToFinish', 'Opened for you to finish and send.') }
                 : { delivered: handoff.result.kind === 'browser_tab_handoff_opened', outcome: handoff.result.kind === 'browser_tab_handoff_opened'
-                    ? 'Opened in your browser.' : 'A new Session could not be opened for this request.' };
-        case 'approvalPending': return { delivered: false, approvalPending: handoff.result, outcome: 'Waiting for approval before it is sent.' };
-        case 'selectionRequired': return { delivered: false, outcome: 'Choose where to send it.' };
-        case 'cancelled': return { delivered: false, outcome: 'Not sent.' };
-        case 'unavailable': return { delivered: false, outcome: 'No Session can take this request right now.' };
+                    ? say('plugins.design.ui.openedInYourBrowser', 'Opened in your browser.') : say('plugins.design.ui.aNewSessionCouldNot', 'A new Session could not be opened for this request.') };
+        case 'approvalPending': return { delivered: false, approvalPending: handoff.result, outcome: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') };
+        case 'selectionRequired': return { delivered: false, outcome: say('plugins.design.ui.chooseWhereToSendIt', 'Choose where to send it.') };
+        case 'cancelled': return { delivered: false, outcome: say('plugins.design.ui.notSent', 'Not sent.') };
+        case 'unavailable': return { delivered: false, outcome: say('plugins.design.ui.noSessionCanTakeThis', 'No Session can take this request right now.') };
         case 'failed': return refusedDesignHandoff(handoff.failure);
     }
 }
 
 function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
     const outcome = failure.errorCode === 'attachment_too_large'
-        ? 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.'
-        : failure.errorCode === 'approval_rejected' ? 'Approval was declined.'
-        : failure.errorCode === 'approval_canceled' ? 'The approval request was canceled.'
-        : readableDesignMessage(failure.error) ?? 'The request could not be sent.';
+        ? say('plugins.design.ui.theMarkedImageExceedsYour', 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.')
+        : failure.errorCode === 'approval_rejected' ? say('plugins.design.ui.approvalWasDeclined', 'Approval was declined.')
+        : failure.errorCode === 'approval_canceled' ? say('plugins.design.ui.theApprovalRequestWasCanceled', 'The approval request was canceled.')
+        : readableDesignMessage(failure.error) ?? say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.');
     return { delivered: false, failure, outcome };
 }
 
@@ -151,7 +152,7 @@ export async function presentDesignMarkupFailure(host: FailureHost | undefined, 
 
 export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;
 
-export const DESIGN_MARKUP_APPROVAL_INBOX = 'Check Inbox for the pending request.';
+export const DESIGN_MARKUP_APPROVAL_INBOX = say('plugins.design.ui.checkInboxForThePending', 'Check Inbox for the pending request.');
 
 export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)

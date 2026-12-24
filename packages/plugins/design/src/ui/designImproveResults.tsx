@@ -17,6 +17,7 @@ import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import {
     DESIGN_WORK_CONTROLS_CSS, DesignImproveSheet, type DesignImproveSetup, type DesignPanelModels,
 } from './editor/DesignWorkControls.js';
+import { say, sayCount, inSentence } from './designText.js';
 
 type Execute = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 type ImproveInput = z.infer<typeof DesignPanelImproveInputSchema>;
@@ -82,9 +83,9 @@ export function designImproveSetup(args: Readonly<{
                 } as unknown as JsonValue, { signal });
             } catch (error) {
                 // The sheet shows this sentence: a refusal keeps the host's reason and next step.
-                throw new Error(await failureText(error, 'Keep improving could not be started.', args.presentFailure, signal));
+                throw new Error(await failureText(error, say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'), args.presentFailure, signal));
             }
-            if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the request to keep improving this design.');
+            if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheRequestToKeep', 'Approve the request to keep improving this design.'));
         },
     };
 }
@@ -121,7 +122,7 @@ export type DesignImprovementView = Readonly<{
 export const designImprovedRevisionKey = (improve: ImproveInput, revision: ArtifactRevisionV1) =>
     designPanelVariantRevisionKey({ ...improve.ref, revision });
 
-const roundTitle = (round: number) => (round === 0 ? 'As drawn' : `Round ${round}`);
+const roundTitle = (round: number) => (round === 0 ? say('plugins.design.ui.asDrawn', 'As drawn') : say('plugins.design.ui.round', 'Round {round}', { round }));
 
 /** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
 export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
@@ -157,21 +158,26 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const running = view.rounds.find(({ status }) => status === 'running');
     const failed = view.rounds.find(round => round.status === 'failed');
     const best = view.rounds.find((round) => round.status === 'saved' && sameDesignRevision(round.revision, view.bestRevision));
-    const kept = roundTitle(best?.round ?? 0).toLowerCase();
-    const upTo = `up to ${max === 1 ? '1 round' : `${max} rounds`}${engines.improve ? ` with ${engines.improve}` : ''}`;
-    const started = { text: 'You started Keep improving', detail: `${name} · ${upTo}${engines.judge ? `, reviewed by ${engines.judge}` : ''}` };
+    const kept = inSentence(roundTitle(best?.round ?? 0));
+    const upTo = engines.improve
+        ? sayCount(max, ['plugins.design.ui.upTo1RoundWith', 'up to 1 round with {engine}'], ['plugins.design.ui.upToRoundsWith', 'up to {count} rounds with {engine}'], { engine: engines.improve })
+        : sayCount(max, ['plugins.design.ui.upTo1Round', 'up to 1 round'], ['plugins.design.ui.upToRounds', 'up to {count} rounds']);
+    const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
     // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
     if (!view.ended && !(failed && !running)) {
+        const round = Math.min(running?.round ?? drawn + 1, max);
         return { name, started, ...(onStop ? { running: {
-            text: `Round ${Math.min((running?.round ?? drawn + 1), max)} of ${max} · Improving${engines.improve ? ` with ${engines.improve}` : ''}…`, onStop,
+            text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
+                : say('plugins.design.ui.roundOfImproving', 'Round {round} of {max} · Improving…', { round, max }), onStop,
         } } : {}) };
     }
     const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled'
-        ? { tone: 'stopped', text: `You stopped Keep improving during round ${drawn + 1}`, detail: `${kept} is kept` }
-        : failed ? { tone: 'failed', text: 'Keep improving stopped', detail: failed.reviewFailed
-            ? `round ${failed.round} couldn’t be reviewed${engines.judge ? ` by ${engines.judge}` : ''}` : `round ${failed.round} couldn’t be drawn` }
-            : { tone: 'done', text: drawn < max ? `Keep improving finished after ${drawn} of ${max} rounds` : 'Keep improving finished',
-                ...(drawn < max ? {} : { detail: `${max} of ${max} rounds` }) };
+        ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: drawn + 1 }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
+        : failed ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'), detail: failed.reviewFailed
+            ? engines.judge ? say('plugins.design.ui.roundCouldntBeReviewedBy', 'round {round} couldn’t be reviewed by {judge}', { round: failed.round, judge: engines.judge })
+                : say('plugins.design.ui.roundCouldntBeReviewed', 'round {round} couldn’t be reviewed', { round: failed.round }) : say('plugins.design.ui.roundCouldntBeDrawn', 'round {round} couldn’t be drawn', { round: failed.round }) }
+            : { tone: 'done', text: drawn < max ? say('plugins.design.ui.keepImprovingFinishedAfterOf', 'Keep improving finished after {drawn} of {max} rounds', { drawn, max }) : say('plugins.design.ui.keepImprovingFinished', 'Keep improving finished'),
+                ...(drawn < max ? {} : { detail: say('plugins.design.ui.ofRounds', '{count} of {count} rounds', { count: max }) }) };
     return { name, started, ended };
 }
 
@@ -196,12 +202,12 @@ export function useDesignRoundFailureWords(view: DesignImprovementView | undefin
 export async function saveDesignImprovementRound(executeAction: Execute, improve: ImproveInput,
     round: Extract<DesignImprovementRound, { status: 'rejected' }>, basis: ArtifactRevisionV1, name: string, signal: AbortSignal) {
     const frame = round.draft.frames[improve.frameId];
-    if (!frame) throw new Error('This round has no drawn frame to save.');
+    if (!frame) throw new Error(say('plugins.design.ui.thisRoundHasNoDrawn', 'This round has no drawn frame to save.'));
     const { frameRevision: _frameRevision, ...unsaved } = frame;
     const result = await executeAction(DESIGN_ACTION_IDS.frame, {
         ref: improve.ref, expectedRevision: basis, frame: unsaved,
         title: round.draft.nodes[improve.frameId]?.title ?? name,
     } as unknown as JsonValue, { signal });
-    if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve saving this round to use it.');
+    if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveSavingThisRoundTo', 'Approve saving this round to use it.'));
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
 }

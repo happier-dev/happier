@@ -8,6 +8,7 @@
 import type { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { designPartName } from '../../artifacts/designLayerNames.js';
+import { say } from '../designText.js';
 
 export type DesignLevelOption = Readonly<{
   id: string;
@@ -37,7 +38,7 @@ export type DesignLevelNav = Readonly<{
   position: Readonly<{ index: number; total: number }>;
 }>;
 
-const LEVEL_LABEL = ['Flow', 'Step', 'State', 'Case'];
+const LEVEL_LABEL = [say('plugins.design.ui.flow', 'Flow'), say('plugins.design.ui.step', 'Step'), say('plugins.design.ui.state', 'State'), say('plugins.design.ui.case', 'Case')];
 
 const parentIndexCache = new WeakMap<DesignWorkV1['nodes'], Map<string, string>>();
 
@@ -117,7 +118,7 @@ export function designLevelNav(
     return {
       selectedId: id,
       title: work.nodes[id]!.title,
-      label: LEVEL_LABEL[depth] ?? 'Level',
+      label: LEVEL_LABEL[depth] ?? say('plugins.design.ui.level', 'Level'),
       options: siblings.map((sibling) => ({
         id: sibling,
         title: work.nodes[sibling]!.title,
@@ -209,7 +210,7 @@ export function designMixPart(
 ): DesignMixPart {
   const frame = work.frames[frameId];
   const layer = frame?.layerTree.nodes[layerId];
-  const name = frame ? designPartName(frame, layerId) : 'Layer';
+  const name = frame ? designPartName(frame, layerId) : say('plugins.design.ui.layer', 'Layer');
   const componentKey = mixComponentKey(layer);
   return {
     variantIndex,

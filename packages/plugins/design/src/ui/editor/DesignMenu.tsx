@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { say } from '../designText.js';
 
 /** The gap a fixed menu keeps from its trigger, the inspector rail and the window edge. */
 const GAP = 8;
@@ -194,7 +195,7 @@ export function DesignOverflowMenu({ items }: { items: readonly (DesignOverflowI
   const shown = items.filter((item) => item !== null);
   if (!shown.length) return null;
   return (
-    <DesignMenu label="More" align="end" triggerClassName="dce-ib" trigger={<DesignIcon name="more" />}>
+    <DesignMenu label={say('plugins.design.ui.more', 'More')} align="end" triggerClassName="dce-ib" trigger={<DesignIcon name="more" />}>
       {(close) => shown.map((item) => (
         <button key={item.text} type="button" role="menuitem" className={`dce-mi2${item.className ? ` ${item.className}` : ''}`}
           onClick={() => { close(); item.onPress(); }}>

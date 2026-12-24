@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { DesignLiveRange } from './designEditorParts.js';
 import { Field } from './designField.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { say } from '../designText.js';
 
 /** A two-to-four option choice, all visible: one Tab stop, the arrow keys move the choice. */
 export function Segmented<T extends string>({
@@ -201,8 +202,8 @@ export function RemoveButton({
     <button
       type="button"
       className="dce-ib"
-      aria-label={`Remove ${name}`}
-      title={`Remove ${name}`}
+      aria-label={say('plugins.design.ui.remove2', 'Remove {name}', { name })}
+      title={say('plugins.design.ui.remove2', 'Remove {name}', { name })}
       onClick={onRemove}
     >
       <DesignIcon name="minus" size={14} />

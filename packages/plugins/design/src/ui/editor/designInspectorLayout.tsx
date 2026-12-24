@@ -25,6 +25,7 @@ import {
   type DesignMeasuredLayer,
 } from './designLayerCommands.js';
 import { DesignVectorSections } from './designVectorSection.js';
+import { say } from '../designText.js';
 
 type Edit = (
   frameId: string,
@@ -82,12 +83,12 @@ export function DesignMultiSelectionStyle({
   );
   const value = (property: string) => {
     const values = new Set(ids.map((id) => stylesOf(id)[property] ?? ''));
-    return values.size === 1 ? [...values][0]!.replace(/px$/u, '') : 'Mixed';
+    return values.size === 1 ? [...values][0]!.replace(/px$/u, '') : say('plugins.design.ui.mixed', 'Mixed');
   };
   const commit = (property: string) =>
     onEdit
       ? (typed: string) => {
-          if (typed.trim() && typed !== 'Mixed')
+          if (typed.trim() && typed !== say('plugins.design.ui.mixed', 'Mixed'))
             onEdit(
               frame.frameId,
               ids.map((nodeId) => ({
@@ -101,18 +102,18 @@ export function DesignMultiSelectionStyle({
   return (
     <section className="dce-sec">
       <div className="dce-sh">
-        <span>Layout</span>
+        <span>{say('plugins.design.ui.layout', 'Layout')}</span>
       </div>
       <div className="dce-mixed">
         <Field
           lead="W"
-          label="Width"
+          label={say('plugins.design.ui.width', 'Width')}
           value={value('width')}
           {...(commit('width') ? { onCommit: commit('width')! } : {})}
         />
         <Field
           lead="H"
-          label="Height"
+          label={say('plugins.design.ui.height', 'Height')}
           value={value('height')}
           {...(commit('height') ? { onCommit: commit('height')! } : {})}
         />

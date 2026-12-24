@@ -9,6 +9,7 @@ import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRel
 import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ASPECTS, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import type { DesignBlendOutcome } from './DesignSystemCreate.js';
+import { say, sayCount } from '../designText.js';
 
 /* ───────── references: what is attached before anything is read ───────── */
 
@@ -42,10 +43,10 @@ function sourceName(locator: string, kind: DesignSourceKind, projectName: string
     if (kind === 'repo') return projectName;
     if (kind === 'website') { try { return new URL(locator).host; } catch { return locator; } }
     if (kind === 'registry') return locator.split('#')[1]?.split('/').filter(Boolean).at(-1) ?? locator;
-    return kind === 'window' ? 'App window' : 'Screenshots';
+    return kind === 'window' ? say('plugins.design.ui.appWindow', 'App window') : say('plugins.design.ui.screenshots', 'Screenshots');
 }
 
-export function savedDesignSystemOutcome(system: DesignSystemV1, projectName = 'Project files'): DesignBlendOutcome {
+export function savedDesignSystemOutcome(system: DesignSystemV1, projectName = say('plugins.design.ui.projectFiles', 'Project files')): DesignBlendOutcome {
     return {
         result: { choices: {}, system, designMarkdown: system.designMarkdown },
         evidence: [], evidenceOf: {},
@@ -75,10 +76,10 @@ export function readWebsiteUrl(text: string): URL | null {
     } catch { return null; }
 }
 
-export function websiteReference(url: URL, pages: readonly string[] = ['Home']): DesignReference {
+export function websiteReference(url: URL, pages: readonly string[] = [say('plugins.design.ui.home', 'Home')]): DesignReference {
     const id = referenceId('website');
     return {
-        id, kind: 'website', name: url.host, detail: `${pages.join(', ')} · Managed Browser`,
+        id, kind: 'website', name: url.host, detail: say('plugins.design.ui.managedBrowser', '{join} · Managed Browser', { join: pages.join(', ') }),
         input: { kind: 'website', url: url.href, viewId: `design-view-${id}` },
     };
 }
@@ -95,7 +96,7 @@ export function routeDesignDrop(drop: DesignDrop): DesignDropRouting {
     for (const { name, imageDataUrl } of drop.files ?? []) {
         if (imageDataUrl) added.push({
             id: referenceId('screenshot'), kind: 'screenshot',
-            name, detail: 'Images · 1 image', previewUrl: imageDataUrl,
+            name, detail: say('plugins.design.ui.images1Image', 'Images · 1 image'), previewUrl: imageDataUrl,
             input: { kind: 'screenshot', imageDataUrl },
         });
     }
@@ -103,10 +104,10 @@ export function routeDesignDrop(drop: DesignDrop): DesignDropRouting {
     if (text) {
         const url = readWebsiteUrl(text);
         if (url) added.push(websiteReference(url));
-        else if (!added.length) return { added, refused: 'Paste a website address, or drop screenshots.' };
+        else if (!added.length) return { added, refused: say('plugins.design.ui.pasteAWebsiteAddressOr', 'Paste a website address, or drop screenshots.') };
     }
     if (drop.files?.some(file => !file.imageDataUrl)) {
-        return { added, refused: 'Some files could not be read as screenshots. Choose a PNG, JPEG, WebP or GIF image.' };
+        return { added, refused: say('plugins.design.ui.someFilesCouldNotBe', 'Some files could not be read as screenshots. Choose a PNG, JPEG, WebP or GIF image.') };
     }
     return { added };
 }
@@ -118,7 +119,7 @@ export type DesignBreakpointChip = Readonly<{ width: number; label: string; pers
 export type DesignBreakpointView = Readonly<{ level: DesignBreakpointLevel; chips: readonly DesignBreakpointChip[] }>;
 
 export function breakpointLabel(width: number) {
-    return width >= 1024 ? 'Desktop' : width >= 600 ? 'Tablet' : 'Phone';
+    return width >= 1024 ? say('plugins.design.ui.desktop', 'Desktop') : width >= 600 ? say('plugins.design.ui.tablet', 'Tablet') : say('plugins.design.ui.phone', 'Phone');
 }
 
 /** The widths a viewer sees, read through the one breakpoint owner, plus their personal widths when they asked. */
@@ -135,12 +136,13 @@ export function resolveBreakpointView(input: Readonly<{
     };
 }
 
-export const BREAKPOINT_LEVEL_NOTE: Readonly<Record<DesignBreakpointLevel, string>> = {
-    work: 'Set on this work.',
-    project: 'Set for this Project; everyone here uses them.',
-    account: 'From your Design settings, until this Project sets its own.',
-    default: `Happier's default, ${DEFAULT_DESIGN_BREAKPOINTS.join(' and ')}, until this Project sets its own.`,
-};
+export const breakpointLevelNote = (level: DesignBreakpointLevel): string => ({
+    work: say('plugins.design.ui.setOnThisWork', 'Set on this work.'),
+    project: say('plugins.design.ui.setForThisProjectEveryone', 'Set for this Project; everyone here uses them.'),
+    account: say('plugins.design.ui.fromYourDesignSettingsUntil', 'From your Design settings, until this Project sets its own.'),
+    default: say('plugins.design.ui.happiersDefaultUntilThisProjectSets', 'Happier\'s default, {widths}, until this Project sets its own.', { widths: say('plugins.design.ui.and', '{list} and {last}',
+        { list: DEFAULT_DESIGN_BREAKPOINTS.slice(0, -1).join(', '), last: DEFAULT_DESIGN_BREAKPOINTS.at(-1)! }) }),
+})[level];
 
 /* ───────── the run: one calm checklist row per reference, then the synthesis ───────── */
 
@@ -165,8 +167,8 @@ export function evidenceSummary(evidence: DesignEvidenceV1): string {
     const tokens = new Set<string>();
     for (const aspect of Object.values(evidence.aspects)) for (const name of modeTokens(aspect?.modes ?? [])) tokens.add(name);
     const sampled = [...tokens].filter(name => name.startsWith('--sc-sampled-color-')).length;
-    const parts = sampled ? [`${sampled} ${sampled === 1 ? 'colour' : 'colours'}`] : [`${tokens.size} ${tokens.size === 1 ? 'token' : 'tokens'}`];
-    if (evidence.source === 'window') parts.unshift('window seen');
+    const parts = [sampled ? sayCount(sampled, ['plugins.design.ui.1Colour', '1 colour'], ['plugins.design.ui.colours', '{count} colours']) : sayCount(tokens.size, ['plugins.design.ui.1Token', '1 token'], ['plugins.design.ui.tokens3', '{count} tokens'])];
+    if (evidence.source === 'window') parts.unshift(say('plugins.design.ui.windowSeen', 'window seen'));
     return parts.join(' · ');
 }
 
@@ -186,15 +188,15 @@ export function checklistRows(input: Readonly<{
         const read = input.reads[reference.id] ?? { status: 'pending' };
         if (read.status === 'done') continue;
         if (read.status === 'failed') {
-            rows.push({ id: reference.id, state: 'warn', kind: reference.kind, title: `${reference.name} needs you`, meta: read.message, message: read.message });
+            rows.push({ id: reference.id, state: 'warn', kind: reference.kind, title: say('plugins.design.ui.needsYou', '{name} needs you', { name: reference.name }), meta: read.message, message: read.message });
         } else {
             rows.push({ id: reference.id, state: read.status === 'running' ? 'run' : 'todo', kind: reference.kind,
-                title: read.status === 'running' ? `Reading ${reference.name}` : reference.name, meta: reference.detail });
+                title: read.status === 'running' ? say('plugins.design.ui.reading2', 'Reading {name}', { name: reference.name }) : reference.name, meta: reference.detail });
         }
     }
     rows.push({
         id: DESIGN_SYNTHESIS_ID, state: input.synthesis === 'done' ? 'done' : input.synthesis === 'running' ? 'run' : 'todo',
-        title: 'Synthesizing DESIGN.md & live preview', meta: input.synthesis === 'blocked' ? 'waits for your choice' : '',
+        title: say('plugins.design.ui.synthesizingDesignMdLivePreview', 'Synthesizing DESIGN.md & live preview'), meta: input.synthesis === 'blocked' ? say('plugins.design.ui.waitsForYourChoice', 'waits for your choice') : '',
     });
     return rows;
 }
@@ -202,7 +204,7 @@ export function checklistRows(input: Readonly<{
 /* ───────── the Blend plan, proposed after reading: one source per aspect, swappable ───────── */
 
 export const DESIGN_ASPECT_LABEL: Readonly<Record<DesignAspectV1, string>> = {
-    voice: 'Voice', colors: 'Colour', typography: 'Type', spacing: 'Density', shape: 'Shape', components: 'Components',
+    voice: say('plugins.design.ui.voice', 'Voice'), colors: say('plugins.design.ui.colour2', 'Colour'), typography: say('plugins.design.ui.type', 'Type'), spacing: say('plugins.design.ui.density', 'Density'), shape: say('plugins.design.ui.shape', 'Shape'), components: say('plugins.design.ui.components', 'Components'),
 };
 
 /** One source's answer for an aspect: `value` leads (a token's name for colours), `detail` follows it (the hex). */
@@ -226,7 +228,7 @@ export function contrastLabel(foreground: string, background: string): string | 
     const bg = parseThemeColorValue(background);
     if (!fg || !bg || bg.alpha !== 1) return undefined;
     const ratio = themeContrastRatio(compositeThemeColor(fg, bg.rgb), bg.rgb);
-    const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : ratio >= 3 ? 'AA large' : 'Fails';
+    const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : ratio >= 3 ? say('plugins.design.ui.aaLarge', 'AA large') : say('plugins.design.ui.fails', 'Fails');
     return `${ratio.toFixed(1)} : 1 · ${grade}`;
 }
 
@@ -240,20 +242,20 @@ function offerFor(aspect: DesignAspectV1, evidence: DesignEvidenceV1, names: Rea
         const swatch = entry?.[1];
         const background = tokenValue(modes, '--sc-background', '--sc-surface', '--sc-color-background');
         const contrast = swatch && background ? contrastLabel(swatch, background) : undefined;
-        return { ...base, ...(entry ? { swatch: entry[1], value: tokenName(entry[0]), detail: entry[1].toUpperCase() } : { value: 'Colours' }),
+        return { ...base, ...(entry ? { swatch: entry[1], value: tokenName(entry[0]), detail: entry[1].toUpperCase() } : { value: say('plugins.design.ui.colours2', 'Colours') }),
             ...(contrast ? { contrast } : {}) };
     }
     if (aspect === 'typography') {
         const family = tokenValue(modes, '--sc-font-body', '--sc-font-family-sans', '--sc-font-family', '--sc-font-');
-        return { ...base, value: family?.split(',')[0]?.replace(/["']/gu, '').trim() || 'Type scale' };
+        return { ...base, value: family?.split(',')[0]?.replace(/["']/gu, '').trim() || say('plugins.design.ui.typeScale', 'Type scale') };
     }
-    if (aspect === 'spacing') return { ...base, value: tokenValue(modes, '--sc-spacing', '--sc-spacing-') ?? 'Spacing scale' };
+    if (aspect === 'spacing') return { ...base, value: tokenValue(modes, '--sc-spacing', '--sc-spacing-') ?? say('plugins.design.ui.spacingScale', 'Spacing scale') };
     if (aspect === 'shape') {
         const radius = tokenValue(modes, '--sc-radius', '--sc-radius-md', '--sc-radius-');
-        return { ...base, value: radius ? `${radius} corners` : 'Corners and borders' };
+        return { ...base, value: radius ? say('plugins.design.ui.corners', '{radius} corners', { radius }) : say('plugins.design.ui.cornersAndBorders', 'Corners and borders') };
     }
     const prose = data.markdown?.replace(/^#+\s*/gmu, '').split('\n').find(line => line.trim())?.trim();
-    return { ...base, value: prose ? (prose.length > 40 ? `${prose.slice(0, 39)}…` : prose) : aspect === 'voice' ? 'Voice and rules' : 'Components' };
+    return { ...base, value: prose ? (prose.length > 40 ? `${prose.slice(0, 39)}…` : prose) : aspect === 'voice' ? say('plugins.design.ui.voiceAndRules', 'Voice and rules') : say('plugins.design.ui.components', 'Components') };
 }
 
 /** One row per aspect the blend chose, in the owner's aspect order, with every reference that offered it. */
@@ -357,7 +359,7 @@ export function designMarkdownSections(markdown: string): { title: string; lines
         const heading = /^#{1,3}\s+(.+)$/u.exec(line);
         if (heading) sections.push({ title: heading[1]!, lines: [] });
         else if (line) {
-            if (!sections.length) sections.push({ title: 'Rules', lines: [] });
+            if (!sections.length) sections.push({ title: say('plugins.design.ui.rules', 'Rules'), lines: [] });
             sections.at(-1)!.lines.push(line.replace(/^[-*]\s+/u, ''));
         }
     }

@@ -16,6 +16,8 @@ import { errorMessage, failureText, type PresentDesignFailure, type DesignHandof
 import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
+import { say, sayCount } from '../designText.js';
+import { sayNodes } from '../designTextNodes.js';
 
 export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
@@ -46,8 +48,8 @@ export type DesignSoulPreviewProps = Readonly<{
     onRefine?(request: string): Promise<DesignHandoff>;
 }>;
 
-const PREVIEW_TARGETS = [['app', 'App'], ['marketing', 'Marketing page'], ['phone', 'Phone']] as const;
-const REFINE_SUGGESTIONS = ['Warmer', 'More spacious', 'Softer corners'] as const;
+const PREVIEW_TARGETS = [['app', say('plugins.design.ui.app', 'App')], ['marketing', say('plugins.design.ui.marketingPage', 'Marketing page')], ['phone', say('plugins.design.ui.phone', 'Phone')]] as const;
+const REFINE_SUGGESTIONS = [say('plugins.design.ui.warmer', 'Warmer'), say('plugins.design.ui.moreSpacious', 'More spacious'), say('plugins.design.ui.softerCorners', 'Softer corners')] as const;
 
 /** The refine composer: one-press suggestions fill it, Send hands the request over once. */
 function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<DesignHandoff> }) {
@@ -61,15 +63,15 @@ function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<D
         setStatus(undefined);
         void onRefine(request).then(
             (result) => { setStatus(result.outcome); if (result.delivered) setDraft(''); },
-            (error: unknown) => setStatus(errorMessage(error, 'The request could not be sent.')),
+            (error: unknown) => setStatus(errorMessage(error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.'))),
         ).finally(() => setSending(false));
     };
     return (
         <div className="dss-ask">
             <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" disabled={sending} onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
             <DesignForm onSubmit={send}>
-                <input disabled={sending} aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
-                <button type="submit" className="send" aria-label="Send" disabled={!draft.trim() || sending}><DesignIcon name="arrowUp" size={15} /></button>
+                <input disabled={sending} aria-label={say('plugins.design.ui.askAnAgentToAdjust', 'Ask an agent to adjust the soul')} placeholder={say('plugins.design.ui.askAnAgentToAdjustThe', 'Ask an agent to adjust the soul…')} value={draft} onChange={event => setDraft(event.target.value)} />
+                <button type="submit" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!draft.trim() || sending}><DesignIcon name="arrowUp" size={15} /></button>
             </DesignForm>
             {status ? <span className="st" role="status">{status}</span> : null}
         </div>
@@ -103,7 +105,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const palette = specimenPalette(result.system.tokenModes, mode);
     const plan = props.executeAction && evidence.length > 1 ? blendPlanRows({ choices: result.choices, evidence, references, evidenceOf: outcome.evidenceOf }) : [];
     const blended = references.length > 1;
-    const faces = (palette.face === 'inherit' ? 'Product face' : palette.face.split(',')[0]!.replace(/["']/gu, ''));
+    const faces = (palette.face === 'inherit' ? say('plugins.design.ui.productFace', 'Product face') : palette.face.split(',')[0]!.replace(/["']/gu, ''));
     const sections = designMarkdownSections(result.designMarkdown);
     const modeTokens = specimenTokens(result.system.tokenModes, mode);
 
@@ -116,7 +118,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             setOutcome(current => ({ ...current, result: next }));
             setHistory(current => [...current, previous]);
         } catch (error) {
-            setMessage(await failureText(error, 'That source could not be swapped in.', props.presentFailure, props.signal));
+            setMessage(await failureText(error, say('plugins.design.ui.thatSourceCouldNotBe', 'That source could not be swapped in.'), props.presentFailure, props.signal));
         } finally { setBusy(false); }
     };
     const swap = (aspect: DesignAspectV1, evidenceId: string) => {
@@ -135,14 +137,14 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         setBusy(true);
         setMessage(undefined);
         void props.onSave?.(outcome).catch(async error =>
-            setMessage(await failureText(error, 'The design system could not be saved.', props.presentFailure, props.signal))).finally(() => setBusy(false));
+            setMessage(await failureText(error, say('plugins.design.ui.theDesignSystemCouldNotBe', 'The design system could not be saved.'), props.presentFailure, props.signal))).finally(() => setBusy(false));
     };
 
     const badge = (
         <span className="dss-badge">
             <span className="dss-marks">{references.map(reference => <SourceMark key={reference.id} kind={reference.kind} />)}</span>
-            {blended ? <span>Blended from <b>{references.length} references</b></span> : <span>Extracted from <b>{references[0]?.name}</b></span>}
-            {phone ? null : <><i>·</i><span>today</span></>}
+            {blended ? <span>{sayNodes('plugins.design.ui.blendedFrom', 'Blended from {references}', { references: <b>{say('plugins.design.ui.references', '{count} references', { count: references.length })}</b> })}</span> : <span>{sayNodes('plugins.design.ui.extractedFrom', 'Extracted from {reference}', { reference: <b>{references[0]?.name}</b> })}</span>}
+            {phone ? null : <><i>·</i><span>{say('plugins.design.ui.today', 'today')}</span></>}
         </span>
     );
     const tabs = [
@@ -150,11 +152,11 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         'tokens', 'soul', 'source',
         ...(props.renderComponents ? ['components'] as const : []),
     ] as const;
-    const tabLabel = { specimens: 'Specimens', tokens: 'Tokens', soul: 'Soul', source: 'Source', components: 'Components' } as const;
+    const tabLabel = { specimens: say('plugins.design.ui.specimens', 'Specimens'), tokens: say('plugins.design.ui.tokens2', 'Tokens'), soul: say('plugins.design.ui.soul', 'Soul'), source: say('plugins.design.ui.source', 'Source'), components: say('plugins.design.ui.components', 'Components') } as const;
 
     const planBody = plan.length ? (
         <section className="dss-bplan">
-            <div className="hd"><b>Blend plan</b><span>{phone ? 'Proposed after reading · tap a source to swap' : 'Proposed after reading · press a source to swap it'}</span></div>
+            <div className="hd"><b>{say('plugins.design.ui.blendPlan', 'Blend plan')}</b><span>{phone ? say('plugins.design.ui.proposedAfterReadingTapA', 'Proposed after reading · tap a source to swap') : say('plugins.design.ui.proposedAfterReadingPressA', 'Proposed after reading · press a source to swap it')}</span></div>
             <div className="rows">
                 {plan.map(row => (
                     <div key={row.aspect} className="r">
@@ -165,8 +167,8 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                             <SourceMark kind={row.chosen.kind} /><b>{row.chosen.name}</b>{row.offers.length > 1 && !phone ? <em>{row.offers.length}</em> : null}<DesignIcon name="chevUD" className="cv" />
                         </button>
                         {menu === row.aspect ? (
-                            <div className="dss-swap" role="menu" aria-label={`${row.label} offered by ${row.offers.length} references`}>
-                                <span className="t">{row.label} offered by {row.offers.length} references</span>
+                            <div className="dss-swap" role="menu" aria-label={say('plugins.design.ui.offeredByReferences', '{label} offered by {count} references', { label: row.label, count: row.offers.length })}>
+                                <span className="t">{say('plugins.design.ui.offeredByReferences', '{label} offered by {count} references', { label: row.label, count: row.offers.length })}</span>
                                 {row.offers.map(offer => (
                                     <button key={offer.evidenceId} type="button" role="menuitemradio" aria-checked={offer.evidenceId === row.chosen.evidenceId} onClick={() => swap(row.aspect, offer.evidenceId)}>
                                         {offer.swatch ? <i className="dss-cs" style={{ background: offer.swatch }} /> : <SourceMark kind={offer.kind} />}
@@ -184,10 +186,10 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     ) : null;
 
     const specimenGrid = (
-        <section className="dss-brow" aria-label="System specimens">
-            <div className="dss-board"><div className="bl"><b>Components</b></div><div className="bd"><SpecimenKit palette={palette} /></div></div>
-            <div className="dss-board"><div className="bl"><b>Type</b></div><div className="bd"><SpecimenType palette={palette} faces={faces} /></div></div>
-            <div className="dss-board"><div className="bl"><b>Colour and contrast</b></div><div className="bd"><SpecimenLadder palette={palette} /></div></div>
+        <section className="dss-brow" aria-label={say('plugins.design.ui.systemSpecimens', 'System specimens')}>
+            <div className="dss-board"><div className="bl"><b>{say('plugins.design.ui.components', 'Components')}</b></div><div className="bd"><SpecimenKit palette={palette} /></div></div>
+            <div className="dss-board"><div className="bl"><b>{say('plugins.design.ui.type', 'Type')}</b></div><div className="bd"><SpecimenType palette={palette} faces={faces} /></div></div>
+            <div className="dss-board"><div className="bl"><b>{say('plugins.design.ui.colourAndContrast', 'Colour and contrast')}</b></div><div className="bd"><SpecimenLadder palette={palette} /></div></div>
         </section>
     );
     const panelBody = tab === 'components' ? props.renderComponents?.(mode) : tab === 'tokens' ? (
@@ -200,13 +202,13 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         <div className="dss-facts">
             {references.map(reference => {
                 const item = evidence.find(entry => entry.id === outcome.evidenceOf[reference.id]);
-                return <div key={reference.id} className="f"><span className="l">{reference.name}</span><span className="v">{reference.detail}{item ? ` · ${item.completeness === 'complete' ? 'every aspect read' : 'some aspects read'}` : ''}</span></div>;
+                return <div key={reference.id} className="f"><span className="l">{reference.name}</span><span className="v">{reference.detail}{item ? ` · ${item.completeness === 'complete' ? say('plugins.design.ui.everyAspectRead', 'every aspect read') : say('plugins.design.ui.someAspectsRead', 'some aspects read')}` : ''}</span></div>;
             })}
-            <div className="f"><span className="l">Files</span><span className="v"><span className="mono">DESIGN.md</span> · <span className="mono">tokens.css</span></span></div>
+            <div className="f"><span className="l">{say('plugins.design.ui.files', 'Files')}</span><span className="v"><span className="mono">DESIGN.md</span> · <span className="mono">tokens.css</span></span></div>
         </div>
     ) : tab === 'soul' ? (
         <>
-            <div className="dss-soulh"><span className="mono">DESIGN.md</span>{references.length > 0 ? <span>{blended ? `from ${references.length} references` : `from ${references[0]?.name}`}</span> : null}</div>
+            <div className="dss-soulh"><span className="mono">DESIGN.md</span>{references.length > 0 ? <span>{blended ? say('plugins.design.ui.fromReferences', 'from {count} references', { count: references.length }) : say('plugins.design.ui.from2', 'from {name}', { name: references[0]?.name })}</span> : null}</div>
             {planBody}
             {sections.map(section => (
                 <section key={section.title} className="dss-rule"><div className="rh"><b>{section.title}</b></div>{section.lines.map((line, index) => <p key={index}>{line}</p>)}</section>
@@ -221,10 +223,10 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     );
 
     const specimenModeControl = (
-        <div className="dce-seg dss-specimen-mode" role="tablist" aria-label="Specimen mode">
+        <div className="dce-seg dss-specimen-mode" role="tablist" aria-label={say('plugins.design.ui.specimenMode', 'Specimen mode')}>
             {(['light', 'dark'] as const).map(value => (
                 <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
-                    <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
+                    <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? say('plugins.design.ui.light', 'Light') : say('plugins.design.ui.dark', 'Dark')}
                 </button>
             ))}
         </div>
@@ -233,23 +235,23 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     return (
         <div className="dss-pv">
             <header className="dss-pvbar">
-                {props.onBack ? <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button> : null}
+                {props.onBack ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.back', 'Back')} onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <h1 className="dss-wt">{props.title}</h1>
                 {phone || props.mainPage || !references.length ? null : badge}
-                {history.length && !phone && !props.mainPage ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
+                {history.length && !phone && !props.mainPage ? <span className="dss-edits">{sayCount(history.length, ['plugins.design.ui.1Change', '1 change'], ['plugins.design.ui.changes', '{count} changes'])}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />{say('plugins.design.ui.undo', 'Undo')}</button></span> : null}
                 <span className="sp" />
                 {phone || props.mainPage ? null : specimenModeControl}
-                {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
+                {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />{say('plugins.design.ui.refineWithAgent', 'Refine with agent')}</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
-                    void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
-                }}>Share</button> : null}
-                {props.onDuplicate ? <button type="button" className="dce-btn secondary" aria-label="Copy to" disabled={duplicating} aria-busy={duplicating} onClick={() => {
+                    void props.onShare?.().catch(error => setMessage(errorMessage(error, say('plugins.design.ui.sharingCouldNotBeOpened', 'Sharing could not be opened.'))));
+                }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
+                {props.onDuplicate ? <button type="button" className="dce-btn secondary" aria-label={say('plugins.design.ui.copyTo', 'Copy to')} disabled={duplicating} aria-busy={duplicating} onClick={() => {
                     setDuplicating(true);
                     setMessage(undefined);
-                    void props.onDuplicate!().catch(error => setMessage(errorMessage(error, 'This design system could not be duplicated.')))
+                    void props.onDuplicate!().catch(error => setMessage(errorMessage(error, say('plugins.design.ui.thisDesignSystemCouldNot', 'This design system could not be duplicated.'))))
                         .finally(() => setDuplicating(false));
-                }}><DesignIcon name="copy" />Copy to</button> : null}
-                {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
+                }}><DesignIcon name="copy" />{say('plugins.design.ui.copyTo', 'Copy to')}</button> : null}
+                {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? say('plugins.design.ui.save', 'Save') : props.saveLabel}</button> : null}
             </header>
             {props.notice}
             {props.mainPage ?? <>
@@ -258,24 +260,24 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 {!phone ? <div className="dss-cvs">
                     <div className={`dss-board app${target === 'phone' ? ' phone-target' : ''}`}>
                         <div className="bl">
-                            <span>Previewing on</span>
-                            <span className="dss-ctx"><span className="pm">{(props.projectName ?? 'S').slice(0, 1).toUpperCase()}</span>{props.projectName ?? 'Sessions'} · {target === 'marketing' ? 'Marketing page' : 'Sessions list'}</span>
-                            <div className="dce-seg" role="tablist" aria-label="Preview on">
+                            <span>{say('plugins.design.ui.previewingOn', 'Previewing on')}</span>
+                            <span className="dss-ctx"><span className="pm">{(props.projectName ?? 'S').slice(0, 1).toUpperCase()}</span>{props.projectName ?? say('plugins.design.ui.sessions', 'Sessions')} · {target === 'marketing' ? say('plugins.design.ui.marketingPage', 'Marketing page') : say('plugins.design.ui.sessionsList', 'Sessions list')}</span>
+                            <div className="dce-seg" role="tablist" aria-label={say('plugins.design.ui.previewOn', 'Preview on')}>
                                 {PREVIEW_TARGETS.map(([value, label]) => (
                                     <button key={value} type="button" role="tab" aria-selected={target === value} className={target === value ? 'on' : ''} onClick={() => setTarget(value)}>{label}</button>
                                 ))}
                             </div>
                         </div>
                         <div className="bd">
-                            {target === 'marketing' ? <SpecimenMarketing palette={palette} projectName={props.projectName ?? 'Sessions'} />
+                            {target === 'marketing' ? <SpecimenMarketing palette={palette} projectName={props.projectName ?? say('plugins.design.ui.sessions', 'Sessions')} />
                                 : target === 'phone' ? <SpecimenPhone palette={palette} />
-                                : <SpecimenApp palette={palette} projectName={props.projectName ?? 'Sessions'} />}
+                                : <SpecimenApp palette={palette} projectName={props.projectName ?? say('plugins.design.ui.sessions', 'Sessions')} />}
                         </div>
                     </div>
                     {specimenGrid}
                 </div> : null}
                 <aside className="dss-pnl">
-                    <div className="dce-seg" role="tablist" aria-label="Inspector" style={{ overflowX: 'auto', flexShrink: 0 }}>
+                    <div className="dce-seg" role="tablist" aria-label={say('plugins.design.ui.inspector', 'Inspector')} style={{ overflowX: 'auto', flexShrink: 0 }}>
                         {tabs.map(value => (
                             <button key={value} type="button" role="tab" aria-selected={tab === value} className={tab === value ? 'on' : ''} onClick={() => setTab(value)}>
                                 {tabLabel[value]}{value === 'soul' && !phone ? <span className="mono">DESIGN.md</span> : null}

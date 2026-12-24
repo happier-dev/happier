@@ -9,16 +9,17 @@ import type { DesignSystemV1 } from '../artifacts/designSystemV1.js';
 import { designWorkDocument, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignArtifactExecute } from './designArtifactReads.js';
+import { say } from './designText.js';
 
 export type DesignTeamOwner = Extract<NonNullable<ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']>['owner']>, { kind: 'team' }>;
 
 export async function chooseDesignArtifactOwner(host: Partial<Pick<PluginUiHostApi, 'selectActionInput'>> | undefined,
     purpose: 'create' | 'copy', signal: AbortSignal, owner?: DesignTeamOwner) {
-    if (!host?.selectActionInput) return { owner: null, label: 'Yours' } as const;
+    if (!host?.selectActionInput) return { owner: null, label: say('plugins.design.ui.yours', 'Yours') } as const;
     const selected = await host.selectActionInput({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' },
         purpose, ...(owner ? { owner } : {}) }, { signal });
     if (selected.kind === 'cancelled' || signal.aborted) return null;
-    if (selected.kind !== 'artifactOwner') throw new Error('The owner picker could not open.');
+    if (selected.kind !== 'artifactOwner') throw new Error(say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.'));
     return { owner: selected.owner?.kind === 'team' ? selected.owner : null, label: selected.label };
 }
 
@@ -38,7 +39,7 @@ export async function duplicateDesignArtifact(
     }, { signal: options.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'approval' };
     if (!isRecord(result) || typeof result.artifactId !== 'string' || !result.artifactId) {
-        throw new Error('The copy could not be opened.');
+        throw new Error(say('plugins.design.ui.theCopyCouldNotBe', 'The copy could not be opened.'));
     }
     return { kind: 'copied', artifactId: result.artifactId };
 }
@@ -68,9 +69,9 @@ export async function createDesignSystemArtifact(
         body: JSON.stringify(system),
     }, { signal });
     if (isPluginActionApprovalRequestCreated(result)) {
-        throw new Error('Approve the request to finish saving the design system.');
+        throw new Error(say('plugins.design.ui.approveTheRequestToFinishSaving', 'Approve the request to finish saving the design system.'));
     }
     const created = ArtifactActionOutputSchemasV1['artifact.create'].safeParse(result);
-    if (!created.success) throw new Error('The design system could not be saved.');
+    if (!created.success) throw new Error(say('plugins.design.ui.theDesignSystemCouldNotBe', 'The design system could not be saved.'));
     return created.data;
 }

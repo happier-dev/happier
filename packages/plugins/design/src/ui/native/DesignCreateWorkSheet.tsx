@@ -6,15 +6,16 @@ import { chooseDesignArtifactOwner, type DesignTeamOwner } from '../designArtifa
 
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { errorText, type DesignCreateWorkOptions, type DesignFramePresetId } from './designNativeActions.js';
+import { say } from '../designText.js';
 
-const formats = [
-  { value: 'default', label: 'Responsive screen', description: 'One frame, shown at desktop and phone width' },
+const formats = () => [
+  { value: 'default', label: say('plugins.design.ui.responsiveScreen', 'Responsive screen'), description: say('plugins.design.ui.oneFrameShownAtDesktop', 'One frame, shown at desktop and phone width') },
   ...DESIGN_FRAME_PRESETS.map(({ id, name, width, height }) => ({
     value: id,
     label: name,
     description: `${width} × ${height}`,
   })),
-] as const;
+];
 
 export function DesignCreateWorkSheet({ hostApi, folder: openFolder, onClose, onCreate }: Readonly<{
   hostApi: DesignArtifactFolderHost;
@@ -51,7 +52,7 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, onClose, on
         if (selected !== null && name && !request.signal.aborted) setFolder({ id: selected, name });
       }
     } catch (error) {
-      if (!request.signal.aborted) setErrorText(errorText(error, `The ${target} picker could not open.`));
+      if (!request.signal.aborted) setErrorText(errorText(error, target === 'owner' ? say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.') : say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.')));
     } finally {
       choosing.current = null;
     }
@@ -60,24 +61,24 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, onClose, on
     <FlowSheet
       open
       onOpenChange={(open) => { if (!open) onClose(); }}
-      title="Create a design"
+      title={say('plugins.design.ui.createADesign', 'Create a design')}
       footer={(
         <ModalCardFooterActions cancel={{ onPress: onClose }}>
-          <Button title="Create design" variant="primary" onPress={() => {
+          <Button title={say('plugins.design.ui.createDesign', 'Create design')} variant="primary" onPress={() => {
             if (!choosing.current) onCreate({ ...(presetId ? { presetId } : {}), ...(owner ? { owner } : folder ? { folderId: folder.id } : {}) });
           }} />
         </ModalCardFooterActions>
       )}
     >
       <Select
-        label="Format"
-        options={formats}
+        label={say('plugins.design.ui.format', 'Format')}
+        options={formats()}
         value={presetId ?? 'default'}
         onChange={(value) => setPresetId(DESIGN_FRAME_PRESETS.find(({ id }) => id === value)?.id)}
       />
       <Stack gap="none">
-        <Item title="Owner" detail={ownerLabel ?? 'Yours'} onPress={() => void choose('owner')} />
-        {owner ? null : <Item title="Folder" detail={folder ? folder.name ?? 'Chosen' : 'None'} onPress={() => void choose('folder')} />}
+        <Item title={say('plugins.design.ui.owner', 'Owner')} detail={ownerLabel ?? say('plugins.design.ui.yours', 'Yours')} onPress={() => void choose('owner')} />
+        {owner ? null : <Item title={say('plugins.design.ui.folder', 'Folder')} detail={folder ? folder.name ?? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None')} onPress={() => void choose('folder')} />}
       </Stack>
       {errorTextValue ? <Text tone="danger" value={errorTextValue} /> : null}
     </FlowSheet>

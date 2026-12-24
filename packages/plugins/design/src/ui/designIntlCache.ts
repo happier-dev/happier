@@ -6,6 +6,8 @@
  * Hermes/runtime polyfill swaps and test mocks never read stale formatters.
  */
 
+import { designLocale } from './designText.js';
+
 let cachedDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedShortTime: Intl.DateTimeFormat | undefined;
 let cachedMonthDay: Intl.DateTimeFormat | undefined;
@@ -38,7 +40,7 @@ export function formatDesignTime(epochMs: number): string {
         return new Date(epochMs).toISOString();
     }
     if (cachedShortTime === undefined) {
-        cachedShortTime = new ctor(undefined, SHORT_TIME_OPTIONS);
+        cachedShortTime = new ctor(designLocale(), SHORT_TIME_OPTIONS);
     }
     return cachedShortTime.format(epochMs);
 }
@@ -49,7 +51,7 @@ export function formatDesignMonthDay(epochMs: number): string {
         return new Date(epochMs).toISOString().slice(0, 10);
     }
     if (cachedMonthDay === undefined) {
-        cachedMonthDay = new ctor('en-US', MONTH_DAY_OPTIONS);
+        cachedMonthDay = new ctor(designLocale() ?? 'en-US', MONTH_DAY_OPTIONS);
     }
     return cachedMonthDay.format(epochMs);
 }

@@ -51,6 +51,7 @@ import {
   designMarkdownSections,
 } from './designSystemsModel.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
+import { say } from '../designText.js';
 
 type StudioViewBase = Readonly<{
   executeAction: ExecuteDesignAction;
@@ -76,7 +77,7 @@ function Waiting({
     <Shell phone={phone}>
       <div className="dss-col">
         <button type="button" className="dce-btn ghost" onClick={onBack}>
-          Back to Design
+          {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
         <p role={error ? 'alert' : 'status'}>{error ?? label}</p>
       </div>
@@ -142,14 +143,14 @@ function SavedSystem({
           setOpened({ title, owned: access === 'owner', readOnly: access === 'view', revision, document });
       })
       .catch(async (reason) => {
-        const text = await failureText(reason, 'The design system could not be opened.', presentFailure, signal);
+        const text = await failureText(reason, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), presentFailure, signal);
         if (!signal.aborted) setError(text);
       });
   }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
   const title = opened?.title.trim();
   usePublishCurrentUiContext(currentUiContextHost, useMemo(() => title
     ? { entity: { kind: 'design-system', label: title, reference: { serverId, artifactId } } } : null, [artifactId, serverId, title]));
-  if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
+  if (!opened) return <Waiting phone={phone} label={say('plugins.design.ui.loadingDesignSystem', 'Loading design system…')} onBack={onBack} {...(error ? { error } : {})} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <SavedDesignSystemPreview
@@ -186,7 +187,7 @@ function ImportFailure({ failure }: Readonly<{ failure?: Readonly<{ text: string
   return (
     <>
       <p role="alert">{failure.text}</p>
-      {failure.retry ? <button type="button" className="dce-btn secondary" onClick={failure.retry}>Retry</button> : null}
+      {failure.retry ? <button type="button" className="dce-btn secondary" onClick={failure.retry}>{say('plugins.design.ui.retry', 'Retry')}</button> : null}
     </>
   );
 }
@@ -227,7 +228,7 @@ function ImportDesign({
         outcome,
       });
     } catch (reason) {
-      const text = await failureText(reason, 'The DESIGN.md could not be imported.', presentFailure, signal);
+      const text = await failureText(reason, say('plugins.design.ui.theDesignMdCouldNot', 'The DESIGN.md could not be imported.'), presentFailure, signal);
       if (!signal.aborted) setFailure({ text, ...(retry ? { retry } : {}) });
     } finally {
       if (!signal.aborted) setBusy(false);
@@ -254,7 +255,7 @@ function ImportDesign({
           presentFailure={presentFailure}
           phone={phone}
           initialMode={mode}
-          saveLabel="Save design system"
+          saveLabel={say('plugins.design.ui.saveDesignSystem', 'Save design system')}
           onBack={() => setImported(undefined)}
           onSave={async (outcome) => {
             const folderId = await chooseDesignArtifactFolder(folderHost, signal);
@@ -271,12 +272,11 @@ function ImportDesign({
     <Shell phone={phone}>
       <div className="dss-col">
         <button type="button" className="dce-btn ghost" onClick={onBack}>
-          Back to Design
+          {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
-        <h1>Import DESIGN.md</h1>
+        <h1>{say('plugins.design.ui.importDesignMd', 'Import DESIGN.md')}</h1>
         <p>
-          Bring a Project’s tokens, type and voice into a design system you can
-          preview before saving.
+          {say('plugins.design.ui.bringAProjectsTokensType', 'Bring a Project’s tokens, type and voice into a design system you can preview before saving.')}
         </p>
         <input
           ref={file}
@@ -296,14 +296,14 @@ function ImportDesign({
           aria-busy={busy}
           onClick={() => file.current?.click()}
         >
-          Choose DESIGN.md
+          {say('plugins.design.ui.chooseDesignMd', 'Choose DESIGN.md')}
         </button>
         <button type="button" className="dce-btn secondary" disabled={busy} aria-expanded={choosingCheckout}
           onClick={() => {
             setCheckout(undefined);
             setChoosingCheckout(!choosingCheckout);
           }}>
-          Choose Project checkout
+          {say('plugins.design.ui.chooseProjectCheckout', 'Choose Project checkout')}
         </button>
         {choosingCheckout ? <>
           <DesignCheckoutPicker executeAction={executeAction} serverId={serverId} signal={signal} presentFailure={presentFailure}
@@ -314,10 +314,10 @@ function ImportDesign({
               void read(checkout.label, () => readDesignSourceEvidence(executeAction,
                 { kind: 'repo', checkout: checkout.checkout, file: 'DESIGN.md' }, { signal }));
             }}>
-            Read DESIGN.md
+            {say('plugins.design.ui.readDesignMd', 'Read DESIGN.md')}
           </button>
         </> : null}
-        {busy ? <p role="status">Reading DESIGN.md…</p> : null}
+        {busy ? <p role="status">{say('plugins.design.ui.readingDesignMd', 'Reading DESIGN.md…')}</p> : null}
         <ImportFailure failure={failure} />
       </div>
     </Shell>
@@ -356,7 +356,7 @@ function ImportFigma({
       }
       onImported(imported.artifactId, imported.diagnostics);
     } catch (reason) {
-      const text = await failureText(reason, 'The Figma file could not be imported.', presentFailure, signal);
+      const text = await failureText(reason, say('plugins.design.ui.theFigmaFileCouldNot', 'The Figma file could not be imported.'), presentFailure, signal);
       if (!signal.aborted) setFailure({ text, retry: () => { void read(selected); } });
     } finally {
       if (!signal.aborted) setBusy(false);
@@ -366,16 +366,16 @@ function ImportFigma({
     <Shell phone={phone}>
       <div className="dss-col">
         <button type="button" className="dce-btn ghost" onClick={onBack}>
-          Back to Design
+          {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
-        <h1>Import from Figma</h1>
+        <h1>{say('plugins.design.ui.importFromFigma', 'Import from Figma')}</h1>
         <p>
-          A Figma JSON export, as editable layers in a new Design work.
+          {say('plugins.design.ui.aFigmaJsonExportAs', 'A Figma JSON export, as editable layers in a new Design work.')}
         </p>
         <input
           ref={file}
           type="file"
-          aria-label="Import Figma"
+          aria-label={say('plugins.design.ui.importFigma', 'Import Figma')}
           accept=".fig,.json"
           hidden
           onChange={(event) => {
@@ -391,7 +391,7 @@ function ImportFigma({
           aria-busy={busy}
           onClick={() => file.current?.click()}
         >
-          {busy ? 'Importing…' : 'Choose Figma file'}
+          {busy ? say('plugins.design.ui.importing', 'Importing…') : say('plugins.design.ui.chooseFigmaFile', 'Choose Figma file')}
         </button>
         <ImportFailure failure={failure} />
       </div>
@@ -421,16 +421,16 @@ function ImportAssets({
     <Shell phone={phone}>
       <div className="dss-col">
         <button type="button" className="dce-btn ghost" onClick={onBack}>
-          Back to Design
+          {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
-        <h1>Import assets</h1>
+        <h1>{say('plugins.design.ui.importAssets', 'Import assets')}</h1>
         <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onImport={async ({ title, items }) => {
-          if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
+          if (!binary) throw new Error(say('plugins.design.ui.artifactTransferIsUnavailableOn', 'Artifact transfer is unavailable on this surface.'));
           const { work, media } = prepareDesignImportedWork(title, items.map(item => item.prepared));
           const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
           if (signal.aborted) return;
-          if (isPluginActionApprovalRequestCreated(created)) throw new Error('Approve the request to finish importing assets.');
-          if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error('Design work could not be created.');
+          if (isPluginActionApprovalRequestCreated(created)) throw new Error(say('plugins.design.ui.approveTheRequestToFinishImportingAssets', 'Approve the request to finish importing assets.'));
+          if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error(say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.'));
           onImported(created.artifactId);
         }} />
       </div>

@@ -36,6 +36,7 @@ import {
 } from './DesignSystemCreate.js';
 import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
 import type { DesignReference } from './designSystemsModel.js';
+import { say } from '../designText.js';
 
 type FlowView =
   | Readonly<{ kind: 'create'; references?: readonly DesignReference[] }>
@@ -92,7 +93,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   );
   const sourceId = project?.sourceId;
   const projectName = project?.name;
-  const title = projectName ? `${projectName} design system` : 'New design system';
+  const title = projectName ? say('plugins.design.ui.designSystem2', '{projectName} design system', { projectName }) : say('plugins.design.ui.newDesignSystem', 'New design system');
   const save = async (outcome: DesignBlendOutcome) => {
     const folderId = await chooseDesignArtifactFolder(props.folderHost, signal);
     if (folderId === undefined) return;
@@ -100,11 +101,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
     if (sourceId) {
       const read = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, options);
       if (isPluginActionApprovalRequestCreated(read)) {
-        throw new Error('Approve reading the Project before saving the design system.');
+        throw new Error(say('plugins.design.ui.approveReadingTheProjectBefore', 'Approve reading the Project before saving the design system.'));
       }
       const result = read as { ok?: boolean; source?: ProjectSourceV1 } | null;
       if (!result?.ok || !result.source) {
-        throw new Error(`Could not read ${projectName} to attach the design system. Try saving again.`);
+        throw new Error(say('plugins.design.ui.couldNotReadToAttach', 'Could not read {projectName} to attach the design system. Try saving again.', { projectName: projectName ?? '' }));
       }
       targetSource = result.source;
     }
@@ -126,10 +127,10 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       );
       if (isPluginActionApprovalRequestCreated(attached))
         throw new Error(
-          'Approve the Design System attachment to finish saving.',
+          say('plugins.design.ui.approveTheDesignSystemAttachment', 'Approve the Design System attachment to finish saving.'),
         );
       if (!(attached as { source?: ProjectSourceV1 } | null)?.source)
-        throw new Error('The saved Design System attachment is unavailable.');
+        throw new Error(say('plugins.design.ui.theSavedDesignSystemAttachment', 'The saved Design System attachment is unavailable.'));
     }
     const warning = await fileDesignArtifact(props.folderHost, folderId, created.artifactId, signal);
     props.onSaved(created.artifactId, warning);
@@ -150,7 +151,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       if (!signal.aborted) {
         setView({
           kind: 'blending',
-          error: errorMessage(error, 'The design system could not be synthesized.'),
+          error: errorMessage(error, say('plugins.design.ui.theDesignSystemCouldNotBeSynthesized', 'The design system could not be synthesized.')),
         });
       }
     });
@@ -171,10 +172,10 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
             className="dce-btn ghost"
             onClick={() => setView(start)}
           >
-            Re-read repo
+            {say('plugins.design.ui.reReadRepo', 'Re-read repo')}
           </button>
           <p role={view.error ? 'alert' : 'status'}>
-            {view.error ?? 'Blending repository design system…'}
+            {view.error ?? say('plugins.design.ui.blendingRepositoryDesignSystem', 'Blending repository design system…')}
           </p>
           {view.error ? (
             <button
@@ -182,7 +183,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
               className="dce-btn primary"
               onClick={blendCarriedRepo}
             >
-              Retry
+              {say('plugins.design.ui.retry', 'Retry')}
             </button>
           ) : null}
         </div>
@@ -196,7 +197,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           phone={phone}
           initialMode={props.mode}
           saveLabel={
-            sourceId ? `Save to ${projectName}` : 'Save design system'
+            sourceId ? say('plugins.design.ui.saveTo3', 'Save to {projectName}', { projectName: projectName ?? '' }) : say('plugins.design.ui.saveDesignSystem', 'Save design system')
           }
           onBack={() => setView(start)}
           onSave={save}

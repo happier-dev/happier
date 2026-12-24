@@ -8,6 +8,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignArtifactExecute } from './designArtifactReads.js';
+import { say } from './designText.js';
 
 export type DesignFigmaImportPlacement = Readonly<{ projectKey?: string; projectSourceId?: string }>;
 type DesignFigmaImportResult =
@@ -31,8 +32,8 @@ export async function importDesignFigmaFile(
   }, options);
   options.signal.throwIfAborted();
   if (isPluginActionApprovalRequestCreated(result))
-    return { kind: 'approval', message: 'Approve the request to finish importing from Figma.' };
+    return { kind: 'approval', message: say('plugins.design.ui.approveTheRequestToFinishImporting', 'Approve the request to finish importing from Figma.') };
   if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics))
-    throw new Error('The imported Design work could not be opened.');
+    throw new Error(say('plugins.design.ui.theImportedDesignWorkCould', 'The imported Design work could not be opened.'));
   return { kind: 'imported', artifactId: result.artifactId, diagnostics: result.diagnostics };
 }

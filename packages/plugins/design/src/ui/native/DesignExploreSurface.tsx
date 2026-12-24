@@ -24,11 +24,12 @@ import {
   designExploreBadge,
   type DesignExploreAttachmentValue,
 } from '../../artifacts/designExplore.js';
+import { say, setDesignTranslations } from '../designText.js';
 
-const MODES = {
-  approaches: { label: 'Approaches', line: 'Different answers to the same problem.' },
-  styles: { label: 'Styles', line: 'Same structure, different visual treatments.' },
-} as const;
+const MODES = () => ({
+  approaches: { label: say('plugins.design.ui.approaches', 'Approaches'), line: say('plugins.design.ui.differentAnswersToTheSame', 'Different answers to the same problem.') },
+  styles: { label: say('plugins.design.ui.styles', 'Styles'), line: say('plugins.design.ui.sameStructureDifferentVisualTreatments', 'Same structure, different visual treatments.') },
+});
 const CHIP_GAP = 6;
 const CHIP_HEIGHT = 28;
 const CHIP_SIDE_REACH = { left: CHIP_GAP / 2, right: CHIP_GAP / 2 };
@@ -59,34 +60,34 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
       const read = await handle.read({ signal });
       const current = DesignExploreAttachmentValueSchema.safeParse(read.status === 'ready'
         ? read.snapshot.attachments.find((attachment) => attachment.instanceId === instanceId)?.value : undefined);
-      if (read.status !== 'ready' || !current.success) return setFailure('Explore is no longer in this message.');
+      if (read.status !== 'ready' || !current.success) return setFailure(say('plugins.design.ui.exploreIsNoLongerIn', 'Explore is no longer in this message.'));
       const next = edit(current.data);
       const result = await handle.apply({ expectedRevision: read.snapshot.revision, operations: [{
         kind: 'attachment.update',
         instanceId,
         update: { value: projectNativeJsonValueForTransport(next), presentation: { label: designExploreBadge(next).label } },
       }] }, { signal });
-      if (result.status !== 'applied') setFailure('That change wasn’t saved. Try again.');
+      if (result.status !== 'applied') setFailure(say('plugins.design.ui.thatChangeWasntSavedTry', 'That change wasn’t saved. Try again.'));
     } catch {
-      if (!signal.aborted) setFailure('That change wasn’t saved. Try again.');
+      if (!signal.aborted) setFailure(say('plugins.design.ui.thatChangeWasntSavedTry', 'That change wasn’t saved. Try again.'));
     }
   }
 
   return (
     <Stack gap="small" testID="design-explore">
       <Select
-        label="How the next designs should differ"
+        label={say('plugins.design.ui.howTheNextDesignsShould', 'How the next designs should differ')}
         presentation="segmented"
         fill
         disabled={!editable}
-        options={Object.entries(MODES).map(([key, { label }]) => ({ value: key, label }))}
+        options={Object.entries(MODES()).map(([key, { label }]) => ({ value: key, label }))}
         value={mode}
         onChange={(next) => { void change((current) => ({ ...current, mode: next === 'styles' ? 'styles' : 'approaches' })); }}
         testID="design-explore-mode"
       />
-      <Text variant="meta" tone="secondary" value={MODES[mode].line} />
+      <Text variant="meta" tone="secondary" value={MODES()[mode].line} />
       <Stack gap="small" style={{ borderTopWidth: 1, borderTopColor: theme.colors.divider, paddingTop: 10 }}>
-        <Text variant="meta" emphasis="medium" value={parts.length ? 'Inspired by' : 'No parts selected'} />
+        <Text variant="meta" emphasis="medium" value={parts.length ? say('plugins.design.ui.inspiredBy', 'Inspired by') : say('plugins.design.ui.noPartsSelected', 'No parts selected')} />
         {parts.length ? (
           <Row wrap gap="none" style={{
             columnGap: CHIP_GAP,
@@ -97,7 +98,7 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
             {parts.map((part) => (
               <HappierComposerChip
                 key={part.key}
-                accessibilityLabel={`Remove ${part.name} from ${part.designName}`}
+                accessibilityLabel={say('plugins.design.ui.removeFrom', 'Remove {name} from {designName}', { name: part.name, designName: part.designName })}
                 disabled={!editable}
                 hitReach={CHIP_SIDE_REACH}
                 onPress={() => { void change((current) => ({
@@ -121,7 +122,7 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
           </Row>
         ) : (
           <Text variant="meta" tone="secondary"
-            value="It starts from the last round’s brief. Select parts in a design to build on them." />
+            value={say('plugins.design.ui.itStartsFromTheLast', 'It starts from the last round’s brief. Select parts in a design to build on them.')} />
         )}
       </Stack>
       {failure ? <Text variant="meta" tone="danger" value={failure} /> : null}
@@ -130,11 +131,13 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
 }
 
 function DesignExploreSurface(context: RenderContext) {
+  // Before anything below reads its words.
+  setDesignTranslations(context.surface);
   const launch = ComposerSurfaceInputV1Schema.safeParse(context.launchInput);
   const instance = launch.success && launch.data.role === 'attachmentPreview' ? launch.data.instance : null;
   const value = DesignExploreAttachmentValueSchema.safeParse(instance?.value);
   // The same attachment carries a Mix selection, which has nothing to change here.
-  if (!instance || !value.success) return <Text variant="meta" tone="secondary" value="These design parts go with your message." />;
+  if (!instance || !value.success) return <Text variant="meta" tone="secondary" value={say('plugins.design.ui.theseDesignPartsGoWith', 'These design parts go with your message.')} />;
   return <DesignExplorePopover key={instance.instanceId} instanceId={instance.instanceId} launched={value.data} signal={context.signal} />;
 }
 

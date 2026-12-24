@@ -19,6 +19,7 @@ import type { DesignParameterValue } from './designBulkRows.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
+import { say, sayCount } from '../designText.js';
 
 export type DesignLibraryDestination = Readonly<{
   artifactId?: string;
@@ -110,11 +111,8 @@ export type DesignLibraryControls = Readonly<{
   }>;
 }>;
 
-const plural = (count: number, one: string, many = `${one}s`) =>
-  `${count} ${count === 1 ? one : many}`;
-
 function frameName(work: DesignWorkV1, frameId: string) {
-  return work.nodes[frameId]?.title || 'Frame';
+  return work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame');
 }
 
 /** "2 updates" beside Share; absent while every placement is current. */
@@ -136,11 +134,11 @@ export function DesignLibraryUpdates({
     setRunning(key);
     void library.onUpdate(placements).finally(() => setRunning(null));
   };
-  const label = plural(behind.length, 'update');
+  const label = sayCount(behind.length, ['plugins.design.ui.1Update', '1 update'], ['plugins.design.ui.updates', '{count} updates']);
   return (
     <DesignMenu
-      label="Library updates"
-      triggerLabel={`${label} from your libraries`}
+      label={say('plugins.design.ui.libraryUpdates', 'Library updates')}
+      triggerLabel={sayCount(behind.length, ['plugins.design.ui.1UpdateFromYourLibraries', '1 update from your libraries'], ['plugins.design.ui.updatesFromYourLibraries', '{count} updates from your libraries'])}
       role="dialog"
       align="end"
       triggerClassName="dce-libpill"
@@ -155,10 +153,9 @@ export function DesignLibraryUpdates({
       {() => (
         <>
           <div className="dce-libhead">
-            <b>Library updates</b>
+            <b>{say('plugins.design.ui.libraryUpdates', 'Library updates')}</b>
             <span>
-              {plural(behind.length, 'placement')} in this design{' '}
-              {behind.length === 1 ? 'is' : 'are'} behind
+              {sayCount(behind.length, ['plugins.design.ui.1PlacementInThisDesign', '1 placement in this design is behind'], ['plugins.design.ui.placementsInThisDesignAre', '{count} placements in this design are behind'])}
             </span>
           </div>
           <div className="dce-librows" role="list">
@@ -170,7 +167,7 @@ export function DesignLibraryUpdates({
                     <DesignIcon name="component" size={14} />
                   </span>
                   <span className="x">
-                    <b>{placement.title ?? 'Library block'}</b>
+                    <b>{placement.title ?? say('plugins.design.ui.libraryBlock', 'Library block')}</b>
                     <span>
                       {frameName(work, placement.frameId)} · v
                       {placement.revision} → v{placement.latest}
@@ -180,10 +177,10 @@ export function DesignLibraryUpdates({
                     type="button"
                     className="dce-btn secondary"
                     disabled={running !== null}
-                    aria-label={`Update ${placement.title ?? 'block'} on ${frameName(work, placement.frameId)}`}
+                    aria-label={say('plugins.design.ui.updateOn', 'Update {block} on {value}', { block: placement.title ?? say('plugins.design.ui.block', 'block'), value: frameName(work, placement.frameId) })}
                     onClick={() => run(key, [placement])}
                   >
-                    {running === key ? <i className="dce-spin" /> : null}Update
+                    {running === key ? <i className="dce-spin" /> : null}{say('plugins.design.ui.update', 'Update')}
                   </button>
                 </div>
               );
@@ -191,8 +188,7 @@ export function DesignLibraryUpdates({
           </div>
           <div className="dce-libfoot">
             <span>
-              Matching text and image values are kept. Anything dropped is
-              listed.
+              {say('plugins.design.ui.matchingTextAndImageValues', 'Matching text and image values are kept. Anything dropped is listed.')}
             </span>
             <button
               type="button"
@@ -200,7 +196,7 @@ export function DesignLibraryUpdates({
               disabled={running !== null}
               onClick={() => run('all', behind)}
             >
-              {running === 'all' ? <i className="dce-spin" /> : null}Update all
+              {running === 'all' ? <i className="dce-spin" /> : null}{say('plugins.design.ui.updateAll', 'Update all')}
             </button>
           </div>
         </>
@@ -273,7 +269,7 @@ export function DesignSaveToLibrary({
           setFailed(
             error instanceof Error
               ? error.message
-              : 'Your design systems could not be listed.',
+              : say('plugins.design.ui.yourDesignSystemsCouldNot', 'Your design systems could not be listed.'),
           );
       },
     );
@@ -335,34 +331,34 @@ export function DesignSaveToLibrary({
         setFailed(
           error instanceof Error
             ? error.message
-            : 'The block could not be saved.',
+            : say('plugins.design.ui.theBlockCouldNotBe', 'The block could not be saved.'),
         );
       });
   };
   const reach = target && updating
-    ? `Updates ${updating.title} in ${target.title}. Designs that use it can take the update.`
+    ? say('plugins.design.ui.updatesComponentIn', 'Updates {title} in {library}. Designs that use it can take the update.', { title: updating.title, library: target.title })
     : target
-    ? `Adds ${name || 'this block'} to ${target.title}. People and agents who can open it can reuse it.`
-    : 'Choose the Design system this block joins.';
+    ? say('plugins.design.ui.addsToPeopleAndAgents', 'Adds {block} to {title}. People and agents who can open it can reuse it.', { block: name || say('plugins.design.ui.thisBlock', 'this block'), title: target.title })
+    : say('plugins.design.ui.chooseTheDesignSystemThis', 'Choose the Design system this block joins.');
   return (
-    <FlowSheet open={open} onOpenChange={next => { if (!next && !saving) onClose(); }} title="Save to library" subtitle={reach}
+    <FlowSheet open={open} onOpenChange={next => { if (!next && !saving) onClose(); }} title={say('plugins.design.ui.saveToLibrary2', 'Save to library')} subtitle={reach}
       testID="design-save-to-library" footer={
-        <ModalCardFooterActions cancel={{ onPress: () => { if (!saving) onClose(); }, disabled: saving }} note={`From ${frameName(work, source.frameId)}`}>
-          <Button title={updating ? 'Publish update' : 'Save to library'} onPress={submit} disabled={!canSave} busy={saving} />
+        <ModalCardFooterActions cancel={{ onPress: () => { if (!saving) onClose(); }, disabled: saving }} note={say('plugins.design.ui.from', 'From {value}', { value: frameName(work, source.frameId) })}>
+          <Button title={updating ? say('plugins.design.ui.publishUpdate', 'Publish update') : say('plugins.design.ui.saveToLibrary2', 'Save to library')} onPress={submit} disabled={!canSave} busy={saving} />
         </ModalCardFooterActions>
       }>
       <Stack>
         <div className="dce-lib-destination">
-          <Field label="Save to">
+          <Field label={say('plugins.design.ui.saveTo', 'Save to')}>
             {catalog === null && !failed ? (
               <span className="dce-fbox quiet">
                 <i className="dce-spin" />
-                Reading your design systems…
+                {say('plugins.design.ui.readingYourDesignSystems', 'Reading your design systems…')}
               </span>
             ) : mode === 'existing' && destinations?.length ? (
               <DesignMenu
-                label="Save to"
-                triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
+                label={say('plugins.design.ui.saveTo', 'Save to')}
+                triggerLabel={say('plugins.design.ui.saveTo2', 'Save to: {Choose}', { Choose: destination?.title ?? say('plugins.design.ui.choose', 'Choose…') })}
                 role="dialog"
                 onOpen={() => setDestinationQuery('')}
                 triggerClassName="dce-fbox"
@@ -370,7 +366,7 @@ export function DesignSaveToLibrary({
                 trigger={
                   <>
                     <span className="v">
-                      {destination?.title ?? 'Choose…'}
+                      {destination?.title ?? say('plugins.design.ui.choose', 'Choose…')}
                       {destination?.context ? (
                         <em> · {destination.context}</em>
                       ) : null}
@@ -384,8 +380,8 @@ export function DesignSaveToLibrary({
                     <input
                       type="search"
                       className="dce-fbox"
-                      aria-label="Search libraries"
-                      placeholder="Search libraries"
+                      aria-label={say('plugins.design.ui.searchLibraries', 'Search libraries')}
+                      placeholder={say('plugins.design.ui.searchLibraries', 'Search libraries')}
                       value={destinationQuery}
                       autoFocus
                       onKeyDown={(event) => {
@@ -396,7 +392,7 @@ export function DesignSaveToLibrary({
                       }}
                       onChange={(event) => setDestinationQuery(event.currentTarget.value)}
                     />
-                    <div role="radiogroup" aria-label="Design systems">
+                    <div role="radiogroup" aria-label={say('plugins.design.ui.designSystems', 'Design systems')}>
                       {visibleDestinations.map((row) => (
                         <button
                           key={row.artifactId ?? row.title}
@@ -415,33 +411,33 @@ export function DesignSaveToLibrary({
                           </span>
                         </button>
                       ))}
-                      {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
+                      {visibleDestinations.length === 0 ? <span role="status">{say('plugins.design.ui.noMatchingLibraries', 'No matching libraries')}</span> : null}
                     </div>
                   </>
                 )}
               </DesignMenu>
             ) : null}
-            {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
+            {catalog === null && failed ? <Button title={say('plugins.design.ui.retry', 'Retry')} variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
             {catalog ? (
               <Stack gap="small">
                 {mode !== 'existing' ? (
-                  <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
+                  <Button title={say('plugins.design.ui.useExistingLibrary', 'Use existing library')} variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
                 ) : null}
                 {mode !== 'new' ? (
-                  <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
+                  <Button title={say('plugins.design.ui.newLibrary', 'New library')} variant="secondary" disabled={saving} onPress={() => setMode('new')} />
                 ) : null}
                 {mode !== 'fork' && catalog.forkSources.length > 0 ? (
-                  <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
+                  <Button title={say('plugins.design.ui.forkALibrary', 'Fork a library')} variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
                 ) : null}
               </Stack>
             ) : null}
           </Field>
         </div>
         {mode === 'fork' ? (
-          <Field label="Library to fork" required>
-            <select aria-label="Library to fork" className="dce-fbox" value={forkFromId} required disabled={saving}
+          <Field label={say('plugins.design.ui.libraryToFork', 'Library to fork')} required>
+            <select aria-label={say('plugins.design.ui.libraryToFork', 'Library to fork')} className="dce-fbox" value={forkFromId} required disabled={saving}
               onChange={(event) => setForkFromId(event.currentTarget.value)}>
-              <option value="">Choose a library</option>
+              <option value="">{say('plugins.design.ui.chooseALibrary', 'Choose a library')}</option>
               {catalog?.forkSources.map((row) => (
                 <option key={row.artifactId} value={row.artifactId}>{row.title}{row.context ? ` · ${row.context}` : ''}</option>
               ))}
@@ -449,24 +445,24 @@ export function DesignSaveToLibrary({
           </Field>
         ) : null}
         {mode !== 'existing' ? (
-          <TextField label="Library name" value={libraryName} required disabled={saving}
+          <TextField label={say('plugins.design.ui.libraryName', 'Library name')} value={libraryName} required disabled={saving}
             onChange={setLibraryName} onSubmitEditing={submit} />
         ) : null}
         {components.length ? (
-          <Field label="Component">
-            <select aria-label="Component" className="dce-fbox" value={componentId} disabled={saving}
+          <Field label={say('plugins.design.ui.component', 'Component')}>
+            <select aria-label={say('plugins.design.ui.component', 'Component')} className="dce-fbox" value={componentId} disabled={saving}
               onChange={event => pickComponent(components.find(block => block.id === event.currentTarget.value))}>
-              <option value="">New component</option>
+              <option value="">{say('plugins.design.ui.newComponent', 'New component')}</option>
               {components.map(block => <option key={block.id} value={block.id}>{block.title}{block.category ? ` · ${block.category}` : ''}</option>)}
             </select>
           </Field>
         ) : null}
-        <TextField label="Name" value={title} required onChange={setTitle} onSubmitEditing={submit} />
-        <TextField label="Category" value={category} placeholder="Cards" onChange={setCategory} onSubmitEditing={submit} />
+        <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
+        <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
         {parameters.length ? (
           <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
-              Editable parameters<span>{editableParameters.length}</span>
+              {say('plugins.design.ui.editableParameters2', 'Editable parameters')}<span>{editableParameters.length}</span>
             </span>
             <div className="dce-libfields" role="list">
               {parameters.map((parameter) => {
@@ -476,7 +472,7 @@ export function DesignSaveToLibrary({
                     <DesignIcon name={PARAMETER_GLYPH[parameter.kind]} size={14} />
                     <span className="x">
                       <b>{parameter.label}</b>
-                      <span>{parameter.kind}{value === undefined ? '' : ` · ${typeof value === 'object' ? 'Saved image' : String(value)}`}</span>
+                      <span>{parameter.kind}{value === undefined ? '' : ` · ${typeof value === 'object' ? say('plugins.design.ui.savedImage', 'Saved image') : String(value)}`}</span>
                     </span>
                     <input
                       type="checkbox"
@@ -498,7 +494,7 @@ export function DesignSaveToLibrary({
               })}
             </div>
             <span className="dce-hint">
-              Each design keeps its own values when the library updates.
+              {say('plugins.design.ui.eachDesignKeepsItsOwn', 'Each design keeps its own values when the library updates.')}
             </span>
           </div>
         ) : null}
@@ -543,14 +539,14 @@ export function DesignLibraryBlockSection({
         setFeedback(doneMessage ?? null);
       },
       (error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : 'The library block could not be updated.');
+        setFeedback(error instanceof Error ? error.message : say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.'));
       },
     ).finally(() => setBusy(null));
   };
   return (
-    <div className="dce-sec dce-libins" role="region" aria-label="Library block">
+    <div className="dce-sec dce-libins" role="region" aria-label={say('plugins.design.ui.libraryBlock', 'Library block')}>
       <div className="dce-sh">
-        <span className="t">Library block</span>
+        <span className="t">{say('plugins.design.ui.libraryBlock', 'Library block')}</span>
         <span className="dce-hint">
           {placement.title ?? placement.blockId} · v{placement.revision}
           {placement.behind && placement.latest !== undefined ? ` → v${placement.latest}` : ''}
@@ -564,7 +560,7 @@ export function DesignLibraryBlockSection({
             disabled={busy !== null}
             onClick={() => runAction('update', () => library.onUpdate([placement]))}
           >
-            Update
+            {say('plugins.design.ui.update', 'Update')}
           </button>
         ) : null}
         {library.onReset ? (
@@ -572,15 +568,15 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn secondary"
             disabled={busy !== null}
-            onClick={() => runAction('reset', () => library.onReset!(placement), 'Local overrides reset')}
+            onClick={() => runAction('reset', () => library.onReset!(placement), say('plugins.design.ui.localOverridesReset', 'Local overrides reset'))}
           >
-            Reset overrides
+            {say('plugins.design.ui.resetOverrides', 'Reset overrides')}
           </button>
         ) : null}
         {library.onSwap && targets.length > 0 ? (
           <DesignMenu
-            label="Swap block"
-            triggerLabel="Swap block"
+            label={say('plugins.design.ui.swapBlock', 'Swap block')}
+            triggerLabel={say('plugins.design.ui.swapBlock', 'Swap block')}
             role="menu"
             onOpen={() => {
               const read = swap?.readPreviews;
@@ -593,7 +589,7 @@ export function DesignLibraryBlockSection({
             menuClassName="dce-libdest"
             trigger={
               <>
-                <span>Swap block</span>
+                <span>{say('plugins.design.ui.swapBlock', 'Swap block')}</span>
                 <DesignIcon name="chevD" size={12} />
               </>
             }
@@ -631,9 +627,9 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn ghost"
             disabled={busy !== null}
-            onClick={() => runAction('detach', () => library.onDetach!(placement), 'Detached from library')}
+            onClick={() => runAction('detach', () => library.onDetach!(placement), say('plugins.design.ui.detachedFromLibrary', 'Detached from library'))}
           >
-            Detach
+            {say('plugins.design.ui.detach', 'Detach')}
           </button>
         ) : null}
       </div>
@@ -667,17 +663,17 @@ export function DesignLibraryBlockParameters({ work, placement, focus, onFocused
   const commit = (key: string, value: DesignParameterValue | File | undefined) => {
     setFailure(undefined);
     void onParameter(key, value).catch((error: unknown) => setFailure({ key,
-      message: error instanceof Error ? error.message : 'The parameter could not be saved.',
+      message: error instanceof Error ? error.message : say('plugins.design.ui.theParameterCouldNotBe', 'The parameter could not be saved.'),
     }));
   };
   return (
-    <div ref={region} className="dce-sec dce-libparams" role="region" aria-label="Parameters">
+    <div ref={region} className="dce-sec dce-libparams" role="region" aria-label={say('plugins.design.ui.parameters', 'Parameters')}>
       <DesignStylesheet css={DESIGN_PARAMETER_FIELD_CSS} />
       <div className="dce-sh">
-        <span className="t">Parameters</span>
-        {edited > 0 ? <span className="dce-hint">{edited} edited</span> : null}
+        <span className="t">{say('plugins.design.ui.parameters', 'Parameters')}</span>
+        {edited > 0 ? <span className="dce-hint">{say('plugins.design.ui.edited', '{edited} edited', { edited })}</span> : null}
       </div>
-      <p className="dce-hint">This placement only. Library updates keep these values.</p>
+      <p className="dce-hint">{say('plugins.design.ui.thisPlacementOnlyLibraryUpdates', 'This placement only. Library updates keep these values.')}</p>
       {fields.map(({ parameter, value, edited: fieldEdited }) => (
         <div key={parameter.key} data-library-parameter={parameter.key}>
           <DesignParameterField key={parameter.kind === 'text' && typeof value === 'string' ? value : undefined}
@@ -687,9 +683,9 @@ export function DesignLibraryBlockParameters({ work, placement, focus, onFocused
             onValue={next => commit(parameter.key, next)} onImage={file => commit(parameter.key, file)} />
           {fieldEdited ? (
             <div className="dce-sh">
-              <span className="dce-hint">Edited</span>
-              <button type="button" className="dce-btn ghost" aria-label={`Reset ${parameter.label}`}
-                onClick={() => commit(parameter.key, undefined)}>Reset</button>
+              <span className="dce-hint">{say('plugins.design.ui.edited2', 'Edited')}</span>
+              <button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.reset', 'Reset {label}', { label: parameter.label })}
+                onClick={() => commit(parameter.key, undefined)}>{say('plugins.design.ui.reset2', 'Reset')}</button>
             </div>
           ) : null}
         </div>

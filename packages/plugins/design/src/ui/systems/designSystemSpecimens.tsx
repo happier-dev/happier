@@ -6,6 +6,7 @@
  */
 import type { CSSProperties } from 'react';
 
+import { say } from '../designText.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { contrastLabel, readableInk, type SpecimenPalette } from './designSystemsModel.js';
 
@@ -141,16 +142,16 @@ export function SpecimenKit({ palette }: { palette: SpecimenPalette }) {
 }
 
 export function SpecimenType({ palette, faces }: { palette: SpecimenPalette; faces: string }) {
-    const steps = [['Display', 28, 600], ['Title', 19, 600], ['Heading', 15, 600], ['Body', 13, 400], ['Small', 12, 400], ['Mono', 12, 400]] as const;
+    const steps = [['display', say('plugins.design.ui.display', 'Display'), 28, 600], ['title', say('plugins.design.ui.typeTitle', 'Title'), 19, 600], ['heading', say('plugins.design.ui.typeHeading', 'Heading'), 15, 600], ['body', say('plugins.design.ui.typeBody', 'Body'), 13, 400], ['small', say('plugins.design.ui.typeSmall', 'Small'), 12, 400], ['mono', say('plugins.design.ui.mono', 'Mono'), 12, 400]] as const;
     return (
         <div className="dsx xs-type" style={specimenStyle(palette)}>
             <div className="aa">Aa</div>
             <div className="fc">{faces}</div>
-            {steps.map(([name, size, weight]) => (
-                <div key={name} className="xs-ts">
+            {steps.map(([step, name, size, weight]) => (
+                <div key={step} className="xs-ts">
                     <span className="n">{name}<em>{size}</em></span>
-                    <span className="s" style={{ fontSize: size, fontWeight: weight, fontFamily: name === 'Mono' ? 'var(--dce-mono)' : undefined }}>
-                        {name === 'Mono' ? 'HAP-214' : name === 'Display' ? 'Ship it' : 'Plans that grow'}
+                    <span className="s" style={{ fontSize: size, fontWeight: weight, fontFamily: step === 'mono' ? 'var(--dce-mono)' : undefined }}>
+                        {step === 'mono' ? 'HAP-214' : step === 'display' ? 'Ship it' : 'Plans that grow'}
                     </span>
                 </div>
             ))}
@@ -160,19 +161,19 @@ export function SpecimenType({ palette, faces }: { palette: SpecimenPalette; fac
 
 /** Each surface and ink step with its contrast against the background, measured from the tokens. */
 export function SpecimenLadder({ palette }: { palette: SpecimenPalette }) {
-    const steps = [['bg', 'Background'], ['panel', 'Sidebar'], ['raised', 'Card'], ['line', 'Border'], ['ink3', 'Subtle'], ['ink2', 'Muted'], ['ink', 'Foreground']] as const;
+    const steps = [['bg', say('plugins.design.ui.specimenBackground', 'Background')], ['panel', say('plugins.design.ui.specimenSidebar', 'Sidebar')], ['raised', say('plugins.design.ui.specimenCard', 'Card')], ['line', say('plugins.design.ui.border', 'Border')], ['ink3', say('plugins.design.ui.specimenSubtle', 'Subtle')], ['ink2', say('plugins.design.ui.specimenMuted', 'Muted')], ['ink', say('plugins.design.ui.specimenForeground', 'Foreground')]] as const;
     const { declared } = palette;
     const contrast = (foreground?: string, background?: string) =>
         foreground && background ? contrastLabel(foreground, background) : undefined;
     const primary = contrast(declared.acc, declared.bg);
     const onPrimary = contrast(declared.accInk, declared.acc);
     const accentCaption = (ratio: string | undefined, foreground?: string, background?: string) =>
-        ratio ?? (foreground && background ? 'Contrast unavailable' : 'Not set');
+        ratio ?? (foreground && background ? say('plugins.design.ui.contrastUnavailable', 'Contrast unavailable') : say('plugins.design.ui.notSet', 'Not set'));
     return (
         <div className="dsx xs-lad" style={specimenStyle(palette)}>
             {steps.map(([role, name]) => {
                 const ratio = role === 'bg' ? undefined : contrast(declared[role], declared.bg);
-                const caption = ratio?.replace(' : 1', '').replace(/ · (?:Fails|AA large)$/u, '') ?? declared[role] ?? 'Not set';
+                const caption = ratio?.replace(' : 1', '').replace(/ · (?!AAA?$).*$/u, '') ?? declared[role] ?? say('plugins.design.ui.notSet', 'Not set');
                 return (
                     <div key={role} className="st" style={{ background: palette[role], color: readableInk(palette[role]) }}>
                         <span>{name}</span><em>{caption}</em>
@@ -182,8 +183,8 @@ export function SpecimenLadder({ palette }: { palette: SpecimenPalette }) {
             <div className="ac">
                 <span className="swc">Aa</span>
                 <span className="tx">
-                    <b>Primary on background</b><em>{accentCaption(primary, declared.acc, declared.bg)}</em>
-                    <b>Text on primary</b><em>{accentCaption(onPrimary, declared.accInk, declared.acc)}</em>
+                    <b>{say('plugins.design.ui.primaryOnBackground', 'Primary on background')}</b><em>{accentCaption(primary, declared.acc, declared.bg)}</em>
+                    <b>{say('plugins.design.ui.textOnPrimary', 'Text on primary')}</b><em>{accentCaption(onPrimary, declared.accInk, declared.acc)}</em>
                 </span>
             </div>
         </div>

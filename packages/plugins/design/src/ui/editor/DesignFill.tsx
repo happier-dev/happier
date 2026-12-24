@@ -55,6 +55,7 @@ import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { designViewports } from './designWorkProjection.js';
+import { say, sayCount, inSentence } from '../designText.js';
 
 /** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
 export type DesignFillCreateRequest = Readonly<{
@@ -128,7 +129,7 @@ function applyRow(
       ok: false,
       key: '',
       reason:
-        error instanceof Error ? error.message : 'This row cannot be applied.',
+        error instanceof Error ? error.message : say('plugins.design.ui.thisRowCannotBeApplied', 'This row cannot be applied.'),
     };
   }
 }
@@ -161,9 +162,6 @@ function rowTitle(
   }
   return undefined;
 }
-
-const count = (n: number, one: string, many: string) =>
-  `${n} ${n === 1 ? one : many}`;
 
 /* ───────── previews ───────── */
 
@@ -224,7 +222,7 @@ export function DesignParameterField(props: {
   const label = parameter.label;
   const fileInput = useRef<HTMLInputElement>(null);
   const optional =
-    parameter.kind === 'text' && !parameter.required ? <em>Optional</em> : null;
+    parameter.kind === 'text' && !parameter.required ? <em>{say('plugins.design.ui.optional', 'Optional')}</em> : null;
   const error = props.error ? (
     <p className="dcf-err" role="alert">
       {props.error}
@@ -312,13 +310,13 @@ export function DesignParameterField(props: {
           ) : (
             <DesignMenu
               label={label}
-              triggerLabel={`${label}: ${options.find(([id]) => id === current)?.[1] ?? 'None'}`}
+              triggerLabel={`${label}: ${options.find(([id]) => id === current)?.[1] ?? say('plugins.design.ui.none', 'None')}`}
               triggerClassName="dce-f dce-fmtpick"
               menuClassName="dce-fmtmenu"
               trigger={
                 <>
                   <span className="v">
-                    {options.find(([id]) => id === current)?.[1] ?? 'None'}
+                    {options.find(([id]) => id === current)?.[1] ?? say('plugins.design.ui.none', 'None')}
                   </span>
                   <DesignIcon name="chevD" size={12} />
                 </>
@@ -438,12 +436,12 @@ export function DesignParameterField(props: {
             )}
             <span className="x">
               <b>
-                {props.fileName ?? (thumb ? (props.placement ? 'Current image' : 'Template image') : 'No image')}
+                {props.fileName ?? (thumb ? (props.placement ? say('plugins.design.ui.currentImage', 'Current image') : say('plugins.design.ui.templateImage', 'Template image')) : say('plugins.design.ui.noImage', 'No image'))}
               </b>
               <span>
-                {props.placement ? 'This placement' : props.fileName
-                  ? 'Replaces it everywhere'
-                  : 'In every format'}
+                {props.placement ? say('plugins.design.ui.thisPlacement', 'This placement') : props.fileName
+                  ? say('plugins.design.ui.replacesItEverywhere', 'Replaces it everywhere')
+                  : say('plugins.design.ui.inEveryFormat', 'In every format')}
               </span>
             </span>
             <button
@@ -451,14 +449,14 @@ export function DesignParameterField(props: {
               className="dce-btn secondary"
               onClick={() => fileInput.current?.click()}
             >
-              Replace
+              {say('plugins.design.ui.replace', 'Replace')}
             </button>
             <input
               ref={fileInput}
               type="file"
               hidden
               accept={DESIGN_RASTER_MIME_TYPES.join(',')}
-              aria-label={`Replace ${label}`}
+              aria-label={say('plugins.design.ui.replace2', 'Replace {label}', { label })}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = '';
@@ -626,7 +624,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       draft.set({ bulk: { ...bulk, baseRecords: [...bulk.baseRecords, {}] } });
     } else {
       const columns = designFillParameters(work).map(parameter => parameter.key);
-      loadSource({ name: 'Manual rows', columns, records: [{}] }, '');
+      loadSource({ name: say('plugins.design.ui.manualRows', 'Manual rows'), columns, records: [{}] }, '');
     }
   };
   const collectRows = () =>
@@ -668,7 +666,7 @@ function BulkSourceCard(props: {
       setProblem(
         error instanceof Error
           ? error.message
-          : 'These rows could not be read.',
+          : say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.'),
       );
     }
   };
@@ -681,21 +679,21 @@ function BulkSourceCard(props: {
         onClick={() => fileInput.current?.click()}
       >
         <DesignIcon name="file" />
-        {bulk ? 'Replace file' : 'Choose file'}
+        {bulk ? say('plugins.design.ui.replaceFile', 'Replace file') : say('plugins.design.ui.chooseFile', 'Choose file')}
       </button>
       <button
         type="button"
         className="dce-btn ghost"
         onClick={() => setPasting(true)}
       >
-        Paste rows
+        {say('plugins.design.ui.pasteRows', 'Paste rows')}
       </button>
       <input
         ref={fileInput}
         type="file"
         hidden
         accept=".csv,.json,text/csv,application/json"
-        aria-label="Choose a rows file"
+        aria-label={say('plugins.design.ui.chooseARowsFile', 'Choose a rows file')}
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = '';
@@ -711,16 +709,15 @@ function BulkSourceCard(props: {
           <DesignIcon name="list" />
           <b>{bulk.source.name}</b>
           <span>
-            {count(bulk.source.records.length, 'row', 'rows')} ·{' '}
-            {count(bulk.source.columns.length, 'column', 'columns')}
+            {sayCount(bulk.source.records.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])} ·{' '}
+            {sayCount(bulk.source.columns.length, ['plugins.design.ui.1Column', '1 column'], ['plugins.design.ui.columns2', '{count} columns'])}
           </span>
         </div>
       ) : (
         <div className="intro">
-          <b>Rows from a file</b>
+          <b>{say('plugins.design.ui.rowsFromAFile', 'Rows from a file')}</b>
           <span>
-            A CSV or JSON file, one row per slide. Columns match parameters by
-            name.
+            {say('plugins.design.ui.aCsvOrJsonFile', 'A CSV or JSON file, one row per slide. Columns match parameters by name.')}
           </span>
         </div>
       )}
@@ -729,8 +726,8 @@ function BulkSourceCard(props: {
           <textarea
             className="dcf-in mono"
             rows={5}
-            aria-label="Rows to paste"
-            placeholder={'headline,subhead\nLaunch week,Faster builds'}
+            aria-label={say('plugins.design.ui.rowsToPaste', 'Rows to paste')}
+            placeholder={say('plugins.design.ui.headlineSubheadLaunchWeekFaster', 'headline,subhead\nLaunch week,Faster builds')}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
           />
@@ -739,9 +736,9 @@ function BulkSourceCard(props: {
               type="button"
               className="dce-btn secondary"
               disabled={!draft.trim()}
-              onClick={() => load(draft, 'Pasted rows')}
+              onClick={() => load(draft, say('plugins.design.ui.pastedRows', 'Pasted rows'))}
             >
-              Use rows
+              {say('plugins.design.ui.useRows', 'Use rows')}
             </button>
             <button
               type="button"
@@ -751,7 +748,7 @@ function BulkSourceCard(props: {
                 setProblem(null);
               }}
             >
-              Cancel
+              {say('plugins.design.ui.cancel', 'Cancel')}
             </button>
           </div>
         </>
@@ -788,9 +785,9 @@ function BulkMapping(props: {
     <>
       <div className="dcf-fld">
         <span className="l">
-          Columns → parameters
+          {say('plugins.design.ui.columnsParameters', 'Columns → parameters')}
           <em>
-            {used} of {columns.length} used
+            {say('plugins.design.ui.ofUsed', '{used} of {count} used', { used, count: columns.length })}
           </em>
         </span>
         <div className="dcf-map">
@@ -801,13 +798,13 @@ function BulkMapping(props: {
                 <span className="mono c">{column}</span>
                 <DesignIcon name="chevR" size={12} />
                 <DesignMenu
-                  label={`Parameter for ${column}`}
+                  label={say('plugins.design.ui.parameterFor', 'Parameter for {column}', { column })}
                   triggerClassName={`dcf-mapv${parameter ? '' : ' none'}`}
                   menuClassName="dce-fmtmenu"
                   trigger={
                     <>
                       <span className="v">
-                        {parameter?.label ?? 'Not used'}
+                        {parameter?.label ?? say('plugins.design.ui.notUsed', 'Not used')}
                       </span>
                       <DesignIcon name="chevD" size={12} />
                     </>
@@ -825,7 +822,7 @@ function BulkMapping(props: {
                         props.onMap(column, null);
                       }}
                     >
-                      Not used
+                      {say('plugins.design.ui.notUsed', 'Not used')}
                     </button>,
                     ...props.parameters.map((option) => (
                       <button
@@ -854,10 +851,11 @@ function BulkMapping(props: {
         <p className="dcf-cap">
           <DesignIcon name="info" size={13} />
           {fromTemplate.length > 3
-            ? `${fromTemplate.slice(0, 3).join(', ')} and ${fromTemplate.length - 3} more`
-            : fromTemplate.join(', ')}{' '}
-          {fromTemplate.length === 1 ? 'comes' : 'come'} from the template for
-          every row.
+            ? say('plugins.design.ui.andMoreComeFromThe', '{names} and {count} more come from the template for every row.',
+              { names: fromTemplate.slice(0, 3).join(', '), count: fromTemplate.length - 3 })
+            : fromTemplate.length === 1
+              ? say('plugins.design.ui.comesFromTheTemplateFor', '{name} comes from the template for every row.', { name: fromTemplate[0]! })
+              : say('plugins.design.ui.comeFromTheTemplateFor', '{names} come from the template for every row.', { names: fromTemplate.join(', ') })}
         </p>
       ) : null}
     </>
@@ -881,12 +879,12 @@ function bulkFailure(
   const label = parameters.find(
     (parameter) => parameter.key === first.key,
   )?.label;
-  const message = `Row ${firstIndex + 1}${label ? ` · ${label}` : ''}: ${first.reason}`;
+  const message = `${say('plugins.design.ui.row', 'Row {row}', { row: firstIndex + 1 })}${label ? ` · ${label}` : ''}: ${first.reason}`;
   return {
     failedCount: failedByIndex.size,
     message:
       failedByIndex.size > 1
-        ? `${message} ${count(failedByIndex.size - 1, 'more row needs', 'more rows need')} a fix.`
+        ? `${message} ${sayCount(failedByIndex.size - 1, ['plugins.design.ui.1MoreRowNeedsA', '1 more row needs a fix.'], ['plugins.design.ui.moreRowsNeedAFix', '{count} more rows need a fix.'])}`
         : message,
   };
 }
@@ -927,12 +925,12 @@ function BulkStrip(props: {
         type="button"
         className={`dcf-slide${index === props.selected ? ' on' : ''}${applied ? '' : ' err'}`}
         style={{ left: index * extent, width: props.width }}
-        aria-label={`Slide ${index + 1}`}
+        aria-label={say('plugins.design.ui.slide', 'Slide {value}', { value: index + 1 })}
         aria-pressed={index === props.selected}
         onClick={() => props.onSelect(index)}
       >
         <span className="cap">
-          <b>Slide {index + 1}</b>
+          <b>{say('plugins.design.ui.slide', 'Slide {value}', { value: index + 1 })}</b>
           <span>
             {viewport.width} × {viewport.height}
           </span>
@@ -955,7 +953,7 @@ function BulkStrip(props: {
       ref={scrollRef}
       className={`dcf-strip ${props.className}`}
       onScroll={onScroll}
-      aria-label="Slides"
+      aria-label={say('plugins.design.ui.slides', 'Slides')}
     >
       <div
         className="win"
@@ -971,11 +969,11 @@ function bulkRowResult(outcomes: BulkOutcomes | undefined, index: number, leftOu
   if (!outcomes) return undefined;
   const outcome = outcomes[index];
   if (!outcome) return leftOut?.reason;
-  if (outcome.status === 'created') return 'Created';
+  if (outcome.status === 'created') return say('plugins.design.ui.created', 'Created');
   const reason = outcome.status === 'unknown'
-    ? 'Check Design Home to see if this Work was created.'
-    : readableDesignMessage(outcome.failure.message) ?? 'This Work could not be created.';
-  return `Row ${outcome.rowIndex + 1} · ${reason}`;
+    ? say('plugins.design.ui.checkDesignHomeToSee', 'Check Design Home to see if this Work was created.')
+    : readableDesignMessage(outcome.failure.message) ?? say('plugins.design.ui.thisWorkCouldNotBe', 'This Work could not be created.');
+  return say('plugins.design.ui.row2', 'Row {value} · {reason}', { value: outcome.rowIndex + 1, reason });
 }
 
 /** The rows table, windowed: a cell press edits it in place; Enter or leaving it writes the row. */
@@ -1046,7 +1044,7 @@ function BulkTable(props: {
           {index + 1}
         </span>
         {columns.map(({ column, parameter }) => {
-          const name = `Row ${index + 1} ${column}`;
+          const name = say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column });
           const raw = record[column];
           const text =
             raw === undefined || raw === null
@@ -1096,7 +1094,7 @@ function BulkTable(props: {
                   <i className="sw" style={{ background: text }} />
                 ) : null}
                 {missing
-                  ? `Missing ${parameter.label.toLowerCase()}`
+                  ? say('plugins.design.ui.missing', 'Missing {parameter}', { parameter: inSentence(parameter.label) })
                   : text || '—'}
               </button>
             </span>
@@ -1107,11 +1105,11 @@ function BulkTable(props: {
     );
   }
   return (
-    <div className="dcf-grid" role="table" aria-label="Rows">
+    <div className="dcf-grid" role="table" aria-label={say('plugins.design.ui.rows', 'Rows')}>
       <div className="gh">
-        <b>Rows</b>
-        <span>{count(props.length, 'row', 'rows')}{props.outcomes ? null : ' · press a cell to edit'}</span>
-        {props.outcomes ? null : <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>Add row</button>}
+        <b>{say('plugins.design.ui.rows', 'Rows')}</b>
+        <span>{sayCount(props.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])}{props.outcomes ? null : say('plugins.design.ui.pressACellToEdit', ' · press a cell to edit')}</span>
+        {props.outcomes ? null : <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>}
       </div>
       <div className="dcf-th" role="row" style={template}>
         <span role="columnheader" />
@@ -1123,7 +1121,7 @@ function BulkTable(props: {
             ) : null}
           </span>
         ))}
-        {props.outcomes ? <span role="columnheader">Save status</span> : null}
+        {props.outcomes ? <span role="columnheader">{say('plugins.design.ui.saveStatus', 'Save status')}</span> : null}
       </div>
       <div
         ref={scrollRef}
@@ -1148,7 +1146,7 @@ function BulkPhoneCells({ index, mapping, record, onEdit }: {
   record: DesignBulkRecord;
   onEdit: (index: number, column: string, value: string) => void;
 }) {
-  return <section aria-label={`Edit row ${index + 1}`}>
+  return <section aria-label={say('plugins.design.ui.editRow', 'Edit row {value}', { value: index + 1 })}>
     {Object.entries(mapping).flatMap(([column, parameter]) => {
       if (parameter === null) return [];
       const value = record[column];
@@ -1158,7 +1156,7 @@ function BulkPhoneCells({ index, mapping, record, onEdit }: {
       };
       return <label key={column} className="dcf-fld">
         <span className="l">{column}</span>
-        <input className="dcf-in" aria-label={`Row ${index + 1} ${column}`} defaultValue={text}
+        <input className="dcf-in" aria-label={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })} defaultValue={text}
           onBlur={event => commit(event.currentTarget.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter') return;
@@ -1202,7 +1200,7 @@ function BulkPhoneRows(props: {
       <button
         key={index}
         type="button"
-        aria-label={`Select row ${index + 1}`}
+        aria-label={say('plugins.design.ui.selectRow', 'Select row {value}', { value: index + 1 })}
         aria-description={result}
         aria-pressed={index === props.selected}
         className={`dcf-prow${index === props.selected ? ' on' : ''}${failed ? ' err' : ''}`}
@@ -1216,7 +1214,7 @@ function BulkPhoneRows(props: {
         <span className="x">
           <b>
             {failed && missing && !first
-              ? `${missing} missing`
+              ? say('plugins.design.ui.missing2', '{missing} missing', { missing })
               : first || '—'}
           </b>
           <span>{result ?? second}</span>
@@ -1229,7 +1227,7 @@ function BulkPhoneRows(props: {
       ref={scrollRef}
       className="dcf-rows dcf-prows"
       role="group"
-      aria-label="Rows"
+      aria-label={say('plugins.design.ui.rows', 'Rows')}
       onScroll={onScroll}
     >
       <div
@@ -1333,7 +1331,7 @@ export function DesignFill(props: {
         viewportId: viewportOf(work, sourceFrameId).id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
     });
     void controls.onSendToSocial!(formats, { ...values }).then(setSocialError).catch(error => {
-      setSocialError(error instanceof Error ? error.message : 'The formats could not be sent to Social.');
+      setSocialError(error instanceof Error ? error.message : say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.'));
     }).finally(() => setSendingSocial(false));
   };
   const createBulk = () => {
@@ -1390,14 +1388,14 @@ export function DesignFill(props: {
           frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: viewportOf(applied.work, frame.frameId).id,
           ...(activeMode ? { modeId: activeMode } : {}),
         });
-        if (!scene.ok) throw new Error('The preview format is unavailable.');
+        if (!scene.ok) throw new Error(say('plugins.design.ui.thePreviewFormatIsUnavailable', 'The preview format is unavailable.'));
         yield { path: `${index + 1}.png`, png: () => rasterizeMountedDesignFrame(document, {
           frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...applied.media,
         }, { scale: 1, mime: 'image/png' }) };
       }
     }
     void designPngArchive(images()).then(archive => saveDesignFile('slides.zip', archive)).catch(error => {
-      setDownloadError(error instanceof Error ? error.message : 'The PNGs could not be downloaded.');
+      setDownloadError(error instanceof Error ? error.message : say('plugins.design.ui.thePngsCouldNotBe', 'The PNGs could not be downloaded.'));
     }).finally(() => setDownloading(false));
   };
   const replaceImage = (key: string, file: File) => {
@@ -1417,11 +1415,11 @@ export function DesignFill(props: {
   const phone = props.chrome === 'touch';
   const kindSwitch = (
     <Segmented
-      name="Single or Bulk"
+      name={say('plugins.design.ui.singleOrBulk', 'Single or Bulk')}
       value={kind}
       options={[
-        ['single', 'Single'],
-        ['bulk', 'Bulk'],
+        ['single', say('plugins.design.ui.single', 'Single')],
+        ['bulk', say('plugins.design.ui.bulk', 'Bulk')],
       ]}
       onPick={kind => draft.set({ kind })}
     />
@@ -1457,40 +1455,40 @@ export function DesignFill(props: {
       disabled={!single.ok || creating}
       onClick={createSingle}
     >
-      {creating ? 'Creating…' : 'Create design'}
+      {creating ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.createDesign', 'Create design')}
     </button>
   );
   const sendToSocial = controls.onSendToSocial ? <>
     {socialError ? <p className="dcf-err" role="alert">{socialError}</p> : null}
     <button type="button" className="dce-btn secondary" disabled={!single.ok || sendingSocial}
-      onClick={sendFilledFormats}>{sendingSocial ? 'Preparing formats…' : 'Send to Social'}</button>
+      onClick={sendFilledFormats}>{sendingSocial ? say('plugins.design.ui.preparingFormats', 'Preparing formats…') : say('plugins.design.ui.sendToSocial', 'Send to Social')}</button>
   </> : null;
   const slides = bulk.length;
   // A row with a missing or wrong value stays behind, named above the button; the others go on.
   const ready = slides - failure.failedCount;
   const askAgent = controls.onAskAgent ? (
     <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(bulk.format)}>
-      Ask agent to fill rows
+      {say('plugins.design.ui.askAgentToFillRows', 'Ask agent to fill rows')}
     </button>
   ) : null;
   const addRow = !batch && (
-    <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>Add row</button>
+    <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>
   );
   const phoneRecord = editingPhoneRow && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
   const outputChoice = !batch && controls.canCreatePerRow && slides > 0 ? (
-    <Segmented name="Bulk output" value={perRow ? 'per-row' : 'single-work'}
-      options={[['single-work', 'One Work'], ['per-row', 'One Work per row']]}
+    <Segmented name={say('plugins.design.ui.bulkOutput', 'Bulk output')} value={perRow ? 'per-row' : 'single-work'}
+      options={[['single-work', say('plugins.design.ui.oneWork', 'One Work')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One Work per row')]]}
       onPick={output => draft.set({ perRow: output === 'per-row' })} />
   ) : null;
   const downloadSlides = slides ? <>
     {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
     <button type="button" className="dce-btn secondary" disabled={!ready || downloading} onClick={downloadBulkPngs}>
-      {downloading ? 'Preparing PNGs…' : 'Download PNGs'}
+      {downloading ? say('plugins.design.ui.preparingPngs', 'Preparing PNGs…') : say('plugins.design.ui.downloadPngs', 'Download PNGs')}
     </button>
   </> : null;
   const selectedResult = batch?.outcomes[selected] && bulkRowResult(batch.outcomes, selected);
   const createSlides = batch ? <>
-    <p className="dcf-bulk-status" role="status">{count(createdCount, 'design', 'designs')} created</p>
+    <p className="dcf-bulk-status" role="status">{sayCount(createdCount, ['plugins.design.ui.1DesignCreated', '1 design created'], ['plugins.design.ui.designsCreated', '{count} designs created'])}</p>
     {selectedResult && batch.outcomes[selected]?.status !== 'created' ? (
       <p className="dcf-bulk-status">{selectedResult}</p>
     ) : null}
@@ -1498,10 +1496,10 @@ export function DesignFill(props: {
       bulk.clear();
       setSelected(0);
       setEditingPhoneRow(false);
-    }}>New batch</button>
+    }}>{say('plugins.design.ui.newBatch', 'New batch')}</button>
     {retryRows.length ? (
       <button type="button" className="dce-btn primary" disabled={creating} onClick={retryBulk}>
-        {creating ? 'Creating…' : `Retry ${count(retryRows.length, 'failed row', 'failed rows')}`}
+        {creating ? say('plugins.design.ui.creating', 'Creating…') : sayCount(retryRows.length, ['plugins.design.ui.retry1FailedRow', 'Retry 1 failed row'], ['plugins.design.ui.retryFailedRows', 'Retry {count} failed rows'])}
       </button>
     ) : null}
   </> : (
@@ -1511,9 +1509,10 @@ export function DesignFill(props: {
       disabled={!ready || creating}
       onClick={createBulk}
     >
-      {creating ? 'Creating…' : slides
-          ? `Create ${perRow ? count(ready || slides, 'design', 'designs') : count(ready || slides, 'slide', 'slides')}`
-          : 'Create slides'}
+      {creating ? say('plugins.design.ui.creating', 'Creating…') : slides
+          ? perRow ? sayCount(ready || slides, ['plugins.design.ui.create1Design', 'Create 1 design'], ['plugins.design.ui.createDesigns', 'Create {count} designs'])
+            : sayCount(ready || slides, ['plugins.design.ui.create1Slide', 'Create 1 slide'], ['plugins.design.ui.createSlides', 'Create {count} slides'])
+          : say('plugins.design.ui.createSlides2', 'Create slides')}
     </button>
   );
   const frames = shown?.frames ?? sourceFrames(work);
@@ -1526,7 +1525,7 @@ export function DesignFill(props: {
   }, [work]);
   const onAddFormat = controls.onAddFormat;
   const addFormat = onAddFormat && sourceFrameId && availableFormats.length ? (
-    <DesignMenu label="Add a format" trigger="Add a format" triggerClassName="dce-btn secondary"
+    <DesignMenu label={say('plugins.design.ui.addAFormat', 'Add a format')} trigger={say('plugins.design.ui.addAFormat', 'Add a format')} triggerClassName="dce-btn secondary"
       disabled={addingFormat}>
       {close => availableFormats.map(({ id, name, width, height }) => (
         <button key={id} type="button" role="menuitem" className="dce-mi2" onClick={() => {
@@ -1541,16 +1540,16 @@ export function DesignFill(props: {
   const formatPicker =
     !batch && formats.length > 1 ? (
       <div className="dcf-fld">
-        <span className="l">Format</span>
+        <span className="l">{say('plugins.design.ui.format', 'Format')}</span>
         <DesignMenu
-          label="Format"
-          triggerLabel={`Format: ${work.nodes[bulk.format]?.title ?? 'Frame'}`}
+          label={say('plugins.design.ui.format', 'Format')}
+          triggerLabel={say('plugins.design.ui.format2', 'Format: {Frame}', { Frame: work.nodes[bulk.format]?.title ?? say('plugins.design.ui.frame', 'Frame') })}
           triggerClassName="dce-f dce-fmtpick"
           menuClassName="dce-fmtmenu"
           trigger={
             <>
               <span className="v">
-                {work.nodes[bulk.format]?.title ?? 'Frame'}
+                {work.nodes[bulk.format]?.title ?? say('plugins.design.ui.frame', 'Frame')}
               </span>
               <DesignIcon name="chevD" size={12} />
             </>
@@ -1569,7 +1568,7 @@ export function DesignFill(props: {
                   bulk.setFormat(id);
                 }}
               >
-                <span className="t">{work.nodes[id]?.title ?? 'Frame'}</span>
+                <span className="t">{work.nodes[id]?.title ?? say('plugins.design.ui.frame', 'Frame')}</span>
                 <span className="c">
                   {viewportOf(work, id).width} × {viewportOf(work, id).height}
                 </span>
@@ -1605,7 +1604,7 @@ export function DesignFill(props: {
         {kind === 'single' ? (
           <>
             <div className="dcf-hero">
-              <div className="dcf-swipe" aria-label="Formats" ref={phoneFormats}
+              <div className="dcf-swipe" aria-label={say('plugins.design.ui.formats', 'Formats')} ref={phoneFormats}
                 onScroll={event => {
                   const viewport = event.currentTarget;
                   if (!viewport.clientWidth) return;
@@ -1634,7 +1633,7 @@ export function DesignFill(props: {
                       {...(props.fonts ? { fonts: props.fonts } : {})}
                     />
                     <figcaption>
-                      <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b> ·{' '}
+                      <b>{work.nodes[frame.sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}</b> ·{' '}
                       {viewportOf(work, frame.sourceFrameId).width} ×{' '}
                       {viewportOf(work, frame.sourceFrameId).height}
                     </figcaption>
@@ -1643,9 +1642,9 @@ export function DesignFill(props: {
               </div>
               <div className="dcf-format-actions">
                 {frames.length > 1 ? (
-                  <nav className="dcf-pager" aria-label="Format previews" ref={phonePager}>
+                  <nav className="dcf-pager" aria-label={say('plugins.design.ui.formatPreviews', 'Format previews')} ref={phonePager}>
                     {frames.map(({ sourceFrameId }, index) => (
-                      <button key={sourceFrameId} type="button" aria-label={work.nodes[sourceFrameId]?.title ?? 'Frame'}
+                      <button key={sourceFrameId} type="button" aria-label={work.nodes[sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}
                         aria-current={index === 0 ? 'true' : undefined}
                         onClick={() => phoneFormats.current?.children.item(index)?.scrollIntoView({ block: 'nearest', inline: 'start' })} />
                     ))}
@@ -1654,11 +1653,11 @@ export function DesignFill(props: {
                 {addFormat}
               </div>
             </div>
-            <DesignSheet label="Fill parameters" detent="medium">
+            <DesignSheet label={say('plugins.design.ui.fillParameters', 'Fill parameters')} detent="medium">
               <div className="dce-sheethead">
-                <b>Fill parameters</b>
+                <b>{say('plugins.design.ui.fillParameters', 'Fill parameters')}</b>
                 <span className="dce-none">
-                  {count(frames.length, 'format', 'formats')}
+                  {sayCount(frames.length, ['plugins.design.ui.1Format', '1 format'], ['plugins.design.ui.formats2', '{count} formats'])}
                 </span>
               </div>
               <div className="dcf-body">
@@ -1682,9 +1681,9 @@ export function DesignFill(props: {
                 className="phone"
               />
             ) : null}
-            <DesignSheet label="Rows" detent="large">
+            <DesignSheet label={say('plugins.design.ui.rows', 'Rows')} detent="large">
               <div className="dce-sheethead">
-                <b>Rows</b>
+                <b>{say('plugins.design.ui.rows', 'Rows')}</b>
                 {bulk.bulk ? (
                   <span className="dce-none">{bulk.bulk.source.name}</span>
                 ) : null}
@@ -1726,17 +1725,17 @@ export function DesignFill(props: {
       <DesignStylesheet css={DESIGN_FILL_CSS} />
       <aside
         className="dcf-pane"
-        aria-label={kind === 'single' ? 'Fill parameters' : 'Bulk rows'}
+        aria-label={kind === 'single' ? say('plugins.design.ui.fillParameters', 'Fill parameters') : say('plugins.design.ui.bulkRows', 'Bulk rows')}
       >
         <div className="dcf-body">
           {kindSwitch}
           {kind === 'single' ? (
             <>
               <div className="dcf-head">
-                <b>Fill parameters</b>
+                <b>{say('plugins.design.ui.fillParameters', 'Fill parameters')}</b>
                 <span>
-                  {count(visibleParameters.length, 'parameter', 'parameters')} · every
-                  format updates live
+                  {sayCount(visibleParameters.length, ['plugins.design.ui.1ParameterEveryFormatUpdates', '1 parameter · every format updates live'],
+                    ['plugins.design.ui.parametersEveryFormatUpdatesLive', '{count} parameters · every format updates live'])}
                 </span>
               </div>
               {fields}
@@ -1786,7 +1785,7 @@ export function DesignFill(props: {
               return (
                 <figure key={frame.sourceFrameId} className="dcf-fr">
                   <figcaption>
-                    <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b>
+                    <b>{work.nodes[frame.sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}</b>
                     <span>
                       {viewport.width} × {viewport.height}
                     </span>
@@ -1828,9 +1827,9 @@ export function DesignFill(props: {
       ) : (
         <div className="dce-canvas dcf-stage">
           <div className="dce-canvas-empty">
-            <b>One slide per row</b>
+            <b>{say('plugins.design.ui.oneSlidePerRow', 'One slide per row')}</b>
             <span>
-              Choose a CSV or JSON file, or paste rows, to see every slide here.
+              {say('plugins.design.ui.chooseACsvOrJson', 'Choose a CSV or JSON file, or paste rows, to see every slide here.')}
             </span>
           </div>
         </div>

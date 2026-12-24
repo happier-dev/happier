@@ -8,6 +8,7 @@ import {
     DesignExploreAttachmentValueSchema, designExploreBadge, designExplorePartKey,
     type DesignExploreAttachmentValue,
 } from '../artifacts/designExplore.js';
+import { say } from './designText.js';
 
 export function createDesignExploreComposer(
     host: Pick<PluginUiHostApi, 'readComposer' | 'applyComposer' | 'focusComposer'>,
@@ -31,7 +32,7 @@ export function createDesignExploreComposer(
         },
         async write(next: DesignExploreAttachmentValue, recovery?: { note: string; restore?: boolean }) {
             const current = await read();
-            if (!current?.snapshot.state.editable) throw new Error('Open the Session composer to explore again.');
+            if (!current?.snapshot.state.editable) throw new Error(say('plugins.design.ui.openTheSessionComposerTo', 'Open the Session composer to explore again.'));
             const existing = recovery?.restore ? undefined : current.explore;
             const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
             for (const part of next.parts) parts.set(designExplorePartKey(part), part);
@@ -49,10 +50,10 @@ export function createDesignExploreComposer(
                 throw new PluginError({
                     code: result.status === 'invalidOperation' ? result.reason : result.status,
                     details: result,
-                    message: result.status === 'conflict' ? 'The composer changed. Try adding these parts again.'
+                    message: result.status === 'conflict' ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
                         : result.status === 'invalidOperation' && result.reason === 'attachment_authority_mismatch'
-                            ? 'The Session composer could not verify this Design badge.'
-                            : 'The Explore badge could not be added.',
+                            ? say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.')
+                            : say('plugins.design.ui.theExploreBadgeCouldNot', 'The Explore badge could not be added.'),
                 });
             }
             // Focus is presentation. The composer has already accepted the badge.

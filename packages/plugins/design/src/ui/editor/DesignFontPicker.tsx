@@ -10,6 +10,7 @@ import type { DesignFontFace } from '../../render/renderDesignFrame.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import { say } from '../designText.js';
 
 type Generic = 'sans-serif' | 'serif' | 'monospace' | 'cursive';
 
@@ -18,41 +19,41 @@ type Generic = 'sans-serif' | 'serif' | 'monospace' | 'cursive';
  * this list only seeds the picker, it is not the catalogue.
  */
 const GOOGLE_FONTS: readonly (readonly [string, Generic, string])[] = [
-  ['Inter', 'sans-serif', 'Sans'],
-  ['Roboto', 'sans-serif', 'Sans'],
-  ['Open Sans', 'sans-serif', 'Sans'],
-  ['Lato', 'sans-serif', 'Sans'],
-  ['Montserrat', 'sans-serif', 'Sans'],
-  ['Poppins', 'sans-serif', 'Sans'],
-  ['Nunito', 'sans-serif', 'Rounded'],
-  ['Work Sans', 'sans-serif', 'Sans'],
-  ['DM Sans', 'sans-serif', 'Sans'],
-  ['Manrope', 'sans-serif', 'Sans'],
-  ['Plus Jakarta Sans', 'sans-serif', 'Sans'],
-  ['Space Grotesk', 'sans-serif', 'Display'],
-  ['Bricolage Grotesque', 'sans-serif', 'Display'],
-  ['Outfit', 'sans-serif', 'Sans'],
-  ['Sora', 'sans-serif', 'Sans'],
-  ['Raleway', 'sans-serif', 'Sans'],
-  ['IBM Plex Sans', 'sans-serif', 'Sans'],
-  ['Archivo', 'sans-serif', 'Sans'],
-  ['Oswald', 'sans-serif', 'Condensed'],
-  ['Bebas Neue', 'sans-serif', 'Display'],
-  ['Playfair Display', 'serif', 'Serif display'],
-  ['Merriweather', 'serif', 'Serif'],
-  ['Lora', 'serif', 'Serif'],
-  ['Libre Baskerville', 'serif', 'Serif'],
-  ['Source Serif 4', 'serif', 'Serif'],
-  ['Fraunces', 'serif', 'Serif display'],
-  ['DM Serif Display', 'serif', 'Serif display'],
-  ['Cormorant Garamond', 'serif', 'Serif'],
-  ['EB Garamond', 'serif', 'Serif'],
-  ['JetBrains Mono', 'monospace', 'Mono'],
-  ['IBM Plex Mono', 'monospace', 'Mono'],
-  ['Space Mono', 'monospace', 'Mono'],
-  ['Fira Code', 'monospace', 'Mono'],
-  ['Caveat', 'cursive', 'Handwriting'],
-  ['Dancing Script', 'cursive', 'Handwriting'],
+  ['Inter', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Roboto', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Open Sans', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Lato', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Montserrat', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Poppins', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Nunito', 'sans-serif', say('plugins.design.ui.rounded', 'Rounded')],
+  ['Work Sans', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['DM Sans', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Manrope', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Plus Jakarta Sans', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Space Grotesk', 'sans-serif', say('plugins.design.ui.display', 'Display')],
+  ['Bricolage Grotesque', 'sans-serif', say('plugins.design.ui.display', 'Display')],
+  ['Outfit', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Sora', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Raleway', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['IBM Plex Sans', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Archivo', 'sans-serif', say('plugins.design.ui.sans', 'Sans')],
+  ['Oswald', 'sans-serif', say('plugins.design.ui.condensed', 'Condensed')],
+  ['Bebas Neue', 'sans-serif', say('plugins.design.ui.display', 'Display')],
+  ['Playfair Display', 'serif', say('plugins.design.ui.serifDisplay', 'Serif display')],
+  ['Merriweather', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['Lora', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['Libre Baskerville', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['Source Serif 4', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['Fraunces', 'serif', say('plugins.design.ui.serifDisplay', 'Serif display')],
+  ['DM Serif Display', 'serif', say('plugins.design.ui.serifDisplay', 'Serif display')],
+  ['Cormorant Garamond', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['EB Garamond', 'serif', say('plugins.design.ui.serif', 'Serif')],
+  ['JetBrains Mono', 'monospace', say('plugins.design.ui.mono', 'Mono')],
+  ['IBM Plex Mono', 'monospace', say('plugins.design.ui.mono', 'Mono')],
+  ['Space Mono', 'monospace', say('plugins.design.ui.mono', 'Mono')],
+  ['Fira Code', 'monospace', say('plugins.design.ui.mono', 'Mono')],
+  ['Caveat', 'cursive', say('plugins.design.ui.handwriting', 'Handwriting')],
+  ['Dancing Script', 'cursive', say('plugins.design.ui.handwriting', 'Handwriting')],
 ];
 
 const GOOGLE_FONT_FAMILIES: ReadonlySet<string> = new Set(
@@ -133,17 +134,17 @@ export function DesignFontFamilyField({
   const current = designFirstFontFamily(value);
   const inWork = controls.familySet.has(current);
   const source = inWork
-    ? 'In this Work'
+    ? say('plugins.design.ui.inThisWork', 'In this Work')
     : GOOGLE_FONT_FAMILIES.has(current)
       ? 'Google Fonts'
       : current
-        ? 'Not in this Work'
-        : 'Inherited';
+        ? say('plugins.design.ui.notInThisWork', 'Not in this Work')
+        : say('plugins.design.ui.inherited', 'Inherited');
   if (!onPick) {
     return (
-      <span className="dce-fbox quiet dce-fontfld" aria-label="Font">
+      <span className="dce-fbox quiet dce-fontfld" aria-label={say('plugins.design.ui.font', 'Font')}>
         <span className="v" style={{ fontFamily: value || undefined }}>
-          {current || 'Inherited'}
+          {current || say('plugins.design.ui.inherited', 'Inherited')}
         </span>
       </span>
     );
@@ -179,16 +180,16 @@ export function DesignFontFamilyField({
     <>
       <DesignStylesheet css={DESIGN_FONT_PICKER_CSS} />
       <DesignMenu
-        label="Font"
+        label={say('plugins.design.ui.font', 'Font')}
         role="dialog"
-        triggerLabel={`Font: ${current || 'Inherited'}`}
+        triggerLabel={say('plugins.design.ui.font2', 'Font: {Inherited}', { Inherited: current || say('plugins.design.ui.inherited', 'Inherited') })}
         triggerClassName="dce-fbox dce-fontfld"
         menuClassName="dce-fontpop" side="beside"
         onOpen={() => setQuery('')}
         trigger={
           <>
             <span className="v" style={{ fontFamily: value || undefined }}>
-              {current || 'Inherited'}
+              {current || say('plugins.design.ui.inherited', 'Inherited')}
             </span>
             {/* An inherited font already says so in its name; the source names where a set family comes from. */}
             {current ? <span className="s">{source}</span> : null}
@@ -201,7 +202,7 @@ export function DesignFontFamilyField({
           const matches = (candidate: Row) =>
             !q || `${candidate.family} ${candidate.caption}`.toLowerCase().includes(q);
           const work: readonly Row[] = controls.families
-            .map((family) => ({ family, caption: 'In this Work', google: false }))
+            .map((family) => ({ family, caption: say('plugins.design.ui.inThisWork', 'In this Work'), google: false }))
             .filter(matches);
           const googleRows: readonly Row[] = add
             ? GOOGLE_FONTS.filter(([family]) => !controls.familySet.has(family))
@@ -221,11 +222,11 @@ export function DesignFontFamilyField({
               <span className="dce-fbox dce-fontq">
                 <DesignIcon name="search" size={14} />
                 <input
-                  aria-label="Search fonts"
+                  aria-label={say('plugins.design.ui.searchFonts', 'Search fonts')}
                   placeholder={
                     add
-                      ? 'Search fonts or type a Google Fonts name'
-                      : 'Search fonts'
+                      ? say('plugins.design.ui.searchFontsOrTypeA', 'Search fonts or type a Google Fonts name')
+                      : say('plugins.design.ui.searchFonts', 'Search fonts')
                   }
                   value={query}
                   autoFocus
@@ -234,8 +235,8 @@ export function DesignFontFamilyField({
                   onChange={(event) => setQuery(event.currentTarget.value)}
                 />
               </span>
-              <div role="listbox" aria-label="Fonts" className="dce-fontlist">
-                {work.length ? <div className="h">In this Work</div> : null}
+              <div role="listbox" aria-label={say('plugins.design.ui.fonts', 'Fonts')} className="dce-fontlist">
+                {work.length ? <div className="h">{say('plugins.design.ui.inThisWork', 'In this Work')}</div> : null}
                 {work.map((option) => row(option, close))}
                 {googleRows.length ? <div className="h">Google Fonts</div> : null}
                 {googleRows.map((option) => row(option, close))}
@@ -243,13 +244,13 @@ export function DesignFontFamilyField({
                   <>
                     {!work.length && !googleRows.length ? (
                       <p className="dce-hint dce-fontnone">
-                        No font in the list matches “{exact}”.
+                        {say('plugins.design.ui.noFontInTheList', 'No font in the list matches “{exact}”.', { exact })}
                       </p>
                     ) : null}
                     {row(
                       {
                         family: exact,
-                        caption: 'Google Fonts by name',
+                        caption: say('plugins.design.ui.googleFontsByName', 'Google Fonts by name'),
                         google: true,
                       },
                       close,
@@ -259,14 +260,14 @@ export function DesignFontFamilyField({
                 {!work.length && !googleRows.length && !tryExact ? (
                   <p className="dce-hint dce-fontnone">
                     {q
-                      ? `No font in this Work matches “${query.trim()}”.`
-                      : 'This Work has no fonts of its own yet.'}
+                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this Work matches “{trim}”.', { trim: query.trim() })
+                      : say('plugins.design.ui.thisWorkHasNoFonts', 'This Work has no fonts of its own yet.')}
                   </p>
                 ) : null}
               </div>
               {add ? (
                 <p className="dce-hint dce-fontfoot">
-                  Picking a Google family adds it to this Work.
+                  {say('plugins.design.ui.pickingAGoogleFamilyAdds', 'Picking a Google family adds it to this Work.')}
                 </p>
               ) : null}
             </>

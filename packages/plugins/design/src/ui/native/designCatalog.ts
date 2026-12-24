@@ -13,6 +13,7 @@ import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../../artifa
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { designViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
 import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
+import { say, sayCount } from '../designText.js';
 
 export type DesignCatalogKind = 'work' | 'system';
 export type DesignCatalogRow = Readonly<{
@@ -35,25 +36,25 @@ export type DesignCatalogPage = Readonly<{
 export type DesignCatalogScope = 'all' | 'team' | 'project' | 'system';
 export type DesignCatalogSort = 'recent' | 'name';
 
-export const DESIGN_CATALOG_SCOPES: readonly Readonly<{
+export const designCatalogScopes = (): readonly Readonly<{
   id: DesignCatalogScope;
   label: string;
-}>[] = [
-  { id: 'all', label: 'All' },
-  { id: 'system', label: 'Design systems' },
-  { id: 'team', label: 'Shared with Team' },
-  { id: 'project', label: 'Linked to a Project' },
+}>[] => [
+  { id: 'all', label: say('plugins.design.ui.all', 'All') },
+  { id: 'system', label: say('plugins.design.ui.designSystems', 'Design systems') },
+  { id: 'team', label: say('plugins.design.ui.sharedWithTeam', 'Shared with Team') },
+  { id: 'project', label: say('plugins.design.ui.linkedToAProject', 'Linked to a Project') },
 ];
-export const DESIGN_CATALOG_SORTS: readonly Readonly<{
+export const designCatalogSorts = (): readonly Readonly<{
   id: DesignCatalogSort;
   label: string;
-}>[] = [
-  { id: 'recent', label: 'Recently edited' },
-  { id: 'name', label: 'Name' },
+}>[] => [
+  { id: 'recent', label: say('plugins.design.ui.recentlyEdited', 'Recently edited') },
+  { id: 'name', label: say('plugins.design.ui.name2', 'Name') },
 ];
-export const UNTITLED_DESIGN = 'Untitled design';
+export const untitledDesign = () => say('plugins.design.ui.untitledDesign', 'Untitled design');
 /** A linked Work names its Project as the host's Project list does; it never prints the Project's key. */
-export const LINKED_PROJECT = 'Linked to a Project';
+export const linkedProject = () => say('plugins.design.ui.linkedToAProject', 'Linked to a Project');
 
 /** One listing page, as rows; an item without a title or id is not a row. */
 export function readDesignCatalogPage(
@@ -294,8 +295,13 @@ export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia
 }
 
 /** A card's count: "1 frame", "6 tokens". */
-export function designCount(count: number, unit: string) {
-  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+export function designCount(count: number, unit: 'frame' | 'item' | 'section' | 'token') {
+  switch (unit) {
+    case 'frame': return sayCount(count, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames']);
+    case 'item': return sayCount(count, ['plugins.design.ui.1Item', '1 item'], ['plugins.design.ui.items', '{count} items']);
+    case 'section': return sayCount(count, ['plugins.design.ui.1Section', '1 section'], ['plugins.design.ui.sections', '{count} sections']);
+    case 'token': return sayCount(count, ['plugins.design.ui.1Token', '1 token'], ['plugins.design.ui.tokens3', '{count} tokens']);
+  }
 }
 
 export function designTokenCount(modes: readonly DesignTokenModeV1[]) {

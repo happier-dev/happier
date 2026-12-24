@@ -11,6 +11,7 @@ import {
   type DesignLayerTreeV1,
 } from '../../artifacts/designWorkV1.js';
 import { designGradientAngle, designMaskGradientCss, designMaskGradientStyles, parseDesignGradient, type DesignGradientStop } from '../../render/designGradients.js';
+import { say } from '../designText.js';
 
 export type DesignStylePatch = Record<string, string | null>;
 
@@ -157,7 +158,7 @@ export type DesignFilterAdjustment = Readonly<{
 export const DESIGN_FILTER_ADJUSTMENTS: readonly DesignFilterAdjustment[] = [
   {
     name: 'brightness',
-    label: 'Brightness',
+    label: say('plugins.design.ui.brightness', 'Brightness'),
     min: 0,
     max: 200,
     unit: '%',
@@ -165,7 +166,7 @@ export const DESIGN_FILTER_ADJUSTMENTS: readonly DesignFilterAdjustment[] = [
   },
   {
     name: 'contrast',
-    label: 'Contrast',
+    label: say('plugins.design.ui.contrast', 'Contrast'),
     min: 0,
     max: 200,
     unit: '%',
@@ -173,7 +174,7 @@ export const DESIGN_FILTER_ADJUSTMENTS: readonly DesignFilterAdjustment[] = [
   },
   {
     name: 'saturate',
-    label: 'Saturation',
+    label: say('plugins.design.ui.saturation', 'Saturation'),
     min: 0,
     max: 200,
     unit: '%',
@@ -181,7 +182,7 @@ export const DESIGN_FILTER_ADJUSTMENTS: readonly DesignFilterAdjustment[] = [
   },
   {
     name: 'hue-rotate',
-    label: 'Hue',
+    label: say('plugins.design.ui.hue', 'Hue'),
     min: -180,
     max: 180,
     unit: 'deg',
@@ -189,18 +190,18 @@ export const DESIGN_FILTER_ADJUSTMENTS: readonly DesignFilterAdjustment[] = [
   },
   {
     name: 'grayscale',
-    label: 'Grayscale',
+    label: say('plugins.design.ui.grayscale', 'Grayscale'),
     min: 0,
     max: 100,
     unit: '%',
     neutral: 0,
   },
-  { name: 'sepia', label: 'Sepia', min: 0, max: 100, unit: '%', neutral: 0 },
-  { name: 'invert', label: 'Invert', min: 0, max: 100, unit: '%', neutral: 0 },
-  { name: 'blur', label: 'Blur', min: 0, max: 40, unit: 'px', neutral: 0 },
+  { name: 'sepia', label: say('plugins.design.ui.sepia', 'Sepia'), min: 0, max: 100, unit: '%', neutral: 0 },
+  { name: 'invert', label: say('plugins.design.ui.invert', 'Invert'), min: 0, max: 100, unit: '%', neutral: 0 },
+  { name: 'blur', label: say('plugins.design.ui.blur', 'Blur'), min: 0, max: 40, unit: 'px', neutral: 0 },
   {
     name: 'opacity',
-    label: 'Opacity',
+    label: say('plugins.design.ui.opacity', 'Opacity'),
     min: 0,
     max: 100,
     unit: '%',

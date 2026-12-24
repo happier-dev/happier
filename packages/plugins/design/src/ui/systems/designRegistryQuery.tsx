@@ -7,6 +7,7 @@ import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/action
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import { say } from '../designText.js';
 
 export type DesignRegistryItem = Readonly<Pick<RegistryItemSummaryV1, 'sourceId' | 'itemId' | 'title' | 'description' | 'version'> & { pick?: boolean }>;
 type SourceLabel = Readonly<{ sourceId: string; title: string; total: number }>;
@@ -43,7 +44,7 @@ function projectPage({ sourceId, total, status, nextCursor, items }: RegistryLis
     };
 }
 
-const readError = (error: unknown) => error instanceof Error && error.message ? error.message : 'Design systems could not be listed.';
+const readError = (error: unknown) => error instanceof Error && error.message ? error.message : say('plugins.design.ui.designSystemsCouldNotBe', 'Design systems could not be listed.');
 
 async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, sourceId?: string, cursor?: string) {
     const response = await execute(REGISTRY_ITEMS_LIST_ACTION_ID_V1, {
@@ -174,7 +175,7 @@ export function DesignRegistrySearch({ className, fieldClassName, onSearch, trai
             const query = new FormData(form).get('query');
             if (typeof query === 'string') onSearch(query);
         }}>
-            <label className={fieldClassName}><DesignIcon name="search" /><input name="query" aria-label="Search design systems" placeholder="Search design systems"
+            <label className={fieldClassName}><DesignIcon name="search" /><input name="query" aria-label={say('plugins.design.ui.searchDesignSystems', 'Search design systems')} placeholder={say('plugins.design.ui.searchDesignSystems', 'Search design systems')}
                 onChange={event => onSearch(event.target.value)} /></label>
             {trailing}
         </DesignForm>
@@ -183,11 +184,11 @@ export function DesignRegistrySearch({ className, fieldClassName, onSearch, trai
 
 export function DesignRegistryQueryFeedback({ registry }: { registry: ReturnType<typeof useDesignRegistryQuery> }) {
     return <>
-        {registry.state === 'loading' ? <p className="dss-dim" role="status">Loading design systems…</p> : null}
+        {registry.state === 'loading' ? <p className="dss-dim" role="status">{say('plugins.design.ui.loadingDesignSystems', 'Loading design systems…')}</p> : null}
         {registry.error ? <p className="dss-err" role="alert">{registry.error}</p> : null}
-        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{title} could not be read ({code}).</p>)}
+        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{say('plugins.design.ui.couldNotBeRead3', '{title} could not be read ({code}).', { title, code })}</p>)}
         {registry.hasMore ? <button type="button" className="dce-btn secondary" disabled={registry.loadingMore} onClick={() => void registry.loadMore()}>
-            {registry.loadingMore ? 'Loading…' : 'Load more'}
+            {registry.loadingMore ? say('plugins.design.ui.loading2', 'Loading…') : say('plugins.design.ui.loadMore', 'Load more')}
         </button> : null}
     </>;
 }

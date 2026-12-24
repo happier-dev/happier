@@ -27,6 +27,7 @@ import {
   designTokenLabel,
   type DesignSelectionColor,
 } from './designWorkProjection.js';
+import { say, sayCount } from '../designText.js';
 
 /* ───────── result navigation (Details) ───────── */
 
@@ -52,7 +53,7 @@ export function DesignLevelBar(props: {
   const overflowVariants = nav.variants.filter((variant) => !inlineVariants.includes(variant));
   const variantSwitch =
     nav.variants.length > 1 ? (
-      <div className="dce-seg dce-vseg" role="tablist" aria-label="Variant">
+      <div className="dce-seg dce-vseg" role="tablist" aria-label={say('plugins.design.ui.variant2', 'Variant')}>
         {inlineVariants.map((variant) => (
           <button
             key={variant.id}
@@ -70,10 +71,10 @@ export function DesignLevelBar(props: {
         {overflowVariants.length ? (
           <span className="dce-crumbw">
             <button type="button" className="dce-vmore" aria-haspopup="menu" aria-expanded={open === 'variants'} onClick={() => setOpen(open === 'variants' ? null : 'variants')}>
-              {overflowVariants.length} more<DesignIcon name="chevD" size={12} />
+              {say('plugins.design.ui.more2', '{count} more', { count: overflowVariants.length })}<DesignIcon name="chevD" size={12} />
             </button>
             {open === 'variants' ? (
-              <div className="dce-flt dce-lmenu" role="menu" aria-label="More variants">
+              <div className="dce-flt dce-lmenu" role="menu" aria-label={say('plugins.design.ui.moreVariants', 'More variants')}>
                 {overflowVariants.map((variant) => (
                   <button key={variant.id} type="button" role="menuitem" className="dce-mi2" onClick={() => { setOpen(null); props.onVariant(variant.id); }}>
                     <span className="t">#{variant.index} {variant.title}</span>
@@ -90,7 +91,7 @@ export function DesignLevelBar(props: {
           className={props.showAll ? 'on' : ''}
           onClick={() => props.onVariant('all')}
         >
-          All
+          {say('plugins.design.ui.all', 'All')}
         </button>
       </div>
     ) : null;
@@ -165,7 +166,7 @@ export function DesignLevelBar(props: {
             >
               <span className="t">{option.title}</span>
               {option.cases ? (
-                <span className="c">{option.cases} cases</span>
+                <span className="c">{say('plugins.design.ui.cases', '{cases} cases', { cases: option.cases })}</span>
               ) : null}
               {option.id === level.selectedId ? (
                 <DesignIcon name="check" size={13} />
@@ -180,7 +181,7 @@ export function DesignLevelBar(props: {
   );
   return (
     <div className="dce-levels">
-      <nav className="dce-crumbs" aria-label="Screens">
+      <nav className="dce-crumbs" aria-label={say('plugins.design.ui.screens2', 'Screens')}>
         {folded.length ? (
           <>
             <button
@@ -208,12 +209,12 @@ export function DesignLevelBar(props: {
       </nav>
       <span className="sp" />
       <span className="dce-pos">
-        {nav.position.index} of {nav.position.total}
+        {say('plugins.design.ui.of', '{index} of {total}', { index: nav.position.index, total: nav.position.total })}
       </span>
       <button
         type="button"
         className="dce-ib"
-        aria-label="Previous screen"
+        aria-label={say('plugins.design.ui.previousScreen', 'Previous screen')}
         onClick={() => props.onStep(-1)}
       >
         <DesignIcon name="back" />
@@ -221,7 +222,7 @@ export function DesignLevelBar(props: {
       <button
         type="button"
         className="dce-ib"
-        aria-label="Next screen"
+        aria-label={say('plugins.design.ui.nextScreen', 'Next screen')}
         onClick={() => props.onStep(1)}
       >
         <DesignIcon name="chevR" />
@@ -253,7 +254,7 @@ export function DesignTouchTopBar(props: {
       {props.onBack ? <button
         type="button"
         className="dce-flt dce-tcirc"
-        aria-label={props.backLabel ?? 'Back'}
+        aria-label={props.backLabel ?? say('plugins.design.ui.back', 'Back')}
         onClick={props.onBack}
       >
         <DesignIcon name="back" size={20} />
@@ -266,9 +267,9 @@ export function DesignTouchTopBar(props: {
           {props.subtitle ? <span>{props.subtitle}</span> : null}
         </div>
       )}
-      {props.onHistory ? <button type="button" className="dce-flt dce-btn ghost" onClick={props.onHistory}>History</button> : null}
+      {props.onHistory ? <button type="button" className="dce-flt dce-btn ghost" onClick={props.onHistory}>{say('plugins.design.ui.history', 'History')}</button> : null}
       {props.onMore || props.onShare ? (
-        <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? 'More' : 'Share'} onClick={props.onMore ?? props.onShare}>
+        <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? say('plugins.design.ui.more', 'More') : say('plugins.design.ui.share', 'Share')} onClick={props.onMore ?? props.onShare}>
           <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />
         </button>
       ) : null}
@@ -284,20 +285,20 @@ export function DesignTouchQuickBar(props: {
   onComment?: () => void;
 }) {
   return (
-    <div className="dce-flt dce-tquick" role="toolbar" aria-label="Selection">
+    <div className="dce-flt dce-tquick" role="toolbar" aria-label={say('plugins.design.ui.selection', 'Selection')}>
       {props.onAsk ? <button type="button" className="ask" onClick={props.onAsk}>
         <DesignIcon name="sparkle" size={16} />
-        Ask {props.agentName}
+        {say('plugins.design.ui.ask', 'Ask {agentName}', { agentName: props.agentName })}
       </button> : null}
       <button type="button" onClick={props.onStyle}>
         <DesignIcon name="sliders" size={16} />
-        Style
+        {say('plugins.design.ui.style', 'Style')}
       </button>
       {props.onComment ? <button type="button" onClick={props.onComment}>
         <DesignIcon name="comment" size={16} />
-        Comment
+        {say('plugins.design.ui.comment', 'Comment')}
       </button> : null}
-      {props.onMore ? <button type="button" className="more" aria-label="More" onClick={props.onMore}>
+      {props.onMore ? <button type="button" className="more" aria-label={say('plugins.design.ui.more', 'More')} onClick={props.onMore}>
         <DesignIcon name="more" size={18} />
       </button> : null}
     </div>
@@ -306,12 +307,12 @@ export function DesignTouchQuickBar(props: {
 
 export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | 'share' | 'export' | 'viewports' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
-  ['select', 'select', 'Select'],
-  ['insert', 'plus', 'Insert'],
-  ['comment', 'comment', 'Comment'],
-  ['draw', 'draw', 'Draw'],
-  ['tokens', 'palette', 'Tokens'],
-  ['layers', 'layers', 'Layers'],
+  ['select', 'select', say('plugins.design.ui.select', 'Select')],
+  ['insert', 'plus', say('plugins.design.ui.insert', 'Insert')],
+  ['comment', 'comment', say('plugins.design.ui.comment', 'Comment')],
+  ['draw', 'draw', say('plugins.design.text.draw', 'Draw')],
+  ['tokens', 'palette', say('plugins.design.ui.tokens2', 'Tokens')],
+  ['layers', 'layers', say('plugins.design.ui.layers', 'Layers')],
 ];
 
 export function DesignTouchPill(props: {
@@ -322,7 +323,7 @@ export function DesignTouchPill(props: {
   onPress: (id: string) => void;
 }) {
   return (
-    <div className="dce-flt dce-tpill" role="toolbar" aria-label="Canvas tools">
+    <div className="dce-flt dce-tpill" role="toolbar" aria-label={say('plugins.design.ui.canvasTools', 'Canvas tools')}>
       {PILL.filter(([id]) => (!props.only || props.only.has(id)) && (id !== 'insert' || props.canInsert)).map(([id, icon, label]) => (
         <button
           key={id}
@@ -388,7 +389,7 @@ export function DesignSheet(props: {
         <button
           type="button"
           className="grab"
-          aria-label="Close"
+          aria-label={say('plugins.design.ui.close', 'Close')}
           onClick={props.onClose}
         >
           <i />
@@ -399,7 +400,7 @@ export function DesignSheet(props: {
       <div className="sbody">
         {props.title ? <div className="dce-sheethead">
           <h2 id={titleId}>{props.title}</h2>
-          {props.onClose ? <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button> : null}
+          {props.onClose ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={props.onClose}><DesignIcon name="x" /></button> : null}
         </div> : null}
         {props.children}
       </div>
@@ -439,8 +440,8 @@ export function DesignTokensBody(props: {
   if (!mode && entries.length === 0)
     return (
       <p className="dce-none">
-        This work has no tokens yet.
-        {props.canEdit ? ' Ask the agent to add them, or link a design system.' : ''}
+        {say('plugins.design.ui.thisWorkHasNoTokens', 'This work has no tokens yet.')}
+        {props.canEdit ? say('plugins.design.ui.askTheAgentToAdd', ' Ask the agent to add them, or link a design system.') : ''}
       </p>
     );
   const colors = entries.filter(([, value]) => isColor(value));
@@ -470,14 +471,14 @@ export function DesignTokensBody(props: {
     <div className={`dce-tokens${props.phone ? ' phone' : ''}`}>
       <div className="dce-tokhead">
         <span className="t">
-          Colors <span className="n">{colors.length}</span>
+          {say('plugins.design.ui.colors', 'Colors')} <span className="n">{colors.length}</span>
         </span>
-        <div className="dce-dir" role="radiogroup" aria-label="Show tokens as">
+        <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
           <button
             type="button"
             role="radio"
             aria-checked={props.view === 'list'}
-            aria-label="List"
+            aria-label={say('plugins.design.ui.list', 'List')}
             className={props.view === 'list' ? 'on' : ''}
             onClick={() => props.onView('list')}
           >
@@ -487,7 +488,7 @@ export function DesignTokensBody(props: {
             type="button"
             role="radio"
             aria-checked={props.view === 'grid'}
-            aria-label="Grid"
+            aria-label={say('plugins.design.ui.grid', 'Grid')}
             className={props.view === 'grid' ? 'on' : ''}
             onClick={() => props.onView('grid')}
           >
@@ -495,7 +496,7 @@ export function DesignTokensBody(props: {
           </button>
         </div>
         {mode && light && dark ? (
-          <div className="dce-dir" role="radiogroup" aria-label="Mode">
+          <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
             <button
               type="button"
               role="radio"
@@ -523,10 +524,10 @@ export function DesignTokensBody(props: {
         <>
           {caption ?? (
             <div className="dce-tokcap">
-              <span className="dce-none">Pick a colour to see its token</span>
+              <span className="dce-none">{say('plugins.design.ui.pickAColourToSee', 'Pick a colour to see its token')}</span>
             </div>
           )}
-          <div className="dce-tokgrid" role="listbox" aria-label="Colors">
+          <div className="dce-tokgrid" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
             {colors.map(([token, value]) => (
               <button
                 key={token}
@@ -544,7 +545,7 @@ export function DesignTokensBody(props: {
       ) : (
         <>
         {caption}
-        <div className="dce-toklist" role="listbox" aria-label="Colors">
+        <div className="dce-toklist" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
           {colors.map(([token, value]) => (
             <button
               key={token}
@@ -606,7 +607,7 @@ export function DesignTokensBody(props: {
 }
 
 /** A whole-number stepper (− value +): each press is one write. */
-export function DesignStepper({ name, value, min, max, less = 'Less', more = 'More', onStep }: {
+export function DesignStepper({ name, value, min, max, less = say('plugins.design.ui.less', 'Less'), more = say('plugins.design.ui.more', 'More'), onStep }: {
   name: string;
   value: number;
   min?: number;
@@ -771,9 +772,9 @@ function DesignColorTokenEditor(props: {
   return (
     <div className="dce-tokcap">
       {hex ? (
-        <label className="dce-ib dce-colwell" title={`${props.name} colour`}>
+        <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name: props.name })}>
           <span ref={swatch} className="sw" style={{ background: props.value }} />
-          <input ref={well} key={hex} type="color" aria-label={`${props.name} colour`} defaultValue={hex} />
+          <input ref={well} key={hex} type="color" aria-label={say('plugins.design.ui.colour', '{name} colour', { name: props.name })} defaultValue={hex} />
         </label>
       ) : (
         <i style={{ background: props.value }} />
@@ -783,9 +784,9 @@ function DesignColorTokenEditor(props: {
       <span className="mono v">{designColorLabel(props.value)}</span>
       {oklch ? (
         <div className="dce-oklch" role="group" aria-label={`${props.name} OKLCH`}>
-          {channel('l', 'Lightness', 1, 0.01)}
-          {channel('c', 'Chroma', 0.4, 0.005)}
-          {channel('h', 'Hue', 360, 1)}
+          {channel('l', say('plugins.design.ui.lightness', 'Lightness'), 1, 0.01)}
+          {channel('c', say('plugins.design.ui.chroma', 'Chroma'), 0.4, 0.005)}
+          {channel('h', say('plugins.design.ui.hue', 'Hue'), 360, 1)}
         </div>
       ) : null}
     </div>
@@ -815,7 +816,7 @@ export function DesignSelectionColorsSection(props: {
   return (
     <section className="dce-sec">
       <div className="dce-sh">
-        <span>Selection colors</span>
+        <span>{say('plugins.design.ui.selectionColors', 'Selection colors')}</span>
         <span className="n">{props.colors.length}</span>
       </div>
       {props.colors.map((color) => (
@@ -854,7 +855,7 @@ export function DesignSelectionColorsSection(props: {
                   className="mk"
                   onClick={() => setNaming(color.value)}
                 >
-                  Make token
+                  {say('plugins.design.ui.makeToken', 'Make token')}
                 </button>
               ) : null}
             </>
@@ -912,13 +913,13 @@ export function DesignOtherStylesSection(props: {
   return (
     <section className="dce-sec">
       <div className="dce-sh">
-        <span>{editing ? 'Layer CSS' : 'Other styles'}</span>
+        <span>{editing ? say('plugins.design.ui.layerCss', 'Layer CSS') : say('plugins.design.ui.otherStyles', 'Other styles')}</span>
         {editing || !props.onCommit ? null : (
           <button
             type="button"
             className="dce-ib"
-            aria-label="Edit CSS"
-            title="Edit CSS"
+            aria-label={say('plugins.design.ui.editCss', 'Edit CSS')}
+            title={say('plugins.design.ui.editCss', 'Edit CSS')}
             onClick={start}
           >
             <DesignIcon name="code" />
@@ -941,7 +942,7 @@ export function DesignOtherStylesSection(props: {
                 save();
             }}
           />
-          {invalid && <p role="alert">Enter valid Design CSS declarations.</p>}
+          {invalid && <p role="alert">{say('plugins.design.ui.enterValidDesignCssDeclarations', 'Enter valid Design CSS declarations.')}</p>}
           <div className="dce-row2">
             <span className="sp" />
             <button
@@ -949,14 +950,14 @@ export function DesignOtherStylesSection(props: {
               className="dce-btn ghost sm"
               onClick={() => setEditing(false)}
             >
-              Cancel
+              {say('plugins.design.ui.cancel', 'Cancel')}
             </button>
             <button
               type="button"
               className="dce-btn secondary sm"
               onClick={save}
             >
-              Apply
+              {say('plugins.design.text.apply', 'Apply')}
             </button>
           </div>
         </>
@@ -986,16 +987,16 @@ export type DesignMarkupStroke = Readonly<{
 /** What the next Pencil stroke draws with: a colour and a width in screen pixels (kept as drawn when zoomed). */
 export type DesignMarkupStrokeStyle = Readonly<{ color: string; width: number }>;
 export const DESIGN_MARKUP_COLORS: ReadonlyArray<Readonly<{ name: string; value: string }>> = [
-  { name: 'Red', value: '#FF3B30' },
-  { name: 'Orange', value: '#FF9500' },
-  { name: 'Green', value: '#34C759' },
-  { name: 'Blue', value: '#0A84FF' },
-  { name: 'Ink', value: '#1C1C1E' },
+  { name: say('plugins.design.ui.red', 'Red'), value: '#FF3B30' },
+  { name: say('plugins.design.ui.orange', 'Orange'), value: '#FF9500' },
+  { name: say('plugins.design.ui.green', 'Green'), value: '#34C759' },
+  { name: say('plugins.design.ui.blue', 'Blue'), value: '#0A84FF' },
+  { name: say('plugins.design.ui.ink2', 'Ink'), value: '#1C1C1E' },
 ];
 export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; value: number }>> = [
-  { name: 'Thin', value: 2 },
-  { name: 'Medium', value: 4 },
-  { name: 'Thick', value: 8 },
+  { name: say('plugins.design.ui.thin', 'Thin'), value: 2 },
+  { name: say('plugins.design.ui.medium', 'Medium'), value: 4 },
+  { name: say('plugins.design.ui.thick', 'Thick'), value: 8 },
 ];
 export const DEFAULT_DESIGN_MARKUP_STYLE: DesignMarkupStrokeStyle = { color: DESIGN_MARKUP_COLORS[0]!.value, width: DESIGN_MARKUP_WIDTHS[1]!.value };
 
@@ -1131,7 +1132,7 @@ export function DesignMarkupLayer(props: {
     <svg
       ref={svgRef}
       className={`dce-markup${props.active ? ' on' : ''}`}
-      aria-label="Markup"
+      aria-label={say('plugins.design.ui.markup', 'Markup')}
     >
       <g ref={groupRef}>
         {props.strokes.map((stroke, index) => {
@@ -1178,27 +1179,27 @@ export function DesignMarkupBar(props: {
   waitingForApproval?: boolean;
 }) {
   return (
-    <div className="dce-flt dce-markbar" role="region" aria-label="Markup">
+    <div className="dce-flt dce-markbar" role="region" aria-label={say('plugins.design.ui.markup', 'Markup')}>
       <span className="cnt">
         <i />
-        {props.count === 1 ? '1 mark' : `${props.count} marks`}
+        {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
       </span>
       <input
         className="dce-prompt"
         value={props.note}
         disabled={props.pending || props.waitingForApproval}
-        placeholder="Say what to change…"
+        placeholder={say('plugins.design.ui.sayWhatToChange', 'Say what to change…')}
         onChange={(event) => props.onNote(event.target.value)}
       />
       <button type="button" className="dce-btn ghost" disabled={props.pending} onClick={props.onClear}>
-        Clear
+        {say('plugins.design.ui.clear', 'Clear')}
       </button>
       <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
         <DesignIcon name="arrowUp" />
-        {props.pending ? 'Sending…' : props.waitingForApproval ? 'Waiting for approval' : props.failure ? 'Retry' : 'Tell the agent'}
+        {props.pending ? say('plugins.design.ui.sending', 'Sending…') : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : props.failure ? say('plugins.design.ui.retry', 'Retry') : say('plugins.design.ui.tellTheAgent', 'Tell the agent')}
       </button>
       {props.failure ? <span role="alert">{props.failure}</span> : null}
-      {props.waitingForApproval ? <span role="status">Waiting for approval before it is sent.</span> : null}
+      {props.waitingForApproval ? <span role="status">{say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.')}</span> : null}
     </div>
   );
 }
@@ -1211,15 +1212,15 @@ export function DesignPencilPill(props: {
 }) {
   const { style } = props;
   return (
-    <div className="dce-flt dce-penpill" role="toolbar" aria-label="Pencil">
-      <span className="lbl"><DesignIcon name="draw" size={14} />Drawing</span>
+    <div className="dce-flt dce-penpill" role="toolbar" aria-label={say('plugins.design.ui.pencil', 'Pencil')}>
+      <span className="lbl"><DesignIcon name="draw" size={14} />{say('plugins.design.ui.drawing2', 'Drawing')}</span>
       <i className="dce-dv" />
       {DESIGN_MARKUP_COLORS.map((color) => (
         <button
           key={color.value}
           type="button"
           className={`sw${style.color === color.value ? ' on' : ''}`}
-          aria-label={`${color.name} ink`}
+          aria-label={say('plugins.design.ui.ink', '{name} ink', { name: color.name })}
           aria-pressed={style.color === color.value}
           title={color.name}
           onClick={() => props.onStyle({ ...style, color: color.value })}
@@ -1233,7 +1234,7 @@ export function DesignPencilPill(props: {
           key={width.value}
           type="button"
           className={`wd${style.width === width.value ? ' on' : ''}`}
-          aria-label={`${width.name} stroke`}
+          aria-label={say('plugins.design.ui.stroke', '{name} stroke', { name: width.name })}
           aria-pressed={style.width === width.value}
           title={width.name}
           onClick={() => props.onStyle({ ...style, width: width.value })}
@@ -1242,7 +1243,7 @@ export function DesignPencilPill(props: {
         </button>
       ))}
       <i className="dce-dv" />
-      <button type="button" className="dce-btn primary done" title="Done  Esc" onClick={props.onDone}>Done</button>
+      <button type="button" className="dce-btn primary done" title={say('plugins.design.ui.doneEsc', 'Done  Esc')} onClick={props.onDone}>{say('plugins.design.ui.done', 'Done')}</button>
     </div>
   );
 }

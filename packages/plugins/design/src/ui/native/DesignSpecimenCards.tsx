@@ -42,6 +42,7 @@ import {
 import { designExecute } from './designNativeActions.js';
 import { DESIGN_FRAME_PAPER } from '../../render/renderDesignFrame.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
+import { say } from '../designText.js';
 
 export type DesignSystemFace = Readonly<{
   modes: readonly DesignTokenModeV1[];
@@ -89,7 +90,7 @@ export function designSystemFace(
 export function designSystemMeta(face: DesignSystemFace) {
   return [
     designCount(face.tokenCount, 'token'),
-    face.markdownSections ? 'from DESIGN.md' : null,
+    face.markdownSections ? say('plugins.design.ui.fromDesignMd', 'from DESIGN.md') : null,
   ]
     .filter(Boolean)
     .join(' · ');

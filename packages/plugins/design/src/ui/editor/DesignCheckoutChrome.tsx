@@ -1,5 +1,6 @@
 import type { DesignRepoRef, DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
 import { DesignIcon } from './designIcons.js';
+import { say } from '../designText.js';
 
 /** A repo-backed Work's checkout as Studio shows it (lab `design-studio-v2-1204` 7 · Repo-backed). */
 export type DesignCheckoutChrome = Readonly<{
@@ -26,13 +27,13 @@ export function designCheckoutLine(checkout: DesignCheckoutChrome): string {
 
 function describeCheckout(checkout: DesignCheckoutChrome): string {
   const where = checkout.projectName ? `${checkout.projectName}, ${checkout.ref.path}` : checkout.ref.path;
-  return checkout.machineName ? `${where}, on ${checkout.machineName}` : where;
+  return checkout.machineName ? say('plugins.design.ui.on', '{where}, on {machineName}', { where, machineName: checkout.machineName }) : where;
 }
 
 /** The band's badge beside the title: which repository folder this Work is. */
 export function DesignCheckoutIdentity({ checkout }: { checkout: DesignCheckoutChrome }) {
   const description = describeCheckout(checkout);
-  return <span className="dce-checkout-identity" role="note" aria-label={`In repository: ${description}`} title={description}>
+  return <span className="dce-checkout-identity" role="note" aria-label={say('plugins.design.ui.inRepository', 'In repository: {description}', { description })} title={description}>
     <DesignIcon name="repo" size={14} />
     {checkout.projectName ? <b>{checkout.projectName}</b> : null}
     <code>/{folderOf(checkout.ref.path)}</code>
@@ -43,7 +44,7 @@ export function DesignCheckoutIdentity({ checkout }: { checkout: DesignCheckoutC
 export function DesignCheckoutStatus({ checkout }: { checkout: DesignCheckoutChrome }) {
   const files = [...Object.entries(checkout.basis.files), ...Object.entries(checkout.basis.systemFiles ?? {})]
     .map(([file, hash]) => `${file}: ${hash ?? 'absent'}`).join('\n');
-  const label = checkout.status === 'saving' ? 'Saving…' : checkout.status === 'unsaved' ? 'Not saved' : 'Saved';
+  const label = checkout.status === 'saving' ? say('plugins.design.ui.saving', 'Saving…') : checkout.status === 'unsaved' ? say('plugins.design.ui.notSaved', 'Not saved') : say('plugins.design.ui.saved', 'Saved');
   return <span className="dce-checkout-status" data-state={checkout.status} role="status"
     title={`Manifest ${checkout.basis.manifestHash}${files ? `\n${files}` : ''}`}>
     {checkout.status === 'saving' ? null : <DesignIcon name={checkout.status === 'unsaved' ? 'warn' : 'check'} size={13} />}
@@ -53,8 +54,8 @@ export function DesignCheckoutStatus({ checkout }: { checkout: DesignCheckoutChr
 
 export function DesignCheckoutFile({ checkout, className = 'dce-ib' }: { checkout: DesignCheckoutChrome; className?: string }) {
   if (!checkout.onOpenFile) return null;
-  const label = `Open file · ${checkout.ref.path}`;
-  return <button type="button" className={className} aria-label="Open file" title={label} onClick={checkout.onOpenFile}>
+  const label = say('plugins.design.ui.openFile2', 'Open file · {path}', { path: checkout.ref.path });
+  return <button type="button" className={className} aria-label={say('plugins.design.ui.openFile', 'Open file')} title={label} onClick={checkout.onOpenFile}>
     <DesignIcon name="file" />
   </button>;
 }

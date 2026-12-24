@@ -12,6 +12,8 @@ import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1
 import { DesignForm } from './DesignForm.js';
 import { readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
+import { say } from './designText.js';
+import { sayNodes } from './designTextNodes.js';
 
 export type DesignRepoEditorOpened = Readonly<{
   ref: DesignRepoRef;
@@ -72,7 +74,7 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
 export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1): DesignWorkV1 {
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
   if (!merged.success) throw new PluginError({ code: 'design_invalid_edit',
-    message: 'The draft overlaps changes in the checkout. Save a copy to keep it.' });
+    message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
   return merged.data;
 }
 
@@ -99,40 +101,40 @@ export function RepoDesignEditorNotice(props: Readonly<{
       <strong>{reason}</strong>
       {nextStep && nextStep !== reason ? <p>{nextStep}</p> : null}
       {presentation?.technicalDetails.length ? <details>
-        <summary>Technical details</summary>
+        <summary>{say('plugins.design.ui.technicalDetails', 'Technical details')}</summary>
         <dl>{presentation.technicalDetails.map(line => <div key={line.key}>
           <dt>{line.label}</dt><dd>{line.value}</dd>
         </div>)}</dl>
       </details> : null}
-      <p>Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.</p>
+      <p>{say('plugins.design.ui.yourDraftIsStillHere', 'Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.')}</p>
     </div>
     <div className="dce-repo-notice-actions">
       {props.onCopy ? <button className="dce-btn secondary" type="button" disabled={props.copying || props.refreshing} onClick={props.onCopy}>
-        {props.copying ? 'Saving copy…' : 'Save copy to Happier Home'}
+        {props.copying ? say('plugins.design.ui.savingCopy', 'Saving copy…') : say('plugins.design.ui.saveCopyToHappierHome', 'Save copy to Happier Home')}
       </button> : null}
       <button className="dce-btn ghost" type="button" disabled={props.refreshing || props.copying} onClick={props.onRefresh}>
-        {props.refreshing ? 'Refreshing…' : 'Refresh'}
+        {props.refreshing ? say('plugins.design.ui.refreshing', 'Refreshing…') : say('plugins.design.ui.refresh', 'Refresh')}
       </button>
     </div>
   </aside>;
   if (!props.diagnostics?.length) return null;
   return <aside className="dce-repo-notice">
     <div role="alert">
-      <strong>Unsupported markup in this Work</strong>
-      <p>Editing an affected frame may replace markup omitted from the preview.</p>
+      <strong>{say('plugins.design.ui.unsupportedMarkupInThisWork', 'Unsupported markup in this Work')}</strong>
+      <p>{say('plugins.design.ui.editingAnAffectedFrameMay', 'Editing an affected frame may replace markup omitted from the preview.')}</p>
       <details>
-        <summary>Show affected files</summary>
+        <summary>{say('plugins.design.ui.showAffectedFiles', 'Show affected files')}</summary>
         <ul>{props.diagnostics.map(({ file, line, message }, index) =>
           <li key={index}><code>{file}:{line}</code> {message}</li>)}</ul>
       </details>
     </div>
     <div className="dce-repo-notice-actions">
       {props.onConfirmMarkup ? [...new Set(props.diagnostics.map(item => item.file))].map(file => (
-        <button key={file} className="dce-btn secondary" type="button" aria-label={`Edit stripped preview for ${file}`}
-          onClick={() => props.onConfirmMarkup?.(file)}>Edit stripped preview{` (${file})`}</button>
+        <button key={file} className="dce-btn secondary" type="button" aria-label={say('plugins.design.ui.editStrippedPreviewFor', 'Edit stripped preview for {file}', { file })}
+          onClick={() => props.onConfirmMarkup?.(file)}>{say('plugins.design.ui.editStrippedPreview', 'Edit stripped preview')}{` (${file})`}</button>
       )) : null}
       <button className="dce-btn ghost" type="button" disabled={props.refreshing} onClick={props.onRefresh}>
-        {props.refreshing ? 'Refreshing…' : 'Refresh'}
+        {props.refreshing ? say('plugins.design.ui.refreshing', 'Refreshing…') : say('plugins.design.ui.refresh', 'Refresh')}
       </button>
     </div>
   </aside>;
@@ -150,14 +152,14 @@ export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: R
   onCancel(): void;
   onCopy(target: DesignRepoRef): void;
 }>) {
-  return <DesignForm aria-label="Save a copy to a repository" className="dce-repo-notice" onSubmit={form => {
+  return <DesignForm aria-label={say('plugins.design.ui.saveACopyToARepository', 'Save a copy to a repository')} className="dce-repo-notice" onSubmit={form => {
     const slug = String(new FormData(form).get('folder') ?? '').trim();
     const path = `${DESIGN_REPO_DIRECTORY}/${slug}/work.json`;
     const target = DesignRepoRefSchema.safeParse({ kind: 'repo', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path });
     const folder = form.elements.namedItem('folder');
     if (!target.success) {
       if (folder instanceof HTMLInputElement) {
-        folder.setCustomValidity('Choose a folder name that works on Windows, macOS and Linux.');
+        folder.setCustomValidity(say('plugins.design.ui.chooseAFolderNameThat', 'Choose a folder name that works on Windows, macOS and Linux.'));
         folder.reportValidity();
       }
       return;
@@ -165,14 +167,14 @@ export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: R
     if (!pending) onCopy(target.data);
   }}>
     <div>
-      <label htmlFor="design-copy-repo-folder">Repository folder name</label>
-      <p>The copy is saved under <code>{DESIGN_REPO_DIRECTORY}/</code>.</p>
+      <label htmlFor="design-copy-repo-folder">{say('plugins.design.ui.repositoryFolderName', 'Repository folder name')}</label>
+      <p>{sayNodes('plugins.design.ui.theCopyIsSavedUnder', 'The copy is saved under {folder}.', { folder: <code>{DESIGN_REPO_DIRECTORY}/</code> })}</p>
       <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus defaultValue={repoFolderName(title)} disabled={pending}
         onChange={event => event.currentTarget.setCustomValidity('')} />
     </div>
     <div className="dce-repo-notice-actions">
-      <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>Cancel</button>
-      <button className="dce-btn primary" type="submit" disabled={pending}>{pending ? 'Saving…' : 'Save copy'}</button>
+      <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+      <button className="dce-btn primary" type="submit" disabled={pending}>{pending ? say('plugins.design.ui.saving', 'Saving…') : say('plugins.design.ui.saveCopy', 'Save copy')}</button>
     </div>
   </DesignForm>;
 }

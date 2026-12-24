@@ -19,6 +19,7 @@ import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
+import { say } from './designText.js';
 
 type ReadOptions = Readonly<{ signal: AbortSignal }>;
 export type DesignArtifactExecute = (
@@ -73,12 +74,12 @@ async function openArtifact(
   );
   options.signal.throwIfAborted();
   if (isRecord(result) && result.artifact === null)
-    throw new Error('This design could not be found. It may have been deleted, or it is no longer shared with you.');
+    throw new Error(say('plugins.design.ui.thisDesignCouldNotBe', 'This design could not be found. It may have been deleted, or it is no longer shared with you.'));
   const artifact = ArtifactDocumentV1Schema.safeParse(
     isRecord(result) ? result.artifact : undefined,
   );
   if (!artifact.success || artifact.data.artifactId !== artifactId)
-    throw new Error('This Design artifact could not be opened.');
+    throw new Error(say('plugins.design.ui.thisDesignArtifactCouldNot', 'This Design artifact could not be opened.'));
   return artifact.data;
 }
 
@@ -167,14 +168,14 @@ export async function readDesignSystemDocument(
   const artifact = await openArtifact(execute, artifactId, scope, options);
   const bytes = await readDocumentBytes(artifact, binary, options);
   if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
-    throw new Error('The design system could not be opened.');
+    throw new Error(say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'));
   }
   const { system, media } = openDesignSystemSnapshot(artifact.body, bytes, {
     includeAssets: scope.includeAssets === true,
   });
   const { title } = artifact.header;
   return {
-    title: typeof title === 'string' ? title : 'Design system',
+    title: typeof title === 'string' ? title : say('plugins.design.ui.designSystem', 'Design system'),
     access: artifact.access,
     revision: artifact.revision,
     seq: artifact.seq,

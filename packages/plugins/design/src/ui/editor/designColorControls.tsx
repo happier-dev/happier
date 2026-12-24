@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { DesignMenu } from './DesignMenu.js';
 import { DesignIcon } from './designIcons.js';
 import { designColorLabel, designTokenLabel } from './designWorkProjection.js';
+import { say } from '../designText.js';
 
 /** The Design-system token a value is bound to (`var(--sc-…)`), if any. */
 export const tokenOf = (value: string | undefined) =>
@@ -54,13 +55,13 @@ export function DesignColorWell({
     return () => well.removeEventListener('change', commit);
   }, [value]);
   return (
-    <label className="dce-ib dce-colwell" title={`${name} colour`}>
+    <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name })}>
       <span className="sw" style={{ background: colour ?? 'transparent' }} />
       <input
         ref={input}
         key={value}
         type="color"
-        aria-label={`${name} colour`}
+        aria-label={say('plugins.design.ui.colour', '{name} colour', { name })}
         defaultValue={value}
       />
     </label>
@@ -112,8 +113,8 @@ export function DesignTokenPicker({
 }) {
   return (
     <DesignMenu
-      label={`${name} tokens`}
-      triggerLabel={`${name} token`}
+      label={say('plugins.design.ui.tokens4', '{name} tokens', { name })}
+      triggerLabel={say('plugins.design.ui.token', '{name} token', { name })}
       trigger={<DesignIcon name="swatch" size={14} />}
       triggerClassName="dce-ib dce-tokpick"
       menuClassName="dce-tokmenu"

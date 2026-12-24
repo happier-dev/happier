@@ -24,7 +24,8 @@ import {
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
 import { designViewports } from '../editor/designWorkProjection.js';
-import { UNTITLED_DESIGN } from './designCatalog.js';
+import { untitledDesign } from './designCatalog.js';
+import { say } from '../designText.js';
 
 export function errorText(error: unknown, fallback: string) {
   const message = isPluginError(error)
@@ -75,8 +76,8 @@ export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignW
     ...emptyWork,
     roots: ['page-1'],
     nodes: {
-      'page-1': { kind: 'screen', title: 'Page 1', children: ['frame-1'] },
-      'frame-1': { kind: 'frame', title: 'Frame 1', children: [] },
+      'page-1': { kind: 'screen', title: say('plugins.design.ui.page1', 'Page 1'), children: ['frame-1'] },
+      'frame-1': { kind: 'frame', title: say('plugins.design.ui.frame1', 'Frame 1'), children: [] },
     },
     frames: {
       'frame-1': {
@@ -102,7 +103,7 @@ export async function createAndOpenDesignWork(
   const project = launch?.project;
   const work = options ? createStarterDesignWork(options.presetId) : undefined;
   const created = await hostApi.executeAction(DESIGN_ACTION_IDS.create, {
-    title: UNTITLED_DESIGN,
+    title: untitledDesign(),
     ...(project
       ? {
           projectKey: project.projectKey,
@@ -115,7 +116,7 @@ export async function createAndOpenDesignWork(
   if (isPluginActionApprovalRequestCreated(created))
     return { kind: 'approval' };
   if (!isRecord(created) || typeof created.artifactId !== 'string')
-    throw new Error('Design work could not be created.');
+    throw new Error(say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.'));
   if (options?.folderId !== undefined) {
     const warning = await fileDesignArtifact(hostApi, options.folderId, created.artifactId, new AbortController().signal);
     if (warning) void hostApi.notify(warning, { severity: 'warning' }).catch(() => undefined);

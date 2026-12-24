@@ -15,6 +15,7 @@ import { errorMessage } from '../designMessages.js';
 import { pinnedRegistryInput, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem, type DesignRegistrySeed } from './designRegistryQuery.js';
 import type { DesignReference } from './designSystemsModel.js';
+import { say } from '../designText.js';
 
 export type { DesignRegistryItem } from './designRegistryQuery.js';
 
@@ -50,10 +51,10 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
             if ('unsupported' in detected || !detected.kinds.includes('designSystem')) {
                 const cause = 'unsupported' in detected ? detected.unsupported : 'unknown_format';
                 const messages = {
-                    organisation: 'Enter the URL of a registry repository.',
-                    unknown_format: 'This URL does not list a supported Design System registry.',
-                    needs_token: 'Add this private registry in Registry settings with a saved token.',
-                    unreachable: 'This registry could not be reached.',
+                    organisation: say('plugins.design.ui.enterTheUrlOfA', 'Enter the URL of a registry repository.'),
+                    unknown_format: say('plugins.design.ui.thisUrlDoesNotList', 'This URL does not list a supported Design System registry.'),
+                    needs_token: say('plugins.design.ui.addThisPrivateRegistryIn', 'Add this private registry in Registry settings with a saved token.'),
+                    unreachable: say('plugins.design.ui.thisRegistryCouldNotBe', 'This registry could not be reached.'),
                 };
                 setMessage(messages[cause]);
                 return;
@@ -64,7 +65,7 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
             registry.includeSource(source);
             setAddingUrl(false);
         } catch (error) {
-            if (!signal.aborted) setMessage(errorMessage(error, 'The registry URL could not be added.'));
+            if (!signal.aborted) setMessage(errorMessage(error, say('plugins.design.ui.theRegistryUrlCouldNot', 'The registry URL could not be added.')));
         } finally { setSavingUrl(false); }
     };
 
@@ -76,9 +77,9 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
             const input = await pinnedRegistryInput(executeAction, item, signal);
             const result = await executeAction(DESIGN_ACTION_IDS.extract, input, { signal }) as { evidence?: unknown };
             const evidence = DesignEvidenceV1Schema.parse(result.evidence);
-            await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title, detail: `Registry · ${sourceTitle(item.sourceId)}`, input }, evidence);
+            await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry', 'Registry · {value}', { value: sourceTitle(item.sourceId) }), input }, evidence);
         } catch (error) {
-            setMessage(errorMessage(error, `${item.title} could not be imported.`));
+            setMessage(errorMessage(error, say('plugins.design.ui.couldNotBeImported', '{title} could not be imported.', { title: item.title })));
         } finally { setImporting(undefined); }
     };
 
@@ -90,8 +91,8 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                     {/* The listing carries no tokens until it is read at its pinned commit: a quiet type cover, not an invented palette. */}
                     <div className="dss-cover" aria-hidden="true"><span className="aa">Aa</span></div>
                     <div className="hv">
-                        <button type="button" className="dce-btn primary" disabled={importing === key} onClick={() => void importItem(item)} aria-label={`Import ${item.title}`}>
-                            <DesignIcon name="plus" />{importing === key ? 'Reading…' : 'Import'}
+                        <button type="button" className="dce-btn primary" disabled={importing === key} onClick={() => void importItem(item)} aria-label={say('plugins.design.ui.import', 'Import {title}', { title: item.title })}>
+                            <DesignIcon name="plus" />{importing === key ? say('plugins.design.ui.reading', 'Reading…') : say('plugins.design.text.import', 'Import')}
                         </button>
                     </div>
                 </div>
@@ -103,34 +104,34 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
     return (
         <div className="dss-store">
             <header className="dss-sh1">
-                {props.onBack ? <button type="button" className="dce-ib" aria-label="Back to Project Design" onClick={props.onBack}><DesignIcon name="back" /></button> : null}
+                {props.onBack ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.backToProjectDesign', 'Back to Project Design')} onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <div className="t">
-                    <h1>Design systems</h1>
-                    <p>Looks and rules your agents build with. Preview one on your own screens before you import it.</p>
+                    <h1>{say('plugins.design.ui.designSystems', 'Design systems')}</h1>
+                    <p>{say('plugins.design.ui.looksAndRulesYourAgents', 'Looks and rules your agents build with. Preview one on your own screens before you import it.')}</p>
                 </div>
-                {props.projectName ? <span className="dss-scope"><span className="pm">{props.projectName.slice(0, 1).toUpperCase()}</span>For {props.projectName}</span> : null}
+                {props.projectName ? <span className="dss-scope"><span className="pm">{props.projectName.slice(0, 1).toUpperCase()}</span>{say('plugins.design.ui.for', 'For {project}', { project: props.projectName })}</span> : null}
             </header>
             <DesignRegistrySearch className="dss-stb" fieldClassName="dss-search" onSearch={query => {
                 setMessage(undefined);
                 registry.search(query);
-            }} trailing={addingUrl ? null : <button type="button" className="dce-btn secondary" onClick={() => setAddingUrl(true)}><DesignIcon name="link" />Add URL</button>} />
+            }} trailing={addingUrl ? null : <button type="button" className="dce-btn secondary" onClick={() => setAddingUrl(true)}><DesignIcon name="link" />{say('plugins.design.ui.addUrl', 'Add URL')}</button>} />
             {addingUrl ? <DesignForm className="dss-stb" onSubmit={form => {
                 const url = new FormData(form).get('url');
                 if (!savingUrl && typeof url === 'string' && url.trim()) void addUrl(url.trim());
             }}>
-                <label className="dss-search"><input type="url" name="url" aria-label="Registry URL" required autoFocus /></label>
-                <button type="submit" className="dce-btn secondary" disabled={savingUrl}>{savingUrl ? 'Adding…' : 'Add source'}</button>
-                <button type="button" className="dce-btn ghost" disabled={savingUrl} onClick={() => { setAddingUrl(false); setMessage(undefined); }}>Cancel</button>
+                <label className="dss-search"><input type="url" name="url" aria-label={say('plugins.design.ui.registryUrl', 'Registry URL')} required autoFocus /></label>
+                <button type="submit" className="dce-btn secondary" disabled={savingUrl}>{savingUrl ? say('plugins.design.ui.adding', 'Adding…') : say('plugins.design.ui.addSource', 'Add source')}</button>
+                <button type="button" className="dce-btn ghost" disabled={savingUrl} onClick={() => { setAddingUrl(false); setMessage(undefined); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
             </DesignForm> : null}
-            <div className="dss-chips" role="group" aria-label="Sources">
-                <button type="button" className="dss-chip" aria-pressed={sourceFilter === undefined} onClick={() => selectSource()}>All{total === undefined ? null : <> <em>{total}</em></>}</button>
+            <div className="dss-chips" role="group" aria-label={say('plugins.design.ui.sources', 'Sources')}>
+                <button type="button" className="dss-chip" aria-pressed={sourceFilter === undefined} onClick={() => selectSource()}>{say('plugins.design.ui.all', 'All')}{total === undefined ? null : <> <em>{total}</em></>}</button>
                 {sources.map(source => <button key={source.sourceId} type="button" className="dss-chip" aria-pressed={sourceFilter === source.sourceId} onClick={() => selectSource(source.sourceId)}>{source.title}{source.total === undefined ? null : <> <em>{source.total}</em></>}</button>)}
             </div>
             {message ? <p className="dss-err" role="alert">{message}</p> : null}
-            {picks.length ? <><h2 className="dss-sech">Happier picks <em>{picks.length}</em></h2><div className="dss-rgrid">{picks.map(card)}</div></> : null}
-            {community.length ? <><h2 className="dss-sech">From the community <em>{community.length}</em></h2><div className="dss-rgrid">{community.map(card)}</div></> : null}
+            {picks.length ? <><h2 className="dss-sech">{say('plugins.design.ui.happierPicks', 'Happier picks')} <em>{picks.length}</em></h2><div className="dss-rgrid">{picks.map(card)}</div></> : null}
+            {community.length ? <><h2 className="dss-sech">{say('plugins.design.ui.fromTheCommunity', 'From the community')} <em>{community.length}</em></h2><div className="dss-rgrid">{community.map(card)}</div></> : null}
             {registry.state === 'ready' && !registry.items.length && !registry.sourceErrors.length
-                ? <p className="dss-dim">{registry.query ? 'No design systems match.' : 'No registry source lists design systems yet.'}</p> : null}
+                ? <p className="dss-dim">{registry.query ? say('plugins.design.ui.noDesignSystemsMatch', 'No design systems match.') : say('plugins.design.ui.noRegistrySourceListsDesign', 'No registry source lists design systems yet.')}</p> : null}
             <DesignRegistryQueryFeedback registry={registry} />
         </div>
     );

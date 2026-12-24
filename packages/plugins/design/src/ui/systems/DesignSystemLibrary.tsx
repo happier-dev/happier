@@ -3,6 +3,7 @@ import { useFirstSeen } from '../editor/useFirstSeen.js';
 import { designLibraryBlockDetail, designLibraryCategories } from '../designLibraryCategories.js';
 import type { DesignSystemSnapshot } from '../../artifacts/projectDesignPrompt.js';
 import { designLibraryPreviews } from '../editor/designLibraryPreviews.js';
+import { say } from '../designText.js';
 
 export function DesignSystemLibrary({ document, mode }: Readonly<{
     document: DesignSystemSnapshot;
@@ -10,8 +11,8 @@ export function DesignSystemLibrary({ document, mode }: Readonly<{
 }>) {
     const categories = useMemo(() => designLibraryCategories(designLibraryPreviews(document, 120, mode)), [document, mode]);
     return (
-        <section aria-label="Component library">
-            {categories.size === 0 ? <p className="dce-hint">No components yet</p> : null}
+        <section aria-label={say('plugins.design.ui.componentLibrary', 'Component library')}>
+            {categories.size === 0 ? <p className="dce-hint">{say('plugins.design.ui.noComponentsYet', 'No components yet')}</p> : null}
             {[...categories].map(([category, blocks]) => (
                 <section key={category} className="dss-rule">
                     <div className="rh"><b>{category}</b></div>

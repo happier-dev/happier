@@ -74,9 +74,9 @@ import {
 } from '../designStudioRoutes.js';
 import { readWebsiteUrl } from '../systems/designSystemsModel.js';
 import {
-  DESIGN_CATALOG_SCOPES,
-  DESIGN_CATALOG_SORTS,
-  LINKED_PROJECT,
+  designCatalogScopes,
+  designCatalogSorts,
+  linkedProject,
   compareDesignCatalogRows,
   designCount,
   designDateLabel,
@@ -115,6 +115,7 @@ import {
   type RedesignHandoff,
   type RedesignSource,
 } from './designNativeActions.js';
+import { say, setDesignTranslations } from '../designText.js';
 
 type Catalog = Readonly<{
   rows: readonly DesignCatalogRow[];
@@ -126,10 +127,8 @@ const KIND_ARTIFACT: Readonly<Record<DesignCatalogKind, string>> = {
   work: DESIGN_WORK_ARTIFACT_KIND_V1,
   system: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
 };
-const KIND_TITLE: Readonly<Record<DesignCatalogKind, string>> = {
-  work: 'Design works',
-  system: 'Design systems',
-};
+const listFailure = (kind: DesignCatalogKind) =>
+  kind === 'work' ? say('plugins.design.ui.designWorksCouldNotBeListed', 'Design works could not be listed.') : say('plugins.design.ui.designSystemsCouldNotBe', 'Design systems could not be listed.');
 /** A listed design with its cover, once that is read. */
 type HomeRow = DesignCatalogRow & Readonly<{ cover?: DesignCover }>;
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
@@ -176,7 +175,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const { rows } = readDesignCatalogPage(
           kind,
           result,
-          `${KIND_TITLE[kind]} could not be listed.`,
+          listFailure(kind),
         );
         if (signal?.aborted) return;
         setCatalog({ rows, pending: false });
@@ -185,7 +184,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
           setCatalog((current) => ({
             ...current,
             pending: false,
-            error: errorText(error, `${KIND_TITLE[kind]} could not be listed.`),
+            error: errorText(error, listFailure(kind)),
           }));
       }
     },
@@ -234,7 +233,7 @@ function useProjectLabels(
   return labels;
 }
 
-const FOLDERS_FAILURE = 'Your folders could not be read.';
+const foldersFailure = () => say('plugins.design.ui.yourFoldersCouldNotBe', 'Your folders could not be read.');
 const NO_PLACEMENTS: ReadonlyMap<string, string | null> = new Map();
 /** The folder rail beside the catalog; a phone shows the catalog alone and reaches folders through their cards. */
 const FOLDER_SPLIT = { minListWidth: 220, minDetailWidth: 480, preferredListRatio: 0.2 } as const;
@@ -277,7 +276,7 @@ function useDesignFolders(
       } catch (error) {
         // Asked again on Try again, or with the designs a listing read again brings.
         for (const id of ids) asked.current.delete(id);
-        setIndex((current) => ({ ...current, error: errorText(error, FOLDERS_FAILURE) }));
+        setIndex((current) => ({ ...current, error: errorText(error, foldersFailure()) }));
       }
     },
     [hostApi],
@@ -292,16 +291,16 @@ function useDesignFolders(
     if (ids.length > 0) void read(ids);
   }, [read, settled, unasked]);
   const create = async (name: string, parentId: string | null) => {
-    if (index.revision === undefined) throw new Error(FOLDERS_FAILURE);
+    if (index.revision === undefined) throw new Error(foldersFailure());
     const result = await hostApi.executeAction('artifact.folders.create', {
       id: globalThis.crypto.randomUUID(), name, parentId, expectedRevision: index.revision,
     });
     if (isPluginActionApprovalRequestCreated(result))
-      throw new Error('Approve the request to finish creating the folder.');
+      throw new Error(say('plugins.design.ui.approveTheRequestToFinishCreatingThe', 'Approve the request to finish creating the folder.'));
     if (result.status === 'unavailable') throw new Error(result.reason);
     if (result.status === 'conflict') {
       await read([]);
-      throw new Error('Your folders changed. Review the current folder and try again.');
+      throw new Error(say('plugins.design.ui.yourFoldersChangedReviewThe', 'Your folders changed. Review the current folder and try again.'));
     }
     // The effect returns only the new revision. Reload the folder names and parentage from the owner.
     await read([]);
@@ -358,25 +357,25 @@ function HomeFolderRail(props: Readonly<{
   const errorNotice = index.error ? (
     <Stack gap="small">
       <Text variant="meta" tone="secondary" value={index.error} />
-      <Button title="Try again" variant="secondary" size="small" onPress={props.onRetry} />
+      <Button title={say('plugins.design.ui.tryAgain2', 'Try again')} variant="secondary" size="small" onPress={props.onRetry} />
     </Stack>
   ) : null;
   return (
     <NavigationList testID="design.home.folders">
       <NavigationList.Group first>
         <NavigationList.Row
-          title="All designs"
+          title={say('plugins.design.ui.allDesigns', 'All designs')}
           icon="grid"
           detail={String(props.total)}
           selected={props.open === null}
           onPress={() => props.onOpen(null)}
-          accessibilityLabel={`All designs, ${props.total}`}
+          accessibilityLabel={say('plugins.design.ui.allDesigns2', 'All designs, {total}', { total: props.total })}
           testID="design.home.folders.all"
         />
       </NavigationList.Group>
       <NavigationList.Group
-        title="Your folders"
-        {...(index.folders !== undefined && items.length === 0 ? { empty: 'No folders yet.' } : {})}
+        title={say('plugins.design.ui.yourFolders', 'Your folders')}
+        {...(index.folders !== undefined && items.length === 0 ? { empty: say('plugins.design.ui.noFoldersYet', 'No folders yet.') } : {})}
       >
         {index.folders === undefined && errorNotice ? (
           errorNotice
@@ -398,9 +397,9 @@ function HomeFolderRail(props: Readonly<{
                     return next;
                   })
                 }
-                expandLabel={(item) => `Expand ${item.title}`}
-                collapseLabel={(item) => `Collapse ${item.title}`}
-                accessibilityLabel="Your folders"
+                expandLabel={(item) => say('plugins.design.ui.expand', 'Expand {title}', { title: item.title })}
+                collapseLabel={(item) => say('plugins.design.ui.collapse', 'Collapse {title}', { title: item.title })}
+                accessibilityLabel={say('plugins.design.ui.yourFolders', 'Your folders')}
                 testID="design.home.folders.tree"
               />
             )}
@@ -413,7 +412,7 @@ function HomeFolderRail(props: Readonly<{
         <Text
           variant="meta"
           tone="secondary"
-          value="Only you see how you file. Sharing a design never shares your folders."
+          value={say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}
         />
       </Row>
     </NavigationList>
@@ -455,7 +454,7 @@ function HomeFolderCards(props: Readonly<{
   return (
     <Stack gap="small" testID="design.home.folders.cards">
       <ContentInset>
-        <NavigationList.Group title="Folders" presentation="section" count={props.folders.length}
+        <NavigationList.Group title={say('plugins.design.ui.folders', 'Folders')} presentation="section" count={props.folders.length}
           {...(collapsible ? { expanded: props.expanded, onExpandedChange: props.onExpandedChange } : {})} />
       </ContentInset>
       {!collapsible || props.expanded ? <Columns presentation="collectionCards" minColumnWidth={homeCatalogCardMinWidth(stacked)} testID="design.home.folders.grid">
@@ -466,7 +465,7 @@ function HomeFolderCards(props: Readonly<{
               <Card
                 padding="small"
                 onPress={() => props.onOpen(folder.id)}
-                accessibilityLabel={`Open folder ${folder.name}, ${count}`}
+                accessibilityLabel={say('plugins.design.ui.openFolder', 'Open folder {name}, {count}', { name: folder.name, count })}
                 testID={`design.home.folder.${folder.id}`}
               >
                 <Row gap="small">
@@ -508,29 +507,29 @@ type DesignHomeStarterGroupSpec = Readonly<{
  * One Design-owned 7-starter definition (design-studio-v2-1204 Round 7 & 8) driving BOTH the anchored New design
  * popover/sheet menu AND the empty-state Start from card, in the exact approved order and grouping.
  */
-const DESIGN_HOME_STARTER_GROUPS: readonly DesignHomeStarterGroupSpec[] = [
+const designHomeStarterGroups = (): readonly DesignHomeStarterGroupSpec[] => [
   {
     id: 'create',
-    label: 'Create a design',
+    label: say('plugins.design.ui.createADesign', 'Create a design'),
     items: [
       {
         id: 'blank',
-        title: 'Blank',
-        subtitle: 'One responsive frame, ready to sketch',
+        title: say('plugins.design.ui.blank', 'Blank'),
+        subtitle: say('plugins.design.ui.oneResponsiveFrameReadyTo', 'One responsive frame, ready to sketch'),
         icon: 'grid',
         testID: 'design.home.start.blank',
       },
       {
         id: 'redesign',
-        title: 'Redesign a live page',
-        subtitle: 'A URL, image or app window, rebuilt as frames',
+        title: say('plugins.design.ui.redesignALivePage', 'Redesign a live page'),
+        subtitle: say('plugins.design.ui.aUrlImageOrApp', 'A URL, image or app window, rebuilt as frames'),
         icon: 'globe',
         testID: 'design.home.start.redesign',
       },
       {
         id: 'figma',
-        title: 'Import from Figma',
-        subtitle: 'A Figma JSON export, as editable layers',
+        title: say('plugins.design.ui.importFromFigma', 'Import from Figma'),
+        subtitle: say('plugins.design.ui.aFigmaJsonExportAsEditable', 'A Figma JSON export, as editable layers'),
         icon: 'asset',
         testID: 'design.home.start.figma',
       },
@@ -538,26 +537,26 @@ const DESIGN_HOME_STARTER_GROUPS: readonly DesignHomeStarterGroupSpec[] = [
   },
   {
     id: 'systems',
-    label: 'Design systems',
+    label: say('plugins.design.ui.designSystems', 'Design systems'),
     items: [
       {
         id: 'designmd',
-        title: 'Import DESIGN.md',
-        subtitle: 'From a file, or a Project’s checkout',
+        title: say('plugins.design.ui.importDesignMd', 'Import DESIGN.md'),
+        subtitle: say('plugins.design.ui.fromAFileOrA', 'From a file, or a Project’s checkout'),
         icon: 'file',
         testID: 'design.home.start.import',
       },
       {
         id: 'extract',
-        title: 'Extract a design system',
-        subtitle: 'From an image, app, website or repo',
+        title: say('plugins.design.ui.extractADesignSystem', 'Extract a design system'),
+        subtitle: say('plugins.design.ui.fromAnImageAppWebsite', 'From an image, app, website or repo'),
         icon: 'generate',
         testID: 'design.home.start.extract',
       },
       {
         id: 'registry',
-        title: 'Browse design systems',
-        subtitle: 'Curated systems to preview and import',
+        title: say('plugins.design.ui.browseDesignSystems', 'Browse design systems'),
+        subtitle: say('plugins.design.ui.curatedSystemsToPreviewAnd', 'Curated systems to preview and import'),
         icon: 'book',
         testID: 'design.home.start.systems',
       },
@@ -565,12 +564,12 @@ const DESIGN_HOME_STARTER_GROUPS: readonly DesignHomeStarterGroupSpec[] = [
   },
   {
     id: 'assets',
-    label: 'Assets',
+    label: say('plugins.design.ui.assets', 'Assets'),
     items: [
       {
         id: 'assets',
-        title: 'Import assets',
-        subtitle: 'Images, SVG, ZIP, Iconify JSON and more',
+        title: say('plugins.design.ui.importAssets', 'Import assets'),
+        subtitle: say('plugins.design.ui.imagesSvgZipIconifyJson', 'Images, SVG, ZIP, Iconify JSON and more'),
         icon: 'folder',
         testID: 'design.home.start.assets',
       },
@@ -603,9 +602,9 @@ function HomeStarters({
       <Card padding="small">
         <Stack gap="none">
           <Stack style={STARTER_CARD_HEADING_STYLE}>
-            <Text variant="meta" emphasis="semiBold" tone="secondary" value="Start from" />
+            <Text variant="meta" emphasis="semiBold" tone="secondary" value={say('plugins.design.ui.startFrom', 'Start from')} />
           </Stack>
-          {DESIGN_HOME_STARTER_GROUPS.map((group, groupIndex) => (
+          {designHomeStarterGroups().map((group, groupIndex) => (
             <Stack key={group.id} gap="none">
               {groupIndex > 0 ? <Divider /> : null}
               {group.items.map((starter) => (
@@ -660,7 +659,7 @@ function RedesignFlowSheet({
           onOpenChange(false);
         } else setHandoff(answer);
       }, (error) =>
-        setHandoff({ delivered: false, outcome: errorText(error, 'The request could not be sent.') }),
+        setHandoff({ delivered: false, outcome: errorText(error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')) }),
       )
       .finally(() => setSending(false));
   };
@@ -669,8 +668,8 @@ function RedesignFlowSheet({
       open={open}
       // A request on its way keeps its sheet, as the disabled Cancel says: its answer lands here.
       onOpenChange={(next) => { if (!sending) onOpenChange(next); }}
-      title="Redesign a live page"
-      subtitle="A URL, an image or an app window. Your configured Session rebuilds it as editable frames."
+      title={say('plugins.design.ui.redesignALivePage', 'Redesign a live page')}
+      subtitle={say('plugins.design.ui.aUrlAnImageOr', 'A URL, an image or an app window. Your configured Session rebuilds it as editable frames.')}
       testID="design.home.redesign.sheet"
       footer={
         <ModalCardFooterActions
@@ -681,13 +680,13 @@ function RedesignFlowSheet({
           {/* Once a Session holds the request, the sheet's one next step is that Session (lab Redesign "Open session"). */}
           {session ? (
             <Button
-              title="Open Session"
+              title={say('plugins.design.ui.openSession', 'Open Session')}
               variant="primary"
               onPress={() =>
                 onOpenSession(session).then(
                   () => onOpenChange(false),
                   (error) => setHandoff(current => current && current === handoff
-                    ? { ...current, outcome: errorText(error, 'The Session could not be opened.') }
+                    ? { ...current, outcome: errorText(error, say('plugins.design.ui.theSessionCouldNotBe', 'The Session could not be opened.')) }
                     : current),
                 )
               }
@@ -695,7 +694,7 @@ function RedesignFlowSheet({
             />
           ) : (
             <Button
-              title={sending ? 'Sending…' : 'Redesign'}
+              title={sending ? say('plugins.design.ui.sending', 'Sending…') : say('plugins.design.settings.redesign', 'Redesign')}
               variant="primary"
               disabled={(kind === 'url' && !url) || sending}
               busy={sending}
@@ -708,12 +707,12 @@ function RedesignFlowSheet({
     >
       <Stack gap="medium">
         <Select
-          label="Redesign source"
+          label={say('plugins.design.ui.redesignSource', 'Redesign source')}
           presentation="segmented"
           options={[
             { value: 'url', label: 'URL' },
-            { value: 'image', label: 'Choose image' },
-            { value: 'window', label: 'Capture app window' },
+            { value: 'image', label: say('plugins.design.ui.chooseImage', 'Choose image') },
+            { value: 'window', label: say('plugins.design.ui.captureAppWindow', 'Capture app window') },
           ]}
           value={kind}
           onChange={value => {
@@ -725,7 +724,7 @@ function RedesignFlowSheet({
           disabled={sending}
         />
         {kind === 'url' ? <TextField
-          label="Page URL"
+          label={say('plugins.design.ui.pageUrl', 'Page URL')}
           placeholder="example.com/pricing"
           keyboardType="url"
           autoCapitalize="none"
@@ -774,7 +773,7 @@ export function DesignHomePage({
       yours: translate('plugins.design.owner.yours', 'Yours'),
       shared: translate('plugins.design.owner.shared', 'Shared with you'),
       team: (name) => name
-        ? translate('plugins.design.owner.fromTeam', `From ${name}`, { name })
+        ? translate('plugins.design.owner.fromTeam', 'From {name}', { name })
         : translate('plugins.design.owner.fromYourTeam', 'From your Team'),
     }),
     [rows, translate],
@@ -803,7 +802,7 @@ export function DesignHomePage({
     (row: DesignCatalogRow) =>
       row.projectKey === undefined
         ? undefined
-        : (labels?.get(row.projectKey) ?? LINKED_PROJECT),
+        : (labels?.get(row.projectKey) ?? linkedProject()),
     [labels],
   );
   const searched = useMemo(
@@ -889,7 +888,7 @@ export function DesignHomePage({
         if (created.kind === 'approval')
           setNotice({
             kind: 'waiting',
-            text: 'Approve the request to finish creating your design.',
+            text: say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.'),
           });
       },
       () => createWork(options),
@@ -918,21 +917,21 @@ export function DesignHomePage({
     void run(() => openDesign(row.kind, row.id));
   const rowActions = (row: DesignCatalogRow): CollectionRowActions => ({
     secondaryActions: [
-      { id: 'open', label: 'Open in Studio', disabled: busy },
-      ...(serverId ? [{ id: 'duplicate', label: 'Copy to', disabled: busy }] : []),
+      { id: 'open', label: say('plugins.design.ui.openInStudio', 'Open in Studio'), disabled: busy },
+      ...(serverId ? [{ id: 'duplicate', label: say('plugins.design.ui.copyTo', 'Copy to'), disabled: busy }] : []),
     ],
-    secondaryActionAccessibilityLabel: `${row.title} actions`,
+    secondaryActionAccessibilityLabel: say('plugins.design.ui.actions2', '{title} actions', { title: row.title }),
     onSecondaryAction(id) {
       if (id === 'open') openRow(row);
       if (id === 'duplicate' && serverId) {
         void run(async () => {
           const outcome = await duplicateDesignArtifact(designExecute(hostApi), {
             ref: { serverId, artifactId: row.id },
-            title: `${row.title} copy`,
+            title: say('plugins.design.ui.copy2', '{title} copy', { title: row.title }),
           }, { signal: new AbortController().signal, host: hostApi });
           if (outcome.kind === 'cancelled') return;
           if (outcome.kind === 'approval') {
-            setNotice({ kind: 'waiting', text: 'Approve the request to finish duplicating this design.' });
+            setNotice({ kind: 'waiting', text: say('plugins.design.ui.approveTheRequestToFinishDuplicating', 'Approve the request to finish duplicating this design.') });
             return;
           }
           await openDesign(row.kind, outcome.artifactId);
@@ -972,7 +971,7 @@ export function DesignHomePage({
 
   const starterMenuGroups = useMemo<readonly MenuGroup[]>(
     () =>
-      DESIGN_HOME_STARTER_GROUPS.map((group) => ({
+      designHomeStarterGroups().map((group) => ({
         id: group.id,
         accessibilityLabel: group.label,
         items: group.items.map((starter) => ({
@@ -1004,9 +1003,9 @@ export function DesignHomePage({
     const description = (row: HomeRow, compact: boolean) => {
       const { cover } = row;
       if (row.kind === 'system')
-        return cover?.kind === 'system' ? designSystemMeta(cover.face) : 'Design system';
+        return cover?.kind === 'system' ? designSystemMeta(cover.face) : say('plugins.design.ui.designSystem', 'Design system');
       return [
-        projectLabel(row) ?? (compact ? 'No Project' : 'Not linked to a Project'),
+        projectLabel(row) ?? (compact ? say('plugins.design.ui.noProject', 'No Project') : say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')),
         cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
       ].filter(Boolean).join(' · ');
     };
@@ -1027,18 +1026,18 @@ export function DesignHomePage({
       card: {
         description: (row) => <Text variant="meta" tone="secondary" numberOfLines={1} value={description(row, true)} />,
         facts: (row) =>
-          row.team ? <Badge tone="neutral">Shared with Team</Badge> : null,
+          row.team ? <Badge tone="neutral">{say('plugins.design.ui.sharedWithTeam', 'Shared with Team')}</Badge> : null,
       },
       accessibilityLabel: (row) =>
         [
           row.title,
           description(row, false),
-          row.team ? 'Shared with Team' : undefined,
+          row.team ? say('plugins.design.ui.sharedWithTeam', 'Shared with Team') : undefined,
         ]
           .filter(Boolean)
           .join(', '),
       testID: (row) => `design.home.${row.kind}.${row.id}`,
-      columnTitles: { title: 'Name', age: 'Edited' },
+      columnTitles: { title: say('plugins.design.ui.name2', 'Name'), age: say('plugins.design.ui.edited2', 'Edited') },
     };
   }, [covers, projectLabel, view]);
 
@@ -1065,7 +1064,7 @@ export function DesignHomePage({
             title={catalog.error}
             action={
               <Button
-                title="Try again"
+                title={say('plugins.design.ui.tryAgain2', 'Try again')}
                 variant="secondary"
                 size="small"
                 onPress={() => void load()}
@@ -1093,13 +1092,13 @@ export function DesignHomePage({
         <ScrollArea testID="design.home.firstRun">
           <ContentInset>
             <Stack gap="medium">
-              <PageHeader title="Design" />
+              <PageHeader title={say('plugin.design.name', 'Design')} />
               {noticeBanner}
               <EmptyState
                 layout="page"
                 icon="edit"
-                title="Design right next to your code"
-                description="Sketch screens with your agents, tune the tokens, and hand finished frames to a session that builds them."
+                title={say('plugins.design.ui.designRightNextToYour', 'Design right next to your code')}
+                description={say('plugins.design.ui.sketchScreensWithYourAgents', 'Sketch screens with your agents, tune the tokens, and hand finished frames to a session that builds them.')}
               />
               <HomeStarters busy={busy} onSelect={selectStarter} />
             </Stack>
@@ -1128,9 +1127,9 @@ export function DesignHomePage({
     openFolder === null ? null : (
       <HappierBreadcrumb
         testID="design.home.folders.path"
-        accessibilityLabel="Folder"
+        accessibilityLabel={say('plugins.design.ui.folder', 'Folder')}
         items={[
-          { key: 'all', label: 'All designs', onPress: () => setChosenFolder(null) },
+          { key: 'all', label: say('plugins.design.ui.allDesigns', 'All designs'), onPress: () => setChosenFolder(null) },
           ...tree.path(openFolder).map((folder) => ({
             key: folder.id,
             label: folder.name,
@@ -1144,9 +1143,9 @@ export function DesignHomePage({
   const scopeControl = (
     <Select
       presentation="segmented"
-      label="Show designs"
+      label={say('plugins.design.ui.showDesigns', 'Show designs')}
       value={scope}
-      options={DESIGN_CATALOG_SCOPES.map(({ id, label }) => ({
+      options={designCatalogScopes().map(({ id, label }) => ({
         value: id,
         label,
       }))}
@@ -1155,13 +1154,13 @@ export function DesignHomePage({
   );
   const emptyTitle =
     openFolder !== null && !search && scope === 'all'
-      ? 'No designs in this folder'
-      : 'No matching designs';
+      ? say('plugins.design.ui.noDesignsInThisFolder', 'No designs in this folder')
+      : say('plugins.design.ui.noMatchingDesigns', 'No matching designs');
   const catalog = (
     <HomeCatalog
-      title="Design"
+      title={say('plugin.design.name', 'Design')}
       testID="design.home"
-      accessibilityLabel="Design works and systems"
+      accessibilityLabel={say('plugins.design.ui.designWorksAndSystems', 'Design works and systems')}
       model={model}
       anatomy={anatomy}
       useRowItem={useRowItem}
@@ -1175,8 +1174,8 @@ export function DesignHomePage({
         rows.length === 0 && (works.catalog.pending || systems.catalog.pending)
       }
       search={{
-        label: 'Search designs',
-        placeholder: 'Search designs',
+        label: say('plugins.design.ui.searchDesigns', 'Search designs'),
+        placeholder: say('plugins.design.ui.searchDesigns', 'Search designs'),
         value: query,
         onValueChange: setQuery,
         testID: 'design.home.search',
@@ -1190,7 +1189,7 @@ export function DesignHomePage({
             slots={slots}
             sectionSwitch={<>{slots.title}</>}
             refine={{
-              label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : 'Sort designs',
+              label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : say('plugins.design.ui.sortDesigns', 'Sort designs'),
               ...(ownerOptions.length > 0 ? {
                 activeCount: ownerFilter ? 1 : 0,
                 sheet: { render: ({ close }) => (
@@ -1207,8 +1206,8 @@ export function DesignHomePage({
                 groups: [
                   {
                     id: SORT_GROUP_ID,
-                    accessibilityLabel: 'Sort designs',
-                    items: DESIGN_CATALOG_SORTS.map(({ id, label }) => ({
+                    accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'),
+                    items: designCatalogSorts().map(({ id, label }) => ({
                       id,
                       label,
                       kind: 'radio' as const,
@@ -1216,13 +1215,13 @@ export function DesignHomePage({
                     })),
                   },
                 ],
-                radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: 'Sort designs', selectedId: sort }],
+                radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'), selectedId: sort }],
                 onSelect: (id) => setSort(id as DesignCatalogSort),
               },
             }}
             more={{
-              label: 'View options',
-              items: folders.create ? [{ id: 'new-folder', label: 'New folder', icon: 'folder' }] : [],
+              label: say('plugins.design.ui.viewOptions', 'View options'),
+              items: folders.create ? [{ id: 'new-folder', label: say('plugins.design.ui.newFolder', 'New folder'), icon: 'folder' }] : [],
               onSelect: () => {
                 // Folders show under All only, so the new one is in view once it is made.
                 setScope('all');
@@ -1230,16 +1229,16 @@ export function DesignHomePage({
               },
             }}
             views={{
-              label: 'View options',
+              label: say('plugins.design.ui.viewOptions', 'View options'),
               value: view,
               options: [
-                { value: 'grid', label: 'Grid', icon: 'grid' },
-                { value: 'list', label: 'List', icon: 'list' },
+                { value: 'grid', label: say('plugins.design.ui.grid', 'Grid'), icon: 'grid' },
+                { value: 'list', label: say('plugins.design.ui.list', 'List'), icon: 'list' },
               ],
               onChange: (value) => setView(value === 'list' ? 'list' : 'grid'),
             }}
             primary={{
-              label: busy ? 'Creating…' : 'New design',
+              label: busy ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.newDesign', 'New design'),
               testID: 'design.home.new',
               menu: {
                 items: [],
@@ -1256,7 +1255,7 @@ export function DesignHomePage({
             onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
           {!ownerGrouping && visibleRows.length > 0 ? (
             <ContentInset>
-              <NavigationList.Group title="Designs" presentation="section" count={visibleRows.length} />
+              <NavigationList.Group title={say('plugins.design.ui.designs', 'Designs')} presentation="section" count={visibleRows.length} />
             </ContentInset>
           ) : null}
         </>
@@ -1303,7 +1302,10 @@ export function DesignHomePage({
 export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeSurface({
   hostApi,
   launchInput,
+  surface,
 }) {
+  // Before anything below reads its words.
+  setDesignTranslations(surface);
   const socialDraft = readDesignSocialDraft(launchInput);
   return (
     <DesignHomePage

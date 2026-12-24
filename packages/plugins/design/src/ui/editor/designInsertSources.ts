@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { DESIGN_IMAGE_MIME_TYPES, type DesignMediaSourceIntakeItem } from '../../artifacts/designMediaImport.js';
 import { errorMessage } from '../designMessages.js';
+import { say } from '../designText.js';
 
 export type DesignBrowseMedia = NonNullable<PluginUiHostApi['browseMedia']>;
 type BrowseResult = Awaited<ReturnType<DesignBrowseMedia>>;
@@ -20,9 +21,9 @@ export type DesignMediaCollection = NonNullable<MediaPage['collections']>[number
 /** A source's own words first; a bare code becomes one plain sentence. */
 function refusalMessage(refusal: Extract<BrowseResult, { kind: 'refused' }>, source: string): string {
   if ('message' in refusal && refusal.message) return refusal.message;
-  if (refusal.code === 'media_source_unavailable') return `${source} is no longer available here.`;
-  if (refusal.code === 'pack_asset_unavailable') return 'This item is no longer in its pack.';
-  return `${source} did not answer.`;
+  if (refusal.code === 'media_source_unavailable') return say('plugins.design.ui.isNoLongerAvailableHere', '{source} is no longer available here.', { source });
+  if (refusal.code === 'pack_asset_unavailable') return say('plugins.design.ui.thisItemIsNoLonger', 'This item is no longer in its pack.');
+  return say('plugins.design.ui.didNotAnswer', '{source} did not answer.', { source });
 }
 
 /** The admitted sources for some kinds of media; `sources` is absent until the first answer. */
@@ -40,7 +41,7 @@ export function useDesignMediaSources(browse: DesignBrowseMedia | undefined, kin
     void browse({ op: 'sources', kinds: wanted.split(' ') as DesignMediaKind[] }, { signal: request.signal }).then(result => {
       if (!request.signal.aborted && result.kind === 'sources') setState({ sources: result.sources });
     }).catch((error: unknown) => {
-      if (!request.signal.aborted) setState({ error: errorMessage(error, 'The media sources could not be listed.') });
+      if (!request.signal.aborted) setState({ error: errorMessage(error, say('plugins.design.ui.theMediaSourcesCouldNot', 'The media sources could not be listed.')) });
     });
     return () => request.abort();
   }, [browse, wanted, attempt]);
@@ -92,7 +93,7 @@ export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, sour
         ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
       }));
     } catch (error) {
-      if (!request.signal.aborted) failed(errorMessage(error, `${target.name} did not answer.`));
+      if (!request.signal.aborted) failed(errorMessage(error, say('plugins.design.ui.didNotAnswer2', '{name} did not answer.', { name: target.name })));
     }
   }, [browse, sourceKey, query, collection]);
   useEffect(() => {
@@ -124,10 +125,10 @@ export async function acquireDesignMedia(browse: DesignBrowseMedia, source: Pick
     const { imageUrl, credit, mimeType, bytesBase64 } = result.image;
     return { mime: mimeType, bytes: decodeBase64(bytesBase64), label: item.label, unsplashPhoto: { imageUrl, credit } };
   }
-  if (result.kind === 'link') throw new Error('This source only supplies a link. Choose a source that supplies an image file.');
-  if (result.kind !== 'bytes') throw new Error(`${source.name} did not answer.`);
+  if (result.kind === 'link') throw new Error(say('plugins.design.ui.thisSourceOnlySuppliesA', 'This source only supplies a link. Choose a source that supplies an image file.'));
+  if (result.kind !== 'bytes') throw new Error(say('plugins.design.ui.didNotAnswer2', '{name} did not answer.', { name: source.name }));
   const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === result.mediaType);
-  if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
+  if (!mime) throw new Error(say('plugins.design.ui.chooseAPngJpegWebp', 'Choose a PNG, JPEG, WebP, GIF, or SVG image.'));
   return {
     mime, bytes: decodeBase64(result.contentBase64), label: item.label, providerId: source.sourceId,
     // Icons and illustrations arrive as layers a person can recolour; photos and stickers stay one picture.

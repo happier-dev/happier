@@ -8,6 +8,7 @@ import type {
   DesignDistribution,
 } from '../../render/designGestureGeometry.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { say } from '../designText.js';
 
 type Styles = Readonly<Record<string, string>>;
 export type DesignArrange = DesignAlignment | DesignDistribution;
@@ -15,18 +16,18 @@ export type DesignArrange = DesignAlignment | DesignDistribution;
 const ALIGNMENTS: ReadonlyArray<
   readonly [DesignAlignment, DesignIconName, string]
 > = [
-  ['left', 'alignLeft', 'Align left'],
-  ['center', 'alignCenter', 'Align horizontal centres'],
-  ['right', 'alignRight', 'Align right'],
-  ['top', 'alignTop', 'Align top'],
-  ['middle', 'alignMiddle', 'Align vertical centres'],
-  ['bottom', 'alignBottom', 'Align bottom'],
+  ['left', 'alignLeft', say('plugins.design.ui.alignLeft', 'Align left')],
+  ['center', 'alignCenter', say('plugins.design.ui.alignHorizontalCentres', 'Align horizontal centres')],
+  ['right', 'alignRight', say('plugins.design.ui.alignRight', 'Align right')],
+  ['top', 'alignTop', say('plugins.design.ui.alignTop', 'Align top')],
+  ['middle', 'alignMiddle', say('plugins.design.ui.alignVerticalCentres', 'Align vertical centres')],
+  ['bottom', 'alignBottom', say('plugins.design.ui.alignBottom', 'Align bottom')],
 ];
 const DISTRIBUTIONS: ReadonlyArray<
   readonly [DesignDistribution, DesignIconName, string]
 > = [
-  ['horizontal', 'distributeH', 'Distribute horizontally'],
-  ['vertical', 'distributeV', 'Distribute vertically'],
+  ['horizontal', 'distributeH', say('plugins.design.ui.distributeHorizontally', 'Distribute horizontally')],
+  ['vertical', 'distributeV', say('plugins.design.ui.distributeVertically', 'Distribute vertically')],
 ];
 
 /** The multi-selection's align bar and the one line on what it aligns to. Distribute needs three layers. */
@@ -57,7 +58,7 @@ export function DesignAlignBar({
       <div
         className="dce-albar"
         role="toolbar"
-        aria-label="Align and distribute"
+        aria-label={say('plugins.design.ui.alignAndDistribute', 'Align and distribute')}
       >
         {ALIGNMENTS.map((entry) => button(entry, !onArrange))}
         <i className="dv" aria-hidden="true" />
@@ -65,7 +66,7 @@ export function DesignAlignBar({
       </div>
       <p className="dce-alnote">
         <DesignIcon name="info" size={14} />
-        Aligns to the selection. Distribute keeps the first and last in place.
+        {say('plugins.design.ui.alignsToTheSelectionDistribute', 'Aligns to the selection. Distribute keeps the first and last in place.')}
       </p>
     </>
   );
@@ -131,7 +132,7 @@ function autoLayoutPatch(
   };
 }
 
-const ROWS = ['Top', 'Center', 'Bottom'] as const;
+const ROWS = [say('plugins.design.ui.top', 'Top'), say('plugins.design.ui.center', 'Center'), say('plugins.design.ui.bottom', 'Bottom')] as const;
 const COLUMNS = ['left', 'center', 'right'] as const;
 
 /** The auto-layout alignment pad: nine cells, the current one marked, each a single `set_styles`. */
@@ -144,7 +145,7 @@ export function DesignAutoLayoutPad({
 }) {
   const cell = designAutoLayoutCell(styles);
   return (
-    <div className="dce-alpad" role="radiogroup" aria-label="Alignment">
+    <div className="dce-alpad" role="radiogroup" aria-label={say('plugins.design.ui.alignment', 'Alignment')}>
       {([0, 1, 2] as const).flatMap((y) =>
         ([0, 1, 2] as const).map((x) => {
           const on = cell.x === x && cell.y === y;

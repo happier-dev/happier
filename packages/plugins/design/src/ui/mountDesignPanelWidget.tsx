@@ -36,6 +36,7 @@ import { designFailureWords, errorMessage, failureText, type PresentDesignFailur
 import type { DesignPanelMixDraft } from './designPanelMixDraft.js';
 import { DesignFeedbackSheet } from './designFeedback.js';
 import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
+import { say } from './designText.js';
 
 export type { DesignPanelVariantRef } from '../workflows/designPanelResults.js';
 export type DesignPanelCandidateSelection = Readonly<{
@@ -164,21 +165,21 @@ async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortS
     readDisplayed: (ref: DesignPanelVariantRef) => Promise<DisplayedDesignRevision>,
     presentFailure: PresentDesignFailure | undefined): Promise<PanelRow> {
     const { index } = outcome;
-    const variant = { id: String(index), index: index + 1, title: `Variant ${index + 1}` };
+    const variant = { id: String(index), index: index + 1, title: say('plugins.design.ui.variant3', 'Variant {value}', { value: index + 1 }) };
     const failed = (error: string): PanelRow => ({ index, variant: { ...variant, status: 'unopenable', error } });
     if (outcome.status === 'failed') {
         const error = await designFailureWords({ code: outcome.reason }, presentFailure, signal);
         return { index, variant: { ...variant, status: 'failed', ...(error ? { error } : {}) } };
     }
     const { variant: originalRef, frameIds: [frameId], hypothesis } = outcome.results.variant;
-    if (originalRef.serverId !== home) return failed('This variant belongs to another Home.');
+    if (originalRef.serverId !== home) return failed(say('plugins.design.ui.thisVariantBelongsToAnother', 'This variant belongs to another Home.'));
     try {
         signal.throwIfAborted();
         const { revision, refinement } = await readDisplayed(originalRef);
         const { opened, preview } = await readPreview({ ...originalRef, revision });
         const ref = { ...originalRef, revision };
         signal.throwIfAborted();
-        if (!frameId || !Object.hasOwn(opened.work.frames, frameId)) return failed('The saved frame is unavailable.');
+        if (!frameId || !Object.hasOwn(opened.work.frames, frameId)) return failed(say('plugins.design.ui.theSavedFrameIsUnavailable', 'The saved frame is unavailable.'));
         return {
             index,
             variant: { ...variant, ...preview, title: opened.title || variant.title, status: 'ready', frameId, ...(hypothesis ? { hypothesis } : {}),
@@ -187,7 +188,7 @@ async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortS
         };
     } catch (error) {
         signal.throwIfAborted();
-        return failed(errorMessage(error, 'The saved variant could not be opened.'));
+        return failed(errorMessage(error, say('plugins.design.ui.theSavedVariantCouldNot', 'The saved variant could not be opened.')));
     }
 }
 
@@ -301,7 +302,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             await action(fresh, results.candidates);
             if (opensDetails) setFocus(String(candidate.index));
         } catch (error) {
-            const message = await failureText(error, 'The Design variant could not be opened.', input.presentFailure, signal);
+            const message = await failureText(error, say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'), input.presentFailure, signal);
             if (!signal.aborted) setFailure(message);
         }
     }
@@ -311,7 +312,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         try { await action(); }
         catch (error) {
             if (signal.aborted) return;
-            const message = await failureText(error, 'The Design panel action could not be completed.', input.presentFailure, signal);
+            const message = await failureText(error, say('plugins.design.ui.theDesignPanelActionCould', 'The Design panel action could not be completed.'), input.presentFailure, signal);
             if (!signal.aborted) setFailure(message);
         }
     }
@@ -382,10 +383,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         void runControl(async () => {
             const fresh = await refreshSelected(candidate.index);
             if (!fresh || fresh.retainedDraft || !Object.hasOwn(fresh.opened.work.frames[part.frameId]?.layerTree.nodes ?? {}, part.layerId)) {
-                throw new Error('This Design changed. Select the part in the current revision.');
+                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This Design changed. Select the part in the current revision.'));
             }
             if (!sameDesignRevision(fresh.ref.revision, candidate.ref.revision)) {
-                throw new Error('This Design changed. Select the part in the current revision.');
+                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This Design changed. Select the part in the current revision.'));
             }
             const { revision, ...ref } = fresh.ref;
             const pinned = designMixPart(fresh.opened.work, part.frameId, part.layerId, part.variantIndex, { ref, revision });
@@ -414,7 +415,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             const layerId = isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : undefined;
             const part = source && layerId ? mixParts.find(part =>
                 designMixPartKey(part) === designMixPartKey({ ...part, layerId, source })) : undefined;
-            const reason = errorMessage(error, 'The Mix preview could not be made.');
+            const reason = errorMessage(error, say('plugins.design.ui.theMixPreviewCouldNot', 'The Mix preview could not be made.'));
             if (part) setRefusal({ part: part.name, reason, onRemove() {
                 setParts(toggleDesignMixPart(latestMixParts.current, part));
                 setRefusal(undefined);
@@ -424,7 +425,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
 
     return <div>
-        <DesignPanelCard title={improvement ? `Keep improving ${improvement.name}` : "Design panel"} variants={results.variants}
+        <DesignPanelCard title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
             density="B" focusVariantId={focus}
             onFocusVariant={id => { setFocus(id); setStale(undefined); }}
             onOpenInDetails={id => { void actOn(find(id), details, true); }}
@@ -446,7 +447,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 void runControl(async () => {
                     await stale.run(opened => { void refreshSelected(stale.candidate.index, {
                         revision: opened.revision, original: stale.candidate.original, refinement: { revision: opened.revision, showing: 'refined' },
-                    }, opened).catch(error => setFailure(errorMessage(error, 'The latest Design could not be opened.'))); });
+                    }, opened).catch(error => setFailure(errorMessage(error, say('plugins.design.ui.theLatestDesignCouldNot', 'The latest Design could not be opened.')))); });
                     setStale(undefined);
                 });
             } } : undefined}
@@ -457,7 +458,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             round={improvement ? undefined : { number: current.round,
                 ...(previousBoardItemId && input.onOpenPrevious ? { onOpenPrevious: () => { void runControl(async () => {
                     try { await input.onOpenPrevious!(previousBoardItemId); }
-                    catch { throw new Error('The previous exploration could not be shown. It may no longer be on this Board.'); }
+                    catch { throw new Error(say('plugins.design.ui.thePreviousExplorationCouldNot', 'The previous exploration could not be shown. It may no longer be on this Board.')); }
                 }); } } : {}) }}
             explore={input.explore ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
             tooLarge={tooLarge && input.explore ? { onChangeParts: () => { void runControl(async () => {
@@ -490,9 +491,9 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 onExplore() {
                     if (!input.explore) return;
                     void runControl(() => explore(mixParts.map(part => {
-                        if (!part.source) throw new Error('This Design part is unavailable.');
+                        if (!part.source) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable2', 'This Design part is unavailable.'));
                         const candidate = results.candidates.find(row => row.index + 1 === part.variantIndex);
-                        return { ...part.source, nodeId: part.layerId, name: part.name, designName: candidate?.opened.title || 'Design' };
+                        return { ...part.source, nodeId: part.layerId, name: part.name, designName: candidate?.opened.title || say('plugin.design.name', 'Design') };
                     })));
                 },
                 refusal,
@@ -515,7 +516,7 @@ function panelNotice(actionFailure: string | null, observation: { message: strin
     reviewFailure: string | undefined): DesignPanelNotice | undefined {
     if (actionFailure) return { tone: 'failed', text: actionFailure };
     if (observation) return { tone: 'failed', text: observation.message,
-        ...(observation.reload ? { action: { label: 'Load again', onPress: observation.reload } } : {}) };
+        ...(observation.reload ? { action: { label: say('plugins.design.ui.loadAgain', 'Load again'), onPress: observation.reload } } : {}) };
     return reviewFailure ? { tone: 'failed', text: reviewFailure } : undefined;
 }
 
@@ -533,18 +534,18 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
     }
     signal.addEventListener('abort', dispose, { once: true });
     const status = (message: string, failure = false) =>
-        root.render(<DesignPanelCardStatus title="Design panel" tone={failure ? 'failed' : 'loading'} text={message} />);
+        root.render(<DesignPanelCardStatus title={say('plugin.design.workflows.panel.title', 'Design panel')} tone={failure ? 'failed' : 'loading'} text={message} />);
 
     async function load() {
         const launch = isRecord(launchInput) ? launchInput : undefined;
         const id = WorkflowRunIdV1Schema.safeParse(launch?.panelRunId);
         if (!id.success || !isRecord(launch?.session) || launch.session.serverId !== session.serverId
             || launch.session.sessionId !== session.sessionId) {
-            status('This Design panel does not belong to this Session.', true);
+            status(say('plugins.design.ui.thisDesignPanelDoesNot', 'This Design panel does not belong to this Session.'), true);
             return;
         }
         const runId = id.data;
-        status('Loading Design panel…');
+        status(say('plugins.design.ui.loadingDesignPanel', 'Loading Design panel…'));
         const read = await readDesignPanelRun(input.executeAction, runId, session.sessionId, options);
         const { run } = read;
         const accepted = read.acceptedContext.inputs;
@@ -554,7 +555,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         let tooLarge: { value: DesignExploreAttachmentValue; note: string } | undefined;
         const engines = Array.isArray(accepted.engines) ? accepted.engines : [];
         const rows = new Map<number, PanelRow>(engines.map((_engine, index) => [index, {
-            index, variant: { id: String(index), index: index + 1, title: `Variant ${index + 1}`, status: 'queued' },
+            index, variant: { id: String(index), index: index + 1, title: say('plugins.design.ui.variant3', 'Variant {value}', { value: index + 1 }), status: 'queued' },
         }]));
         const outcomes = new Map<number, PanelOutcome>();
         const previews = new Map<string, Promise<OpenedPreview>>();
@@ -575,7 +576,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             selectedRound = round;
             render();
             if (improveCandidates.has(round)) {
-                void refreshImproved(round).catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
+                void refreshImproved(round).catch(error => retainCard(errorMessage(error, say('plugins.design.ui.aSavedRoundCouldNot', 'A saved round could not be opened.'))));
             }
             void input.displayedRound?.writeRound(improvement.ref, runId, round, options);
         }
@@ -621,13 +622,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         async function start(value: JsonValue) {
             const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, value, options);
-            if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the new Design panel to start it.');
+            if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.'));
         }
         async function retry(index: number) {
             const engine = engines[index];
             if (engine === undefined) return;
             const source = readDesignPanelAcceptedInput(accepted);
-            if (typeof source.brief !== 'string') throw new Error('The original Design panel inputs are unavailable.');
+            if (typeof source.brief !== 'string') throw new Error(say('plugins.design.ui.theOriginalDesignPanelInputs', 'The original Design panel inputs are unavailable.'));
             const titles = [...rows.values()].filter(row => row.selection).map(row => row.variant.title);
             const idea = engines.length > 1 ? designPanelDirection(mode, index) : undefined;
             const brief = [source.brief, ...(idea ? [`Try this direction: ${idea}`] : []),
@@ -661,7 +662,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const { run: active } = await readDesignPanelRun(input.executeAction, runId, session.sessionId, options);
             if (!active.availability.cancel) return;
             const result = await input.executeAction('workflow.run.cancel', { runId, expectedRevision: active.revision }, options);
-            if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the request to stop drawing.');
+            if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheRequestToStop', 'Approve the request to stop drawing.'));
         }
         async function refreshImproved(index: number, saved?: DisplayedDesignRevision, opened?: DesignArtifactEditorOpened) {
             const round = improveRounds?.rounds.find(row => row.round === index);
@@ -680,7 +681,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             let read = await readPreview(ref);
             const frameId = improvement.frameId;
             const frame = read.opened.work.frames[frameId];
-            if (!frame) throw new Error('The saved Design frame is unavailable.');
+            if (!frame) throw new Error(say('plugins.design.ui.theSavedDesignFrameIs', 'The saved Design frame is unavailable.'));
             const retainedOriginal = next.original ?? original;
             const retainedDraft = round.status === 'rejected' && !retainedOriginal
                 ? { round: index, baseFrameRevision: frame.frameRevision } : undefined;
@@ -699,13 +700,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         async function settleImproved(candidate: DesignPanelCandidateSelection) {
             const fresh = await refreshImproved(candidate.index);
-            if (!fresh) throw new Error('This round has nothing saved to go on from.');
+            if (!fresh) throw new Error(say('plugins.design.ui.thisRoundHasNothingSaved', 'This round has nothing saved to go on from.'));
             if (!fresh.retainedDraft) return fresh;
             const pending = roundSaves.get(candidate.index);
             if (pending) return pending;
             const projected = improveRounds;
             const round = projected?.rounds.find(row => row.round === candidate.index);
-            if (!improvement || !projected || round?.status !== 'rejected') throw new Error('This round has no draft to save.');
+            if (!improvement || !projected || round?.status !== 'rejected') throw new Error(say('plugins.design.ui.thisRoundHasNoDraft', 'This round has no draft to save.'));
             const after = lastRoundSave;
             const saving = after.then(basis => saveDesignImprovementRound(
                 input.executeAction, improvement, round, basis ?? projected.bestRevision, fresh.opened.title, lifetime.signal));
@@ -713,7 +714,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const settling = saving.then(async revision => {
                 await input.displayedRound?.write(fresh.ref, revision, { ...options, round: fresh.round }, 'drawn', revision);
                 const settled = await refreshImproved(candidate.index, { revision, original: revision });
-                if (!settled) throw new Error('The saved Design frame is unavailable.');
+                if (!settled) throw new Error(say('plugins.design.ui.theSavedDesignFrameIs', 'The saved Design frame is unavailable.'));
                 return settled;
             }).finally(() => roundSaves.delete(candidate.index));
             roundSaves.set(candidate.index, settling);
@@ -723,7 +724,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             improvePreviewAttempts.set(round, undefined);
             void refreshImproved(round, saved).catch(error => {
                 if (lifetime.signal.aborted) return;
-                improvePreviewAttempts.set(round, errorMessage(error, 'A saved round could not be opened.'));
+                improvePreviewAttempts.set(round, errorMessage(error, say('plugins.design.ui.aSavedRoundCouldNot', 'A saved round could not be opened.')));
                 render();
             });
         }
@@ -734,7 +735,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 openImprovementPreview(round.round, initialRoundState?.displayed(round.round, basis));
             }
             const asDrawn = improveCandidates.get(0)?.selection.opened;
-            const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || 'Design';
+            const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || say('plugin.design.name', 'Design');
             const view: DesignImprovementView = { improve, bestRevision, rounds, published: improvePublished, ended: improveEnded };
             root.render(<PanelResults input={input} signal={lifetime.signal}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
@@ -778,7 +779,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 replaceRow(row);
                 return true;
             } catch (error) {
-                if (!lifetime.signal.aborted) retainCard(errorMessage(error, 'The saved Design could not be opened.'));
+                if (!lifetime.signal.aborted) retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
                 return false;
             }
         }
@@ -793,7 +794,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             void readDisplayed(candidate).then(async displayed => {
                 previews.delete(designPanelVariantRevisionKey({ ...candidate, revision: displayed.revision }));
                 if (await open(outcome, displayed)) render();
-            }).catch(error => retainCard(errorMessage(error, 'The saved Design could not be opened.')));
+            }).catch(error => retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.'))));
         }
         async function observe(outcome: PanelOutcome) {
             const old = outcomes.get(outcome.index);
@@ -854,10 +855,10 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     && ['admitting', 'running', 'waiting_for_approval', 'completed'].includes(record.lifecycle)) {
                     reached.set(index, { status: 'building', awaitingApproval: record.lifecycle === 'waiting_for_approval' });
                 } else if ((blockId === 'draft' || blockId === 'variant') && record.lifecycle === 'failed' && !outcomes.has(index)) {
-                    openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? 'The variant could not be drawn.' }));
+                    openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') }));
                 } else if ((blockId === 'draft' || blockId === 'variant') && ['needs_attention', 'outcome_uncertain'].includes(record.lifecycle)) {
                     // The Run still waits for the person: the design has stopped, and goes on if they resume that step.
-                    reached.set(index, { status: 'failed', error: progress.reason?.message ?? progress.reason?.code ?? 'The variant could not be drawn.' });
+                    reached.set(index, { status: 'failed', error: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') });
                 }
             }
             for (const [index, { status, awaitingApproval, error }] of reached) {
@@ -879,7 +880,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
 
         function retryObservation(error: unknown) {
-            retainCard(`${errorMessage(error, 'Following this Design panel was interrupted.')} The run may still be drawing.`, () => {
+            retainCard(`${errorMessage(error, say('plugins.design.ui.followingThisDesignPanelWas', 'Following this Design panel was interrupted.'))} ${say('plugins.design.ui.theRunMayStillBe', 'The run may still be drawing.')}`, () => {
                 void follow().catch(retryObservation);
             });
         }
@@ -907,12 +908,12 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             try {
                 const waited = await input.executeAction('workflow.run.wait', { runId, conditions: ['terminal'] }, options);
                 lifetime.signal.throwIfAborted();
-                if (isPluginActionApprovalRequestCreated(waited)) throw new Error('Following this Design panel requires approval.');
+                if (isPluginActionApprovalRequestCreated(waited)) throw new Error(say('plugins.design.ui.followingThisDesignPanelRequires', 'Following this Design panel requires approval.'));
                 const observed = WorkflowRunWaitResultV1Schema.safeParse(waited);
-                if (!observed.success) throw new Error('The Workflow result could not be read.');
-                if (!exactRun(session.sessionId, runId, observed.data.run)) throw new Error('The Workflow observation does not belong to this Design panel.');
+                if (!observed.success) throw new Error(say('plugins.design.ui.theWorkflowResultCouldNot', 'The Workflow result could not be read.'));
+                if (!exactRun(session.sessionId, runId, observed.data.run)) throw new Error(say('plugins.design.ui.theWorkflowObservationDoesNot', 'The Workflow observation does not belong to this Design panel.'));
                 if (observed.data.observation !== 'terminal') {
-                    throw new Error(observed.data.run.errorCode ?? 'A finished Design panel result is unavailable.');
+                    throw new Error(observed.data.run.errorCode ?? say('plugins.design.ui.aFinishedDesignPanelResult', 'A finished Design panel result is unavailable.'));
                 }
                 observation = observed.data;
             } finally { settled.abort(); }
@@ -947,7 +948,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (!signal.aborted) onRead(notes);
             } catch (error) {
                 if (signal.aborted) return;
-                const text = await failureText(error, 'The design review could not be read.', input.presentFailure, signal);
+                const text = await failureText(error, say('plugins.design.ui.theDesignReviewCouldNot', 'The design review could not be read.'), input.presentFailure, signal);
                 if (!signal.aborted) onFailure(text);
             }
         }
@@ -965,7 +966,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const critique = summary.critique;
             // A review that did not run says why, in the host's words for its cause.
             if (critique?.status === 'failed') {
-                void failureText(new PluginError({ code: critique.reason }), 'The design review could not run.', input.presentFailure, lifetime.signal)
+                void failureText(new PluginError({ code: critique.reason }), say('plugins.design.ui.theDesignReviewCouldNotRun', 'The design review could not run.'), input.presentFailure, lifetime.signal)
                     .then(text => {
                         if (lifetime.signal.aborted) return;
                         reviewFailure = text;
@@ -1013,7 +1014,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     }
                     render();
                 } catch (error) {
-                    retainCard(errorMessage(error, 'The rounds could not be read.'));
+                    retainCard(errorMessage(error, say('plugins.design.ui.theRoundsCouldNotBe', 'The rounds could not be read.')));
                 }
                 if (!lifetime.signal.aborted && improveRounds?.rounds.some(round => round.status === 'saved' && round.review)) {
                     readImprovementReview(improvement.ref, notes => {
@@ -1027,10 +1028,10 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (!summary.success) {
                 if (input.readInvocations) {
                     try { await receive(await input.readInvocations(runId, options)); }
-                    catch (error) { retainCard(errorMessage(error, 'The saved Design variants could not be read.')); }
+                    catch (error) { retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignVariantsCould', 'The saved Design variants could not be read.'))); }
                 }
                 const reason = observation.run.errorCode ?? (observation.run.state === 'cancelled'
-                    ? 'Drawing stopped.' : 'No Design panel result is available.');
+                    ? say('plugins.design.ui.drawingStopped', 'Drawing stopped.') : say('plugins.design.ui.noDesignPanelResultIs', 'No Design panel result is available.'));
                 if (reason === 'workflow_input_too_large' && ![...outcomes.values()].some(outcome => outcome.status === 'completed')) {
                     restoreAcceptedParts();
                 }
@@ -1039,11 +1040,11 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 // Each variant the run left undrawn already says why; the card repeats it only when none can.
                 if (observationFailure || unsettled.length) render();
                 else void designFailureWords({ code: reason }, input.presentFailure, lifetime.signal)
-                    .then(text => retainCard(text ?? 'No Design panel result is available.'));
+                    .then(text => retainCard(text ?? say('plugins.design.ui.noDesignPanelResultIs', 'No Design panel result is available.')));
                 return;
             }
             if (summary.data.variants.length === 0) {
-                retainCard('No Design variants were drawn.');
+                retainCard(say('plugins.design.ui.noDesignVariantsWereDrawn', 'No Design variants were drawn.'));
                 return;
             }
             prepareReviews(summary.data);
@@ -1055,12 +1056,12 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         if (pendingRun) {
             if (improvement) render();
-            else status('Drawing Design variants…');
+            else status(say('plugins.design.ui.drawingDesignVariants', 'Drawing Design variants…'));
             await follow().catch(retryObservation);
         } else await settle(read);
     }
     void load().catch(error => {
-        if (!lifetime.signal.aborted) status(errorMessage(error, 'The Design panel could not be opened.'), true);
+        if (!lifetime.signal.aborted) status(errorMessage(error, say('plugins.design.ui.theDesignPanelCouldNotBe', 'The Design panel could not be opened.')), true);
     });
     return dispose;
 }

@@ -30,15 +30,16 @@ import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { designColorLabel, designTokenLabel } from './designWorkProjection.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
+import { say } from '../designText.js';
 
 type Patch = Record<string, string | null>;
 type DesignFillKind = 'token' | 'solid' | DesignGradient['kind'];
 const KINDS: ReadonlyArray<readonly [DesignFillKind, string]> = [
-  ['token', 'Token'],
-  ['solid', 'Solid'],
-  ['linear', 'Linear'],
-  ['radial', 'Radial'],
-  ['conic', 'Conic'],
+  ['token', say('plugins.design.ui.token2', 'Token')],
+  ['solid', say('plugins.design.ui.solid', 'Solid')],
+  ['linear', say('plugins.design.ui.linear', 'Linear')],
+  ['radial', say('plugins.design.ui.radial', 'Radial')],
+  ['conic', say('plugins.design.ui.conic', 'Conic')],
 ];
 const PRESETS = [0, 45, 90, 180];
 /**
@@ -113,7 +114,7 @@ function fillLabel(fill: DesignFillSource): string {
   if (fill.gradient) return designGradientLabel(fill.gradient, BOX);
   const token = tokenOf(fill.color);
   if (token) return designTokenLabel(token);
-  return fill.color ? designColorLabel(fill.color) : 'None';
+  return fill.color ? designColorLabel(fill.color) : say('plugins.design.ui.none', 'None');
 }
 
 const fillKind = (fill: DesignFillSource): DesignFillKind =>
@@ -174,9 +175,9 @@ export function DesignFillRow({
       ));
   return (
     <DesignMenu
-      label="Fill"
+      label={say('plugins.design.ui.fill', 'Fill')}
       role="dialog"
-      triggerLabel={`Fill: ${label}`}
+      triggerLabel={say('plugins.design.ui.fill2', 'Fill: {label}', { label })}
       align="end"
       disabled={!write}
       triggerClassName="dce-fillrow"
@@ -248,7 +249,7 @@ function DesignFillEditor({
       <div
         className="dce-seg dce-fillkinds"
         role="radiogroup"
-        aria-label="Fill kind"
+        aria-label={say('plugins.design.ui.fillKind', 'Fill kind')}
       >
         {KINDS.map(([value, name]) => (
           <button
@@ -285,7 +286,7 @@ function DesignFillEditor({
                 }}
               />
             }
-            label="Colour"
+            label={say('plugins.design.ui.colour2', 'Colour')}
             value={fill.color ?? ''}
             tokens={tokens}
             onCommit={(value) =>
@@ -293,7 +294,7 @@ function DesignFillEditor({
             }
           />
           <DesignColorWell
-            name="Fill"
+            name={say('plugins.design.ui.fill', 'Fill')}
             colour={swatchOf(fill.color, tokens)}
             onPick={(colour) => write(colorPatch(fill, colour))}
           />
@@ -424,7 +425,7 @@ function DesignGradientBody({
             key={index}
             type="button"
             className="st"
-            aria-label={`Stop ${index + 1}`}
+            aria-label={say('plugins.design.ui.stop2', 'Stop {value}', { value: index + 1 })}
             style={{
               left: `${stop.at}%`,
               background: swatchOf(stop.color, tokens) ?? stop.color,
@@ -438,7 +439,7 @@ function DesignGradientBody({
           <div
             role="slider"
             tabIndex={0}
-            aria-label="Angle dial"
+            aria-label={say('plugins.design.ui.angleDial', 'Angle dial')}
             aria-valuemin={0}
             aria-valuemax={359}
             aria-valuenow={angle}
@@ -466,7 +467,7 @@ function DesignGradientBody({
           />
           <Field
             lead={<DesignIcon name="refresh" size={12} />}
-            label="Angle"
+            label={say('plugins.design.ui.angle', 'Angle')}
             num
             value={`${angle}`}
             inputAttributes={follow('angle')}
@@ -493,11 +494,11 @@ function DesignGradientBody({
         </div>
       ) : null}
       <div className="dce-sh">
-        <span>Stops</span>
+        <span>{say('plugins.design.ui.stops', 'Stops')}</span>
         <button
           type="button"
           className="dce-ib"
-          aria-label="Add stop"
+          aria-label={say('plugins.design.ui.addStop', 'Add stop')}
           onClick={() => {
             // The new stop goes in the middle of the widest gap.
             const gaps = stops
@@ -532,7 +533,7 @@ function DesignGradientBody({
                     }}
                   />
                 }
-                label={`Stop ${index + 1} colour`}
+                label={say('plugins.design.ui.stopColour', 'Stop {value} colour', { value: index + 1 })}
                 value={stop.color}
                 tokens={tokens}
                 onCommit={(value) =>
@@ -557,7 +558,7 @@ function DesignGradientBody({
             </div>
             <Field
               lead=""
-              label={`Stop ${index + 1} position`}
+              label={say('plugins.design.ui.stopPosition', 'Stop {value} position', { value: index + 1 })}
               num
               value={`${stop.at}`}
               onCommit={(value) => {
@@ -570,7 +571,7 @@ function DesignGradientBody({
               <button
                 type="button"
                 className="dce-ib"
-                aria-label={`Remove stop ${index + 1}`}
+                aria-label={say('plugins.design.ui.removeStop', 'Remove stop {value}', { value: index + 1 })}
                 onClick={() => setStops(stops.filter((_, at) => at !== index))}
               >
                 <DesignIcon name="minus" />

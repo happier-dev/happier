@@ -4,6 +4,7 @@ import type { DesignBlockV1, DesignTokenModeV1 } from '../../artifacts/designSys
 import { designLibraryBlockDetail, designLibraryCategories } from '../designLibraryCategories.js';
 import { designComponentCover } from './designCatalog.js';
 import { DesignWorkCoverView } from './DesignSpecimenCards.js';
+import { say } from '../designText.js';
 
 export function ProjectDesignComponents({ blocks, modes, onOpen }: Readonly<{
   blocks: readonly DesignBlockV1[];
@@ -13,11 +14,11 @@ export function ProjectDesignComponents({ blocks, modes, onOpen }: Readonly<{
   const categories = designLibraryCategories(blocks);
   return (
     <ItemGroup
-      title="Component library"
+      title={say('plugins.design.ui.componentLibrary', 'Component library')}
       testID="design.project.components"
-      action={<Button title="Open component library in Studio" size="small" variant="secondary" onPress={onOpen} />}
+      action={<Button title={say('plugins.design.ui.openComponentLibraryInStudio', 'Open component library in Studio')} size="small" variant="secondary" onPress={onOpen} />}
     >
-      {blocks.length === 0 ? <EmptyState layout="line" title="No components yet" /> : (
+      {blocks.length === 0 ? <EmptyState layout="line" title={say('plugins.design.ui.noComponentsYet', 'No components yet')} /> : (
         <Stack gap="small">
           {[...categories].map(([category, entries]) => (
             <ItemGroup key={category} title={category} surface="none">
