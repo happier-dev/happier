@@ -47,7 +47,7 @@ export function readRoleEngineModelRefV1(
     : { agentTargetKey: engine.agentTargetKey, providerConnectionId: null, modelId: engine.modelId };
 }
 
-/** Preserve a matching Session source; a Role model override uses the existing legacy inheritance rule. */
+/** Preserve a matching Session source; another model on the same Agent stays on the Provider that source names. */
 export function readRoleEngineSessionModelSelectionV1(
   engine: Pick<RoleEngineV1, 'agentTargetKey' | 'modelId' | 'providerConnectionId'>,
   inherited?: ProviderBoundModelRef | SessionModelSelection | null,
@@ -57,6 +57,10 @@ export function readRoleEngineSessionModelSelectionV1(
   if (engine.modelId && selection && selection.ref.agentTargetKey === engine.agentTargetKey
     && selection.ref.modelId === engine.modelId && (engine.providerConnectionId === undefined
       || engine.providerConnectionId === readSessionModelSelectionProviderConnectionId(selection))) return selection;
+  if (engine.modelId && engine.providerConnectionId === undefined && selection?.v === 2
+    && selection.ref.source === 'connected_account' && selection.ref.agentTargetKey === engine.agentTargetKey) {
+    return { ...selection, ref: { ...selection.ref, modelId: engine.modelId } };
+  }
   const legacy = selection?.v === 2 ? projectSessionModelSelectionV2ToV1(selection) : selection;
   const ref = readRoleEngineModelRefV1(engine, legacy?.ref);
   return ref ? { v: 1, updatedAt: 0, ref } : undefined;

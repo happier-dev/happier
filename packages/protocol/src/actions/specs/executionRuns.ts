@@ -23,7 +23,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
-import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, refineExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, refineExecutionRunStartRequest, refuseProviderOutsideModelSelection } from '../../execution/runs/startRequest.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
 import { ExecutionRunResultContractV1Schema } from '../../execution/runs/resultContractV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
@@ -102,7 +102,7 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
   ioMode: z._default(z.enum(['request_response', 'streaming']), 'request_response'),
 })).check(z.refine((input) => !input.target || input.sessionId === undefined, {
   path: ['sessionId'], message: 'A detached plan cannot target a Session',
-})));
+}), z.superRefine(refuseProviderOutsideModelSelection)));
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
@@ -113,7 +113,7 @@ export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMin
   ioMode: z._default(z.enum(['request_response', 'streaming']), 'request_response'),
 })).check(z.refine(input => Boolean(input.crewRowId || input.roleId || input.backendTargetKeys), {
   path: ['backendTargetKeys'], message: 'Select a Crew row, Role or backend target',
-})));
+}), z.superRefine(refuseProviderOutsideModelSelection)));
 
 export const VoiceAgentStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
@@ -497,7 +497,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         {
           path: 'modelId',
           title: 'Model id',
-          description: 'Optional explicit model for the run backend. Assign the model option.value string, not the {value,label} choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults.',
+          description: 'Optional explicit model for the run backend. Assign the model option.value string, not the {value,label} choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults. A model named alone stays on the Provider its caller runs on; name another Provider in modelSelection {agentTargetKey, providerConnectionId, modelId}.',
           widget: 'text',
           optionsSourceId: 'agents.models.available',
         },

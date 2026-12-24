@@ -736,6 +736,45 @@ it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as c
   },
 );
 
+it.each(['execution.run.start', 'review.start', 'subagents.delegate.start', 'subagents.plan.start'] as const)(
+  'keeps the Provider of the caller when its Agent names only a model through %s', async actionId => {
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'native' as const },
+    } };
+    const provider = { agentTargetKey: START_TARGET_KEY, providerConnectionId: 'pc_caller', modelId: 'caller-model' };
+    const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
+      agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices, modelSelection: provider,
+    } } };
+    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const deps = createDeps({ resolveAgentStartContext: async () => context,
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
+      executionRunStart: async (_id, input) => {
+        received.push(ExecutionRunStartRequestSchema.parse(input));
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      } });
+    const start = async (selection: Readonly<Record<string, unknown>>) => await createActionExecutor(deps).execute(actionId,
+      actionId === 'execution.run.start' ? { ...RUN_START_BASE, ...selection } : { sessionId: 's1', instructions: 'Do the work', ...selection,
+        ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } : { backendTargetKeys: [START_TARGET_KEY] }) },
+      { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context });
+    expect(await start({ modelId: 'other-model' })).toMatchObject({ ok: true });
+    expect(received[0]).toMatchObject({ connectedServices, modelSelection: { ...provider, modelId: 'other-model' } });
+    // A Provider or a sign-in the Agent names itself wins.
+    const named = { ...provider, providerConnectionId: 'pc_named', modelId: 'other-model' };
+    expect(await start({ modelId: 'other-model', modelSelection: named })).toMatchObject({ ok: true });
+    expect(received[1]).toMatchObject({ modelSelection: named });
+    expect(await start({ modelId: 'other-model', connectedServices: 'native' })).toMatchObject({ ok: true });
+    expect(received[2]).toMatchObject({ modelId: 'other-model', connectedServices: null });
+    expect(received[2]).not.toHaveProperty('modelSelection');
+    // The reset word names no model.
+    expect(await start({ modelId: 'default' })).toMatchObject({ ok: true });
+    expect(received[3]).not.toHaveProperty('modelSelection');
+    // A Provider named outside modelSelection was read by nobody, so the start refuses it.
+    if (actionId === 'review.start') return;
+    expect(await start({ modelId: 'other-model', providerConnectionId: 'pc_named' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(received).toHaveLength(4);
+  },
+);
+
 it.each([undefined, 'agentDefault'] as const)('preserves authored choice for a detached engine-only Review (%s)', async childSelection => {
   const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
   const deps = createDeps({

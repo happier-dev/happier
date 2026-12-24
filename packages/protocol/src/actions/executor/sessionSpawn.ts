@@ -23,7 +23,8 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botT
 import { deriveDeploymentPrepareSessionCreationIdentityV1 } from '../../sessions/creation/sessionCreationAuthorizationV1.js';
 import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
-import { createPersonalSessionModelSelection, type SessionModelSelection } from '../../providers/selection/v2.js';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, type SessionModelSelection } from '../../providers/selection/v2.js';
+import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleArtifactV1.js';
 import type { MachineIsolationPolicyV1 } from '../../machines/machineIsolationV1.js';
 import { readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
@@ -76,6 +77,21 @@ export function readCapturedSessionModel(context: Pick<AgentStartContextV1, 'bas
   return captured && ('ref' in captured ? captured : createPersonalSessionModelSelection(captured, 0));
 }
 
+/**
+ * A model an Agent names on its own is another model of the Provider its caller runs on, never the Agent's own
+ * sign-in. That Provider decides whether it has the model. A start that also names a Provider, a Team credential,
+ * sign-ins or its Account default keeps that choice, and the reset word `default` names no model.
+ */
+export function readNamedModelOnCallerProvider(baseline: AgentStartContextV1['baseline'], agentTargetKey: string | undefined, modelId: unknown,
+  start: Readonly<Record<string, unknown>>) {
+  if (!agentTargetKey || typeof modelId !== 'string' || !modelId.trim() || modelId === 'default'
+    || ['modelSelection', 'teamCredentialModel', 'teamCredentialBindings', 'connectedServices', 'connectedServicesByBackendTargetKey',
+      'connectedServicesDefaultServiceIds', 'childSelection'].some(choice => start[choice] !== undefined)) return undefined;
+  const selection = readRoleEngineSessionModelSelectionV1({ agentTargetKey, modelId }, readCapturedSessionModel({ baseline }));
+  const ref = selection && projectSessionModelRefToExecutionModelSelection(selection.ref).modelSelection;
+  return ref && isSessionModelRefSourceBound(ref) ? ref : undefined;
+}
+
 /** Freeze the current applied parent model into the admitted operand, including Machine RPC replay. */
 export function projectCapturedSessionSpawnModel(
   input: Readonly<Record<string, unknown>>,
@@ -85,9 +101,13 @@ export function projectCapturedSessionSpawnModel(
   if (context.caller.kind !== 'session' || !selection) return input;
   const operand = capturedModelOperand.safeParse(input);
   if (!operand.success || !operand.data.agentTarget
-    || readSessionSpawnConfigurationSource(operand.data, context.caller.sessionId) !== 'parent'
-    || readSessionSpawnModelChoice(operand.data, operand.data.agentTarget) !== undefined) return input;
-  return selection.ref.agentTargetKey === buildBackendTargetKeyV2(operand.data.agentTarget) ? { ...input, modelSelection: selection } : input;
+    || readSessionSpawnConfigurationSource(operand.data, context.caller.sessionId) !== 'parent') return input;
+  const agentTargetKey = buildBackendTargetKeyV2(operand.data.agentTarget);
+  const model = operand.data.configuration?.model;
+  const named = readNamedModelOnCallerProvider(context.baseline, agentTargetKey, model?.value, input);
+  if (model && named) return { ...input, modelSelection: createPersonalSessionModelSelection(named, model.updatedAtMs) };
+  if (readSessionSpawnModelChoice(operand.data, operand.data.agentTarget) !== undefined) return input;
+  return selection.ref.agentTargetKey === agentTargetKey ? { ...input, modelSelection: selection } : input;
 }
 
 /**

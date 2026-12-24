@@ -383,6 +383,36 @@ describe('canonical Action agent-start adapter', () => {
       .toMatchObject({ connectedServices: null });
   });
 
+  it.each([
+    { agentTargetKey: 'agent:native.agent/agent', providerConnectionId: 'pc_caller', modelId: 'caller-model' },
+    { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'default', agentTargetKey: 'agent:native.agent/agent', modelId: 'caller-model' },
+  ])('keeps the caller’s Provider for a model its Agent names, wherever the work starts: %j', ref => {
+    const modelSelection = SessionModelSelectionSchema.parse({ v: 'source' in ref ? 2 : 1, updatedAt: 1, ref });
+    const context: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: nativeTarget, modelSelection } },
+      roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
+    };
+    const other = { ...ref, modelId: 'other-model' };
+    for (const runSession of ['lead', 'led-session']) {
+      expect(stampAgentStartSelectionV1({ backendTarget: nativeTarget, modelId: 'other-model' }, { workDepth: 1 }, 'execution_run', context, runSession))
+        .toMatchObject({ modelSelection: other });
+    }
+    const model = { value: 'other-model', updatedAtMs: 1 };
+    const spawn = { agentTarget: nativeTarget, configuration: { mode: { value: null, updatedAtMs: 0 }, model,
+      permissionIntent: { value: null, updatedAtMs: 0 }, options: {} } };
+    expect(stampAgentStartSelectionV1(spawn, { workDepth: 1 }, 'spawn_new', context)).toMatchObject({ modelSelection: { ref: other } });
+    // Another Agent has its own Providers, and an Account default is a choice of its own.
+    for (const own of [{ backendTarget: roleTarget }, { backendTarget: nativeTarget, childSelection: 'agentDefault' }]) {
+      expect(stampAgentStartSelectionV1({ ...own, modelId: 'other-model' }, { workDepth: 1 }, 'execution_run', context, 'lead'))
+        .not.toHaveProperty('modelSelection');
+    }
+    for (const own of [{ agentTarget: roleTarget }, { connectedServices: null }]) {
+      expect(stampAgentStartSelectionV1({ ...spawn, ...own }, { workDepth: 1 }, 'spawn_new', context)).not.toHaveProperty('modelSelection');
+    }
+  });
+
   it('refuses inherited direct Team custody before it becomes an explicit child binding', () => {
     const context: AgentStartContextV1 = {
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },

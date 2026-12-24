@@ -24,7 +24,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '../sessionSpawnConfigOptions.js';
 import { SpawnConfigOptionValueSchema } from '../sessionSpawnConfigOptions.js';
-import { projectCapturedSessionSpawnModel, selectsNewSessionProject } from './sessionSpawn.js';
+import { projectCapturedSessionSpawnModel, readNamedModelOnCallerProvider, selectsNewSessionProject } from './sessionSpawn.js';
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
@@ -397,13 +397,16 @@ export async function openCrewRunStartV1(
     const { crewRowId: _selector, modelId: authoredModelId, ...projected } = projectRoleRunIntentV1(input, intent);
     const request: Readonly<Record<string, unknown>> = authoredModelId === undefined || namesSessionModel ? projected
         : { ...projected, modelId: authoredModelId };
+    const credentials = chosen.connected.bindings;
+    // Accounts the row chose for itself stay its choice.
+    const callerProviderModel = takesSessionAgent && agent && credentials === undefined
+        ? readNamedModelOnCallerProvider(agent.baseline, targetKey, request.modelId, input) : undefined;
     const permissionMode = request.permissionMode
         ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
     if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
-    const credentials = chosen.connected.bindings;
     // A row that takes the Session's Agent runs like it, on its model and accounts; a chosen Agent runs on its own default.
     const independentDefault = !takesSessionAgent
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
@@ -417,7 +420,8 @@ export async function openCrewRunStartV1(
             ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : { backendTarget: fields.agentTarget }),
         ...(intent && input.kind !== undefined ? { kind: executionRunKindForIntent(intent) } : {}),
         ...(model === null ? { modelSelection: null }
-            : model ? projectSessionModelRefToExecutionModelSelection(model.ref) : {}),
+            : model ? projectSessionModelRefToExecutionModelSelection(model.ref)
+            : callerProviderModel ? { modelSelection: callerProviderModel } : {}),
         ...(permissionMode === undefined ? {} : { permissionMode }),
         ...(input.approvalProfileId === undefined && fields.approvalProfileId !== undefined
             ? { approvalProfileId: fields.approvalProfileId } : {}),
@@ -1142,7 +1146,10 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
             && (selected.modelId === undefined || target !== null && typeof selected.modelId === 'string'
                 && isCallerEngineV1({ agentTargetKey: buildBackendTargetKeyV2(target), modelId: selected.modelId }, baseline))
             && selected.modelSelection === undefined && selected.connectedServices === undefined;
+        const callerProviderModel = kind === 'execution_run' && !hostInherits && target
+            ? readNamedModelOnCallerProvider(baseline, buildBackendTargetKeyV2(target), selected.modelId, selected) : undefined;
         return { ...selected,
+            ...(callerProviderModel ? { modelSelection: callerProviderModel } : {}),
             ...(inherited.profileId !== undefined ? { [profileField]: inherited.profileId } : {}),
             ...(inherited.connectedServices !== undefined && !hostInherits ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
         };

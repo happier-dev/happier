@@ -583,6 +583,15 @@ type ExecutionRunStartRequestRefinementValue = Pick<
 > & Readonly<{ backendTarget?: z.output<typeof ExecutionRunStartRequestBaseSchema>['backendTarget'] }>
   & Readonly<Record<string, unknown>>;
 
+/** No start reads a Provider beside modelSelection: left alone, it would run on another Provider than the one named. */
+export function refuseProviderOutsideModelSelection(value: Readonly<Record<string, unknown>>, ctx: z.core.$RefinementCtx): void {
+  if (value.providerConnectionId === undefined) return;
+  ctx.addIssue({
+    code: 'custom',
+    ...actionInputRefinementMessage('Name a Provider in modelSelection, with agentTargetKey, providerConnectionId and modelId', ['providerConnectionId']),
+  });
+}
+
 export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
   ctx: z.core.$RefinementCtx,
@@ -594,6 +603,7 @@ export function refineExecutionRunStartRequest(
       ...actionInputRefinementMessage('Use instructions to pass execution run start text', ['prompt']),
     });
   }
+  refuseProviderOutsideModelSelection(value, ctx);
   const origin = value.launchOrigin;
   // A Session Run draft starts its recipient before Pending admits the first turn.
   const awaitsComposerInput = value.intent === 'delegate'

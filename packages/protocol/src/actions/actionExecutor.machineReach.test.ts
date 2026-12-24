@@ -412,7 +412,10 @@ describe('Machine reach through existing Session Action targets', () => {
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
     'runs work that names nothing of its own on the whole selection of its Session through %s', async actionId => {
       const starts: Array<ReturnType<typeof ExecutionRunStartRequestSchema.parse>> = [];
+      const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'auth' };
+      const service = { pluginId: 'test.accounts', localId: 'auth' };
       const executor = createActionExecutor({
+        readCrewRunSetupConnectedServiceFacts: async () => ({ purposes: [{ purpose, service, teamResource: null, target: null }] }),
         executionRunCheckProtocolV2: async () => ({ ok: true }),
         executionRunStart: async (_sessionId, request) => {
           starts.push(ExecutionRunStartRequestSchema.parse(request));
@@ -436,6 +439,8 @@ describe('Machine reach through existing Session Action targets', () => {
           { rowId: 'plain', label: 'Helper', as: 'subagent', job: 'Help' },
           { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check', roleId: 'checker' },
           { rowId: 'chosen', label: 'Chosen', as: 'subagent', job: 'Check', roleId: 'chosen' },
+          { rowId: 'accounts', label: 'Own accounts', as: 'subagent', job: 'Help', setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+            connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account', account: { service, accountId: 'row-account' } } } }] }) } },
         ] } } };
       const start = async (input: Readonly<Record<string, unknown>>) => {
         starts.length = 0;
@@ -457,7 +462,14 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(await start({ ...sameAgent, modelId: 'session-model' })).not.toHaveProperty('connectedServices');
       // A choice of its own stays that choice.
       expect(await start({ crewRowId: 'chosen' })).toMatchObject({ modelSelection: { modelId: 'own-model', providerConnectionId: null } });
-      expect(await start({ crewRowId: 'check', modelId: 'other-model' })).toMatchObject({ modelId: 'other-model' });
+      // Another model named alone is another model of the Session's Provider.
+      expect(await start({ crewRowId: 'check', modelId: 'other-model' }))
+        .toMatchObject({ modelSelection: { modelId: 'other-model', providerConnectionId: 'pc_session' } });
+      // Accounts the row chose for itself are a choice of its own.
+      const onOwnAccounts = await start({ crewRowId: 'accounts', modelId: 'other-model' });
+      expect(onOwnAccounts).toMatchObject({ modelId: 'other-model',
+        connectedServices: { bindingsByServiceId: { 'test.accounts/auth': { profileId: 'row-account' } } } });
+      expect(onOwnAccounts).not.toHaveProperty('modelSelection');
       expect(await start({ ...sameAgent, modelId: 'other-model' })).toHaveProperty('connectedServices.bindingsByServiceId');
     });
 
