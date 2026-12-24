@@ -344,7 +344,7 @@ export function DeploymentDatabasePage(
       onApproval: props.review.request,
       onRemovalReceipt: props.onOpenReceipt,
       closeBrokerGrants: disposition.closeBrokerGrants,
-      onDone: () => {},
+      onDone: () => props.onBack(),
     });
   } : null;
   const removalRow = openRemoval ? <Item testID={`${id}.remove`} title={removal?.choices.includes('delete')

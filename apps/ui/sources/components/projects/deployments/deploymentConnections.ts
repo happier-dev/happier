@@ -1,5 +1,5 @@
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentDomainReadItemV1, DeploymentDomainReadPageV1 } from '@happier-dev/deployments';
+import { isCurrentManagedDataLinkV1, type DeploymentDomainReadItemV1, DeploymentDomainReadPageV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 
 type Domain = Pick<DeploymentDomainReadItemV1, 'content' | 'title'> & Readonly<{ domain: Pick<DeploymentDomainReadItemV1['domain'], 'id'> }>;
@@ -22,7 +22,7 @@ export function projectDeploymentConnections(detail: DeploymentEnvironmentDetail
   const items: DeploymentConnection[] = [];
   for (const data of detail.content?.template?.data ?? []) items.push({ kind: 'database', id: data.service,
     service: data.service, resource: data.engine, source, configure: deploymentEnvironmentRoute({ ...address, database: data.service }) });
-  for (const link of detail.targetLinks) if (link.targetLink.role === 'data') items.push({ kind: 'database', id: link.targetLink.id,
+  for (const link of detail.targetLinks) if (isCurrentManagedDataLinkV1(link.targetLink)) items.push({ kind: 'database', id: link.targetLink.id,
     service: null, resource: link.content?.data?.engine ?? link.targetLink.targetKind, source,
     configure: deploymentEnvironmentRoute({ ...address, database: link.targetLink.id }) });
   for (const volume of detail.content?.template?.volumes ?? []) items.push({ kind: 'volume', id: volume.id,

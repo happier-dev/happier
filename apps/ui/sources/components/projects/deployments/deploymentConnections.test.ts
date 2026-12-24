@@ -13,6 +13,8 @@ describe('declared Environment connections', () => {
   expect(result.items).toHaveLength(1);
   expect(result.items[0]).toMatchObject({ kind: 'database', id: 'managed-db', service: null, resource: 'managed-postgres',
     source: { kind: 'environment', id: detail.environment.id }, configure: { params: { deploymentService: 'managed-db' } } });
+  expect(projectDeploymentConnections({ ...detail, targetLinks: [{ targetLink: { ...targetLink, state: 'detached', detachedAtMs: 1 } }] },
+    { status: 'empty', items: [] }).items).toEqual([]);
  });
  it('projects database, volume and native domain routes without exposing credential bindings', () => {
   const detail = createDeploymentEnvironmentDetailV1();

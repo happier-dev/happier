@@ -1453,10 +1453,14 @@ describe('Environment → Database → Workbench', () => {
     const removals: unknown[] = [];
     const removalResult = createDeferred<void>();
     const onOpenReceipt = vi.fn();
+    const onBack = vi.fn();
     await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
       actionId: 'deployments.teardown', tokenEpoch: 0, requesterInvocation: 'required',
       execute: async raw => {
         removals.push(raw);
+        if ((raw as { providerRemoval?: string }).providerRemoval === 'unlink') return { ok: true,
+          environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+          targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision + 1, detached: true };
         await removalResult.promise;
         return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
           deploymentId: 'data-teardown', deploymentRevision: 1, state: 'succeeded' };
@@ -1466,7 +1470,7 @@ describe('Environment → Database → Workbench', () => {
       transport: createDeploymentReadTransport(account.accountLifetime) });
     const screen = await renderScreen(<ModalProvider><DeploymentDatabasePage controller={controller}
       environmentId={detail.environment.id} database={targetLink.id} demand={shown} phone={false}
-      lifetime={account.accountLifetime} review={noReview} restore={null} setBindings={null} onBack={() => {}} onNavigate={() => {}}
+      lifetime={account.accountLifetime} review={noReview} restore={null} setBindings={null} onBack={onBack} onNavigate={() => {}}
       onOpenReceipt={onOpenReceipt} /></ModalProvider>);
     try {
       await waitForHomeGovernance(async () => { await act(async () => {});
@@ -1491,6 +1495,11 @@ describe('Environment → Database → Workbench', () => {
         expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
         expect(screen.findByTestId('project-deployments.disposition.resourceConfirmation')).toBeNull();
         expect(removals).toEqual([]);
+        // Unlinked, the database is no longer this Environment's: its page leaves.
+        expect(onBack).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+        await waitForHomeGovernance(async () => { await act(async () => {}); expect(onBack).toHaveBeenCalledTimes(1); });
+        expect(removals).toEqual([expect.objectContaining({ targetLinkId: targetLink.id, providerRemoval: 'unlink' })]);
         return;
       }
       const resourceConfirmation = screen.findByTestId('project-deployments.disposition.resourceConfirmation');

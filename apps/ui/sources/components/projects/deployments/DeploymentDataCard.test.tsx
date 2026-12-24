@@ -54,6 +54,27 @@ it('presents the provider-produced database engine after association and keeps l
   } finally { await screen.unmount(); }
 });
 
+it('drops an unlinked database from the card unless Happier can still delete it', async () => {
+  const serverId = await homes.addHome({ name: 'Unlinked database', serverUrl: 'https://unlinked-database.test', accountId: 'owner', currentAccount: true });
+  const link = (id: string, detached: boolean) => createDeploymentTargetLinkHeaderV1({ id, role: 'data', targetKind: 'example-database',
+    contentArtifactId: `artifact-${id}`, machines: [], members: [], ...(detached ? { state: 'detached', detachedAtMs: 1 } as const : {}),
+    source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
+  const data = { engine: 'postgres', version: '17' } as const;
+  const detail = readDetail({ targetLinks: [
+    { targetLink: link('linked', false), content: { data } },
+    { targetLink: link('unlinked', true), content: { data } },
+    { targetLink: link('created', true), content: { data, providerResourceOrigin: 'created' } },
+  ] });
+  const screen = await renderScreen(<DeploymentDataCard scope={{ serverId, accountId: 'owner' }} detail={detail}
+    onOpen={() => {}} onAdd={() => {}} onBackups={() => {}} />);
+  try {
+    const row = (id: string) => screen.findByTestId(`project-deployments.environment.data.database.${id}`);
+    expect(row('linked')).not.toBeNull();
+    expect(row('created')).not.toBeNull();
+    expect(row('unlinked')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 it('opens header-only data links through the Artifact owner only while the card is presented', async () => {
   const serverId = await homes.addHome({ name: 'Linked database', serverUrl: 'https://linked-database.test', accountId: 'owner', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);

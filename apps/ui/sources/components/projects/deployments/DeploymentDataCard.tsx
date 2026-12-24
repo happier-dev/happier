@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { isCurrentManagedDataLinkV1, readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -37,6 +37,9 @@ export function DeploymentDataCard(props: Readonly<{
   const { choices, retry } = useDeploymentTargetLinkChoices({ lifetime: props.lifetime ?? null,
     environmentId: props.detail.environment.id, targets, presented: props.presented !== false });
   const openedById = new Map(choices.rows.map(row => [row.targetLink.id, row]));
+  // An unlinked database is no longer this Environment's; one Happier created stays reachable, to be deleted.
+  const shown = targets.filter(link => isCurrentManagedDataLinkV1(link.targetLink)
+    || (openedById.get(link.targetLink.id)?.content ?? link.content)?.providerResourceOrigin !== undefined);
   const id = 'project-deployments.environment.data';
   const discoveredLoading = props.discoveredState?.kind === 'loading';
   const discoveredFailed = props.discoveredState?.kind === 'failed' ? props.discoveredState : null;
@@ -44,7 +47,7 @@ export function DeploymentDataCard(props: Readonly<{
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
       description={t('projects.deployments.overviewStatus.dataDescription')}
       // An empty card's one next action is its empty state's; a filled card adds from the header.
-      action={props.onAdd && (hasData || targets.length > 0) ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
+      action={props.onAdd && (hasData || shown.length > 0) ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
         destination onPress={props.onAdd} /> : undefined}>
       {databases?.map(data => <Item key={data.service} title={databaseEngineTitle(data)}
         subtitle={[data.port === undefined ? data.service
@@ -60,7 +63,7 @@ export function DeploymentDataCard(props: Readonly<{
         return <Item key={serviceId} title={databaseEngineTitle({ engine })} subtitle={serviceId}
           {...(props.onOpen ? { testID: `${id}.database.${serviceId}`, onPress: () => props.onOpen?.(serviceId) } : { mode: 'info' as const })} />;
       })}
-      {targets.map(link => {
+      {shown.map(link => {
         const opened = openedById.get(link.targetLink.id);
         const data = opened?.content.data ?? link.content?.data;
         const providerConsole = data?.providerConsole;
