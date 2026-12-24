@@ -1390,16 +1390,12 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   }, { personStopHeld: input.personStopHeld });
 }
 
-/** The authentication mode a stored account was established with, from this computer's plugin registry. */
+/** The authentication mode a stored account was established with, as this computer's plugins declare it. */
 async function readConnectedAccountAuthenticationMode(service: Readonly<{ pluginId: string; localId: string }>, modeId: string) {
-  const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
-  const lease = await pluginReloadController.acquireRuntimeRegistry();
-  try {
-    return lease.registry.connectedAccountContributions?.describe(service)?.descriptor.authentication.modes
-      .find(mode => mode.id === modeId) ?? null;
-  } finally {
-    await lease.release();
-  }
+  const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+  const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
+    candidate.pluginId === service.pluginId && candidate.definition.id === service.localId);
+  return descriptor?.definition.authentication.modes.find(mode => mode.id === modeId) ?? null;
 }
 
 function prepareOriginalAccountAction(
@@ -2248,9 +2244,9 @@ async function prepareOriginalAccountAction(
       if (!picked) return fail('invalid_parameters');
       for (const { credential } of picked) {
         const { readQualifiedConnectedAccountCredentialMaterial } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
-        const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials: input.credentials,
+        const material = await runWithServerHttpBaseUrl(homeUrl, () => readQualifiedConnectedAccountCredentialMaterial({ credentials: input.credentials,
           account: { service: credential.service, accountId: credential.accountId },
-          getAccountEncryptionMode: async () => root.accountEncryptionMode ?? 'unknown', signal: input.signal });
+          getAccountEncryptionMode: async () => root.accountEncryptionMode ?? 'unknown', signal: input.signal }));
         const mode = material && await readConnectedAccountAuthenticationMode(credential.service, material.snapshot.authenticationModeId);
         if (!material || !mode) return fail('connected_account_not_lendable');
         const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
