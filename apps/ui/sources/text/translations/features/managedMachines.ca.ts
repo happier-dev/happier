@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Un altre nombre…",
         saved: ({ name }: { name: string }) => `${name} desat`,
         openPreset: "Obre el preajust",
-        limitWaits: "Quan s’arribi al límit, suprimeix una màquina i torna-ho a provar.",
+        limitWaits: "S’ha arribat al límit de màquines d’aquest preajust. Fes servir una màquina que ja s’ha creat amb ell, o suprimeix-ne una i torna-ho a provar.",
         madeFrom: "Creades a partir d’aquest valor predefinit",
         noneYet: "Encara no s’ha creat cap màquina",
         archive: "Arxivar el valor predefinit",

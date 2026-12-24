@@ -712,7 +712,7 @@ export const managedMachinesEn = {
         otherLimit: "Another number…",
         saved: ({ name }: { name: string }) => `Saved ${name}`,
         openPreset: "Open preset",
-        limitWaits: "When the limit is reached, delete a machine and try again.",
+        limitWaits: "This preset’s machine limit is reached. Use a machine it already made, or delete one and try again.",
         madeFrom: "Made from this preset",
         noneYet: "No machines made from it yet",
         archive: "Archive preset",

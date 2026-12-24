@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Altro numero…",
         saved: ({ name }: { name: string }) => `${name} salvato`,
         openPreset: "Apri preset",
-        limitWaits: "Quando raggiungi il limite, elimina una macchina e riprova.",
+        limitWaits: "Il limite di macchine di questo preset è stato raggiunto. Usa una macchina già creata da questo preset, oppure eliminane una e riprova.",
         madeFrom: "Create da questo preset",
         noneYet: "Nessuna macchina creata finora",
         archive: "Archivia preset",

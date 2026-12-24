@@ -697,7 +697,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Inna liczba…",
         saved: ({ name }: { name: string }) => `Zapisano ${name}`,
         openPreset: "Otwórz szablon",
-        limitWaits: "Po osiągnięciu limitu usuń maszynę i spróbuj ponownie.",
+        limitWaits: "Osiągnięto limit maszyn dla tego szablonu. Użyj maszyny, która już z niego powstała, albo usuń jedną i spróbuj ponownie.",
         madeFrom: "Utworzone z tego ustawienia",
         noneYet: "Nie utworzono jeszcze żadnej maszyny",
         archive: "Zarchiwizuj ustawienie",

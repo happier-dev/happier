@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Andere Zahl…",
         saved: ({ name }: { name: string }) => `${name} gespeichert`,
         openPreset: "Vorlage öffnen",
-        limitWaits: "Wenn das Limit erreicht ist, lösche einen Rechner und versuche es erneut.",
+        limitWaits: "Das Rechnerlimit dieser Vorlage ist erreicht. Nutze einen Rechner, der schon daraus erstellt wurde, oder lösche einen und versuche es erneut.",
         madeFrom: "Aus dieser Vorlage erstellt",
         noneYet: "Noch keine Rechner daraus erstellt",
         archive: "Vorlage archivieren",

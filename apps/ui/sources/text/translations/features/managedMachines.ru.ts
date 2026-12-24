@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Другое число…",
         saved: ({ name }: { name: string }) => `${name} сохранён`,
         openPreset: "Открыть пресет",
-        limitWaits: "При достижении лимита удалите машину и повторите попытку.",
+        limitWaits: "Достигнут лимит машин для этого пресета. Используйте машину, уже созданную из него, или удалите одну и повторите попытку.",
         madeFrom: "Созданы из этого пресета",
         noneYet: "Машин из него пока нет",
         archive: "Архивировать пресет",

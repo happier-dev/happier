@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "Autre nombre…",
         saved: ({ name }: { name: string }) => `${name} enregistré`,
         openPreset: "Ouvrir le préréglage",
-        limitWaits: "Une fois la limite atteinte, supprime une machine et réessaie.",
+        limitWaits: "La limite de machines de ce préréglage est atteinte. Utilise une machine déjà créée depuis ce préréglage, ou supprimes-en une et réessaie.",
         madeFrom: "Créées depuis ce préréglage",
         noneYet: "Aucune machine créée pour l’instant",
         archive: "Archiver le préréglage",

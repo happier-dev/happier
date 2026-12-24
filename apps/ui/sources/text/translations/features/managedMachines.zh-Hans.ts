@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "其他数字…",
         saved: ({ name }: { name: string }) => `已保存 ${name}`,
         openPreset: "打开预设",
-        limitWaits: "达到上限后，请删除一台机器并重试。",
+        limitWaits: "此预设的机器数量已达上限。请使用已由它创建的机器，或删除一台后重试。",
         madeFrom: "由此预设创建",
         noneYet: "尚未用它创建机器",
         archive: "归档预设",

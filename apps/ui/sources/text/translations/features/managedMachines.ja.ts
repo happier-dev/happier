@@ -696,7 +696,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         otherLimit: "別の数…",
         saved: ({ name }: { name: string }) => `${name} を保存しました`,
         openPreset: "プリセットを開く",
-        limitWaits: "上限に達した場合は、マシンを削除してからもう一度お試しください。",
+        limitWaits: "このプリセットのマシン数が上限に達しました。作成済みのマシンを使うか、1 台削除してからもう一度お試しください。",
         madeFrom: "このプリセットから作成",
         noneYet: "まだマシンはありません",
         archive: "プリセットをアーカイブ",
