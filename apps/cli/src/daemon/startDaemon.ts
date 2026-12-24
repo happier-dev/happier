@@ -5243,33 +5243,6 @@ export async function startDaemon(
                   sessionIds: recovery.retainedSessionIds,
                 });
               }
-              // Re-enter the same restart owner after exit staging is durable; the
-              // canonical stop lifecycle serializes retirement with public Stop/Resume.
-              const restartRetirementResults =
-                await reconcileAgentRuntimeRestartDisposition({
-                  trackedSessions: trackedSessionsByKey.values(),
-                  retireSession: async sessionId => {
-                    const tracked = findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
-                    return tracked ? await stopRestartedSession(sessionId, tracked) : { status: 'not_found' };
-                  },
-                  isShuttingDown: admissionDrain.isPublicationQuiescing,
-                });
-              for (const { sessionId, result } of restartRetirementResults) {
-                if (
-                  result.status !== 'stopped'
-                  && result.status !== 'not_found'
-                ) {
-                  logger.warn(
-                    '[DAEMON RUN] Reattached Agent runtime remains fenced after incomplete startup retirement',
-                    {
-                      sessionId,
-                      result,
-                    },
-                  );
-                }
-              }
-              if (admissionDrain.isPublicationQuiescing()) return;
-
             }
             didCompleteMachineSyncStartup = true;
           })();
@@ -5282,15 +5255,47 @@ export async function startDaemon(
             }
           }
         };
+        // The canonical stop lifecycle serializes this with public Stop/Resume. Home has to confirm each end
+        // before a waiting message can start the next runner, so this needs the attached Machine client.
+        const retireRestartedSessions = async (): Promise<void> => {
+          if (!machineSyncRuntime.apiMachine) return;
+          const restartRetirementResults =
+            await reconcileAgentRuntimeRestartDisposition({
+              trackedSessions: trackedSessionsByKey.values(),
+              retireSession: async sessionId => {
+                const tracked = findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
+                return tracked ? await stopRestartedSession(sessionId, tracked) : { status: 'not_found' };
+              },
+              isShuttingDown: admissionDrain.isPublicationQuiescing,
+            });
+          for (const { sessionId, result } of restartRetirementResults) {
+            if (
+              result.status !== 'stopped'
+              && result.status !== 'not_found'
+            ) {
+              logger.warn(
+                '[DAEMON RUN] Reattached Agent runtime remains fenced after incomplete startup retirement',
+                {
+                  sessionId,
+                  result,
+                },
+              );
+            }
+          }
+        };
+        const resumeMachineSyncStartup = async (): Promise<void> => {
+          await completeMachineSyncStartup();
+          await retireRestartedSessions();
+        };
         const previousResumeQuiescedMachineSyncStartup = resumeQuiescedMachineSyncStartup;
-        resumeQuiescedMachineSyncStartup = completeMachineSyncStartup;
+        resumeQuiescedMachineSyncStartup = resumeMachineSyncStartup;
         try {
           await completeMachineSyncStartup();
         } catch (error) {
           // This continuation must be present while a lock handoff interrupts
           // recovery, but a rejected attempt must not remain resumable after
           // its registration owner retires it.
-          if (resumeQuiescedMachineSyncStartup === completeMachineSyncStartup) {
+          if (resumeQuiescedMachineSyncStartup === resumeMachineSyncStartup) {
             resumeQuiescedMachineSyncStartup = previousResumeQuiescedMachineSyncStartup;
           }
           throw error;
@@ -5344,6 +5349,7 @@ export async function startDaemon(
           apiMachineForSessions = attemptedApiMachineForSessions;
           agentIsolationReadiness.notifyChanged();
           machineRpcRouteAttachments.attachApiMachineForSessions(apiMachineForSessions);
+          await retireRestartedSessions();
           workspaceSyncRuntimeCustody.get()?.start();
           attemptedApiMachineForSessions?.registerDeploymentChildRoutes(daemonWorkSignal, managedMachinePolicyAdapter.snapshotAdmitted);
           machineActivity.notifyChanged();

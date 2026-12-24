@@ -628,9 +628,10 @@ describe('startDaemon startup wiring (integration)', () => {
 
   it.each([
     { sender: 'keeps automatic resume', policy: 'online_only', guest: false, asked: ['waiting'] },
+    { sender: 'left it to an Agent 0.2 started', policy: 'online_only', guest: false, startedBy02: true, asked: ['waiting'] },
     { sender: 'chose Never automatically', policy: 'manual', guest: false, asked: [] },
     { sender: 'is a guest who left no sign-in here', policy: 'online_only', guest: true, asked: [] },
-  ])('starts a message that arrived while it ended a living runner after its own restart: the sender $sender', async ({ policy, guest, asked }) => {
+  ])('starts a message that arrived while it ended a living runner after its own restart: the sender $sender', async ({ policy, guest, startedBy02, asked }) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const originalCredentials = { ...harness.credentials };
     Object.assign(harness.credentials, { encryption: null });
@@ -640,6 +641,18 @@ describe('startDaemon startup wiring (integration)', () => {
     const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     const runnerEnded = new Promise<void>(resolve => runner.once('exit', () => resolve()));
     const asks: string[] = [];
+    // 0.2 recorded no start time, so nothing on disk can carry this end to Home later: Home has to confirm it now.
+    let endedAtHome = false;
+    if (startedBy02) {
+      // The Home's two answers over the Machine socket.
+      const { ApiMachineClient } = await import('@/api/apiMachine');
+      vi.spyOn(ApiMachineClient.prototype, 'captureMachineSessionTerminal').mockImplementation(async sessionId => ({ v: 1, status: 'captured', sessionId,
+        authority: { kind: 'legacy-heartbeat', committedFenceMs: 1 } }));
+      vi.spyOn(ApiMachineClient.prototype, 'finalizeMachineSessionTerminal').mockImplementation(async ({ sessionId }) => {
+        endedAtHome = true;
+        return { v: 1, status: 'closed', sessionId };
+      });
+    }
     let reads = 0;
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -659,6 +672,7 @@ describe('startDaemon startup wiring (integration)', () => {
         if (request.method === 'PATCH' && asked) {
           // A start is only possible once the old runner is gone.
           expect(runner.exitCode ?? runner.signalCode).not.toBeNull();
+          if (startedBy02) expect(endedAtHome).toBe(true);
           expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({ resumeWhenAvailable: true });
           asks.push(asked);
           return reply({ ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } });
@@ -683,7 +697,7 @@ describe('startDaemon startup wiring (integration)', () => {
       const processStartTimeMs = (await readProcessIdentityByPid(runner.pid!))?.processStartTimeMs;
       const trackingKey = legacyPidSessionTrackingKey(runner.pid!);
       const { removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
-      await writeSessionMarker({ trackingKey, pid: runner.pid!, processStartTimeMs, happySessionId: 'connected-model', startedBy: 'daemon' });
+      await writeSessionMarker({ trackingKey, pid: runner.pid!, ...(startedBy02 ? {} : { processStartTimeMs }), happySessionId: 'connected-model', startedBy: 'daemon' });
       removeMarker = () => removeSessionMarker(trackingKey);
       reattachTrackedSessionsFromMarkersMock.mockImplementation(async ({ trackedSessionsByKey }) => {
         trackedSessionsByKey.set(trackingKey, { trackingKey, pid: runner.pid!, startedBy: 'daemon', happySessionId: 'connected-model',
