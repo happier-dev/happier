@@ -174,9 +174,9 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
       if (preparation.kind === 'inspected') return estimateFailure === undefined
         ? { kind: 'board-source-estimates', sources: estimates.sort((a, b) => a.slot.localeCompare(b.slot)) }
         : { ok: false, errorCode: estimateFailure, error: estimateFailure };
-      return preparation.kind === 'ready'
-        ? { artifactId: preparation.artifactId, notification: preparation.notification }
-        : { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode };
+      if (preparation.kind === 'failure') return { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode };
+      const { kind: _kind, ...prepared } = preparation;
+      return prepared;
     } finally {
       try { await lease.release(); }
       catch { logger.warnLocalFile('[Report] Board digest runtime lease release failed'); }

@@ -19,7 +19,7 @@ export type InstalledDigestWidgetDescriptor = WidgetInputDescriptorV1 & Readonly
 }>;
 
 export type BoardDigestPreparation =
-  | Readonly<{ kind: 'ready'; artifactId: string; notification: NotificationsNotifyMeInputV1 }>
+  | Readonly<{ kind: 'ready'; artifactId: string; unavailableWidgets?: number; notification: NotificationsNotifyMeInputV1 }>
   | Readonly<{ kind: 'inspected' }>
   | Readonly<{ kind: 'failure'; errorCode: string }>;
 
@@ -163,7 +163,8 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   if (persisted.kind === 'failure') return persisted;
   const rendered = await request.renderArtifact(persisted.artifactId, snapshot);
   if (rendered.kind === 'failure') return rendered;
-  return { kind: 'ready', artifactId: persisted.artifactId, notification: {
+  const unavailableWidgets = snapshot.widgets.filter(widget => widget.kind === 'failure').length;
+  return { kind: 'ready', artifactId: persisted.artifactId, ...(unavailableWidgets === 0 ? {} : { unavailableWidgets }), notification: {
     title: `${access.board.name} digest`, message: request.message?.trim() || boardDigestDefaultMessageV1(access.board.name), html: rendered.html,
     ...(request.channels ? { channels: [...request.channels] } : {}),
     ...(request.channelDestinations ? { channelDestinations: [...request.channelDestinations] } : {}),

@@ -76,7 +76,7 @@ describe('prepareBoardDigest', () => {
       readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 8 } }),
       readWidgetDefinition: async () => null, persistSnapshot,
       readResource: async () => ({ kind: 'success' as const, output: { total: 42 } }),
-      renderArtifact: async () => ({ kind: 'success' as const, html: '<p>Revenue</p>', attachments: [] }) })).toMatchObject({ kind: 'ready' });
+      renderArtifact: async () => ({ kind: 'success' as const, html: '<p>Revenue</p>', attachments: [] }) })).toMatchObject({ kind: 'ready', unavailableWidgets: 1 });
     expect(persistSnapshot.mock.calls[0]?.[0].widgets).toEqual([
       expect.objectContaining({ kind: 'snapshot', ref: board.widgets![0]!.ref, title: 'Sales' }),
       { kind: 'failure', ref: { ...board.widgets![0]!.ref, instanceId: 'removed-since' }, title: 'Widget', errorCode: 'report_widget_unavailable' },

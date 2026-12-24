@@ -47,6 +47,8 @@ export const ReportsBoardDigestResultV1Schema = lazyZodSchema(() => z.strictObje
   artifactId: z.string().check(z.trim(), z.minLength(1)),
   attemptedChannels: z.number().check(z.int(), z.nonnegative()),
   deliveredChannels: z.number().check(z.int(), z.nonnegative()),
+  /** Chosen widgets the report shows as unavailable. Left out when every one was read. */
+  unavailableWidgets: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type ReportsBoardDigestResultV1 = z.infer<typeof ReportsBoardDigestResultV1Schema>;
 
@@ -60,5 +62,6 @@ export type ReportsBoardDigestSourceEstimatesV1 = z.infer<typeof ReportsBoardDig
 
 export type ReportsBoardDigestPreparedV1 = Readonly<{
   artifactId: string;
+  unavailableWidgets?: ReportsBoardDigestResultV1['unavailableWidgets'];
   notification: NotificationsNotifyMeInputV1;
 }>;

@@ -2058,6 +2058,10 @@ owner reads that declaration and retains the root credential ceiling; the child
 route still decides access to the concrete resource. `review.start` declares
 `review.reviewers.set` for its admitted round's requested people. This does not
 grant Review Edit access or admit verdict submission.
+`reports.board.digest` declares `artifact.get`, which Home admits only for reading
+a Data View Artifact, so a Data View on the Board reads the same in a direct
+digest as in a scheduled one. The Artifact route still decides whether the
+requester may read that View.
 A token `action.invoke` root reaches its invoked plugin's own Account Data
 (Collection get/query/mutate/forget and its Account KV row) through the same
 signed-child purpose owner. Plugin Account Data, like Project rows, is

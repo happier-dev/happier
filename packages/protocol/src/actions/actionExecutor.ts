@@ -6591,9 +6591,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const prepared = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
         if ('ok' in prepared) return prepared;
+        const { artifactId, unavailableWidgets } = prepared;
+        const report = { artifactId, ...(unavailableWidgets === undefined ? {} : { unavailableWidgets }) };
         if ((prepared.notification.channelDestinations ?? prepared.notification.channels)?.length === 0) {
           return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({
-            artifactId: prepared.artifactId, attemptedChannels: 0, deliveredChannels: 0,
+            ...report, attemptedChannels: 0, deliveredChannels: 0,
           }) };
         }
         const caller = ctx.actionCaller;
@@ -6605,7 +6607,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         );
         const deliveryFailure = readActionFailureEnvelope(delivery);
         if (deliveryFailure) return deliveryFailure;
-        return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({ artifactId: prepared.artifactId, ...delivery }) };
+        return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({ ...report, ...delivery }) };
       }
 
       if (actionId === 'workflow.discussion.round.project') return await executeWorkflowDiscussionRoundProjectV1(parsed.data, ctx, deps);

@@ -205,7 +205,7 @@ import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/pr
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { CREW_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { CREW_DELETE_ACTION_ID_V1, isCrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -5420,15 +5420,18 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // The keyholding host follows the admitted Board operand and captures its Widgets.
         // Home restricts the signed purpose to these Artifact kinds. The existing routes
         // still own requester access, publication, and one-time render disclosure.
-        if (verified.effectActionId !== root || !verified.boundMachineSigned || verified.target.kind !== 'machine') return false;
+        // The declared child is how a Data View Widget reads its View, and only that.
+        const readsView = verified.effectActionId === ARTIFACT_GET_ACTION_ID_V1 && verified.signedChildPurpose.sibling.declaredEffect;
+        if (verified.effectActionId !== root && !readsView || !verified.boundMachineSigned || verified.target.kind !== 'machine') return false;
         if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
         const artifactId = readArtifactGetHttpPurpose(proof);
         if (artifactId) {
             const artifact = await db.artifact.findUnique({ where: { id: artifactId, deletedAt: null }, select: { kind: true } });
             const { kindHint } = decodeArtifactKindV1(artifact?.kind);
+            if (readsView) return kindHint === ANALYTICS_VIEW_ARTIFACT_KIND_V1;
             return kindHint === WORK_BOARD_ARTIFACT_KIND_V1 || kindHint === WIDGET_DEFINITION_ARTIFACT_KIND_V1;
         }
-        if (proof.method.toUpperCase() !== 'POST'
+        if (readsView || proof.method.toUpperCase() !== 'POST'
             || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
         if (proof.path === REPORT_SNAPSHOT_RENDER_PATH_V1) return ReportSnapshotRenderRequestV1Schema.safeParse(proof.body).success;
         if (proof.path !== '/v1/artifacts') return false;

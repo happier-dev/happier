@@ -37,7 +37,8 @@ import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { CREW_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
-import { CREW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -637,6 +638,7 @@ describe('signed Account Action transport purpose', () => {
     };
     const boardId = await seed(WORK_BOARD_ARTIFACT_KIND_V1);
     const widgetId = await seed(WIDGET_DEFINITION_ARTIFACT_KIND_V1);
+    const viewId = await seed(ANALYTICS_VIEW_ARTIFACT_KIND_V1);
     const unrelatedId = await seed('bot_template.v1');
     const target = { kind: 'machine', machineId: machine.id } as const;
     const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
@@ -653,9 +655,9 @@ describe('signed Account Action transport purpose', () => {
       principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
       actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
     }, { input: { boardId, machineId: machine.id, channels: [] } });
-    const verify = (method: string, path: string, body?: unknown) => verifyExternalActionDomainExecutionRequest({
-      authorizationToken: root.token, effectActionId: actionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
-      machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId,
+    const verify = (method: string, path: string, body?: unknown, effectActionId: string = actionId) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+      machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId,
         target, installationId, requestId: root.binding.requestId, method, path, body, privateKey: keys.secretKey }),
       method, path, body,
     });
@@ -680,6 +682,19 @@ describe('signed Account Action transport purpose', () => {
     expect.soft(await verify('GET', `/v1/artifacts/${boardId}/access/recipients`)).toBeNull();
     expect.soft(await verify('POST', '/v1/artifacts', { ...report, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }) })).toBeNull();
     expect.soft(await verify('DELETE', `/v1/artifacts/${boardId}`)).toBeNull();
+    // A Data View Widget reads its View as the declared child, and reaches nothing else through it.
+    expect.soft(await verify('GET', `/v1/artifacts/${viewId}`, undefined, ARTIFACT_GET_ACTION_ID_V1)).toMatchObject({
+      effectActionId: ARTIFACT_GET_ACTION_ID_V1, principal: { accountId: account.id, credentialId: principal.credentialId } });
+    for (const [method, path, body, effect] of [
+      ['GET', `/v1/artifacts/${viewId}`, undefined, actionId],
+      ['GET', `/v1/artifacts/${boardId}`, undefined, ARTIFACT_GET_ACTION_ID_V1],
+      ['GET', `/v1/artifacts/${unrelatedId}`, undefined, ARTIFACT_GET_ACTION_ID_V1],
+      ['GET', `/v1/artifacts/${viewId}/access/recipients`, undefined, ARTIFACT_GET_ACTION_ID_V1],
+      ['DELETE', `/v1/artifacts/${viewId}`, undefined, ARTIFACT_GET_ACTION_ID_V1],
+      ['POST', '/v1/artifacts', report, ARTIFACT_GET_ACTION_ID_V1],
+      ['POST', REPORT_SNAPSHOT_RENDER_PATH_V1, { artifactId: reportId }, ARTIFACT_GET_ACTION_ID_V1],
+      ['GET', `/v1/artifacts/${viewId}`, undefined, 'artifact.list'],
+    ] as const) expect.soft(await verify(method, path, body, effect), `${effect} ${method} ${path}`).toBeNull();
   });
 
   // A remote assistant's OAuth grant is restricted. Its admitted Artifact create

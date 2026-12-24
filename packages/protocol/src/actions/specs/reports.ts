@@ -1,4 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema, REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../../reports/reportDigestActionV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
@@ -11,6 +12,8 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     safety: 'safe',
     requiredAuthority: 'account_automation',
     executionPlacement: 'machine',
+    // A Data View on the Board reads its own Artifact. Home admits no other kind for it.
+    executionChildEffects: [ARTIFACT_GET_ACTION_ID_V1],
     // The sheet's Send a test reaches the chosen Machine the way its schedule does.
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
     requesterAccountContentDemandForInput: () => true,
