@@ -819,6 +819,10 @@ A guest reached over SSH (a rented Hetzner or DigitalOcean server) gets its sign
 and its host key from `deriveHostedServerSshKeys`: the Home derives each from its own
 secret, a separate purpose and the managed Machine ID, and stores neither. The sign-in
 key stays valid on the server for the server's life, as the key a device makes does.
+Before its first Agent starts, such a server turns on Agent isolation from its own
+sign-in, naming its creation: the Home admits that only to the server itself and only
+while it has no controller. If the server can't be prepared for isolation, its Machine
+page says so and the Agent runs unprotected, as on a server a device makes.
 
 - **Transcript.** The terminal sends its installation facts with `POST /v1/auth/request`
   as `installationBindingCandidate`, tagged with HMAC-SHA256 under the out-of-band pairing

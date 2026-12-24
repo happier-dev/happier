@@ -1,3 +1,4 @@
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -236,6 +237,13 @@ export function readManagedOpaquePresetContent(row: Pick<StoredManagedMachine, '
     if (!isStoredOpaquePresetMachine(row)) throw new ManagedMachineError('request_conflict');
     const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
     return ManagedAdmissionPresetContentV1Schema.parse({ content, recipients });
+}
+
+/** How a computer made from a readable preset was set up; Home can't read a sealed one, whose keyholder decides instead. */
+export function readPlainPresetEnrollmentIdentity(row: Pick<StoredManagedMachine, 'presetId' | 'launch'>) {
+    if (!isStoredOpaquePresetMachine(row)) return undefined;
+    const content = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(row).content);
+    return content.data?.t === 'plain' ? content.data.v.enrollmentIdentity : undefined;
 }
 
 /** The row's active admitted action owns any private content override and its settlement. */

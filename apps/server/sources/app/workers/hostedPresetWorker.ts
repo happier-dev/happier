@@ -90,6 +90,7 @@ import {
     MachineProvisionerRenewResultV1Schema,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
@@ -1297,7 +1298,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             const { PLUGIN: plugin } = provider;
             // Legacy hosted aliases resolve through the bundled target. Retain its
             // canonical identity with the provider's qualified native result.
-            const normalized = { ...opened, launch: { ...launch, provider: {
+            // A rented server gets the same user and protections as one a person's device makes.
+            const normalized = { ...opened, ...(target.transport === 'ssh' ? { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } : {}), launch: { ...launch, provider: {
                 pluginId: plugin.manifest.id, localId: target.localId,
             } } };
             const normalizedContent = content.data.t === 'plain'

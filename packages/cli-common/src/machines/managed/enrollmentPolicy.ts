@@ -20,11 +20,9 @@ export async function applyManagedMachineEnrollmentPolicies({ machine, resumeCre
     dispatchProgress?: (action: ManagedEnrollmentPolicyRequest['actionId']) => void;
 }>): Promise<void> {
     const administrator = resolveManagedMachineEnrollmentAdminAccessV1(machine.enrollmentIdentity);
-    const policy = resolveManagedMachineEnrollmentAgentIsolationV1(machine.enrollmentIdentity);
-    if (!administrator && !policy) return;
-    if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('enrollment_retired');
-    const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
     if (administrator) {
+        if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('enrollment_retired');
+        const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
         const actionId = MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1;
         dispatchProgress?.(actionId);
         // Retry only initializes the original policy over None.
@@ -42,7 +40,19 @@ export async function applyManagedMachineEnrollmentPolicies({ machine, resumeCre
             throw new ManagedMachineControllerError('administrator_policy_unconfirmed');
         }
     }
+    await applyManagedMachineEnrollmentIsolationPolicy({ machine, dispatch, dispatchProgress });
+}
+
+/** The isolation half alone, for a computer that applies its own: its Home already recorded its administrator access. */
+export async function applyManagedMachineEnrollmentIsolationPolicy({ machine, dispatch, dispatchProgress }: Readonly<{
+    machine: Pick<ManagedMachineFullV1, 'homeId' | 'enrolledMachineId' | 'enrollmentIdentity'>;
+    dispatch: (request: ManagedEnrollmentIsolationRequest) => Promise<ActionExecuteResult>;
+    dispatchProgress?: (action: ManagedEnrollmentIsolationRequest['actionId']) => void;
+}>): Promise<void> {
+    const policy = resolveManagedMachineEnrollmentAgentIsolationV1(machine.enrollmentIdentity);
     if (!policy) return;
+    if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('enrollment_retired');
+    const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
     try {
         await applyManagedMachineEnrollmentIsolation({ target, policy, dispatch: async request => {
             dispatchProgress?.(request.actionId);

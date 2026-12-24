@@ -115,7 +115,7 @@ import { endsMachineProcessesActionV1 } from '@happier-dev/protocol/actions/spec
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/automationRunAdmissionService';
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
-import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, readPlainPresetEnrollmentIdentity, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
@@ -735,8 +735,9 @@ async function readManagedGuestContinuation(
         // The request principal owns Account/terminal provenance. The retained
         // marker scopes initialization; it never grants authority or child consent.
         const portablePresentUser = isNonMachinePresentUserSignIn(request);
-        // A computer its Home created has no controller, so its own sign-in runs that creation's setup.
-        const ownCreationSetup = isMachineCliSignIn(request) && request.authMachineId === body.machineId
+        // A computer its Home created has no controller, so its own sign-in finishes that creation.
+        const ownCreation = isMachineCliSignIn(request) && request.authMachineId === body.machineId;
+        const ownCreationSetup = ownCreation
             && (actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action);
         if ((!isolationCreation && !portablePresentUser && !ownCreationSetup) || !originalPrincipal || !('authentication' in originalPrincipal)
             || body.sessionActionOrigin || body.sessionActionSource || body.workflowActionOrigin || body.installationProof
@@ -752,7 +753,6 @@ async function readManagedGuestContinuation(
             const row = await requireCurrentManagedMachineInTx(tx, { homeId, managedId: retained.id, controller,
                 requestId: body.managedContinuation!.creationRequestId,
                 expectedIntentRevision: body.managedContinuation!.expectedIntentRevision }, { requestAuthority: 'creation' });
-            const enrollmentIdentity = projectManagedMachine(row).enrollmentIdentity;
             if (!controller && (portablePresentUser || ownCreationSetup)) {
                 const requestEnvelopeDigest = readManagedCreationSetup(row).requestEnvelopeDigest;
                 if (!requestEnvelopeDigest) throw new ManagedMachineError('request_conflict');
@@ -760,7 +760,9 @@ async function readManagedGuestContinuation(
                     custodianAccountId: originalPrincipal.accountId, requestId: body.managedContinuation!.creationRequestId, requestEnvelopeDigest })) return null;
                 return { requestEnvelopeDigest };
             }
-            if (!isolationCreation) throw new ManagedMachineError('permission_denied');
+            if (!isolationCreation || !controller && !ownCreation) throw new ManagedMachineError('permission_denied');
+            const enrollmentIdentity = projectManagedMachine(row).enrollmentIdentity
+                ?? (controller ? undefined : readPlainPresetEnrollmentIdentity(row));
             if (readManagedEnrollmentAccountId(row) !== originalPrincipal.accountId || row.enrolledMachineId !== body.machineId
                 || !hasBoundManagedLifecycle(row) || row.desired === 'delete'
                 || !resolveManagedMachineEnrollmentAgentIsolationV1(enrollmentIdentity)) throw new ManagedMachineError('request_conflict');

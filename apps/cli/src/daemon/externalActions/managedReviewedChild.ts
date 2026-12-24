@@ -10,6 +10,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -56,10 +57,12 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
       execute: input.execute });
   }
   // A computer its Home created has no controller to carry the review. Creating it was the consent: Home admitted
-  // this exact setup of that creation to the computer's own sign-in, and to no other terminal.
+  // this exact setup or Agent isolation of that creation to the computer's own sign-in, and to no other terminal.
   if (verified && binding && 'authentication' in binding && binding.authentication.kind === 'terminal'
     && binding.managedContinuation && !binding.managedContinuation.controller
-    && input.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && binding.actionId === input.actionId) {
+    && (input.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || input.actionId === MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1
+      || input.actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1)
+    && binding.actionId === input.actionId) {
     return invokeHostAdmittedSignedReviewedChildV1({ context,
       child: { actionId: input.actionId, role: input.actionId, input: normalizeStrictJsonValue(input.actionInput),
         inputDigest: computeActionInputApprovalDigestV1(input.actionId, input.actionInput) },

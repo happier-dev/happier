@@ -1,8 +1,9 @@
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ManagedMachineFullV1 } from '@happier-dev/protocol';
 import type { ActionOperationGetV2Request } from '@happier-dev/protocol/actions/operations/v1';
 import { ManagedMachineActionOutputSchemasV1, waitForMachineSetupOperationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
-import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan } from '@/api/externalActionExecutionAuthorization';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { applyManagedMachineEnrollmentIsolationPolicy, prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
+import { dispatchLocalManagedMachineAgentIsolation, dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan } from '@/api/externalActionExecutionAuthorization';
 import { openManagedMachineRead, readManagedMachineReads } from '@/machines/managed/readManagedMachine';
 
 type LocalSetupDispatch = Omit<Parameters<typeof dispatchLocalManagedMachineSetup>[0], 'input' | 'custodianAccountId'>;
@@ -25,8 +26,9 @@ export async function applyLocalManagedCreationSetup(input: LocalSetupDispatch &
 }
 
 /**
- * A computer its Home created has no controller to set it up, so it applies its own unfinished setup.
- * Creating it from the Preset was the consent, so naming that creation runs setup without asking again.
+ * A computer its Home created has no controller to set it up, so it finishes its own creation: a server first keeps its
+ * credentials from the Agent, then any unfinished setup runs.
+ * Creating it from the Preset was the consent, so naming that creation runs both without asking again.
  * The same request id joins the setup an earlier attempt started. Returns setup's failure, or null when it may start work.
  */
 export async function finishOwnCreationSetup(input: Pick<LocalSetupDispatch, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>
@@ -38,13 +40,22 @@ export async function finishOwnCreationSetup(input: Pick<LocalSetupDispatch, 'cr
   const read = (await readManagedMachineReads({ credentials, serverHttpBaseUrl, homeId, enrolledMachineId: machineId, signal }))[0];
   if (!read) return null;
   const machine = await openManagedMachineRead({ credentials, serverHttpBaseUrl, read, signal });
-  const state = machine.machineSetup?.state;
-  if (machine.controller || !state || state === 'succeeded' || state === 'skipped') return null;
+  if (machine.controller) return null;
   const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
     actionRequestId: input.requestId, serverIdentityId: homeId, signal };
-  const applied = await applyLocalManagedCreationSetup({ machine, context, credentials, serverHttpBaseUrl, isCurrent: input.isCurrent,
-    // Home admits each Run onto its computer under the Run's own id, a reused computer included.
-    managedContinuation: { managedId: machine.id, creationRequestId: input.requestId, expectedIntentRevision: machine.intentRevision } });
+  // Home admits each Run onto its computer under the Run's own id, a reused computer included.
+  const local = { context, credentials, serverHttpBaseUrl, isCurrent: input.isCurrent,
+    managedContinuation: { managedId: machine.id, creationRequestId: input.requestId, expectedIntentRevision: machine.intentRevision } };
+  try {
+    await applyManagedMachineEnrollmentIsolationPolicy({ machine, dispatch: request => dispatchLocalManagedMachineAgentIsolation({
+      ...local, ...request, homeId, custodianAccountId: machine.custodianAccountId }) });
+  } catch (error) {
+    signal.throwIfAborted();
+    return { ok: false, ...normalizeActionExecutorThrownError(error) };
+  }
+  const state = machine.machineSetup?.state;
+  if (!state || state === 'succeeded' || state === 'skipped') return null;
+  const applied = await applyLocalManagedCreationSetup({ machine, ...local });
   if (!applied.ok) return applied;
   const receipt = ManagedMachineActionOutputSchemasV1['machines.setup.apply'].parse(applied.result);
   return await waitForMachineSetupOperationV1(receipt.operationId, input.observeOperation);

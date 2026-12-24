@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -280,6 +281,8 @@ it.each(names)('makes a %s server for a Run, signs it in and uses it again for t
         expect(web.creates()).toBe(1);
         expect(ssh.steps).toHaveLength(connections);
         expect(await computers()).toHaveLength(1);
+        // What the computer reads to keep its credentials from the Agent, also when a later Run is the first to get that far.
+        expect((await computers())[0]!.launch).toMatchObject({ content: { v: { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } } });
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
 
