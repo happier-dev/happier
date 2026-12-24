@@ -55,9 +55,11 @@ async function readLatestTurnInputs(token: string, sessionId: string, { projecti
  * Whom a failed turn without a person's message worked for: a background Run, a Workflow step or a turn the
  * Agent started. The Session's process says it on the row that closes the turn; no name there is its own Account.
  */
-async function readFailedTurnRequester(credentials: StoredCredentials, sessionId: string, turn: SessionTurnV1,
+async function readFailedTurnRequester({ credentials, idOrPrefix: sessionId, canAdmitPendingInput }: SendParams, turn: SessionTurnV1,
   ownAccountId: string | null, readRequester: (input: SessionMessageV1) => Promise<ContinuedTurnRequester>): Promise<ContinuedTurnRequester> {
   const { token } = credentials;
+  const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
+  if (!session.ok) return { kind: 'unknown' };
   const { turnId, agentTurnId } = turn;
   const readRow = async (localId: string): Promise<SessionMessageV1 | null> => {
     const lookup = await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId });
@@ -71,8 +73,6 @@ async function readFailedTurnRequester(credentials: StoredCredentials, sessionId
     if (!row) continue;
     // Home keeps a receipt on every row a collaborator sent; the process's own row has none.
     if (row.inputAdmissionReceipt) return { kind: 'unknown' };
-    const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
-    if (!session.ok) return { kind: 'unknown' };
     const meta = readRecordProperty(openSessionMessageContent({ ...session, content: row.content }), 'meta');
     if (readRecordProperty(meta, 'runtimeTurnId') !== turnId) continue;
     const named = readRecordProperty(meta, 'actionRequestAttributionV1');
@@ -87,10 +87,13 @@ async function readFailedTurnRequester(credentials: StoredCredentials, sessionId
     }
     return accountId === ownAccountId ? { kind: 'owner' } : { kind: 'other', accountId, attribution };
   }
+  // The row lands before its Home shows the turn as failed. Until then the recovery's own check keeps waiting.
+  await canAdmitPendingInput?.({ rawSession: session.rawSession, metadata: null });
   return { kind: 'unknown' };
 }
 
-async function readContinuedTurnRequester(credentials: StoredCredentials, sessionId: string): Promise<ContinuedTurnRequester> {
+async function readContinuedTurnRequester(params: SendParams): Promise<ContinuedTurnRequester> {
+  const { credentials, idOrPrefix: sessionId } = params;
   const { token } = credentials;
   const ownAccountId = readAccountIdFromToken(token);
   const projection = await fetchSessionTurnsProjection({ token, sessionId });
@@ -118,7 +121,7 @@ async function readContinuedTurnRequester(credentials: StoredCredentials, sessio
   };
   // A finished Run or a Workflow step starts its turn as an event, not as anybody's message.
   const messages = (await readLatestTurnInputs(token, sessionId, { projection, turn })).filter(input => input.messageRole !== 'event' || input.inputAdmissionReceipt);
-  if (messages.length === 0) return await readFailedTurnRequester(credentials, sessionId, turn, ownAccountId, readRequester);
+  if (messages.length === 0) return await readFailedTurnRequester(params, turn, ownAccountId, readRequester);
   const [first, ...others] = await Promise.all(messages.map(readRequester));
   const samePerson = (other: ContinuedTurnRequester) => other.kind === first?.kind
     && (other.kind !== 'other' || first.kind !== 'other' || other.accountId === first.accountId);
@@ -132,7 +135,7 @@ async function readContinuedTurnRequester(credentials: StoredCredentials, sessio
  */
 export async function sendSessionContinuationMessage(params: SendParams & Readonly<{ localId: string }>): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, localId, credentials } = params;
-  const requester = await readContinuedTurnRequester(credentials, sessionId);
+  const requester = await readContinuedTurnRequester(params);
   if (requester.kind === 'owner') return await sendSessionMessage(params);
   if (requester.kind === 'unknown') {
     logger.infoFile('[ConnectedServices] Continuation not sent: the stopped turn has no single known requester', { sessionId });

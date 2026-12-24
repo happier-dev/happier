@@ -285,9 +285,13 @@ describe('continueSessionAfterUsageLimitReset', () => {
     await continueAfterSwitch(switched);
     expect(http.post).toHaveBeenCalledOnce();
   });
-  it.each([90, 150])('retains recovery until the same failed turn projects (observedAt=%s)', async observedAt => {
+  it.each([
+    { observedAt: 90, ownMessage: true }, { observedAt: 150, ownMessage: true },
+    // A background Run or a goal: only the row that closes the turn says whom it worked for, and it is late too.
+    { observedAt: 90, ownMessage: false },
+  ])('retains recovery until the same failed turn projects (observedAt=$observedAt, own message=$ownMessage)', async ({ observedAt, ownMessage }) => {
     const input = fixture({ latestTurnId: 'interrupted-turn', latestTurnStatus: 'in_progress',
-      latestTurnStatusObservedAt: observedAt, lastRuntimeIssue: null });
+      latestTurnStatusObservedAt: observedAt, lastRuntimeIssue: null }, ownMessage ? undefined : []);
     const classification: ConnectedServiceRuntimeFailureClassification = { kind: 'usage_limit', serviceId, groupId: 'pool', profileId: 'A',
       resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' };
     const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials });
@@ -313,9 +317,14 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(http.post).not.toHaveBeenCalled();
       expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'waiting' });
       const read = http.get.getMockImplementation()!;
-      http.get.mockImplementation(async (url: string) => url.includes(`/v2/sessions/${sessionId}`)
-        ? { status: 200, data: { session: { ...input.rawSession, latestTurnStatus: 'failed', latestTurnStatusObservedAt: 150, lastRuntimeIssue: issue } } }
-        : read(url));
+      http.get.mockImplementation(async (url: string) => {
+        if (url.includes(`/v2/sessions/${sessionId}/messages/by-local-id/`) && !ownMessage) {
+          return { status: 200, data: { message: createTurnFailureMarkerFixture('interrupted-turn') } };
+        }
+        return url.includes(`/v2/sessions/${sessionId}`)
+          ? { status: 200, data: { session: { ...input.rawSession, latestTurnStatus: 'failed', latestTurnStatusObservedAt: 150, lastRuntimeIssue: issue } } }
+          : read(url);
+      });
       await scheduler.wake({ sessionId, reason: 'manual' });
       await scheduler.wake({ sessionId, reason: 'manual' });
       expect(consumedIds.size).toBe(1);

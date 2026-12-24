@@ -385,6 +385,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // gains registry or PluginInvocationContext authority of its own.
   const requestAttributionByInputLocalId = new Map<string, ActionRequestAttributionV1>();
   const ownAccountId = params.opts.credentials ? readAccountIdFromToken(params.opts.credentials.token) : null;
+  /** Someone other than the Session's own Account this process may still work for, by name if it knows it. */
   let latestOtherPerson: ActionRequestAttributionV1 | null = null;
   // Names nobody and no message, so whoever reads it can't settle on a person.
   const withoutKnownPerson = (attribution: ActionRequestAttributionV1, turnId: string): ActionRequestAttributionV1 =>
@@ -932,6 +933,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const state = readTurnTranscriptState(message.turnId);
       if (consumeAdoptedSessionTurn(message.turnId, environment)) {
         state.adoptedReadyCapture = { turnId: message.turnId, snapshotScope: null };
+        // Only the crashed process knew who asked for this turn.
+        const serverId = params.session.getServerIdentityId();
+        if (serverId) latestOtherPerson ??= { requestRef: message.turnId, requester: null,
+          persona: { serverId, sessionId: params.session.sessionId }, origin: null };
       }
       delete state.failure;
       // A turn the Agent starts itself has no input; its admission says whom it goes on for.

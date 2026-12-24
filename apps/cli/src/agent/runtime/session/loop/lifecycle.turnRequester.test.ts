@@ -1,7 +1,8 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { createSessionHolderAdoptedTurnReader } from '@/subprocess/supervision/sessionHolder';
 import { createLifecycleParams } from './lifecycle.testkit';
 import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from './lifecycle';
 
@@ -11,11 +12,13 @@ const nobodyKnownIn = (turnId: string) => ({ ...guest, requestRef: turnId, reque
 const owner: ActionRequestAttributionV1 = { ...guest, requestRef: 'message-1', requester: { serverId: 'srv_turn_requester', accountId: 'owner' } };
 type Step = Readonly<{ turnId: string; inputs?: readonly (ActionRequestAttributionV1 | null)[]; goesOnFor?: ActionRequestAttributionV1 | null }>;
 
+afterEach(() => vi.unstubAllEnvs());
+
 /** Runs the turns, fails the last one, and answers what the row that closes it says about its person. */
 async function readFailedTurnRequester(steps: readonly Step[], requiresDurableTurnCompletionMarker: boolean): Promise<unknown> {
   const base = createLifecycleParams({ policyAgentId: 'codex' });
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
-  Object.assign(base.session, { requiresDurableTurnCompletionMarker });
+  Object.assign(base.session, { requiresDurableTurnCompletionMarker, getServerIdentityId: () => 'srv_turn_requester' });
   let emit: RuntimeTurnMessageHandler = () => {};
   let admission: Readonly<Record<string, unknown>> | null = null;
   let sequence = 0;
@@ -64,4 +67,18 @@ it.each([true, false])('records whom a failed turn worked for (closing row owned
   expect(await readFailedTurnRequester([guestRun, { turnId: 'agent-started' }], durable)).toEqual(nobodyKnownIn('agent-started'));
   // Two people in one turn have no single requester.
   expect(await readFailedTurnRequester([{ turnId: 'joined', inputs: [guest, null] }], durable)).toEqual(nobodyKnownIn('joined'));
+});
+
+it('does not claim a turn taken over from a crashed process for the Session\u2019s own Account', async () => {
+  const takeOver = (turnId: string) => {
+    vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', turnId);
+    createSessionHolderAdoptedTurnReader()();
+  };
+  takeOver('taken-over');
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }], true)).toEqual(nobodyKnownIn('taken-over'));
+  // What the Agent goes on with afterwards may still be the same person's; the next message is somebody's again.
+  takeOver('taken-over');
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'goes-on' }], true)).toEqual(nobodyKnownIn('goes-on'));
+  takeOver('taken-over');
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'own-message', inputs: [owner] }], true)).toEqual(owner);
 });
