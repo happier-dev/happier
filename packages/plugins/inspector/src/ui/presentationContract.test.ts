@@ -228,7 +228,7 @@ describe('Inspector public presentation contract', () => {
           action: 'plugins.reload',
           input: { pluginId: 'com.acme.review-assistant' },
         }));
-        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'plugins.list', input: {} }));
+        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'plugins.list', input: { projection: 'summary' } }));
       });
       const reloadRequests = executeAction.mock.calls
         .map(([request]) => request)
