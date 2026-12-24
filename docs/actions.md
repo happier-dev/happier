@@ -345,7 +345,8 @@ admitted Run and invocation without admitting the original principal again.
 A Run that another person's Session turn started keeps that signed start for one
 use: `readWorkflowRunRequesterStartV1` names who answers the Run's Asks, and the
 installation signs each Ask with it. The steps stay the Account's own work, so the
-start joins neither their context nor their request to Home.
+start joins neither their context nor their request to Home, and a machine setup
+step never continues from it.
 Ordinary origins still require the root request ID, and protected original
 envelopes retain exact digest, target and runtime-demand binding.
 A forwarded child keeps its receiving Machine's proof.

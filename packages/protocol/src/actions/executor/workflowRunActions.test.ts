@@ -1847,7 +1847,7 @@ definition:
     }
   });
 
-  it('retains the original Account grant only through the reviewed combined Run entry', async () => {
+  it.each(['the host', 'a Run another person\'s turn started'])('retains the original Account grant only through the reviewed combined Run entry, called by %s', async calledBy => {
     const parent = { actionId: 'machines.setup.apply' as const, input: { homeId: 'home', machineId: 'machine-a', targets: [
       { homeId: 'home', machineId: 'machine-a', desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct' as const, setup: {} }] },
     ] } };
@@ -1873,10 +1873,17 @@ definition:
       actionId: 'machines.setup.apply', requestId, requestEnvelopeDigest: 'd'.repeat(43),
       target: { kind: 'machine', machineId: 'machine-a' }, admittedMachineRole: 'manage',
     } };
+    const turnStart: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'turn', binding: { ...original.binding,
+      actionId: 'workflow.run.start', requestId: 'start', sessionActionSource: { machineId: 'machine-a', installationId: 'installed-machine' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'start' } } };
+    const actionCaller = calledBy === 'the host' ? { kind: 'host' as const } : { kind: 'workflowRun' as const, runId: 'calling-run',
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const,
+        externalActionExecutionAuthorization: turnStart } };
     const combined = { parent,
       start: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: authored } }),
       orchestrationTarget: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
-      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId,
+      context: { surface: 'ui', authority: 'present_user', actionCaller, actionRequestId: requestId,
         externalActionExecutionAuthorization: original, externalActionTarget: original.binding.target,
         callerPermissionMode: 'default', approvedActionReplay: { artifactId }, presentUserApproval: {
           artifactId, actionId: parent.actionId, requestId, decidingAccountId: 'account-1',

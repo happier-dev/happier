@@ -1439,7 +1439,7 @@ async function prepareOriginalAccountAction(
   if (input.installedWorkflow && installedCaller?.kind === 'workflowRun'
     && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin: {
       runId: installedCaller.runId, requestId: input.requestId, reviewedChild: installedCaller.authorization.reviewedChild } })
-    && installedCaller.authorization.externalActionExecutionAuthorization) {
+    && installedCaller.authorization.externalActionExecutionAuthorization && !readWorkflowRunRequesterStartV1(installedCaller.authorization)) {
     const { dispatchInstalledWorkflowNativeSetupAction } = await import('./installedWorkflowActionAuthorization');
     return await dispatchInstalledWorkflowNativeSetupAction(input);
   }

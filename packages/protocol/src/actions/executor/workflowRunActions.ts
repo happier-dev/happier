@@ -417,7 +417,8 @@ function currentControllerAuthorization(args: RunArgs, retainCombinedAccountRoot
     : { ok: true as const, effectiveMode: callerPermissionMode };
   if (!effective.ok) throw workflowError('run_access_denied');
   const accepted = args.context.actionCaller?.kind === 'workflowRun' ? args.context.actionCaller.authorization : undefined;
-  const original = accepted?.externalActionExecutionAuthorization ?? (args.context.externalActionCredential || retainCombinedAccountRoot
+  // The start of another person's turn is no parent: it never replaces the root this start was admitted with.
+  const original = (accepted && !readWorkflowRunRequesterStartV1(accepted) ? accepted.externalActionExecutionAuthorization : undefined) ?? (args.context.externalActionCredential || retainCombinedAccountRoot
     ? args.context.externalActionExecutionAuthorization : undefined);
   const reviewed = accepted?.reviewedChild ?? readHostAdmittedReviewedChildHttpProofV1(args.context);
   // Another person's turn keeps its signed start, so the Run's Asks can go to them.

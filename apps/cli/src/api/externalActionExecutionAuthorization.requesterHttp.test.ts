@@ -1094,7 +1094,18 @@ describe('requester HTTP authority on the existing external Action carrier', () 
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(['structured', 'legacy'] as const)('dispatches an installed Workflow with %s Account custody using only the publisher key and exact Account-mode read', async kind => {
+  /** The signed start another person's turn leaves in the owner's Run. */
+  const turnStart = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+    token: 'turn', binding: { serverIdentityId: 'srv_bob_home', accountId: 'bob', custodianAccountId: 'bob',
+      authentication: { kind: 'account', tokenEpoch: 9 }, actionId: 'workflow.run.start', requestId: 'start',
+      machineId: 'publisher', installationId: 'publisher-installation', target: { kind: 'machine', machineId: 'publisher' },
+      requestEnvelopeDigest: 'a'.repeat(43), sessionActionSource: { machineId: 'publisher', installationId: 'publisher-installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'start' } } });
+
+  it.each([
+    ['structured', 'its owner'], ['legacy', 'its owner'], ['structured', 'another person\'s turn'],
+  ] as const)('dispatches an installed Workflow with %s Account custody started by %s using only the publisher key and exact Account-mode read', async (kind, startedBy) => {
     const token = kind === 'structured' ? accountToken
       : `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({ sub: 'bob' })}.signature`;
     const actionId = 'machines.setup.apply';
@@ -1105,7 +1116,9 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     ] };
     const context = { surface: 'agent', authority: 'account_automation', actionRequestId: requestId,
       executionRunWorkflowRunId: 'run', actionCaller: { kind: 'workflowRun', runId: 'run',
-        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } satisfies ActionExecutorContext;
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+          // Setup continues a setup parent, and this start isn't one.
+          ...(startedBy === 'its owner' ? {} : { externalActionExecutionAuthorization: turnStart }) } } } satisfies ActionExecutorContext;
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       // No Machine inventory, receiver installation lookup or publisher key is needed at the source.
       expect(String(url)).toBe('https://home.test/v1/account/encryption');
@@ -1160,13 +1173,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       executionRunWorkflowRunId: runId, actionCaller: { kind: 'workflowRun', runId,
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
           // The turn answers the Run's Asks. Home admits the step as the Run owner's own work, so it isn't sent there.
-          ...(startedBy === 'its owner' ? {} : { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-            token: 'turn', binding: { serverIdentityId: 'srv_bob_home', accountId: 'bob', custodianAccountId: 'bob',
-              authentication: { kind: 'account', tokenEpoch: 9 }, actionId: 'workflow.run.start', requestId: 'start',
-              machineId: 'publisher', installationId: 'publisher-installation', target: { kind: 'machine', machineId: 'publisher' },
-              requestEnvelopeDigest: 'a'.repeat(43), sessionActionSource: { machineId: 'publisher', installationId: 'publisher-installation' },
-              sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
-                sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'start' } } }) }) } } } satisfies ActionExecutorContext;
+          ...(startedBy === 'its owner' ? {} : { externalActionExecutionAuthorization: turnStart }) } } } satisfies ActionExecutorContext;
     const credentials = { token, encryption: null };
     const authentication = { kind: 'terminal', tokenEpoch: 9 } as const;
     const requests: string[] = [];
