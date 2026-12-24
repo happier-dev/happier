@@ -104,7 +104,7 @@ export function resolveWorkflowProjectTargetMachineV1(project: WorkflowRunsOnTar
   const selected = project.sessionPlacement;
   if (selected?.kind !== 'machine' || selected.target.machineId === project.machineId) return project;
   const { workspaceRefId: _previousMachineWorkspace, ...intent } = project;
-  return { ...intent, machineId: selected.target.machineId };
+  return { ...intent, sessionPlacement: selected, machineId: selected.target.machineId };
 }
 
 /** A Machine Pool and the files its computer gets. The Pool picks a computer when the Run starts. */

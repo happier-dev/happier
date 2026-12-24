@@ -681,12 +681,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       storedContext,
     };
   };
+  /** A place on a named Machine. A Pool picks the Machine itself, so it never stands beside one. */
+  const machinePlace = (machineId: string, { sessionPlacement, ...folder }: NonNullable<WorkflowTriggerContextV1['workspace']>): WorkflowProjectTargetV1 =>
+    sessionPlacement?.kind === 'pool' ? refuse('source_unavailable')
+      : { machineId, ...folder, ...(sessionPlacement ? { sessionPlacement } : {}) };
   /** The saved place, or none where the set names neither a Machine, a cloud computer nor a Pool. */
   const savedProject = (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1): WorkflowRunsOnTargetV1 | undefined => {
     const [assignment] = row.assignments;
     if (row.assignments.length === 1 && assignment) {
       if (!context.workspace) refuse('source_unavailable');
-      return { machineId: assignment.machineId, ...context.workspace };
+      return machinePlace(assignment.machineId, context.workspace);
     }
     const placement = context.workspace?.sessionPlacement;
     if (assignment || !placement) return undefined;
@@ -1632,7 +1636,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (placements.length === 0 && row.targetType !== null) refuse('target_unavailable');
         if (placements.length > 0 && !value.context.workspace) refuse('source_unavailable');
         for (const placement of placements) {
-          await assertWrite(value.target, value.context, { machineId: placement.machineId, ...value.context.workspace! },
+          await assertWrite(value.target, value.context, machinePlace(placement.machineId, value.context.workspace!),
             caller, sessionId, false, true, admittedSession);
         }
         const cloudOnly = row.assignments.length === 0 ? savedProject(row, value.context) : undefined;
@@ -2270,9 +2274,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           // Converted predecessor rows can retain a plural placement census.
           // Their frozen Session address identifies an unchanged reviewed project.
           const conversation = current.target.kind === 'inline' ? current.target.definition.defaults.conversation : undefined;
-          if (conversation?.kind === 'existing_session' && current.context.workspace) reviewedProject = {
-            machineId: conversation.machineId, ...current.context.workspace,
-          };
+          if (conversation?.kind === 'existing_session' && current.context.workspace) reviewedProject =
+            machinePlace(conversation.machineId, current.context.workspace);
         }
       }
       // Cloud Growth schedules retain no Machine assignment. A disable-only
