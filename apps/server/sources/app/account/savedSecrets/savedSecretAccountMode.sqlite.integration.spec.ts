@@ -77,7 +77,7 @@ async function resealToOwner(
       content,
       randomBytes: tweetnacl.randomBytes,
     }),
-    ownerKeyEnvelope: { recipientAccountId: owner.id, ...envelope },
+    ownerKeyEnvelope: envelope,
   };
 }
 

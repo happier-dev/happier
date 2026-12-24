@@ -99,7 +99,8 @@ function createTx(params: Readonly<{ findResults: readonly unknown[] }>) {
 
 /** SQLite reads through the delegates and fences an Account with one row write. */
 function withDatabaseTables(tx: Tx): Tx {
-    return createPortableTransactionFixture({ $queryRawUnsafe: undefined, $executeRawUnsafe: async () => 1, ...tx }) as unknown as Tx;
+    const portable: object = { $queryRawUnsafe: undefined, $executeRawUnsafe: async () => 1 };
+    return createPortableTransactionFixture({ ...portable, ...tx }) as unknown as Tx;
 }
 
 describe("external Session historical import create-race settlement", () => {

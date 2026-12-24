@@ -1,3 +1,4 @@
+import type { ResourceDataKeyPurpose } from "@happier-dev/protocol/crypto/keyDerivation";
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Fastify } from '@/app/api/types';
 import { auth } from '@/app/auth/auth';
@@ -134,7 +135,7 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
     /** What the CLI holds after this Account signed in on a computer. */
     cliEncryption: Readonly<{ type: "dataKey"; publicKey: Uint8Array; machineKey: Uint8Array; contentRoot: Uint8Array }>;
     /** Open an envelope as this Account's device does; null for an envelope sealed to someone else. */
-    openDataKey: (envelope: Uint8Array, purpose: NonNullable<Parameters<typeof openEncryptedDataKeyEnvelopeV1>[0]["purpose"]>) => Promise<Uint8Array | null>;
+    openDataKey: (envelope: Uint8Array, purpose: ResourceDataKeyPurpose) => Promise<Uint8Array | null>;
 }>> {
     const recoverySecret = tweetnacl.randomBytes(32);
     const content = tweetnacl.box.keyPair();

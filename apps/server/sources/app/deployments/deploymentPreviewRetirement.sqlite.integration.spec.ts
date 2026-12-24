@@ -145,7 +145,7 @@ it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview 
 
 it('admits preview cleanup on the selected preset Pool controller in the Source transaction', async () => {
     const { owner, repository, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();
-    await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: nacl.sign.keyPair().publicKey } });
+    await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey) } });
     const poolId = crypto.randomUUID();
     await db.machinePool.create({ data: { id: poolId, accountId: owner.id, name: 'Preview pool',
         members: { create: { machineId: machine.id, priorityTier: 0 } } } });

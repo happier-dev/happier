@@ -27,7 +27,7 @@ describe('Team credential private display labels', () => {
         ] });
         const seal = (audience: { teamIds?: string[] }) => prepareCurrentE2eePrivateLabelForAccount(owner.id,
             { entity: 'team_credential_resource', field: 'displayName', id: 'resource-1' }, 'Build provider', audience);
-        const write = (label: unknown) => inTx(tx => prepareTeamCredentialResourceDisplayNameForWriteInTx({
+        const write = (label: Parameters<typeof prepareTeamCredentialResourceDisplayNameForWriteInTx>[0]['label']) => inTx(tx => prepareTeamCredentialResourceDisplayNameForWriteInTx({
             tx, ownerAccountId: owner.id, teamId: team.id, label,
         }));
         return { owner, member, team, seal, write };
