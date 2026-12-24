@@ -46,6 +46,7 @@ import {
 import { prepareCurrentAppShellMachineAction, readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
+import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { registerCurrentUiContextActionPort } from './currentUiContextActionRuntime';
 import { useCurrentUiContextCommandBridge } from './CurrentUiContextCommands';
@@ -186,12 +187,19 @@ function resolveListedAction(
     return resolved?.action === action ? resolved : null;
 }
 
+function readDeclaredActionSchemas(declaration: Pick<PluginActionContributionV2, 'inputSchema' | 'resultSchema'> | undefined): CurrentUiContextVoiceActionSchemas | null {
+    return declaration ? Object.freeze({ inputSchema: declaration.inputSchema ?? {},
+        ...(declaration.resultSchema === undefined ? {} : { outputSchema: declaration.resultSchema }) }) : null;
+}
+
 /**
  * Reads schemas for the exact listed occurrence: admitted Account declaration
  * or the existing projecting-Machine reader. The listing never carries them.
+ * It fills as plugins open, so an Action it doesn't have yet reads from the Account's own declaration.
  */
 async function readCurrentContributedActionSchemas(
     readProjection: () => PluginUiProjectionModel | null,
+    admission: PluginUiClientActionAdmissionSource | undefined,
     id: string,
     signal: AbortSignal | undefined,
     surface: PluginSurfaceActionInvocationSurface | 'allSurfaces',
@@ -200,7 +208,15 @@ async function readCurrentContributedActionSchemas(
     const identity = parseQualifiedPluginActionId(id);
     if (!identity) return null;
     const action = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
-    const resolved = action ? resolveListedAction(readProjection, action, surface) : null;
+    if (!action) {
+        const lifetime = admission?.read()?.accountLifetime;
+        if (!lifetime?.isCurrent()) return null;
+        const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(identity.pluginId);
+        if (signal?.aborted || !lifetime.isCurrent() || selected.kind !== 'available') return null;
+        return readDeclaredActionSchemas(selected.manifest.contributes.actions.find(({ id, surfaces }) => id === identity.localId
+            && (surface === 'allSurfaces' || surfaces.includes(surface))));
+    }
+    const resolved = resolveListedAction(readProjection, action, surface);
     if (!resolved) return null;
     if (resolved.kind === 'account') {
         const lifetime = resolved.accountRegistration.registration.accountLifetime;
@@ -210,8 +226,7 @@ async function readCurrentContributedActionSchemas(
         const declaration = resolved.action.accountActionDeclaration ?? (selected?.kind === 'available'
             && selected.custodyId === resolved.action.occurrenceId
             ? selected.manifest.contributes.actions.find(action => action.id === identity.localId) : undefined);
-        return declaration ? Object.freeze({ inputSchema: declaration.inputSchema ?? {},
-            ...(declaration.resultSchema === undefined ? {} : { outputSchema: declaration.resultSchema }) }) : null;
+        return readDeclaredActionSchemas(declaration);
     }
     const read = await machinePluginActionSchemasRead(resolved.origin.machineId, {
         serverId: resolved.origin.serverId,
@@ -703,7 +718,7 @@ export function createCurrentUiContextVoiceToolPort(
             listCurrentContributedActionDefinitions(input.readProjection, selection ?? input.invocationSurface ?? 'voice', exact)
         ),
         readCurrentContributedActionSchemas: (id: string, signal?: AbortSignal, selection?: 'allSurfaces') => (
-            readCurrentContributedActionSchemas(input.readProjection, id, signal, selection ?? input.invocationSurface ?? 'voice')
+            readCurrentContributedActionSchemas(input.readProjection, input.clientExecutableAdmission, id, signal, selection ?? input.invocationSurface ?? 'voice')
         ),
         invokeCurrentUiCommand,
         invokeAction,

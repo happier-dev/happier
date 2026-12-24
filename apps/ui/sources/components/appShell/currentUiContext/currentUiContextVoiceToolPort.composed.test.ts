@@ -1344,7 +1344,8 @@ describe('current UI context Voice tool port', () => {
         const authored = definePlugin({ id: 'acme.cold-schema', version: '1.0.0', displayName: 'Cold schema',
             actions: { read: { title: 'Read', surfaces: ['ui', 'voice'],
                 execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
-                inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null } } });
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null },
+            guide: { title: 'Guide', surfaces: ['agent', 'plugin'], inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null } } });
         const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
             activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }), accountLifetime: lifetime });
         const key = `${authored.manifest.id}/read`;
@@ -1356,6 +1357,17 @@ describe('current UI context Voice tool port', () => {
         try {
             expect(await port.readCurrentContributedActionSchemas?.(formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId: 'read' })))
                 .toMatchObject({ inputSchema: { type: 'object', additionalProperties: false } });
+            // Before anything of the plugin is open, the App lists none of its Actions. The Account still knows them.
+            const cold = createCurrentUiContextVoiceToolPort({ invocationSurface: 'ui', readProjection: () => EMPTY_PLUGIN_UI_PROJECTION,
+                readNavigationBinding: () => null,
+                clientExecutableAdmission: { read: () => ({ projection: null, platform: 'web', activation: { status: 'ready' }, accountLifetime: lifetime }), subscribe: () => () => {} },
+                reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } });
+            const readCold = (localId: string, surface?: 'allSurfaces') => cold.readCurrentContributedActionSchemas?.(
+                formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId }), undefined, surface);
+            for (const localId of ['read', 'guide']) expect(await readCold(localId, 'allSurfaces'))
+                .toMatchObject({ inputSchema: { type: 'object', additionalProperties: false } });
+            expect(await readCold('guide')).toBeNull();
+            expect(await readCold('missing', 'allSurfaces')).toBeNull();
         } finally { await installed.dispose(); await connection.dispose(); }
     });
 
