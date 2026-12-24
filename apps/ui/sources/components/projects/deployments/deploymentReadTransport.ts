@@ -50,6 +50,7 @@ import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/ma
 import type { DeploymentDatabaseSizeV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { deploymentLiveAddressDemand, resolveDeploymentLiveAddress } from './deploymentLiveAddressFacts';
 import { readDeploymentNativeServiceRoster } from './databasePresentation';
+import { deploymentReadIssue } from './deploymentPresentation';
 import { hasDeploymentManagedDataLink } from './deploymentRestore';
 import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
@@ -57,14 +58,15 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 
 const SHARED_ENVIRONMENT_FALLBACK_TITLE = 'Shared environment';
 
-function failure(code: string, retryable = false): Extract<DeploymentReadResultV1<never>, { ok: false }> {
+/** A Home nobody can reach right now may be asked again: the reader then keeps what the page already shows. */
+function failure(code: string, retryable = deploymentReadIssue(code) === 'homeUnreachable'): Extract<DeploymentReadResultV1<never>, { ok: false }> {
     return { ok: false, failure: { code, retryable } };
 }
 
 function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>, { ok: false }> {
     if (error instanceof HappyError) return { ok: false, failure: {
         code: error.code ?? 'deployment_read_failed',
-        retryable: error.canTryAgain,
+        retryable: error.canTryAgain || deploymentReadIssue(error.code) === 'homeUnreachable',
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }),

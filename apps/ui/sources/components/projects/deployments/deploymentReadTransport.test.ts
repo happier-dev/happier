@@ -109,8 +109,11 @@ describe('deployment scoped read transport', () => {
             expect(await read()).toMatchObject({ ok: false, failure: { code: 'deployment_conflict' } });
             expect(artifactRequests() - before).toBe(2);
             denied = true;
-            expect(await read()).toMatchObject({ ok: false, failure: { code: 'deployment_content_unavailable' } });
+            // Refused is final; a Home that cannot be reached may be asked again, so a page keeps what it shows.
+            expect(await read()).toMatchObject({ ok: false, failure: { code: 'deployment_content_unavailable', retryable: false } });
             expect(artifactRequests() - before).toBe(2);
+            homes.answer(serverId, path, { select: () => { throw Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }); } });
+            expect(await read()).toMatchObject({ ok: false, failure: { code: 'home_unreachable', retryable: true } });
         } finally { account.dispose(); }
     });
 
