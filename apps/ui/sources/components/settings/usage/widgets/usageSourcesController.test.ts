@@ -201,15 +201,15 @@ describe('Usage Sources consent controller', () => {
             expect(controller.getSnapshot().sources).toEqual([source, neighbor]);
             machineOffline = true;
             await controller.refresh();
-            expect(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' } });
+            expect(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE } });
             exactForbidden = true;
             await controller.refresh(source.sourceId);
-            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' },
+            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE },
                 error: { errorCode: RPC_ERROR_CODES.FORBIDDEN }, sources: [neighbor] });
 
             exactForbidden = false;
             await controller.refresh(source.sourceId);
-            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' }, error: null });
+            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }, error: null });
 
             exactForbidden = true;
             await controller.refresh(source.sourceId);
@@ -238,7 +238,7 @@ describe('Usage Sources consent controller', () => {
                 await controller.refresh();
                 // A failed whole-machine read keeps each source's last-known status; the machine carries the one error (R140).
                 expect.soft(controller.getSnapshot()).toMatchObject({ sources: [reading],
-                    pending: [], machineReadError: { errorCode: 'usage_source_unavailable' } });
+                    pending: [], machineReadError: { errorCode: 'unreachable' } });
                 expect(controller.getSnapshot().sources[0]?.root).toBe(admitted.root);
             }
             status = 200;

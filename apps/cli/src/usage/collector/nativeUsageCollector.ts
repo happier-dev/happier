@@ -185,12 +185,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         // Retirement may need a task that is itself waiting for this lock.
         if (retirements) await Promise.all(retirements);
     }
-    async function error(life: Lifetime, code: string) {
+    async function error(life: Lifetime, code: string, detail?: string) {
         if (!isActive(life)) return;
         await commit(next => {
             if (!isActive(life)) return false;
             const source = next.find(candidate => candidate.sourceId === life.sourceId)!;
             if (source.error === code) return false;
+            logger.warn('[USAGE] A source could not be read', { sourceId: life.sourceId, agent: source.agent.localId, code, detail });
             source.error = code;
             return true;
         });
@@ -577,7 +578,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             observedFiles = undefined;
             changes = undefined;
             if (!isActive(life)) return;
-            if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code); return; }
+            if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code, result.message); return; }
             const value = result.value;
             if (value.outcome === 'unchanged') {
                 if (source.error && !isNativeIngestError(source.error)) await commit(next => {
@@ -753,7 +754,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 life.dirty = true;
                 life.changedNativeSessions = undefined;
                 if (!(cause instanceof NativeUsageStateSaveError) && !life.unwrittenCheckpoint) {
-                    await error(life, 'accounting_read_failed');
+                    await error(life, 'accounting_read_failed', cause instanceof Error ? ('code' in cause ? String(cause.code) : cause.name) : undefined);
                     await settleImport(life);
                 }
             }

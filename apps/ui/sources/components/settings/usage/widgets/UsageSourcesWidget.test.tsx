@@ -98,7 +98,7 @@ it('retains source inventory but withdraws execution from machines with locked c
   // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
   publishMachineActivityForTest(machines);
   expect(projectUsageSourcesMachines(machines, machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
-    .toEqual([['ready', true, undefined], ['locked', null, true]]);
+    .toEqual([['ready', true, undefined], ['locked', null, 'machine.lockedReason.missingKey']]);
 });
 
 it('does not call a machine offline before its presence has arrived', () => {
@@ -189,6 +189,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   let current = initial;
   let discovery = initialDiscovery;
   let discoveryFails = false;
+  let discoveryFailureCode: string | undefined;
   let rootWriteFails = false;
   let stopRefusal: ActionExecuteFailure | null = null;
   let deleteRefusedAfterLocalStop = false;
@@ -208,7 +209,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
       assertCurrent: () => {},
       rpc: async (request) => {
         calls.push(request.actionId);
-        if (request.actionId === 'usage.sources.discover' && discoveryFails) throw new Error('machine unavailable');
+        if (request.actionId === 'usage.sources.discover' && discoveryFails) throw Object.assign(new Error('machine unavailable'), discoveryFailureCode ? { code: discoveryFailureCode } : {});
         if (request.actionId === 'usage.sources.discover' && discoveryHeld) await discoveryHeld;
         if (request.actionId === 'usage.sources.consent.set') {
           current = {
@@ -246,7 +247,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
     failRootWrite: (fails = true) => { rootWriteFails = fails; },
     setStopRefusal: (refusal: ActionExecuteFailure | null) => { stopRefusal = refusal; },
     refuseDeleteAfterLocalStop: () => { deleteRefusedAfterLocalStop = true; },
-    failDiscovery: (fails = true) => { discoveryFails = fails; },
+    failDiscovery: (fails = true, code?: string) => { discoveryFails = fails; discoveryFailureCode = code; },
     holdDiscovery: () => { discoveryHeld = new Promise<never>(() => {}); } };
 }
 
@@ -316,9 +317,9 @@ describe('Usage Sources body', () => {
       ['mac', [found, counted]], ['other', [other]],
     ]));
     const screen = await mount(boundary.executor, { agents: [], machines: [], sources: [] }, true);
-    // The Laptop's two Claude roots form one group; the counted one waits behind its Show all.
-    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.agent.claude.more.toggle')).toBeTruthy());
-    await screen.pressByTestIdAsync('sources.machine.mac.agent.claude.more.toggle');
+    // The Laptop's two Claude roots form one group; a single counted one is shown, never folded behind Show all (S3).
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.counted')).toBeTruthy());
+    expect(screen.findByTestId('sources.machine.mac.agent.claude.more.toggle')).toBeFalsy();
     const controls = [
       ['mac', 'claude-default', '~/.claude', 'MacBook Pro', ['add', 'options']],
       ['mac', 'counted', '~/work/.claude', 'MacBook Pro', ['counted', 'options']],
@@ -466,8 +467,7 @@ describe('Usage Sources body', () => {
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy());
     expect(Boolean(screen.findByTestId('sources.machine.mac.source.codex-runtime'))).toBe(false);
-    // Captured history stays listed, in its Agent's group behind Show all.
-    await screen.pressByTestIdAsync('sources.machine.mac.agent.codex.more.toggle');
+    // Captured history stays listed in its Agent's group.
     expect(screen.findByTestId('sources.machine.mac.source.codex-captured')).toBeTruthy();
     expect(Boolean(screen.findByTestId('sources.machine.mac.missing'))).toBe(false);
     await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
@@ -627,10 +627,23 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
     // One this device can't open says so and offers Retry: neither offline nor loading without end.
     await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
-      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online: null, locked: true }]} />);
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online: null, locked: 'This device has no key yet' }]} />);
     expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
     expect(screen.findByTestId('sources.happier.offline')).toBeFalsy();
     expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('This device has no key yet');
+  });
+  it.each([
+    ['MACHINE_ENCRYPTION_UNAVAILABLE', 'machine.lockedReason.missingKey'],
+    ['MACHINE_RPC_UNREACHABLE', 'errors.machineNotAnswering'],
+    ['MACHINE_READ_FAILED', 'usage.board.sources.machinesUnreadable'],
+  ] as const)('says why a Machine could not be read when a person can act on it (%s)', async (code, reason) => {
+    const boundary = machineBoundary();
+    boundary.failDiscovery(true, code);
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: `never-read-${code}`, name: 'Laptop', online: true }]} />);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t(reason));
   });
   it('discovers only resolved machines and hides inventory outside the resolved Agent scope', async () => {
     const codex: UsageSourceV1 = { ...found, sourceId: 'codex-default',

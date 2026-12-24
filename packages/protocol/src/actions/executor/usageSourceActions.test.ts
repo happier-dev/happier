@@ -113,6 +113,15 @@ describe('admitted Usage source transport', () => {
       expect(canRetainUsageReadFailure(errorCode)).toBe(false);
     });
 
+  it.each([['MACHINE_ENCRYPTION_UNAVAILABLE', 'MACHINE_ENCRYPTION_UNAVAILABLE'], ['MACHINE_RPC_UNREACHABLE', 'MACHINE_RPC_UNREACHABLE'],
+    [undefined, 'usage_source_unavailable']] as const)('says why a Machine read failed and lets its last list stand (%s)', async (code, errorCode) => {
+    const port = createUsageSourceActionPort({ serverId: 'home', assertCurrent: () => {},
+      rpc: async () => { throw code ? new RpcError('Machine read failed', code) : new Error('Machine read failed'); } });
+    expect(await port({ actionId: 'usage.sources.discover', input: { serverId: 'home', machineId: 'machine' } }, { surface: 'ui' }))
+      .toMatchObject({ ok: false, errorCode });
+    expect(canRetainUsageReadFailure(errorCode)).toBe(true);
+  });
+
   it('enforces the captured Home even when invocation context omits its optional Home field', async () => {
     const transport = { serverId: 'home', assertCurrent: () => {},
       rpc: async () => ({ sources: [{ ...source, serverId: 'other' }] }) };

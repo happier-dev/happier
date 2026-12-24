@@ -6,7 +6,6 @@ import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSo
 import { parseActionExecuteFailure } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import type { ActionExecutorContext, ActionExecuteFailure } from './types.js';
-import { canRetainUsageReadFailure } from '../../usage/projectUsageQueryDelivery.js';
 import { readRpcErrorCode } from '../../rpc/errors.js';
 import { AccountKvReadUnavailableError } from '../../crypto/accountKvCipher.js';
 
@@ -49,12 +48,10 @@ export function createUsageSourceActionPort(host: Readonly<{
     let raw: unknown;
     try { raw = await host.rpc(request, context); }
     catch (error) {
-      // Preserve an explicit authority withdrawal across the Machine boundary;
-      // an ordinary read outage still uses the incumbent unavailable marker.
+      // A read keeps the transport's own reason (locked, not answering, refused): the reader decides what it retains.
       const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
         && typeof error.code === 'string' ? error.code : undefined);
-      if (read && code && !canRetainUsageReadFailure(code)) return failure(code);
-      return failure(read ? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
+      return failure(read ? code ?? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
     }
     const refused = readActionFailureEnvelope(raw);
     if (refused) return refused;

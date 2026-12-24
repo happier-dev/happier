@@ -1077,6 +1077,10 @@ function isRetryableIsolationNotReady(error: unknown): error is Readonly<{ code:
     return isPluginError(error) && error.code === 'agent_isolation_unavailable' && error.retryable === true;
 }
 
+function isFilePermissionError(error: unknown): boolean {
+    return error instanceof Error && 'code' in error && (error.code === 'EACCES' || error.code === 'EPERM');
+}
+
 export type RetainExternalSessionsOperationCleanup = (cleanup: Readonly<{ dispose(): Promise<void> }>) => void;
 
 export type BoundedExternalSessionsOperationResult<T> =
@@ -1161,7 +1165,8 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
                 : ({ status: 'rejected' as const,
                     reason: error instanceof TypeError ? 'operation_type_error'
                         : error instanceof RangeError ? 'operation_range_error'
-                            : error instanceof SyntaxError ? 'operation_syntax_error' : 'operation_rejected' }),
+                            : error instanceof SyntaxError ? 'operation_syntax_error'
+                                : isFilePermissionError(error) ? 'operation_file_permission_denied' : 'operation_rejected' }),
         );
     try {
         const outcome = await Promise.race([
@@ -1227,7 +1232,10 @@ async function invokeBounded<T>(params: Readonly<{
         case 'rejected':
             return outcome.retryable
                 ? Object.freeze({ ok: false, code: 'unavailable', retryable: true, message: `external_sessions_${outcome.reason}` })
-                : agentError(outcome.reason);
+                // The one leaf fault a person can repair: this computer may not open the source's files.
+                : outcome.reason === 'operation_file_permission_denied'
+                    ? Object.freeze({ ok: false, code: 'not_authorized', retryable: false, message: `external_sessions_${outcome.reason}` })
+                    : agentError(outcome.reason);
         case 'retired':
             return unavailable();
         case 'cancelled':

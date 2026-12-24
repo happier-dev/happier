@@ -287,6 +287,12 @@ describe('bounded Agent External Sessions invocation', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'advanced', observations: [], nextCursor: 'next', coverage: { complete: true }, transcript: 'private text' } }),
         } });
         await expect(malformed.readAccounting!({ source, signal: new AbortController().signal })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+        // A folder this computer may not open is the one read fault a person can repair, so it keeps its own code.
+        const denied = createWrapper({ contribution: { ...contribution,
+            readAccounting: async () => { throw Object.assign(new Error("EACCES: permission denied, opendir '/private'"), { code: 'EACCES' }); } } });
+        const refused = await denied.readAccounting!({ source, signal: new AbortController().signal });
+        expect(refused).toMatchObject({ ok: false, code: 'not_authorized' });
+        expect(JSON.stringify(refused)).not.toContain('/private');
     });
 
     it('serves native log metadata without asking the provider to hydrate titles', async () => {

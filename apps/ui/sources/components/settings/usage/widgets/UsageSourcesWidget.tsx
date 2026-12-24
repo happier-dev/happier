@@ -29,8 +29,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveMachineAvailabilityReasonCopy, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import {
     useActiveServerAccountScope,
     useMachineField,
@@ -40,7 +40,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { useReportUsageBodySettled } from './usageBodyHeightMemory';
-import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -119,8 +119,8 @@ export type UsageSourcesMachine = Readonly<{
   name: string;
   /** `null`: not known yet (its presence has not arrived), which is never offline. */
   online: boolean | null;
-  /** This device can't open its content, so its sources can't be read whether it is online or not. */
-  locked?: true;
+  /** Why this device can't open its content: its sources can't be read whether it is online or not. */
+  locked?: string;
   homeDir?: string;
 }>;
 
@@ -132,7 +132,7 @@ export function projectUsageSourcesMachines(machines: readonly UsageSourcesInven
   return machines.map((machine): UsageSourcesMachine => {
     const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
     return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: getMachineDisplayName(machine, inventory),
-      ...(availability === 'locked' ? { locked: true as const } : {}),
+      ...(availability === 'locked' ? { locked: describeMachineLockedReason(machine) ?? t('usage.board.sources.machinesUnreadable') } : {}),
       ...(machine.metadata?.homeDir ? { homeDir: machine.metadata.homeDir } : {}) };
   })
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
@@ -195,7 +195,7 @@ export function UsageSourcesMachines(
     setStateProjection(previous => {
       const current = previous?.lifetime === props.lifetime && previous.key === projectionKey ? previous : null;
       const known = current?.states.get(machineId);
-      if (current && known?.state === report.state && known.consentable === report.consentable) return previous;
+      if (current && known?.state === report.state && known.consentable === report.consentable && known.reason === report.reason) return previous;
       const states = new Map(current?.states);
       states.set(machineId, report);
       return { lifetime: props.lifetime, key: projectionKey, states };
@@ -213,6 +213,9 @@ export function UsageSourcesMachines(
   // The server disclosure is said once for the page, beside the sources it governs.
   const consentable = online.some(machine => states?.get(machine.id)?.consentable === true);
   const unreadableCount = unreadable.length + locked.length;
+  // Machines that share one known reason say it; mixed or unknown reasons keep the general line.
+  const unreadableReasons = new Set([...locked.map(machine => machine.locked), ...unreadable.map(machine => states?.get(machine.id)?.reason)]);
+  const unreadableReason = (unreadableReasons.size === 1 ? [...unreadableReasons][0] : null) ?? t('usage.board.sources.machinesUnreadable');
   const commands = useCurrentUiContextLocalCommands(!props.compact && unreadableCount ? [{ key: 'retry',
     title: `${t('usage.board.sources.machinesUnreadable')}: ${t('common.retry')}`,
     invoke: async (_input, context) => {
@@ -299,7 +302,7 @@ export function UsageSourcesMachines(
           <SurfaceFreshnessLine
             testID={`${props.testID}.unreadableMachines`}
             tone="warning"
-            reason={`${t('projects.identity.machineCount', { count: unreadableCount })} · ${t('usage.board.sources.machinesUnreadable')}`}
+            reason={`${t('projects.identity.machineCount', { count: unreadableCount })} · ${unreadableReason}`}
             action={{ label: t('common.retry'), onPress: () => { void commands.invoke('retry'); } }}
           />
         ) : null}
@@ -312,7 +315,15 @@ export function UsageSourcesMachines(
 
 /** How a mounted machine reads in the grouped lines: its sources, or the one status it shares with others. */
 type UsageSourcesMachineState = 'content' | 'none' | 'looking' | 'unreadable';
-type UsageSourcesMachineReport = Readonly<{ state: UsageSourcesMachineState; consentable: boolean }>;
+type UsageSourcesMachineReport = Readonly<{ state: UsageSourcesMachineState; consentable: boolean;
+  /** Why it could not be read, when a person can act on it. */
+  reason?: string }>;
+
+/** A failed Machine read in the words other pages use for it; `undefined` for a fault nobody can act on. */
+function usageSourceMachineReadReason(errorCode: string | undefined): string | undefined {
+  if (errorCode === 'MACHINE_ENCRYPTION_UNAVAILABLE') return t('machine.lockedReason.missingKey');
+  return isMachineUnreachableFailureCode(errorCode) ? resolveMachineAvailabilityReasonCopy('machine_offline') ?? undefined : undefined;
+}
 
 /** The one status a source shows, decided once: what it is, what to say, and how loudly. */
 export type UsageSourceRowStatus = Readonly<{
@@ -514,8 +525,9 @@ const MachineSources = React.memo(function MachineSources(
   const consentable = state === 'content' && [...tracked, ...found].some(row => row.status.kind !== 'unsupported' && row.status.kind !== 'failed'
     || row.source.consent === 'enabled');
   const retry = controller?.discover;
-  React.useEffect(() => { props.onState(props.machineId, { state, consentable }, state === 'unreadable' ? retry : undefined); },
-    [props.onState, props.machineId, state, consentable, retry]);
+  const readReason = usageSourceMachineReadReason(snapshot.machineReadError?.errorCode);
+  React.useEffect(() => { props.onState(props.machineId, { state, consentable, ...(state === 'unreadable' && readReason ? { reason: readReason } : {}) },
+    state === 'unreadable' ? retry : undefined); }, [props.onState, props.machineId, state, consentable, readReason, retry]);
   React.useEffect(() => { if (state === 'content') measure(); }, [state, measure]);
   // A machine still being read holds a section's room (its header and the shared loading rows), so the page does not
   // move when its sources arrive (R138); a machine with nothing to show later joins its group's single line.
@@ -552,7 +564,7 @@ const MachineSources = React.memo(function MachineSources(
       {quotaAutomationWarning}
       {/* A failed re-read is the machine's, said once here; each source below keeps its own last-known status (R140). */}
       {snapshot.machineReadError ? (
-        <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={t('usage.board.sources.machineReadFailed')}
+        <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={[t('usage.board.sources.machineReadFailed'), readReason].filter(Boolean).join(' ')}
           action={{ label: t('common.retry'), onPress: () => { void retry?.(); }, testID: `${props.testID}.readFailed.retry` }} />
       ) : null}
       {actionFailure ? <>
@@ -665,7 +677,7 @@ const USAGE_SOURCE_GROUP_COUNTS = [
 
 /**
  * One Agent's roots on one machine (a fleet can hold dozens): the Agent once, one line that counts its roots by state,
- * the roots that need the person, and the rest behind Show all. A status every quiet root shares is said once, in the
+ * the roots that need the person, and the rest behind Show all when it hides more than one. A status every quiet root shares is said once, in the
  * summary, not under each root.
  */
 function UsageSourceAgentGroup(props: Readonly<{
@@ -682,6 +694,8 @@ function UsageSourceAgentGroup(props: Readonly<{
   const [open, setOpen] = React.useState(false);
   const actionable = props.rows.filter(row => USAGE_SOURCE_ACTIONABLE_KINDS.has(row.status.kind));
   const quiet = props.rows.filter(row => !USAGE_SOURCE_ACTIONABLE_KINDS.has(row.status.kind));
+  // One quiet root is a row, not a fold: Show all would take the same room to hide it.
+  const folds = quiet.length > 1;
   const quietLabels = new Set(quiet.map(row => row.status.label));
   const oneStatus = new Set(props.rows.map(row => row.status.kind)).size === 1 && quietLabels.size === 1;
   // The folded roots' uncounted records are said here; a root outside the fold says its own.
@@ -689,8 +703,8 @@ function UsageSourceAgentGroup(props: Readonly<{
     ...(oneStatus ? [quiet[0]!.status.label] : USAGE_SOURCE_GROUP_COUNTS.flatMap(([kind, key]) => {
       const count = props.rows.filter(row => row.status.kind === kind).length;
       return count ? [t(key, { count })] : [];
-    }))].filter(Boolean).join(' · '), quiet.reduce((total, row) => total + row.status.notCounted, 0));
-  const statusSaid = quietLabels.size === 1;
+    }))].filter(Boolean).join(' · '), folds ? quiet.reduce((total, row) => total + row.status.notCounted, 0) : 0);
+  const statusSaid = folds && quietLabels.size === 1;
   if (!props.visible) return null;
   return (
     <View testID={props.testID} style={styles.agentGroup}>
@@ -703,8 +717,8 @@ function UsageSourceAgentGroup(props: Readonly<{
         </View>
       </View>
       {actionable.map(row => props.renderRow(row, { statusSaid: false }))}
-      {open ? quiet.map(row => props.renderRow(row, { statusSaid })) : null}
-      {quiet.length > 0 ? <View style={styles.textEdge}>
+      {open || !folds ? quiet.map(row => props.renderRow(row, { statusSaid })) : null}
+      {folds ? <View style={styles.textEdge}>
         <UsageShowAllRows label={props.agent} total={props.rows.length} hidden={open ? 0 : quiet.length} expanded={open}
           onToggle={() => setOpen(value => !value)} testID={`${props.testID}.more`} />
       </View> : null}
