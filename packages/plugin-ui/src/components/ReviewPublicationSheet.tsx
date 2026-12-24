@@ -27,7 +27,7 @@ export type ReviewPublicationSheetProps = Readonly<{
     value: string;
     onChange: (value: string) => void;
   }>;
-  /** The forge's own summary editor (plain field or Markdown editor); the sheet names it "Summary". */
+  /** The forge's own summary editor (plain field or Markdown editor); the sheet names it "Summary". `null` while the plan posts none. */
   summary: ReactNode;
   /** The proposed findings the person can post or leave out. */
   proposals: readonly ReviewCommentProposalWithBodyV1[];
@@ -217,7 +217,8 @@ export function ReviewPublicationSheet(
           }}
         />
       </Field>
-      <Field label={text('happier.plugin-ui.reviewPublication.summary', 'Summary')}>{props.summary}</Field>
+      {props.summary === null ? null
+        : <Field label={text('happier.plugin-ui.reviewPublication.summary', 'Summary')}>{props.summary}</Field>}
       {props.notices}
       <ReviewPublicationFindings proposals={props.proposals} selectedIds={props.selectedIds}
         onSelectedIdsChange={props.onSelectedIdsChange} />

@@ -419,6 +419,10 @@ describe('the Publish step after its answer', () => {
     await act(async () => { await sheet.page.press(await sheet.page.getByRole('button', { name: 'Publish review' })); });
     await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' }))
       .resolves.toMatchObject({ state: { checked: false } });
+    // Where a review may go without a verdict, the summary returns with one.
+    if (await sheet.page.queryByRole('radio', { name: 'No verdict' }) !== undefined) {
+      await act(async () => { await sheet.invoke({ kind: 'setPublicationVerdict', verdict: 'comment' }); });
+    }
     await expect(sheet.page.getByRole('textbox', { name: 'Review summary' })).resolves.toMatchObject({ value: '' });
   });
 

@@ -502,6 +502,28 @@ describe('mounted GitLab Review publication controls', () => {
     await expect(detail.getByText('Write a summary to publish.')).resolves.toBeDefined();
   });
 
+  it('offers a summary only with an answer that posts it, and keeps what was typed', async () => {
+    const detail = await mountControl('merge-request');
+    const box = () => document.body.querySelector('textarea');
+    expect(box()).toBeNull();
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'Comment' })));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box()!, 'Two problems to fix.');
+      box()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'No verdict' })));
+    expect(box()).toBeNull();
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'Comment' })));
+    expect(box()?.value).toBe('Two problems to fix.');
+  });
+
+  it('says why GitLab could not be asked when nothing was published', async () => {
+    nextResult = { kind: 'rejected', reason: 'admission_failed', failure: { class: 'transient', code: 'gitlab-unavailable' } };
+    const detail = await mountControl('merge-request');
+    await act(async () => detail.controls.press('Publish 1 comment'));
+    await expect(detail.getByText('The provider could not be reached. Try again.')).resolves.toBeDefined();
+  });
+
   it('refuses a verdict from a moved Review and leaves comments-only enabled', async () => {
     const detail = await mountControl('merge-request', {
       input: { ...INPUT, admittedReview: { reviewId: 'selected-review', roundOrdinal: 1 } },

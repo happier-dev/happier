@@ -717,7 +717,8 @@ export async function publishGitlabMergeRequestReview(
     });
     const settlementFailure = await reportPublication(plan, claim, publication, context, current.dependencies.signal);
     const failure = positionFailure ?? settlementFailure;
-    return rejected('unsupported_anchor', { observed: current.row, ...(failure === null ? {} : { failure }) });
+    // A read GitLab did not answer says nothing about where the comment goes.
+    return rejected(positionFailure === undefined ? 'unsupported_anchor' : 'admission_failed', { observed: current.row, ...(failure === null ? {} : { failure }) });
   }
 
   // DiscussionNote is excluded from GitLab's Notes API. Discussions includes
@@ -1111,7 +1112,7 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
       options.preflight.dependencies.signal,
     );
     const failure = write?.failure ?? settlementFailure;
-    return rejected('unsupported_anchor', { observed: options.preflight.row, ...(failure === null ? {} : { failure }) });
+    return rejected(write === null ? 'unsupported_anchor' : 'admission_failed', { observed: options.preflight.row, ...(failure === null ? {} : { failure }) });
   }
   const sent = await sendJson(options.preflight, { url: write.url, method: 'POST', body: write.body });
   if (sent.kind === 'failed' && !gitlabWriteAnswerLost(sent)) {

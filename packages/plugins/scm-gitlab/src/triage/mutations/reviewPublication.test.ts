@@ -1154,7 +1154,7 @@ describe('GitLab single-comment publication Actions', () => {
     { title: 'refuses a first new-file line when the patch starts at zero', side: 'after', line: 1, evidence: 'zeroHeadStart', published: false },
     { title: 'refuses a line present only in an intervening mutable MR diff', side: 'after', line: 13, evidence: 'matching', published: false },
     { title: 'rejects a version response for different commits', side: 'after', line: 12, evidence: 'wrongHead', published: false },
-    { title: 'refuses when the matching MR diff version cannot be read', side: 'after', line: 12, evidence: 'refused', published: false },
+    { title: 'says GitLab refused the read when the matching MR diff version cannot be read', side: 'after', line: 12, evidence: 'refused', published: false },
     { title: 'refuses an older base line without reading a diff version', side: 'before', line: 11, evidence: 'matching', published: false },
   ] as const)('$title', async ({ side, line, evidence, published }) => {
     const capturedBase = 'd'.repeat(40);
@@ -1240,7 +1240,9 @@ describe('GitLab single-comment publication Actions', () => {
         new_line: line,
       });
     } else {
-      expect(result).toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
+      expect(result).toMatchObject(evidence === 'refused'
+        ? { kind: 'rejected', reason: 'admission_failed', failure: { class: 'permission' } }
+        : { kind: 'rejected', reason: 'unsupported_anchor' });
       expect(writes).toHaveLength(0);
     }
     const versionReads = transport.requests

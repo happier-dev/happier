@@ -12,7 +12,7 @@ import {
   type PluginActionExecution,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { describeTriageSourceFailureV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { describeTriageSourceFailureV1, TRIAGE_SOURCE_FAILURE_COPY_V1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { completeTriagePostMutationIfNeeded, useTriagePostMutationCompletion } from './postMutation.js';
 import { triageSourceWriteRanNothing } from './sourceWrites.js';
@@ -170,7 +170,9 @@ export function ReviewPublicationOutcome({ reading, requestedVerdict, forgeName,
       description={reload} />;
     case 'rejected': return <Banner tone="warning" title={reading.title ?? rejectionTitle(reading.reason, forgeName, text)}
       {...(reading.description !== undefined ? { description: reading.description }
-        : reading.failure !== undefined ? { description: failureText(reading.failure) } : {})} />;
+        // Nothing was sent, so advice to try again is safe here.
+        : reading.failure !== undefined ? { description: failureText(reading.failure)
+          || text(`plugins.triage.sourceSettings.failure.${reading.failure.class}`, TRIAGE_SOURCE_FAILURE_COPY_V1[reading.failure.class]) } : {})} />;
     case 'settled': {
       if (reading.unrecorded !== undefined) return <Banner tone="warning" {...reading.unrecorded} />;
       const { publication, failure, note } = reading;

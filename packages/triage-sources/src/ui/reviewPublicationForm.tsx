@@ -291,7 +291,8 @@ export function TriageReviewPublicationStep({
         blocked={blocked}
         onCancel={() => onOpenChange(false)}
         verdict={{ options: form.verdictOptions, value: form.verdict, onChange: form.draft.setVerdict }}
-        summary={<Form.TextField presentation="field" multiline minLines={2}
+        // Only a verdict posts a summary.
+        summary={form.verdict === 'none' ? null : <Form.TextField presentation="field" multiline minLines={2}
           label={text(`${KEY}.summary`, 'Review summary')} value={form.summary} onChange={form.setSummary} />}
         notices={<>
           <TriageReviewProposalReadState read={form.read} {...(form.draft.loadMore ? { onLoadMore: form.draft.loadMore } : {})} />
