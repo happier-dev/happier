@@ -311,14 +311,16 @@ describe('scoped Account workflow Artifact operations', () => {
             { activeHostedWebUi: true }))
                 .resolves.toMatchObject({ comment: { id: 'owner-reply' } });
             const comment = { artifactId, cloudDestination, shareId, commentId: 'guest-comment' };
-            // A Studio page from another person's computer shows the comments, but its press hides none without a yes.
+            // A Studio page from another person's computer reaches nothing of the Account, so nobody is asked either.
             const executeFromAnotherComputer = createPluginSurfaceActionDispatchHandler(studioMount);
-            await expect(executeFromAnotherComputer({ ...mountedReviewRequest, requestId: 'elsewhere-review-read' }, { activeMountedUi: true }))
-                .resolves.toMatchObject({ discussionId: 'review-discussion' });
-            await expect(executeFromAnotherComputer({ ...mountedReviewRequest, requestId: 'elsewhere-review-hide',
-                payload: { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } } }, { activeMountedUi: true }))
-                .resolves.toMatchObject({ code: 'approval_canceled' });
-            expect(asksToHide).toBe(1);
+            const beforeElsewhere = requests.length;
+            for (const payload of [mountedReviewRequest.payload,
+                { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } }]) {
+                await expect(executeFromAnotherComputer({ ...mountedReviewRequest, requestId: `elsewhere-${payload.action}`, payload }, { activeMountedUi: true }))
+                    .resolves.toMatchObject({ code: 'permission_denied' });
+            }
+            expect(requests).toHaveLength(beforeElsewhere);
+            expect(asksToHide).toBe(0);
             expect(moderated).toEqual([]);
             await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-hide',
                 payload: { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } } }, { activeMountedUi: true }))
