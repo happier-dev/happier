@@ -7,7 +7,7 @@ import { setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { createLocalConversationVoiceAdapter } from '@/voice/adapters/localConversation/localConversationAdapter';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
-import type { VoiceAdapterController, VoiceHostAuthoredContextScope } from '@/voice/session/types';
+import { readVoiceHostText, type VoiceAdapterController, type VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import * as formatters from './contextFormatters';
 import { voiceHooks } from './voiceHooks';
 import { buildRealtimeConversationTurnMeta } from '@/voice/transcript/VoiceTranscriptProjector';
@@ -41,7 +41,7 @@ it.each(['realtime', 'local'] as const)('announces each native request once per 
         toggle: async () => {}, interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {},
         getSnapshot: () => snapshot, subscribe: () => () => {}, resolveContextChannel: () => ({
             hostAuthoredContext: 'session_context', sendContextualUpdate: () => {},
-            sendTextMessage: text => { spoken.push(text); },
+            sendTextMessage: text => { spoken.push(readVoiceHostText(text).text); },
             ...(engineKind === 'local' ? { announceAssistantText: (text: string) => { spoken.push(text); } } : {}),
         }) }]);
     setVoiceSessionSnapshot(snapshot);
@@ -77,7 +77,7 @@ it.each(['happier.voice.xai/realtime-xai', 'happier.voice.openai/realtime-openai
         toggle: async () => {}, interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {},
         getSnapshot: () => snapshot, subscribe: () => () => {}, resolveContextChannel: () => ({
             hostAuthoredContext: 'session_context', sendContextualUpdate: text => { context.push(text); },
-            sendTextMessage: text => { spoken.push(text); },
+            sendTextMessage: text => { spoken.push(readVoiceHostText(text).text); },
         }) }]);
     setVoiceSessionSnapshot(snapshot);
     const codingUpdate: Message = { kind: 'agent-text', id: 'coding-update', localId: null, createdAt: 1,
@@ -135,7 +135,7 @@ it.each(['announcement', 'model_context'] as const)
         toggle: async () => {}, interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {},
         getSnapshot: () => snapshot, subscribe: () => () => {}, resolveContextChannel: () => ({
             hostAuthoredContext: 'session_context', sendContextualUpdate: () => {},
-            sendTextMessage: text => { spoken.push(text); },
+            sendTextMessage: text => { spoken.push(readVoiceHostText(text).text); },
             ...(delivery === 'announcement' ? { announceAssistantText: (text: string) => { spoken.push(text); } } : {}),
         }) }]);
     setVoiceSessionSnapshot(snapshot);
@@ -187,7 +187,7 @@ it.each(['off', 'local_conversation'])('does no context work for message/ready/r
         setMuted: async () => {}, sendContextUpdate: () => {}, getSnapshot: () => snapshot,
         subscribe: () => () => {}, resolveContextChannel: () => { channelReads++;
             return { hostAuthoredContext: contextScope, sendContextualUpdate: text => { delivered.push(text); },
-                sendTextMessage: text => { delivered.push(text); } }; } };
+                sendTextMessage: text => { delivered.push(readVoiceHostText(text).text); } }; } };
     registerVoiceAdapters([adapter]);
     setVoiceSessionSnapshot(snapshot);
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);

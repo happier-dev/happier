@@ -101,7 +101,7 @@ import {
 
 import { createNativeVoicePermissionInput, type NativeVoicePermissionInput } from './nativeVoicePermissionInput';
 import { isAbortError } from '@/sync/http/abortError';
-import type { VoiceHostTextNow } from '@/voice/session/types';
+import { readVoiceHostText, type VoiceHostTextNow } from '@/voice/session/types';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
@@ -1508,7 +1508,7 @@ export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: s
     if (admission) await waitForQuietMoment(admission);
     if (!admit()) return;
   }
-  const { text, continuesPersonTurn } = typeof update === 'string' ? { text: update, continuesPersonTurn: false } : update();
+  const { text, continuesPersonTurn } = readVoiceHostText(update);
   const userText = text.trim();
   if (!userText) return;
   await runVoiceTurnWithSendFailureHandling(resolvedSessionId, (signal) =>

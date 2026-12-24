@@ -20,6 +20,7 @@ import {
   type VoiceAdapterController,
   type VoiceHostAuthoredContextScope,
   type VoiceHostTextNow,
+  readVoiceHostText,
   type VoiceSessionSnapshot,
 } from '@/voice/session/types';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
@@ -2097,7 +2098,7 @@ export function createBundledRealtimeProviderRuntime(
     if (spokenObservation || !runtime!.isTurnQuiet(inputClosed) || projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking') return;
     for (let next = waitingHostText.shift(); next; next = waitingHostText.shift()) {
       if (next.admit?.() === false) continue;
-      const { text, continuesPersonTurn } = typeof next.text === 'string' ? { text: next.text, continuesPersonTurn: false } : next.text();
+      const { text, continuesPersonTurn } = readVoiceHostText(next.text);
       const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
       if (events.length === 0) continue;
       sendContextEvents(events, true, continuesPersonTurn);

@@ -3,7 +3,7 @@ import { voiceHooks } from './voiceHooks';
 import { buildVoiceBrief, type VoiceBriefSource } from './buildVoiceBrief';
 import { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } from '@/voice/session/voiceAdapterRegistry';
 import { setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
-import type { VoiceAdapterController, VoiceHostAuthoredContextScope } from '@/voice/session/types';
+import { readVoiceHostText, type VoiceAdapterController, type VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
@@ -31,7 +31,7 @@ describe('explicit Voice Brief delivery', () => {
         const adapter: VoiceAdapterController = { id: snapshot.adapterId, engineKind: 'realtime', start: async () => {}, stop: async () => {},
             toggle: async () => {}, interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {},
             getSnapshot: () => snapshot, subscribe: () => () => {}, resolveContextChannel: () => ({ hostAuthoredContext: scope,
-                sendContextualUpdate: (value) => { delivered.push(value); }, sendTextMessage: (message, context) => { text.push({ message, context }); } }) };
+                sendContextualUpdate: (value) => { delivered.push(value); }, sendTextMessage: (message, context) => { text.push({ message: readVoiceHostText(message).text, context }); } }) };
         registerVoiceAdapters([adapter]);
         setVoiceSessionSnapshot(snapshot);
         expect(voiceHooks.onBriefRequested('control', inbox)).toBe(false);

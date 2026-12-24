@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readVoiceHostText } from '@/voice/session/types';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -39,7 +40,7 @@ describe('voiceHooks debug diagnostics', () => {
       getSnapshot: () => snapshot,
       resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate: (text) => { delivered.push(text); },
-        sendTextMessage: (text) => { delivered.push(text); },
+        sendTextMessage: (text) => { delivered.push(readVoiceHostText(text).text); },
       }),
     }]);
     setVoiceSessionSnapshot(snapshot);

@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readVoiceHostText } from '@/voice/session/types';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { ExecutionRunTurnStreamStartRequestSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema, type ExecutionRunTurnStreamStartRequest } from '@happier-dev/protocol/execution/runs/index';
@@ -126,7 +127,7 @@ describe('voiceHooks sink routing', () => {
       resolveContextChannel: () => realtimeState.session ? {
         hostAuthoredContext: realtimeState.hostAuthoredContext,
         sendContextualUpdate: (update) => realtimeState.session?.sendContextualUpdate(update),
-        sendTextMessage: (text) => realtimeState.session?.sendTextMessage(text),
+        sendTextMessage: (text) => realtimeState.session?.sendTextMessage(readVoiceHostText(text).text),
       } : null,
       getSnapshot: () => ({
         adapterId: 'happier.voice.elevenlabs/realtime-elevenlabs', sessionId: 'realtime-s1',

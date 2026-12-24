@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readVoiceHostText } from '@/voice/session/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -166,7 +167,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
             if (admit?.() === false) return;
-            const { text, continuesPersonTurn } = typeof message === 'function' ? message() : { text: message, continuesPersonTurn: false };
+            const { text, continuesPersonTurn } = readVoiceHostText(message);
             heard.push({ text, continues: continuesPersonTurn });
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const ledger = createVoiceSpokenDecisionLedger();

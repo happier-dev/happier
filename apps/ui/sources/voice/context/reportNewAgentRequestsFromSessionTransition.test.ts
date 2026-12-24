@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { readVoiceHostText } from '@/voice/session/types';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -32,7 +33,7 @@ it('discloses a request only for its qualified Home without the active duplicate
       toggle: async () => {}, interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {},
       getSnapshot: () => snapshot,
       resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
-        sendContextualUpdate: (text) => received.push(text), sendTextMessage: (text) => received.push(text),
+        sendContextualUpdate: (text) => received.push(text), sendTextMessage: (text) => received.push(readVoiceHostText(text).text),
       }),
     },
   });

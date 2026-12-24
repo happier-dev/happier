@@ -57,6 +57,11 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
  */
 export type VoiceHostTextNow = () => Readonly<{ text: string; continuesPersonTurn: boolean }>;
 
+/** What to send for host words, read at the moment they go out. */
+export function readVoiceHostText(text: string | VoiceHostTextNow): ReturnType<VoiceHostTextNow> {
+  return typeof text === 'string' ? { text, continuesPersonTurn: false } : text();
+}
+
 export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
