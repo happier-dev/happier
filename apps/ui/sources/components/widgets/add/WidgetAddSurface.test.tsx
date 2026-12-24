@@ -513,7 +513,6 @@ describe('WidgetAddSurface', () => {
         installSessionActionFixture({ homes, storage, serverId, session: { id: 'B', pendingPermissionRequestCount: 1,
             pendingUserActionRequestCount: 0, active: true, activeAt: Date.now(),
             metadata: { path: '/repo', host: 'test', name: 'Fix settings modal remount' } } });
-        installSessionActionFixture({ homes, storage, serverId, session: { id: 'C', active: false } });
         const wire = async (id: string) => {
             const response: unknown = await (await homes.request(`https://picker.test/v2/sessions/${id}`)).json();
             if (!response || typeof response !== 'object' || !('session' in response)) throw new Error('Missing HTTP Session');
@@ -530,13 +529,11 @@ describe('WidgetAddSurface', () => {
         const { SecretBoxEncryption } = await import('@/sync/encryption/encryptor');
         const { encodeBase64 } = await import('@/encryption/base64');
         const cipher = new SecretBoxEncryption(new Uint8Array(32).fill(7));
-        const c = SessionCurrentProjectionRecordV1Schema.parse({ ...await wire('C'), encryptionMode: 'e2ee', metadata: encodeBase64((await cipher.encrypt([{}]))[0]!), viewer });
+        const c = SessionCurrentProjectionRecordV1Schema.parse({ ...await wire('B'), id: 'C', active: false, pendingPermissionRequestCount: 0, encryptionMode: 'e2ee', metadata: encodeBase64((await cipher.encrypt([{}]))[0]!), viewer });
         homes.answer(serverId, '/v2/sessions/B', { body: { session: b } });
         homes.answer(serverId, '/v2/sessions/C', { body: { session: c } });
-        // C must enter through the query hydrator, not an already-ready plain
-        // Session left in the cache by the plain HTTP producer helper above.
-        const { C: _seededPlainC, ...sessions } = storage.getState().sessions;
-        storage.setState({ sessions, sessionListRowsByServerId: {} });
+        // C only ever arrives through the query: this device never held a readable copy of it.
+        storage.setState({ sessionListRowsByServerId: {} });
         homes.answer(serverId, 'POST /v2/sessions/query', { body: createSessionListSourceFixture({ sessions: [b, c], hasNext: false, nextCursor: null,
             attentionHasNext: false, attentionNextCursor: null }) });
         const home = { serverId: connection.home.id, accountId: 'me', owner: { kind: 'home' as const } };
