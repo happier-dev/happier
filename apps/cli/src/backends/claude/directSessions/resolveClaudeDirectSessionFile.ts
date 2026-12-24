@@ -25,7 +25,7 @@ function resolvePreferredProjectId(source: DirectSessionsSource): string | null 
   return isSafePathSegment(raw) ? raw : null;
 }
 
-export function readRecordedClaudeDirectSessionSource(
+function readRecordedClaudeDirectSessionSource(
   binding: unknown,
   sessionId: string,
   metadataSessionId: unknown,
@@ -35,8 +35,28 @@ export function readRecordedClaudeDirectSessionSource(
   if (record.providerId !== undefined && record.providerId !== 'claude') return null;
   if ((record.remoteSessionId ?? metadataSessionId) !== sessionId) return null;
   const source = DirectSessionsSourceSchema.safeParse(record.source);
-  if (!source.success || source.data.kind !== 'claudeConfig' || !resolvePreferredProjectId(source.data)) return null;
+  if (!source.success || source.data.kind !== 'claudeConfig') return null;
+  if (source.data.projectId?.trim() && !resolvePreferredProjectId(source.data)) return null;
   return source.data;
+}
+
+/**
+ * Select the transcript evidence recorded for a conversation. A link that names its project wins, then the
+ * exact path Claude reported, then a link that only names the config directory (browse links record no project).
+ */
+export function readRecordedClaudeTranscript(
+  metadata: Record<string, unknown>,
+  sessionId: string,
+): Readonly<{ source: Extract<DirectSessionsSource, { kind: 'claudeConfig' }> | null; path: string | null }> {
+  const path = (metadata.claudeSessionId == null || metadata.claudeSessionId === sessionId)
+    && typeof metadata.claudeTranscriptPath === 'string' ? metadata.claudeTranscriptPath.trim() || null : null;
+  const linked = readRecordedClaudeDirectSessionSource(metadata.directSessionV1, sessionId, metadata.claudeSessionId);
+  if (linked && (!path || resolvePreferredProjectId(linked))) return { source: linked, path };
+  if (path) return { source: null, path };
+  return {
+    source: readRecordedClaudeDirectSessionSource(metadata.externalHistoryImportV1, sessionId, metadata.claudeSessionId),
+    path,
+  };
 }
 
 export async function resolveClaudeDirectSessionFile(params: Readonly<{
@@ -70,8 +90,8 @@ export async function resolveClaudeDirectSessionFile(params: Readonly<{
   if (preferredProjectId) {
     const resolved = await resolveInProject(preferredProjectId);
     if (resolved) return resolved;
+    if (params.lookup === 'recorded-project') return null;
   }
-  if (params.lookup === 'recorded-project') return null;
 
   let projectEntries: any[];
   try {

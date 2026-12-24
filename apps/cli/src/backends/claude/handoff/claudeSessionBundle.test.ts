@@ -113,6 +113,27 @@ describe('claude session handoff bundle', () => {
     });
   });
 
+  it.each(['directSessionV1', 'externalHistoryImportV1'] as const)('exports a moved session when %s records no project', async (binding) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-claude-handoff-export-moved-'));
+    const configDir = join(root, '.claude');
+    const transcriptDir = join(configDir, 'projects', resolveClaudeProjectId(root));
+    const transcriptPath = join(transcriptDir, 'moved-session.jsonl');
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(transcriptPath, '{"type":"user"}\n', 'utf8');
+
+    const result = await exportClaudeSessionBundle({
+      metadata: {
+        path: join(root, 'work', 'project'),
+        claudeSessionId: 'moved-session',
+        [binding]: { v: 1, providerId: 'claude', remoteSessionId: 'moved-session', source: { kind: 'claudeConfig', configDir } },
+      },
+      remoteSessionId: 'moved-session',
+      env: { HOME: root, USERPROFILE: root },
+    });
+
+    expect(result.transcriptFile?.filePath).toBe(transcriptPath);
+  });
+
   it('falls back to the fake Claude transcript log when no transcript path metadata is available', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-claude-handoff-export-fake-'));
     const transcriptPath = join(root, 'fake-claude.jsonl');

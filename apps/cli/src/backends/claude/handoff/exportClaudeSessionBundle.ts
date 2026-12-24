@@ -1,5 +1,5 @@
 import { access, stat } from 'node:fs/promises';
-import { readRecordedClaudeDirectSessionSource, resolveClaudeDirectSessionFile } from '../directSessions/resolveClaudeDirectSessionFile';
+import { readRecordedClaudeTranscript, resolveClaudeDirectSessionFile } from '../directSessions/resolveClaudeDirectSessionFile';
 import { resolveClaudeSessionTranscriptPath } from '../utils/claudeCheckSession';
 import { resolveConfiguredClaudeConfigDir } from '../utils/resolveConfiguredClaudeConfigDir';
 import type { ClaudeSessionBundle } from '../../../session/handoff/types';
@@ -19,7 +19,7 @@ async function resolveReadableTranscriptPath(params: Readonly<{
   env: NodeJS.ProcessEnv;
 }>): Promise<string> {
   const { metadata, remoteSessionId, env } = params;
-  const source = readRecordedClaudeDirectSessionSource(metadata.directSessionV1, remoteSessionId, metadata.claudeSessionId);
+  const { source } = readRecordedClaudeTranscript(metadata, remoteSessionId);
   if (source) {
     const direct = await resolveClaudeDirectSessionFile({ source, remoteSessionId, env, lookup: 'recorded-project' });
     if (direct) return direct.filePath;

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -40,6 +40,41 @@ it('resolves the linked native transcript after a different workspace is selecte
     await expect(resolveClaudeNativeSessionLogPath({ vendorResumeId: sessionId, metadata })).resolves.toBeNull();
   } finally {
     vi.unstubAllEnvs();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it.each(['directSessionV1', 'externalHistoryImportV1'] as const)('finds a moved session by its ID when %s records no project', async (binding) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-claude-moved-resume-'));
+  const configDir = join(root, 'claude');
+  const workspace = join(root, 'work', 'project');
+  const sessionId = 'moved-session';
+  const transcriptDir = getProjectPath(root, configDir);
+  const transcriptPath = join(transcriptDir, `${sessionId}.jsonl`);
+  const copyDir = join(configDir, 'projects', 'newer-copy');
+  const row = JSON.stringify({ type: 'user', uuid: 'first-message', sessionId, cwd: workspace }) + '\n';
+  const metadata = {
+    path: workspace,
+    claudeSessionId: sessionId,
+    [binding]: { v: 1, providerId: 'claude', remoteSessionId: sessionId, source: { kind: 'claudeConfig', configDir } },
+  };
+  try {
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(transcriptPath, row);
+    const nativePath = await realpath(transcriptPath);
+    await expect(resolveRecordedClaudeResumeTranscript({ sessionId, metadata, configDir })).resolves.toBe(nativePath);
+
+    // The exact path Claude reported stays authoritative over a search by session ID.
+    await mkdir(copyDir, { recursive: true });
+    await writeFile(join(copyDir, `${sessionId}.jsonl`), row);
+    await utimes(transcriptPath, 1, 1);
+    await expect(resolveRecordedClaudeResumeTranscript({
+      sessionId, metadata: { ...metadata, claudeTranscriptPath: transcriptPath }, configDir,
+    })).resolves.toBe(nativePath);
+
+    await rm(join(configDir, 'projects'), { force: true, recursive: true });
+    await expect(resolveRecordedClaudeResumeTranscript({ sessionId, metadata, configDir })).resolves.toBeNull();
+  } finally {
     await rm(root, { force: true, recursive: true });
   }
 });

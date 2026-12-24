@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
 import {
-  readRecordedClaudeDirectSessionSource,
+  readRecordedClaudeTranscript,
   resolveClaudeDirectSessionFile,
 } from '../directSessions/resolveClaudeDirectSessionFile';
 import { resolveClaudeSessionTranscriptPath } from './claudeCheckSession';
@@ -93,14 +93,11 @@ export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
   importedHandoffProjectId?: string;
 }>): Promise<string | null | undefined> {
   const { sessionId, metadata, configDir, importedHandoffProjectId } = input;
-  const linkedSource = readRecordedClaudeDirectSessionSource(metadata.directSessionV1, sessionId, metadata.claudeSessionId);
-  const recordedPath = (metadata.claudeSessionId == null || metadata.claudeSessionId === sessionId)
-    && typeof metadata.claudeTranscriptPath === 'string' ? metadata.claudeTranscriptPath.trim() : '';
-  const importedSource = recordedPath ? null : readRecordedClaudeDirectSessionSource(metadata.externalHistoryImportV1, sessionId, metadata.claudeSessionId);
+  const recorded = readRecordedClaudeTranscript(metadata, sessionId);
   // Target import owns the exact project until the handoff publishes the new binding.
   const source = importedHandoffProjectId !== undefined
     ? { kind: 'claudeConfig' as const, configDir, projectId: importedHandoffProjectId }
-    : linkedSource ?? importedSource;
+    : recorded.source;
   if (source) {
     const file = await resolveClaudeDirectSessionFile({ source, remoteSessionId: sessionId, lookup: 'recorded-project' });
     if (!file) return null;
@@ -108,9 +105,9 @@ export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
       sessionId, candidate: resolve(file.filePath), configDir, allowIncompleteTail: true,
     });
   }
-  if (!recordedPath) return undefined;
+  if (!recorded.path) return undefined;
   return await resolveProvenClaudeNativeTranscriptFile({
-    sessionId, candidate: recordedPath, configDir, allowIncompleteTail: true,
+    sessionId, candidate: recorded.path, configDir, allowIncompleteTail: true,
   });
 }
 
