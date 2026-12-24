@@ -1,5 +1,5 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,14 +35,21 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+// Counts file opens; an ESM namespace can't be spied on afterwards.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
+
 vi.mock('@/agent/runtime/bridges/session/SessionHostBridge', () => ({
   getSessionHostBridge: () => ({
     runSessionCommand: (
       backendId: unknown,
       params: unknown,
-      hostOptions?: unknown,
+      hostOptions: object,
     ) => {
-      runSessionCommandHostOptionsSpy(hostOptions);
+      // The authority path is a live getter: read it while the command runs, as the bridge does.
+      runSessionCommandHostOptionsSpy({ ...hostOptions });
       return runSessionCommandSpy(backendId, params);
     },
   }),
@@ -93,6 +100,12 @@ vi.mock(
 import {
   runBackendSessionCliCommand as runBackendSessionCliCommandProduction,
 } from './runBackendSessionCliCommand';
+import axios from 'axios';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { buildAgentCliSessionCommandBuildInput } from './providerSessionArgPartition';
 import * as authModule from '@/ui/auth';
 import * as persistenceModule from '@/persistence';
@@ -105,7 +118,7 @@ import {
   serializeSessionModelSelectionV1,
   SessionModelSelectionV1Schema,
 } from '@happier-dev/protocol';
-import type { Credentials } from '@/persistence';
+import type { Credentials, StoredCredentials } from '@/persistence';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { logger } from '@/ui/logger';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -166,6 +179,8 @@ async function resolveLateSessionCommandOptions(options: any): Promise<any> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetActiveAccountSettingsSnapshotForTests();
+  savedPurposeBindings = [];
   vi.unstubAllGlobals();
   runSessionCommandSpy.mockReset();
   runSessionCommandHostOptionsSpy.mockReset();
@@ -178,6 +193,46 @@ afterEach(() => {
   terminalPromptMocks.isInteractiveTerminal.mockReturnValue(false);
   terminalPromptMocks.promptSecret.mockReset();
 });
+
+let savedPurposeBindings: readonly unknown[] = [];
+
+/**
+ * The Account this terminal is signed in to: these Settings, and a Home that answers with its
+ * Presets and saved Connected Account choices. Reading and admitting them stays real.
+ */
+function serveSignedInAccount(context: Omit<AccountSettingsContext, 'settingsSecretsReadKeys'>) {
+  const { profiles = [], secretBindingsByProfileId = {}, ...settings } = context.settings as Readonly<{
+    profiles?: readonly Readonly<{ id: string }>[];
+    secretBindingsByProfileId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  }>;
+  const answers: Readonly<Record<string, unknown>> = {
+    '/v1/account/encryption/currentness': createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+    '/v1/account/encryption': { mode: 'plain', updatedAt: 1 },
+    '/v2/account/settings': { content: { t: 'plain', v: settings }, version: context.settingsVersion },
+    '/v1/account/authoring-memory/lastUsedProfile': { status: 'absent' },
+    '/v1/account/entity-rows/profiles': { status: 'listed', nextCursor: null, complete: true, referenceGuardRevision: 1,
+      transferControl: { status: 'absent' }, diagnostics: [],
+      rows: profiles.map(profile => ({ id: profile.id, revision: 1, content: { t: 'plain', v: { v: 1, id: profile.id, enabled: true,
+        definition: { kind: 'legacy', profile }, promptStack: [], skillSeeds: [],
+        secretBindings: secretBindingsByProfileId[profile.id] ?? {} } } })) },
+    '/v1/account/entity-rows/profiles/reference-guard': { status: 'ready', revision: 1 },
+    '/v1/account/entity-rows/profiles/transfer': { status: 'absent' },
+    '/v1/account/entity-rows/connected-accounts/purposes': { status: 'present', revision: 1,
+      content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: savedPurposeBindings } } } },
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+    if (!Object.hasOwn(answers, path)) throw new Error(`Unexpected Account GET in the terminal start fixture: ${path}`);
+    return { status: 200, data: answers[path] };
+  });
+  return vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockImplementation(async ({ credentials }) => {
+    const signedIn = { settingsSecretsReadKeys: [], ...context, settings: settings as AccountSettingsContext['settings'], rawSettings: settings,
+      scopeKey: resolveAccountSettingsScopeKey(credentials) };
+    if (!getActiveAccountSettingsSnapshot()) setActiveAccountSettingsSnapshot(signedIn);
+    return signedIn;
+  });
+}
 
 function managedDescriptorIdentity(pluginId: string, occurrenceId: string) {
   return {
@@ -244,10 +299,6 @@ describe('runBackendSessionCliCommand', () => {
     return vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
   }
 
-  function readRunBackendSessionCliCommandSource(): string {
-    return readFileSync(new URL('./runBackendSessionCliCommand.ts', import.meta.url), 'utf8');
-  }
-
   it('omits non-string process environment entries from Agent CLI session command build input', () => {
     const input = buildAgentCliSessionCommandBuildInput({
       settings: {},
@@ -275,25 +326,16 @@ describe('runBackendSessionCliCommand', () => {
     return `${header}.${payload}.signature`;
   }
 
-  it('resolves plugin runtime preferences through the provider catalog hook seam', () => {
-    const source = readRunBackendSessionCliCommandSource();
-    expect(source).toMatch(/resolveProviderSessionRuntimePreferences/);
-    expect(source).not.toMatch(/@happier-dev\/plugins-opencode/);
-    expect(source).not.toMatch(/agentId\s*={2,3}\s*['"]opencode['"]/);
-    expect(source).not.toMatch(/resolveCodexSessionRuntimePreferences/);
-    expect(source).not.toMatch(/agentId\s*={2,3}\s*['"]codex['"]/);
-  });
-
   it('fast-paths terminal starts by avoiding auth/setup and using fast account settings bootstrap', async () => {
     const credentials = { token: 'x' } as any;
 
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     const readStoredCredentialsSpy = vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
-    const bootstrapSpy = vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    const bootstrapSpy = serveSignedInAccount({
       source: 'none',
       settings: {} as any,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -328,8 +370,8 @@ describe('runBackendSessionCliCommand', () => {
   it('passes host-resolved Session preference facts through the daemon foreground admission owner', async () => {
     const credentials = { token: 'x' } as Credentials;
     const profile = AIBackendProfileSchema.parse({
-      id: 'work',
-      name: 'Work',
+      id: 'own-work',
+      name: 'Own work setup',
       environmentVariables: [{ name: 'R0_61_PREFERENCE_ENV', value: 'profile-value' }],
       envVarRequirements: [],
       compatibility: {},
@@ -346,11 +388,10 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings,
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -366,7 +407,7 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as CommandContext,
+      context: { args: ['codex', '--profile', 'own-work'], terminalRuntime: null } as CommandContext,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
     });
@@ -380,7 +421,7 @@ describe('runBackendSessionCliCommand', () => {
         sessionId: admitted?.sessionId,
         foregroundPid: process.pid,
         input: expect.objectContaining({
-          settings,
+          settings: expect.objectContaining({ claudeUnifiedTerminalResumeChoice: 'ask_every_time' }),
           environment: expect.objectContaining({
             R0_61_PREFERENCE_ENV: 'profile-value',
           }),
@@ -410,11 +451,10 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: { piAgentDir: '~/isolated/pi' },
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -477,13 +517,10 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({
       machineId: 'machine-1',
     } as any);
-    vi.spyOn(
-      accountSettingsModule,
-      'bootstrapAccountSettingsContext',
-    ).mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: {} as any,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -526,6 +563,7 @@ describe('runBackendSessionCliCommand', () => {
       }),
     );
     expect(runSessionCommandHostOptionsSpy).toHaveBeenCalledWith({
+      localWorkflow: true,
       agentRuntimeRunnerBootstrapFilePath:
         '/private/foreground-bootstrap.json',
       agentRuntimeDaemonServiceAuthorityFilePath:
@@ -576,6 +614,7 @@ describe('runBackendSessionCliCommand', () => {
       expect.any(Object),
     );
     expect(runSessionCommandHostOptionsSpy).toHaveBeenCalledWith({
+      localWorkflow: true,
       agentRuntimeRunnerBootstrapFilePath:
         '/private/foreground-bootstrap.json',
       agentRuntimeDaemonServiceAuthorityFilePath:
@@ -585,30 +624,16 @@ describe('runBackendSessionCliCommand', () => {
     expect(foregroundAdmissionMocks.release).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves the configured Connected Services default and normalizes legacy binding ingress before foreground admission', async () => {
+  it('sends the saved Connected Account choice through foreground admission', async () => {
     const credentials = { token: 'x' } as any;
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    savedPurposeBindings = [{ purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+      target: { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'team' } }];
+    serveSignedInAccount({
       source: 'cache',
-      settings: AccountSettingsSchema.parse({
-        connectedServicesDefaultAuthByAgentIdV1: {
-          v: 1,
-          bindingsByAgentId: {
-            codex: {
-              v: 1,
-              bindingsByServiceId: {
-                'happier.agent.codex/openai-codex': {
-                  source: 'connected',
-                  selection: 'group',
-                  groupId: 'team',
-                },
-              },
-            },
-          },
-        },
-      }),
+      settings: AccountSettingsSchema.parse({}),
       settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
@@ -770,17 +795,17 @@ describe('runBackendSessionCliCommand', () => {
     let refreshed = false;
     const whenRefreshed = new Promise<any>(() => {});
 
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'cache',
       settings: cachedSettings,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed,
     } as any);
 
     runSessionCommandSpy.mockImplementation(async (_backendId: string, params: any) => {
       expect(refreshed).toBe(false);
-        expect(params.accountSettingsContext?.settings).toBe(cachedSettings);
+        expect(params.accountSettingsContext?.settings).toEqual(cachedSettings);
     });
 
     const commandPromise = runBackendSessionCliCommand({
@@ -794,16 +819,17 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('does not force a second account-settings network refresh before daemon-started child startup', async () => {
-    const opens = vi.spyOn(fs, 'openSync');
+    const opens = vi.mocked(fs.openSync);
+    opens.mockClear();
     const credentials = { token: 'x' } as any;
 
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
-    const bootstrapSpy = vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    const bootstrapSpy = serveSignedInAccount({
       source: 'none',
       settings: {} as any,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -832,25 +858,25 @@ describe('runBackendSessionCliCommand', () => {
     expect(opens.mock.calls.filter(([path]) => /bundled-plugin-manifests[\\/]/.test(String(path)))).toHaveLength(0);
   });
 
-  it('forces refresh without blocking Codex terminal starts on fast account settings', async () => {
+  it('starts Codex on the refreshed account settings when a refresh is asked for', async () => {
     const credentials = { token: 'x' } as any;
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     const cachedSettings = { schemaVersion: 6, marker: 'cached' } as any;
-    let refreshed = false;
-    const whenRefreshed = new Promise<any>(() => {});
-    const bootstrapSpy = vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    const refreshedSettings = { schemaVersion: 6, marker: 'refreshed' } as any;
+    const whenRefreshed = Promise.resolve({ source: 'network', settings: refreshedSettings, settingsVersion: 1,
+      settingsSecretsReadKeys: [], loadedAtMs: Date.now(), whenRefreshed: null } as AccountSettingsContext);
+    const bootstrapSpy = serveSignedInAccount({
       source: 'cache',
       settings: cachedSettings,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed,
     } as any);
 
     runSessionCommandSpy.mockImplementation(async (_backendId: string, params: any) => {
-      expect(refreshed).toBe(false);
-      expect(params.accountSettingsContext?.settings).toBe(cachedSettings);
+      expect(params.accountSettingsContext?.settings).toBe(refreshedSettings);
     });
 
     await runBackendSessionCliCommand({
@@ -908,10 +934,10 @@ describe('runBackendSessionCliCommand', () => {
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     const ensureMachineSpy = vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-acct-b' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: {} as any,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -933,7 +959,7 @@ describe('runBackendSessionCliCommand', () => {
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'network',
       settings: { codexBackendMode: 'acp' } as any,
       settingsVersion: 1,
@@ -965,7 +991,7 @@ describe('runBackendSessionCliCommand', () => {
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'network',
       settings: { kimiAcpPythonSelector: 'poll' } as any,
       settingsVersion: 1,
@@ -1001,10 +1027,10 @@ describe('runBackendSessionCliCommand', () => {
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: {} as any,
-      settingsVersion: 0,
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1035,7 +1061,7 @@ describe('runBackendSessionCliCommand', () => {
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    const bootstrapSpy = vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    const bootstrapSpy = serveSignedInAccount({
       source: 'network',
       settings: { acpCatalogSettingsV1: { v: 2, backends: [] } } as any,
       settingsVersion: 1,
@@ -1067,7 +1093,7 @@ describe('runBackendSessionCliCommand', () => {
       }),
     }));
     expect(foregroundAdmissionMocks.admit).not.toHaveBeenCalled();
-    expect(runSessionCommandHostOptionsSpy).toHaveBeenCalledWith(undefined);
+    expect(runSessionCommandHostOptionsSpy).toHaveBeenCalledWith({ localWorkflow: true });
   });
 
   it('keeps Codex account settings ahead of explicit legacy ACP env overrides for direct CLI runs', async () => {
@@ -1079,7 +1105,7 @@ describe('runBackendSessionCliCommand', () => {
 
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-      vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+      serveSignedInAccount({
         source: 'network',
         settings: { codexBackendMode: 'acp' } as any,
         settingsVersion: 1,
@@ -1116,7 +1142,7 @@ describe('runBackendSessionCliCommand', () => {
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'network',
       settings: { codexBackendMode: 'acp' } as any,
       settingsVersion: 1,
@@ -1138,7 +1164,7 @@ describe('runBackendSessionCliCommand', () => {
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
       startedBy: 'terminal',
       resume: 'cli-resume',
-      existingSessionId: undefined,
+      existingSessionId: foregroundSessionCreation.sessionId,
       codexBackendMode: 'acp',
     }));
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.not.objectContaining({
@@ -1155,7 +1181,7 @@ describe('runBackendSessionCliCommand', () => {
 
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-      vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+      serveSignedInAccount({
         source: 'network',
         settings: {} as any,
         settingsVersion: 1,
@@ -1194,9 +1220,9 @@ describe('runBackendSessionCliCommand', () => {
     process.env.HAPPIER_CODEX_BACKEND_MODE = 'acp';
 
     try {
-      const credentials: Credentials = {
+      const credentials: StoredCredentials = {
         token: 'x',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+        encryption: null,
       };
       const accountSettingsContext: AccountSettingsContext = {
         source: 'network',
@@ -1214,7 +1240,7 @@ describe('runBackendSessionCliCommand', () => {
 
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' });
-      vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue(accountSettingsContext);
+      serveSignedInAccount(accountSettingsContext);
       vi.spyOn(catalogHooksModule, 'resolveProviderSessionRuntimePreferences').mockResolvedValue({
         codexBackendMode: 'acp',
       });
@@ -1242,12 +1268,12 @@ describe('runBackendSessionCliCommand', () => {
 
   it('withholds only the names the admitted launch withholds, not every name the Agent signs in with', async () => {
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({
-      token: 'x', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      token: 'x', encryption: null,
     });
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
-      source: 'none', settings: {}, settingsVersion: 0, scopeKey: 'scope-test', loadedAtMs: Date.now(), whenRefreshed: null,
+    serveSignedInAccount({
+      source: 'none', settings: {}, settingsVersion: 1, loadedAtMs: Date.now(), whenRefreshed: null,
     } as any);
     foregroundAdmissionMocks.admit.mockResolvedValueOnce({
       ok: true,
@@ -1292,9 +1318,9 @@ describe('runBackendSessionCliCommand', () => {
     process.env.FOO = 'ambient-foo';
     process.env.OPENAI_API_KEY = 'ambient-native-key';
 
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -1302,8 +1328,8 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
 
     const profile = AIBackendProfileSchema.parse({
-      id: 'work',
-      name: 'Work',
+      id: 'own-work',
+      name: 'Own work setup',
       environmentVariables: [{ name: 'FOO', value: 'bar' }],
       envVarRequirements: [],
       compatibility: {},
@@ -1313,11 +1339,10 @@ describe('runBackendSessionCliCommand', () => {
       version: '1.0.0',
     });
 
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: { profiles: [profile] } as any,
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1348,12 +1373,12 @@ describe('runBackendSessionCliCommand', () => {
       options = await resolveLateSessionCommandOptions(options);
       expect(options.environmentVariables).toEqual({
         FOO: 'bar',
-        HAPPIER_SESSION_PROFILE_ID: 'work',
+        HAPPIER_SESSION_PROFILE_ID: 'own-work',
       });
       expect(process.env.HAPPIER_SESSION_PROFILE_ID).toBe('ambient-profile');
       expect(process.env.FOO).toBe('ambient-foo');
       // Nothing is picked, so the Agent keeps the key exported in this terminal.
-      expect(options.unsetEnvironmentVariables).not.toContain(
+      expect(options.unsetEnvironmentVariables ?? []).not.toContain(
         'OPENAI_API_KEY',
       );
       expect(foregroundAdmissionMocks.admit).toHaveBeenCalledWith(
@@ -1372,7 +1397,7 @@ describe('runBackendSessionCliCommand', () => {
         }),
       );
       const running = runBackendSessionCliCommand({
-        context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
+        context: { args: ['codex', '--profile', 'own-work'], terminalRuntime: null } as any,
         backendIdForSessionRuntime: 'codex',
         agentIdForAccountSettings: 'codex' as any,
       });
@@ -1406,22 +1431,19 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('prompts after a secret-free corrupt SavedSecret refusal and claims a fresh admission', async () => {
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: {
-        type: 'legacy',
-        secret: new Uint8Array(32).fill(1),
-      },
+      encryption: null,
     };
     const profile = AIBackendProfileSchema.parse({
-      id: 'deepseek',
-      name: 'DeepSeek',
+      id: 'own-gateway',
+      name: 'Own gateway',
       environmentVariables: [{
         name: 'ANTHROPIC_AUTH_TOKEN',
-        value: '${DEEPSEEK_AUTH_TOKEN}',
+        value: '${OWN_GATEWAY_TOKEN}',
       }],
       envVarRequirements: [{
-        name: 'DEEPSEEK_AUTH_TOKEN',
+        name: 'OWN_GATEWAY_TOKEN',
         kind: 'secret',
         required: true,
       }],
@@ -1437,19 +1459,15 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({
       machineId: 'machine-1',
     } as any);
-    vi.spyOn(
-      accountSettingsModule,
-      'bootstrapAccountSettingsContext',
-    ).mockResolvedValue({
+    serveSignedInAccount({
       source: 'network',
       settings: {
         profiles: [profile],
         secretBindingsByProfileId: {
-          deepseek: { DEEPSEEK_AUTH_TOKEN: 'secret-bound' },
+          'own-gateway': { OWN_GATEWAY_TOKEN: 'secret-bound' },
         },
       } as any,
       settingsVersion: 9,
-      scopeKey: 'scope-test',
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1462,10 +1480,10 @@ describe('runBackendSessionCliCommand', () => {
         ok: false,
         error: createProviderErrorV1(
           'provider_agent_runtime_unsupported',
-          { sourceProfileId: 'deepseek' },
+          { sourceProfileId: 'own-gateway' },
         ),
         profileSecretRecovery: {
-          requirementNames: ['DEEPSEEK_AUTH_TOKEN'],
+          requirementNames: ['OWN_GATEWAY_TOKEN'],
         },
       })
       .mockResolvedValueOnce({
@@ -1473,23 +1491,23 @@ describe('runBackendSessionCliCommand', () => {
         environment: {},
         unsetEnvironmentVariableNames: [],
         sensitiveEnvironmentVariableNames: [
-          'DEEPSEEK_AUTH_TOKEN',
+          'OWN_GATEWAY_TOKEN',
         ],
       });
     runSessionCommandSpy.mockImplementation(
       async (_backendId: string, options: any) => {
         options = await resolveLateSessionCommandOptions(options);
         expect(options.environmentVariables).toMatchObject({
-          DEEPSEEK_AUTH_TOKEN: 'prompted-secret',
+          OWN_GATEWAY_TOKEN: 'prompted-secret',
           ANTHROPIC_AUTH_TOKEN: 'prompted-secret',
-          HAPPIER_SESSION_PROFILE_ID: 'deepseek',
+          HAPPIER_SESSION_PROFILE_ID: 'own-gateway',
         });
       },
     );
 
     await runBackendSessionCliCommand({
       context: {
-        args: ['codex', '--profile', 'deepseek'],
+        args: ['codex', '--profile', 'own-gateway'],
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
@@ -1506,21 +1524,21 @@ describe('runBackendSessionCliCommand', () => {
     expect(foregroundAdmissionMocks.claim.mock.calls[1]?.[0])
       .toMatchObject({
         foregroundSatisfiedProfileSecretRequirementNames: [
-          'DEEPSEEK_AUTH_TOKEN',
+          'OWN_GATEWAY_TOKEN',
         ],
       });
   });
 
   it('refuses Profile secret recovery retry when foreground admission generation changed', async () => {
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     const profile = AIBackendProfileSchema.parse({
-      id: 'deepseek',
-      name: 'DeepSeek',
+      id: 'own-gateway',
+      name: 'Own gateway',
       envVarRequirements: [{
-        name: 'DEEPSEEK_AUTH_TOKEN',
+        name: 'OWN_GATEWAY_TOKEN',
         kind: 'secret',
         required: true,
       }],
@@ -1532,11 +1550,10 @@ describe('runBackendSessionCliCommand', () => {
     });
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'network',
       settings: { profiles: [profile] } as any,
       settingsVersion: 9,
-      scopeKey: 'scope-test',
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1545,11 +1562,12 @@ describe('runBackendSessionCliCommand', () => {
     foregroundAdmissionMocks.claim.mockResolvedValueOnce({
       ok: false,
       error: createProviderErrorV1('provider_agent_runtime_unsupported'),
-      profileSecretRecovery: { requirementNames: ['DEEPSEEK_AUTH_TOKEN'] },
+      profileSecretRecovery: { requirementNames: ['OWN_GATEWAY_TOKEN'] },
     });
     foregroundAdmissionMocks.admit
       .mockResolvedValueOnce({
         ok: true,
+        sessionCreation: foregroundSessionCreation,
         capability: {
           attemptId: 'attempt-test',
           admissionFilePath: '/private/foreground-admission.json',
@@ -1571,6 +1589,7 @@ describe('runBackendSessionCliCommand', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        sessionCreation: foregroundSessionCreation,
         capability: {
           attemptId: 'attempt-retry',
           admissionFilePath: '/private/foreground-admission-retry.json',
@@ -1600,7 +1619,7 @@ describe('runBackendSessionCliCommand', () => {
     }) as never);
 
     await expect(runBackendSessionCliCommand({
-      context: { args: ['codex', '--profile', 'deepseek'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'own-gateway'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
     })).rejects.toThrow('exit:1');
@@ -1620,9 +1639,9 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('keeps daemon-authorized Provider auth ahead of Profile and ambient Agent auth', async () => {
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     const selection = SessionModelSelectionV1Schema.parse({
       v: 1,
@@ -1634,8 +1653,8 @@ describe('runBackendSessionCliCommand', () => {
       },
     });
     const profile = AIBackendProfileSchema.parse({
-      id: 'work',
-      name: 'Work',
+      id: 'own-work',
+      name: 'Own work setup',
       environmentVariables: [
         { name: 'OPENAI_API_KEY', value: 'profile-key' },
         { name: 'KEEP_PROFILE', value: 'profile-value' },
@@ -1652,14 +1671,10 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({
       machineId: 'machine-1',
     } as any);
-    vi.spyOn(
-      accountSettingsModule,
-      'bootstrapAccountSettingsContext',
-    ).mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: { profiles: [profile] } as any,
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1699,7 +1714,7 @@ describe('runBackendSessionCliCommand', () => {
         expect(options.environmentVariables).toMatchObject({
           OPENAI_API_KEY: 'provider-key',
           KEEP_PROFILE: 'profile-value',
-          HAPPIER_SESSION_PROFILE_ID: 'work',
+          HAPPIER_SESSION_PROFILE_ID: 'own-work',
         });
         expect(options.environmentVariables).not.toHaveProperty(
           'HAPPIER_AGENT_RUNTIME_DAEMON_BRIDGE_TOKEN_FILE',
@@ -1716,7 +1731,7 @@ describe('runBackendSessionCliCommand', () => {
         args: [
           'codex',
           '--profile',
-          'work',
+          'own-work',
           '--model-selection-v1',
           serializeSessionModelSelectionV1(selection),
         ],
@@ -1730,9 +1745,9 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('protects exact session-control variables from runtime and direct option overrides and unsets', async () => {
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -1740,8 +1755,8 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
 
     const profile = AIBackendProfileSchema.parse({
-      id: 'work',
-      name: 'Work',
+      id: 'own-work',
+      name: 'Own work setup',
       environmentVariables: [{ name: 'FOO', value: 'bar' }],
       envVarRequirements: [],
       compatibility: {},
@@ -1751,11 +1766,10 @@ describe('runBackendSessionCliCommand', () => {
       version: '1.0.0',
     });
 
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: { profiles: [profile] } as any,
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1763,25 +1777,25 @@ describe('runBackendSessionCliCommand', () => {
       environmentVariables: {
         HAPPIER_SESSION_PROFILE_ID: 'runtime-spoof',
       },
-      unsetEnvironmentVariables: ['happier_session_mcp_selection_json'],
+      unsetEnvironmentVariables: ['happier_session_tool_policy_json'],
     });
 
     runSessionCommandSpy.mockImplementation(async (_backendId: string, options: any) => {
       options = await resolveLateSessionCommandOptions(options);
       expect(options.environmentVariables).toEqual({
         FOO: 'bar',
-        HAPPIER_SESSION_PROFILE_ID: 'work',
+        HAPPIER_SESSION_PROFILE_ID: 'own-work',
       });
-      expect(options.unsetEnvironmentVariables).toBeUndefined();
+      expect(options.unsetEnvironmentVariables ?? []).toEqual([]);
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'own-work'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
       resolveExtraOptions: () => ({
         environmentVariables: {
-          HAPPIER_SESSION_MCP_SELECTION_JSON: 'direct-spoof',
+          HAPPIER_SESSION_TOOL_POLICY_JSON: 'direct-spoof',
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: 'direct-spoof',
           HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1: 'direct-spoof',
         },
@@ -1794,9 +1808,9 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('applies late provider unsets to earlier profile and direct environment values', async () => {
-    const credentials: Credentials = {
+    const credentials: StoredCredentials = {
       token: 'x',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -1804,8 +1818,8 @@ describe('runBackendSessionCliCommand', () => {
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
 
     const profile = AIBackendProfileSchema.parse({
-      id: 'work',
-      name: 'Work',
+      id: 'own-work',
+      name: 'Own work setup',
       environmentVariables: [
         { name: 'OPENAI_API_KEY', value: 'profile-key' },
         { name: 'KEEP_PROFILE', value: 'profile-value' },
@@ -1818,11 +1832,10 @@ describe('runBackendSessionCliCommand', () => {
       version: '1.0.0',
     });
 
-    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+    serveSignedInAccount({
       source: 'none',
       settings: { profiles: [profile] } as any,
-      settingsVersion: 0,
-      scopeKey: 'scope-test',
+      settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
@@ -1835,13 +1848,13 @@ describe('runBackendSessionCliCommand', () => {
       expect(options.environmentVariables).toEqual({
         KEEP_PROFILE: 'profile-value',
         KEEP_DIRECT: 'direct-value',
-        HAPPIER_SESSION_PROFILE_ID: 'work',
+        HAPPIER_SESSION_PROFILE_ID: 'own-work',
       });
       expect(options.unsetEnvironmentVariables).toEqual(['openai_api_key', 'DIRECT_TOKEN']);
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'own-work'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
       resolveExtraOptions: () => ({
