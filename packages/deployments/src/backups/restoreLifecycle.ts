@@ -699,7 +699,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         // PostgreSQL 16 lets a non-superuser create a database for an owner only
         // after it can SET ROLE to that owner. The grant runs one way: the native
         // actor may act as the restricted owner, and the owner gains nothing.
-        await roleCommand(`CREATE ROLE ${identifier(role)} LOGIN PASSWORD ${literal(password)} NOSUPERUSER NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ${identifier(role)} TO CURRENT_USER;`);
+        // The owner belongs to no other role. It inherits because PostgreSQL 15 otherwise
+        // refuses it the public schema of its own database, and with it the whole import.
+        await roleCommand(`CREATE ROLE ${identifier(role)} LOGIN PASSWORD ${literal(password)} NOSUPERUSER INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ${identifier(role)} TO CURRENT_USER;`);
         try {
             completed(await execute(service(destination, ['createdb', '--maintenance-db=postgres', '--template=template0',
                 `--owner=${role}`, '--', destination.stagingDatabase])));
