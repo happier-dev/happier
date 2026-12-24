@@ -383,7 +383,9 @@ describe('managed Machine detail', () => {
         const provider = { pluginId: 'custom.provisioner', localId: 'native' };
         // The Team owner's controller stays private to the member: it is not in the member's machine list.
         const controller = { machineId: 'owner-controller', installationId: 'installation' };
-        const launch = { provider, schemaVersion: 1, name: 'Team container', choices: {} };
+        const launch = { provider, schemaVersion: 1, name: 'Team container', choices: {}, credentials: [{
+            purpose: { consumer: provider, purpose: 'native-compute' },
+            account: { service: { pluginId: 'custom.provisioner', localId: 'cloud' }, accountId: 'owner-account' } }] };
         const machine: ManagedMachineFullV1 = { id: 'member-created', homeId, custodianAccountId: 'owner', enrollmentAccountId: requester,
             launch, controller, allocation: 'bound', creationState: 'active', enrolledMachineId: 'member-guest',
             observation: { observedAt: 1, availability: 'present', power: 'running' },
@@ -416,6 +418,13 @@ describe('managed Machine detail', () => {
             if (!deletable) { expect(remove).toBeNull(); return; }
             expect(remove).not.toBeNull();
             expect(remove?.props.disabled).not.toBe(true);
+            // What belongs to the owner is said to be someone else's, never offline or missing: the member can't see either.
+            const page = screen.getTextContent();
+            expect(page).toContain(t('managedMachines.controller.othersMachine'));
+            expect(page).toContain(t('managedMachines.controller.othersMachineDetail'));
+            expect(page).toContain(t('managedMachines.controller.othersSetting'));
+            expect(page).toContain(t('managedMachines.receipt.othersAccount'));
+            expect(page).not.toContain(t('managedMachines.controller.requiredUnnamed'));
             await act(async () => { remove?.props.onPress(); });
             await flushHookEffects({ cycles: 30 });
             // Delete opens the same dependency review and confirmation the owner gets.

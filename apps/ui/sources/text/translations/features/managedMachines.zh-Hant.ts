@@ -317,6 +317,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             account: "帳號",
             newCloudComputer: "新的雲端電腦",
             paidBy: "付費方",
+            othersAccount: "他人的帳號",
             paidByAccount: ({ provider }: { provider: string }) => `${provider} 帳號`,
             paidByIncludedHours: "Happier 方案內含的時數",
             joins: "加入",
@@ -363,6 +364,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledMovable: ({ controller }: { controller: string }) => `${controller} 上重新安裝了 Happier，因此它不再管理這台機器。選擇「移動…」，即可從那裡或另一台機器管理它。`,
             reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安裝了 Happier，因此它無法再管理這台機器。請自行在 ${controller} 上刪除它，然後在這裡封存。`,
             unmanaged: "沒有裝置管理這台機器時，無法變更此項。",
+            othersMachine: "他人的機器",
+            othersMachineDetail: "它沒有與你共用，因此你看不到它是否上線。",
+            othersSetting: "只有管理這台機器的人才能變更此項。",
         },
         creation: {
             setup: "設定",

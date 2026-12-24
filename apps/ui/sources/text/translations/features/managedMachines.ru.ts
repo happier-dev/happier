@@ -317,6 +317,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             account: "Учётная запись",
             newCloudComputer: "Новый облачный компьютер",
             paidBy: "Оплата",
+            othersAccount: "Учётная запись другого человека",
             paidByAccount: ({ provider }: { provider: string }) => `Учётная запись ${provider}`,
             paidByIncludedHours: "Включённые часы плана Happier",
             joins: "Присоединяется к",
@@ -363,6 +364,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не управляет этой машиной. Выберите «Перенести…», чтобы управлять ею оттуда или с другой машины.`,
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не может управлять этой машиной. Удалите её на ${controller} сами, а затем архивируйте здесь.`,
             unmanaged: "Это нельзя изменить, пока машиной ничто не управляет.",
+            othersMachine: "Машина другого человека",
+            othersMachineDetail: "К ней нет общего доступа для тебя, поэтому не видно, в сети ли она.",
+            othersSetting: "Это может изменить только тот, кто управляет этой машиной.",
         },
         creation: {
             setup: "Настроить",

@@ -94,6 +94,8 @@ export type ManagedConfigurationReceiptInput = Readonly<{
     nativeLifetimePresented?: boolean;
     /** Current target-Home names, resolved by the canonical privacy-aware Account presenter. */
     credentialPresentations?: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
+    /** Someone else made the choices, so an account this person can't look up is that person's, not a missing one. */
+    othersAccounts?: boolean;
     /** The reviewed creation identity: who Happier runs as there and its administrator access. */
     enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
     /**
@@ -180,7 +182,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
         // One account is simply "Account"; several are told apart by the purpose each one serves.
         rows.push({ id, label: credentials.length === 1 ? t('managedMachines.receipt.account')
             : `${buildQualifiedPluginContributionKey(credential.purpose.consumer)} · ${credential.purpose.purpose}`,
-            value: account.primaryLabel });
+            value: input.othersAccounts && account.targetMissing ? t('managedMachines.receipt.othersAccount') : account.primaryLabel });
     }
     if (input.created && !input.absent && (input.includedHours || billingLocation === 'cloud' && input.providerTitle)) {
         rows.push({ id: 'paid-by', label: t('managedMachines.receipt.paidBy'), value: input.includedHours

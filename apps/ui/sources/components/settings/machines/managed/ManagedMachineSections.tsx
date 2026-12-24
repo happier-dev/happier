@@ -349,6 +349,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The installation that managed it is gone: the computer left the Account, or Happier was installed again on it.
     // Nothing it is asked reaches the machine, so its controls say why instead of sending a request nobody can run.
     const controllerGone = Boolean(machine.controller) && !creatorScoped && requiredController === null && controllerName !== null;
+    // Whoever created it from another person's preset can't see that person's machine: it is private, not offline.
+    const othersController = Boolean(machine.controller) && creatorScoped && requiredController === null && controllerName === undefined;
     const canMutate = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && canManage && pending === null && !approval.approvalPending;
     // Home admits Delete for the member who created this resource as well as for Manage
@@ -584,7 +586,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
     const controllerReason = controllerReinstalled && controllerName
         ? t(movable ? 'managedMachines.controller.reinstalledMovable' : 'managedMachines.controller.reinstalledLocal', { controller: controllerName })
-        : controllerRequired(controllerName);
+        : othersController ? t('managedMachines.controller.othersMachineDetail') : controllerRequired(controllerName);
     const reviewMove = () => {
         if (!canMove || moveCheckingRef.current) return;
         setError(null);
@@ -775,7 +777,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             : controllerNameOrPending(controllerMachines?.find(candidate =>
                 candidate.id === receiptController.machineId
                 && candidate.installationId === receiptController.installationId), controllerMachines),
-        credentialPresentations: credentialPresentation.presentationsByKey }),
+        credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
@@ -828,9 +830,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
         capabilitiesAvailable: policyParent !== null && !controllerGone,
         // Why nothing manages it stands in full under Managed from.
-        unavailableReason: controllerGone ? t('managedMachines.controller.unmanaged') : policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
+        unavailableReason: controllerGone ? t('managedMachines.controller.unmanaged')
+            : othersController ? t('managedMachines.controller.othersSetting') : policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
             ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') }) : undefined),
-        unavailableDetails: controllerGone ? undefined : policyFailurePresentation?.technicalDetails,
+        unavailableDetails: controllerGone || othersController ? undefined : policyFailurePresentation?.technicalDetails,
         nativeExpiry: nativeExpiryDescription,
         effects: supportedMachineRetentionEffectsV1(supportedIntents), parking,
         canWake: isMachineRetainedWakeEligibleV1(policy.retention, { supportedIntents }),
@@ -1030,7 +1033,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                         : { kind: 'unavailable' } }} />
             : controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
                 <ItemLoadStateRows state={PENDING_READ} rows={1} lines={2} testID="managed-machine.controller.pending" /></ItemGroup>
-            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName ?? t('common.unavailable')}
+            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName
+                ?? t(othersController ? 'managedMachines.controller.othersMachine' : 'common.unavailable')}
                 subtitle={controllerReason} subtitleLines={0} mode="info" showChevron={false}
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"

@@ -332,6 +332,7 @@ export const managedMachinesEn = {
             account: "Account",
             newCloudComputer: "New cloud computer",
             paidBy: "Paid by",
+            othersAccount: "Someone else’s account",
             paidByAccount: ({ provider }: { provider: string }) => `${provider} account`,
             paidByIncludedHours: "Included hours of the Happier plan",
             joins: "Joins",
@@ -378,6 +379,9 @@ export const managedMachinesEn = {
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it no longer manages this machine. Choose Move… to manage it from there or from another machine.`,
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then archive it here.`,
             unmanaged: "You can’t change this while nothing manages the machine.",
+            othersMachine: "Someone else’s machine",
+            othersMachineDetail: "It isn’t shared with you, so you can’t see whether it’s online.",
+            othersSetting: "Only the person who manages this machine can change this.",
         },
         creation: {
             allow: "Allow creating machines",

@@ -317,6 +317,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             account: "Compte",
             newCloudComputer: "Nouvel ordinateur cloud",
             paidBy: "Payé par",
+            othersAccount: "Le compte d’une autre personne",
             paidByAccount: ({ provider }: { provider: string }) => `Compte ${provider}`,
             paidByIncludedHours: "Heures incluses du forfait Happier",
             joins: "Rejoint",
@@ -363,6 +364,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier a été réinstallé sur ${controller} et ne gère donc plus cette machine. Choisis « Transférer… » pour la gérer depuis là ou depuis une autre machine.`,
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier a été réinstallé sur ${controller} et ne peut donc plus gérer cette machine. Supprime-la toi-même sur ${controller}, puis archive-la ici.`,
             unmanaged: "Tu ne peux pas modifier ce réglage tant que rien ne gère la machine.",
+            othersMachine: "La machine d’une autre personne",
+            othersMachineDetail: "Elle n’est pas partagée avec toi, tu ne peux donc pas voir si elle est en ligne.",
+            othersSetting: "Seule la personne qui gère cette machine peut modifier ce réglage.",
         },
         creation: {
             setup: "Configurer",
