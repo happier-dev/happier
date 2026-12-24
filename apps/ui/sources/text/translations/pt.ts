@@ -17232,6 +17232,7 @@ settingsSession: {
     certificateElsewhereSummary: "Já está conectado a outra conta. Nada foi alterado.",
     certificateWindowClosed: "A janela do certificado fechou-se antes de responder. Nada foi alterado. Tenta novamente.",
     certificateCheckExpired: "Demorou demasiado e a verificação do certificado expirou. Nada foi alterado. Tenta novamente.",
+    certificateReturnRefused: "Este Home não consegue enviar-te de volta para este endereço. Abre o Happier no endereço habitual e tenta novamente.",
     certificateElsewhereStepSignIn: "Entre na conta à qual ele pertence e, se precisar, adicione lá outra forma de entrar.",
     certificateElsewhereStepDisconnect: "Desconecte o certificado dessa conta.",
     certificateElsewhereStepReturn: "Volte a esta conta com outra forma de entrar.",

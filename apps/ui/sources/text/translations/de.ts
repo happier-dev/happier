@@ -17224,6 +17224,7 @@ settingsSession: {
         certificateElsewhereSummary: "Bereits mit einem anderen Konto verbunden. Es wurde nichts geändert.",
         certificateWindowClosed: "Das Zertifikatsfenster wurde geschlossen, bevor es geantwortet hat. Es wurde nichts geändert. Versuch es noch einmal.",
         certificateCheckExpired: "Das hat zu lange gedauert, daher ist die Zertifikatsprüfung abgelaufen. Es wurde nichts geändert. Versuch es noch einmal.",
+        certificateReturnRefused: "Dieses Home kann dich nicht zu dieser Adresse zurückschicken. Öffne Happier unter der üblichen Adresse und versuch es noch einmal.",
         certificateElsewhereStepSignIn: "Melde dich bei dem Konto an, zu dem es gehört, und füge dort bei Bedarf eine weitere Anmeldemöglichkeit hinzu.",
         certificateElsewhereStepDisconnect: "Trenne das Zertifikat von diesem Konto.",
         certificateElsewhereStepReturn: "Kehre mit einer anderen Anmeldemöglichkeit zu diesem Konto zurück.",

@@ -17413,6 +17413,7 @@ settingsSession: {
     certificateElsewhereSummary: "すでに別のアカウントに接続されています。変更は行われていません。",
     certificateWindowClosed: "証明書のウィンドウが応答する前に閉じられました。変更は行われていません。もう一度お試しください。",
     certificateCheckExpired: "時間がかかりすぎたため、証明書の確認の有効期限が切れました。変更は行われていません。もう一度お試しください。",
+    certificateReturnRefused: "このHomeはこのアドレスに戻すことができません。Happierをいつものアドレスで開いて、もう一度お試しください。",
     certificateElsewhereStepSignIn: "証明書が属するアカウントにサインインし、必要ならそこに別のサインイン方法を追加します。",
     certificateElsewhereStepDisconnect: "そのアカウントから証明書の接続を解除します。",
     certificateElsewhereStepReturn: "別のサインイン方法でこのアカウントに戻ります。",

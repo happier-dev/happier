@@ -26,7 +26,7 @@ import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
 export type MtlsIdentityConnectionOutcome = Readonly<{
     kind: 'failed';
     reason: 'destination_unavailable' | 'authentication_required' | 'certificate_required' | 'identity_unavailable'
-        | 'identity_changed' | 'window_closed' | 'check_expired' | 'request_failed' | 'outcome_unknown';
+        | 'identity_changed' | 'window_closed' | 'check_expired' | 'return_refused' | 'request_failed' | 'outcome_unknown';
 }> | Readonly<{ kind: 'cancelled' }>;
 
 export type MtlsIdentityConnectionPreview = Readonly<{
@@ -81,6 +81,7 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
         if (error === 'identity-changed') return { kind: 'failed', reason: 'identity_changed' };
         if (error === 'identity-unavailable') return { kind: 'failed', reason: 'identity_unavailable' };
         if (error === 'invalid-code') return { kind: 'failed', reason: 'check_expired' };
+        if (error === 'invalid-returnTo') return { kind: 'failed', reason: 'return_refused' };
         if (error === 'method-off') return { kind: 'failed', reason: 'destination_unavailable' };
         if (status === 401) return { kind: 'failed', reason: 'authentication_required' };
         return { kind: 'failed', reason: 'request_failed' };

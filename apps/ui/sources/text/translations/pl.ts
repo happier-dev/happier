@@ -16958,6 +16958,7 @@ settingsSession: {
     certificateElsewhereSummary: "Już połączony z innym kontem. Nic nie zostało zmienione.",
     certificateWindowClosed: "Okno certyfikatu zamknęło się, zanim odpowiedziało. Nic nie zostało zmienione. Spróbuj ponownie.",
     certificateCheckExpired: "Trwało to zbyt długo i sprawdzenie certyfikatu wygasło. Nic nie zostało zmienione. Spróbuj ponownie.",
+    certificateReturnRefused: "Ten Home nie może odesłać cię z powrotem pod ten adres. Otwórz Happier pod jego zwykłym adresem i spróbuj ponownie.",
     certificateElsewhereStepSignIn: "Zaloguj się na konto, do którego należy, i w razie potrzeby dodaj tam inny sposób logowania.",
     certificateElsewhereStepDisconnect: "Odłącz certyfikat od tamtego konta.",
     certificateElsewhereStepReturn: "Wróć na to konto innym sposobem logowania.",

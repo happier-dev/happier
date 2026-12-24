@@ -17351,6 +17351,7 @@ settingsSession: {
     certificateElsewhereSummary: "Già collegato a un altro account. Non è stato modificato nulla.",
     certificateWindowClosed: "La finestra del certificato si è chiusa prima di rispondere. Non è stato modificato nulla. Riprova.",
     certificateCheckExpired: "Ci è voluto troppo tempo e la verifica del certificato è scaduta. Non è stato modificato nulla. Riprova.",
+    certificateReturnRefused: "Questo Home non può riportarti a questo indirizzo. Apri Happier al suo indirizzo abituale e riprova.",
     certificateElsewhereStepSignIn: "Accedi all’account a cui appartiene e, se serve, aggiungi lì un altro modo per accedere.",
     certificateElsewhereStepDisconnect: "Scollega il certificato da quell’account.",
     certificateElsewhereStepReturn: "Torna a questo account con un altro modo per accedere.",

@@ -14140,6 +14140,7 @@ settingsSession: {
         certificateElsewhereSummary: "已連接到另一個帳戶。未做任何變更。",
         certificateWindowClosed: "憑證視窗在傳回結果前已關閉。未做任何變更。請重試。",
         certificateCheckExpired: "耗時過長，憑證檢查已過期。未做任何變更。請重試。",
+        certificateReturnRefused: "此 Home 無法將你帶回這個位址。請在平常使用的位址開啟 Happier，然後重試。",
         certificateElsewhereStepSignIn: "登入憑證所屬的帳戶，如有需要，在那裡新增另一種登入方式。",
         certificateElsewhereStepDisconnect: "從該帳戶中斷憑證連接。",
         certificateElsewhereStepReturn: "用另一種登入方式回到此帳戶。",

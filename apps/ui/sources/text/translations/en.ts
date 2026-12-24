@@ -19222,6 +19222,7 @@ const enSettingsAccount = {
   certificateElsewhereSummary: "Already connected to another account. Nothing was changed.",
   certificateWindowClosed: "The certificate window closed before it answered. Nothing was changed. Try again.",
   certificateCheckExpired: "That took too long, so the certificate check expired. Nothing was changed. Try again.",
+  certificateReturnRefused: "This Home can’t send you back to this address. Open Happier at its usual address and try again.",
   certificateElsewhereStepSignIn: "Sign in to the account it belongs to, and add another way to sign in there if it needs one.",
   certificateElsewhereStepDisconnect: "Disconnect the certificate from that account.",
   certificateElsewhereStepReturn: "Come back to this account with another way to sign in.",

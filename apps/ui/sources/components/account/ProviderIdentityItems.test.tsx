@@ -322,6 +322,7 @@ describe('ProviderIdentityItems', () => {
         // The Home answers a code that is too old with 401, and the App renews its sign-in on the way.
         { ending: 'answers with an expired check', message: 'settingsAccount.certificateCheckExpired' },
         { ending: 'closes without an answer', message: 'settingsAccount.certificateWindowClosed' },
+        { ending: 'never opens, because the Home may not return to this address', message: 'settingsAccount.certificateReturnRefused' },
     ])('stops Connect and says what happened when the second window $ending', async ({ ending, message }) => {
         const { openAuthSessionAsync } = await import('expo-web-browser');
         const disposeExecutor = await installRealActionExecutorModuleLoader();
@@ -333,7 +334,7 @@ describe('ProviderIdentityItems', () => {
         const home = 'https://certificate-home.example.test';
         const callback = 'https://app.example.test/mtls?accountIdentity=1';
         vi.stubGlobal('location', new URL('https://app.example.test/settings/account'));
-        vi.mocked(openAuthSessionAsync).mockResolvedValueOnce(ending === 'closes without an answer'
+        if (!ending.startsWith('never opens')) vi.mocked(openAuthSessionAsync).mockResolvedValueOnce(ending === 'closes without an answer'
             ? { type: 'dismiss' as never } : { type: 'success', url: `${callback}&code=code-older-than-a-minute` });
         try {
             shared.authEntryReply.current = { status: 200, body: {
@@ -350,7 +351,9 @@ describe('ProviderIdentityItems', () => {
                 settings: setActionApprovalOverride({ settings: { v: 1, actions: {} }, actionId: 'account.identity.connect', surface: 'ui', approvalRequired: true }),
                 credentials: { token: createAccountTokenForTests(accountId, signIn), refreshCredential: 'refresh-credential-before' },
                 request: path => {
-                    if (path === '/v1/auth/mtls/start') return Response.json({ startUrl: `${home}/v1/auth/mtls/start?handoffReference=reference` });
+                    if (path === '/v1/auth/mtls/start') return ending.startsWith('never opens')
+                        ? Response.json({ error: 'invalid-returnTo' }, { status: 400 })
+                        : Response.json({ startUrl: `${home}/v1/auth/mtls/start?handoffReference=reference` });
                     if (path === '/v1/auth/mtls') return Response.json({ error: 'invalid-code' }, { status: 401 });
                     if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
                         return Response.json({ token: renewedToken, refreshCredential: 'refresh-credential-after' });

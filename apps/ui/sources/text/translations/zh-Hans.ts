@@ -16648,6 +16648,7 @@ settingsSession: {
     certificateElsewhereSummary: "已连接到另一个账户。未做任何更改。",
     certificateWindowClosed: "证书窗口在返回结果前已关闭。未做任何更改。请重试。",
     certificateCheckExpired: "耗时过长，证书检查已过期。未做任何更改。请重试。",
+    certificateReturnRefused: "此 Home 无法将你带回这个地址。请在平时使用的地址打开 Happier，然后重试。",
     certificateElsewhereStepSignIn: "登录证书所属的账户，如有需要，在那里添加另一种登录方式。",
     certificateElsewhereStepDisconnect: "从该账户断开证书。",
     certificateElsewhereStepReturn: "用另一种登录方式回到此账户。",

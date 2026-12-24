@@ -16212,6 +16212,7 @@ settingsSession: {
         certificateElsewhereSummary: "Ja està connectat a un altre compte. No s’ha canviat res.",
         certificateWindowClosed: "La finestra del certificat s’ha tancat abans de respondre. No s’ha canviat res. Torna-ho a provar.",
         certificateCheckExpired: "Ha trigat massa i la comprovació del certificat ha caducat. No s’ha canviat res. Torna-ho a provar.",
+        certificateReturnRefused: "Aquest Home no et pot tornar a aquesta adreça. Obre Happier a la seva adreça habitual i torna-ho a provar.",
         certificateElsewhereStepSignIn: "Inicia la sessió al compte al qual pertany i, si cal, afegeix-hi una altra manera d’iniciar la sessió.",
         certificateElsewhereStepDisconnect: "Desconnecta el certificat d’aquell compte.",
         certificateElsewhereStepReturn: "Torna a aquest compte amb una altra manera d’iniciar la sessió.",
