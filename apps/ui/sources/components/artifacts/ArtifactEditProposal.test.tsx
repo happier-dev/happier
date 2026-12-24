@@ -829,6 +829,26 @@ describe('ArtifactEditProposal', () => {
     }
   });
 
+  it('names the person who decided although they wrote nothing in the thread', async () => {
+    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const homes = createHomeGovernanceHarness();
+    const serverId = await homes.addHome({ name: 'Decider', serverUrl: 'https://proposal-decider.test', accountId: 'alice' });
+    installHomeGovernanceBoundaries(homes);
+    homes.answer(serverId, 'POST /v1/user/profiles', { body: { users: [{ id: 'sam', name: 'Sam Lee', firstName: 'Sam', lastName: 'Lee',
+      avatar: null, username: 'sam', bio: null, status: 'none', publicKey: null }] } });
+    const accountScope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
+    try {
+      const { client } = frontDoor({}, accountScope);
+      const screen = await renderScreen(<ArtifactEditProposal testID="proposal" client={client} proposalRef={proposalRef}
+        proposal={proposal} docRead={{ status: 'loading' }} viewerAccountId="alice" resolveAccountLabel={() => null}
+        disposition={{ state: 'accepted', acceptedRevision: { headerVersion: 3, bodyVersion: 15 }, decidedBy: { accountId: 'sam', atMs: 5 } }} />);
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam Lee'));
+    } finally {
+      await homes.reset();
+    }
+  });
+
   it('shows a declined proposal as settled with no decision controls', async () => {
     const door = frontDoor({ 'doc.read': docRead(base) });
     const screen = await render(door.client, {

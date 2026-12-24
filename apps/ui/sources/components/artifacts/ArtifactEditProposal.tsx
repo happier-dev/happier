@@ -19,6 +19,7 @@ import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/m
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { buildDiscussionAccountMentionPayload } from '@/components/discussions/discussionComposerDocument';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -37,6 +38,7 @@ import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolv
 import { Text } from '@/components/ui/text/Text';
 import { useStorage } from '@/sync/domains/state/storage';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -382,11 +384,21 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
     }) as never);
   }, [client, proposalRef, proposer, router]);
 
-  const decider = (accountId: string) =>
-    accountId === props.viewerAccountId
-      ? null
-      : (props.resolveAccountLabel(accountId) ??
-        t('artifacts.browser.proposal.someone'));
+  // The thread names its authors; whoever decided may have written nothing in it, so their Home is asked for the name.
+  const deciderAccountId = disposition.state === 'open' ? null : disposition.decidedBy.accountId;
+  const threadLabel = deciderAccountId === null ? null : props.resolveAccountLabel(deciderAccountId);
+  const unnamedDecider = deciderAccountId !== props.viewerAccountId && threadLabel === null ? deciderAccountId : null;
+  const { binding } = useServerCredentialAccountScopeBinding(client.scope.serverId);
+  const people = useDiscussionParticipantProfiles({
+    scope: client.scope, roster: null, enabled: unnamedDecider !== null, accountLifetime: binding,
+    accountIds: React.useMemo(() => (unnamedDecider === null ? [] : [unnamedDecider]), [unnamedDecider]),
+  });
+  const decider = (accountId: string) => {
+    if (accountId === props.viewerAccountId) return null;
+    const person = people.accounts.get(accountId);
+    return threadLabel ?? (person?.profile ? resolveAccountActorPresentation(person, client.scope).name
+      : t('artifacts.browser.proposal.someone'));
+  };
 
   const decision = ((): HappierDocEditProposalState => {
     if (disposition.state === 'accepted') {
