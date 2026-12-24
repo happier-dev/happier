@@ -34,6 +34,19 @@ function readBindingStatusModelSelection(metadata: Readonly<Record<string, unkno
     : null;
 }
 
+/** Another person's Machine resolves the grant and can't write the requester's catalog. The device that asked saves it. */
+export async function saveReturnedProviderMachineGrantV1(request: ProviderActionRequestV1, result: unknown, context: ActionExecutorContext,
+  save: (request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant: ProviderMachineGrantV1) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+  // Only turning it on there asks that Machine for a grant.
+  if (request.actionId !== 'providers.connections.enabled.set' || resolveProviderActionOwnerV1(request) !== 'machine') return { ok: true, result };
+  const output = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].safeParse(result);
+  if (!output.success || !('machineGrant' in output.data) || !output.data.machineGrant) return { ok: true, result };
+  const { machineGrant, ...enabled } = output.data;
+  const saved = await save(request, context, machineGrant);
+  return saved.ok ? { ok: true, result: enabled } : saved;
+}
+
 function rpcErrorContext(request: RpcRequest) {
   let connectionId: string | undefined;
   switch (request.actionId) {
@@ -244,14 +257,10 @@ export function createProviderActionExecuteV1(host: Readonly<{
         ...bindingConfirmation, nextBindingSecurityFingerprint: parsed.data.nextBindingSecurityFingerprint,
       } } };
     }
-    // Another person's Machine resolves the grant and can't write the requester's catalog.
-    // The device that asked saves it; a Machine answering for someone passes it back.
-    if (request.actionId === 'providers.connections.enabled.set' && 'machineGrant' in parsed.data && parsed.data.machineGrant && host.account && !context.externalActionExecutionAuthorization) {
-      const { machineGrant, ...enabled } = parsed.data;
-      const saved = await host.account(request, context, machineGrant);
-      return saved.ok ? { ok: true, result: enabled } : saved;
-    }
-    return { ok: true, result: parsed.data };
+    // A Machine answering for someone passes the grant back.
+    return host.account && !context.externalActionExecutionAuthorization
+      ? await saveReturnedProviderMachineGrantV1(request, parsed.data, context, host.account)
+      : { ok: true, result: parsed.data };
   };
   return execute;
 }

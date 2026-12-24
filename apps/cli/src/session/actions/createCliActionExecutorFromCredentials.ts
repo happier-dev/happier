@@ -2436,7 +2436,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     execute: executeApprovalAction,
                     context: signal ? { ...context, signal } : context, run: dispatch })
                   : await dispatch(signal);
-                if (requester) return await consumeMachineApproval(requester, requestId);
+                const settled = requester && await consumeMachineApproval(requester, requestId);
+                if (settled?.ok && parsedActionId.data === 'providers.connections.enabled.set') {
+                  const [{ saveReturnedProviderMachineGrantV1 }, { parseProviderActionRequestV1 }, { createCliAccountProviderActionExecuteV1 }] = await Promise.all([
+                    import('@happier-dev/protocol/providers/executeProviderActionV1'), import('@happier-dev/protocol/providers/providerActionsV1'),
+                    import('@/providers/connections/accountActions')]);
+                  // The guest approved this Machine, so a grant it returns for any other one is refused.
+                  return await saveReturnedProviderMachineGrantV1(parseProviderActionRequestV1(parsedActionId.data,
+                    { ...readRecord(admittedInput), machineId: requesterTarget.machineId }), settled.result, requesterContext,
+                  createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl: resolveActionServerApiUrl() }));
+                }
+                if (settled) return settled;
               } catch (error) {
                 return projectRoutingDispatchException(actionId, error, signal);
               }

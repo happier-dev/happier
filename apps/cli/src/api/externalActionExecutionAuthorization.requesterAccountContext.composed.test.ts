@@ -9,11 +9,11 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/v
 import { isExternalActionInvocationTransportFrameV2, prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderConnectionViewV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderDescribeV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
-  ProviderConnectionsCatalogV1Schema, sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+  ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema, openProviderConnectionsContentV1, sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import fastify from 'fastify';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -983,6 +983,65 @@ it.each(requesterProviderActions.flatMap(action => (['before enabling', 'enabled
   }
 });
 
+it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching off', 'binding status', 'model list'] as const)
+  .map(name => ({ mode, name }))))('runs $name from a $mode guest’s own terminal as that guest', async ({ mode, name }) => {
+  await withConfiguredDaemonTestHome({ prefix: 'guest-terminal-provider-' }, async () => {
+    resetActiveAccountSettingsSnapshotForTests();
+    resetInMemoryAccountSettingsContextForTests();
+    const { default: nacl } = await import('tweetnacl');
+    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    const secret = new Uint8Array(32).fill(23);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const publicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [
+      { v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
+    const machineGrant = { v: 1 as const, connectionId: 'pc_saved', machineId: 'alice-machine',
+      connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 };
+    const enabled = { status: 'success', action: 'setEnabled', connection: DaemonProviderConnectionViewV1Schema.parse({ connectionId: 'pc_saved',
+      contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Requester connection', providerName: 'DeepSeek', icon: null, role: 'named',
+      displayNameMode: 'custom', sourceStatus: 'available', probeCapability: 'catalog', manualModelPolicy: 'allowed', compatibility: [],
+      grants: { accountEnabled: false, enabledMachineIds: ['alice-machine'] }, credential: null, endpoints: [], scope: 'machine', authorized: true,
+      authorizationError: null, revision: 1, runtime: { health: 'not_checked', modelCount: null, checkedAt: null } }) };
+    const action = requesterProviderActions.find(candidate => candidate.name === (name === 'switching off' ? 'enabling' : name))!;
+    const { actionId } = action;
+    const input = { machineId: 'alice-machine', ...(actionId === 'providers.binding.status' ? {} : { connectionId: 'pc_saved' }), ...action.input,
+      ...(name === 'switching off' ? { enabled: false } : {}) };
+    const events: string[] = [];
+    const writes: unknown[] = [];
+    const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input,
+      requesterProviderCatalog: sealProviderConnectionsContentV1(mode === 'plain' ? { mode, catalog, material: null, writePolicy: admitAccountWritePolicy({ mode }) }
+        : { mode, catalog, material: { type: 'contentRoot', contentRoot }, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }) }),
+      ...(mode === 'e2ee' ? { requesterAccountScopedWriteV2At: 1,
+        switchedRequesterFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) } : {}),
+      ownExecution: { ok: true, result: actionId === 'providers.connections.enabled.set' ? { ...enabled, machineGrant } : action.result },
+      onProviderCatalogWrite: body => { writes.push(body); },
+    });
+    // The `actions invoke` command, with its `--machine-id`, sends a switch-off to that computer too.
+    const command = name === 'switching off';
+    const executor = createCliActionExecutorFromCredentials({ serverId: 'home', ...(command ? { externalActionClient: true } : {}), serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+      credentials: { token: token(), credentialProvenance: 'stored_session', encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+    });
+    const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      ...(command ? { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const } : {}),
+      serverId: 'home', serverIdentityId: homeIdentityId, actionRequestId: 'request-1' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: actionId === 'providers.connections.enabled.set' ? enabled : action.result });
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    // The friend's computer runs it for the guest, never as its own person.
+    expect(delivered.executionAuthorization.binding).toMatchObject({ actionId, accountId: 'bob', custodianAccountId: 'alice', admittedMachineRole: 'use' });
+    // A computer that answers a switch-off with a grant must not turn the Provider on again.
+    if (name !== 'enabling') return expect(writes).toEqual([]);
+    // The computer resolved the grant. The guest's own terminal saves it, in the guest's own catalog.
+    expect(writes).toHaveLength(1);
+    const { content } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
+    expect(openProviderConnectionsContentV1({ mode, content, material: mode === 'plain' ? null : { type: 'contentRoot', contentRoot } }))
+      .toMatchObject({ status: 'opened', catalog: { connections: [{ id: 'pc_saved' }], machineGrants: [machineGrant] } });
+  });
+});
+
 it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
   const machineId = 'alice-machine';
   const serverId = 'home';
@@ -1578,6 +1637,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** The requester's own keys, as Home stores them. */
   requesterSavedSecrets?: z.input<typeof SavedSecretResourceMaterialsResponseV1Schema>;
   onSavedSecretRequest?(resourceIds: readonly string[]): void;
+  onProviderCatalogWrite?(body: unknown): void;
   restrictedProviderTarget?: boolean;
   onProviderRequest?(method: string | undefined, authenticatedRequester: boolean): void;
   requesterSettingsCiphertext?: string;
@@ -1677,6 +1737,12 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (request.url === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && options.requesterProviderCatalog) {
       const requester = request.headers.authorization === `Bearer ${token()}`;
       options.onProviderRequest?.(request.method, requester);
+      if (request.method === 'POST' && requester && options.onProviderCatalogWrite) {
+        let raw = '';
+        for await (const chunk of request) raw += String(chunk);
+        options.onProviderCatalogWrite(JSON.parse(raw));
+        return respond({ status: 'updated', revision: 2, cursor: 2 });
+      }
       if (request.method !== 'GET' || !requester) {
         response.statusCode = requester ? 405 : 403;
         return respond({ error: 'unexpected_provider_request' });
