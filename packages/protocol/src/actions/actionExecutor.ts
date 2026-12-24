@@ -8361,7 +8361,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return credentialFailure ?? { ok: false, errorCode: resolution.errorCode, error: resolution.errorCode };
             }
             const candidate = resolution?.status === 'available' ? resolution.definition : null;
-            const contributedDefinition = getContributedActionDefinition(requestedId, ctx, resolution ? candidate : undefined);
+            let contributedDefinition = getContributedActionDefinition(requestedId, ctx, resolution ? candidate : undefined);
+            // The App lists a plugin once something of it is open. Reading the Action's schemas loads it.
+            if (!contributedDefinition && !resolution && await deps.readContributedActionSchemas?.(requestedId, ctx.signal)) {
+              contributedDefinition = getContributedActionDefinition(requestedId, ctx);
+            }
             if (!contributedDefinition) {
               return actionInputIssueFailure({ code: 'unknown_action', path: ['id'] });
             }

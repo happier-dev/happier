@@ -1368,6 +1368,16 @@ describe('current UI context Voice tool port', () => {
                 .toMatchObject({ inputSchema: { type: 'object', additionalProperties: false } });
             expect(await readCold('guide')).toBeNull();
             expect(await readCold('missing', 'allSurfaces')).toBeNull();
+            // The same answer reaches a page that asks for the Action through the ordinary executor.
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const unregister = registerCurrentUiContextActionPort(() => cold);
+            try {
+                const ask = (localId: string) => createDefaultActionExecutor().execute('action.spec.get', {
+                    id: formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId }), includeOutputSchema: false,
+                }, { surface: 'plugin', authority: 'present_user', actionCaller: { kind: 'plugin', pluginId: 'acme.asking' } });
+                expect(await ask('guide')).toMatchObject({ ok: true, result: { actionSpec: { title: 'Guide' } } });
+                expect(await ask('missing')).toMatchObject({ ok: false });
+            } finally { unregister(); }
         } finally { await installed.dispose(); await connection.dispose(); }
     });
 

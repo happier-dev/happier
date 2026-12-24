@@ -48,6 +48,7 @@ import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
 import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
 import { registerCurrentUiContextActionPort } from './currentUiContextActionRuntime';
 import { useCurrentUiContextCommandBridge } from './CurrentUiContextCommands';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -192,6 +193,12 @@ function readDeclaredActionSchemas(declaration: Pick<PluginActionContributionV2,
         ...(declaration.resultSchema === undefined ? {} : { outputSchema: declaration.resultSchema }) }) : null;
 }
 
+function readAccountDeclaredAction(selected: PluginAccountExecutionAdmission, localId: string,
+    surface: PluginSurfaceActionInvocationSurface | 'allSurfaces'): PluginActionContributionV2 | undefined {
+    return selected.kind !== 'available' ? undefined : selected.manifest.contributes.actions.find(({ id, surfaces }) => id === localId
+        && (surface === 'allSurfaces' || surfaces.includes(surface)));
+}
+
 /**
  * Reads schemas for the exact listed occurrence: admitted Account declaration
  * or the existing projecting-Machine reader. The listing never carries them.
@@ -212,9 +219,8 @@ async function readCurrentContributedActionSchemas(
         const lifetime = admission?.read()?.accountLifetime;
         if (!lifetime?.isCurrent()) return null;
         const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(identity.pluginId);
-        if (signal?.aborted || !lifetime.isCurrent() || selected.kind !== 'available') return null;
-        return readDeclaredActionSchemas(selected.manifest.contributes.actions.find(({ id, surfaces }) => id === identity.localId
-            && (surface === 'allSurfaces' || surfaces.includes(surface))));
+        return signal?.aborted || !lifetime.isCurrent() ? null
+            : readDeclaredActionSchemas(readAccountDeclaredAction(selected, identity.localId, surface));
     }
     const resolved = resolveListedAction(readProjection, action, surface);
     if (!resolved) return null;
@@ -243,6 +249,7 @@ async function readCurrentContributedActionSchemas(
 
 function listCurrentContributedActionDefinitions(
     readProjection: () => PluginUiProjectionModel | null,
+    admission: PluginUiClientActionAdmissionSource | undefined,
     surface: PluginSurfaceActionInvocationSurface | 'allSurfaces' = 'voice',
     selection?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
 ): readonly ActionDefinitionSummaryV1[] {
@@ -251,6 +258,13 @@ function listCurrentContributedActionDefinitions(
     const readSnapshot = () => projection;
     const identity = selection ? parseQualifiedPluginActionId(selection.id) : null;
     const selected = identity ? createPluginUiProjectedActionResolver(projection.actionsById)(identity) : null;
+    if (identity && !selected) {
+        const lifetime = admission?.read()?.accountLifetime;
+        const execution = lifetime?.isCurrent() ? readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(identity.pluginId) : null;
+        const declaration = execution ? readAccountDeclaredAction(execution, identity.localId, surface) : undefined;
+        return execution?.kind === 'available' && declaration ? [projectedActionToDefinition({ ...declaration,
+            pluginId: identity.pluginId, occurrenceId: execution.custodyId, available: true }, projection)] : [];
+    }
     const actions = selection ? selected ? [selected] : [] : Object.values(projection.actionsById);
     return actions
         .filter((action) => resolveListedAction(readSnapshot, action, surface) !== null)
@@ -715,7 +729,7 @@ export function createCurrentUiContextVoiceToolPort(
             } finally { retirement.dispose(); cancellation.dispose(); }
         },
         listCurrentContributedActionDefinitions: (selection, exact) => (
-            listCurrentContributedActionDefinitions(input.readProjection, selection ?? input.invocationSurface ?? 'voice', exact)
+            listCurrentContributedActionDefinitions(input.readProjection, input.clientExecutableAdmission, selection ?? input.invocationSurface ?? 'voice', exact)
         ),
         readCurrentContributedActionSchemas: (id: string, signal?: AbortSignal, selection?: 'allSurfaces') => (
             readCurrentContributedActionSchemas(input.readProjection, input.clientExecutableAdmission, id, signal, selection ?? input.invocationSurface ?? 'voice')
