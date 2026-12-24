@@ -289,6 +289,31 @@ it('counts only its own tokens for a conversation that continues the running tot
   ] } });
 });
 
+it('leaves out the history an older Codex copied into a forked conversation', async () => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
+  const dir = join(homePath, 'sessions'); await mkdir(dir);
+  const usage = (input_tokens: number, output_tokens: number) => ({ input_tokens, output_tokens, total_tokens: input_tokens + output_tokens });
+  const count = (total: object, last: object, timestamp: string) => ({ type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } }, timestamp });
+  // Codex 0.144 to 0.153 wrote the copy in one go, with the time of the copy.
+  const copiedAt = (ms: number) => `2026-01-01T00:00:00.${String(ms).padStart(3, '0')}Z`;
+  await writeFile(join(dir, 'rollout.jsonl'), [
+    { type: 'session_meta', payload: { id: 'fork', forked_from_id: 'parent', cwd: '/fork' }, timestamp: copiedAt(1) },
+    { type: 'session_meta', payload: { id: 'parent', cwd: '/parent' }, timestamp: copiedAt(1) },
+    count(usage(400, 50), usage(400, 50), copiedAt(2)),
+    { type: 'response_item', payload: { type: 'message' }, timestamp: copiedAt(3) },
+    count(usage(900, 90), usage(500, 40), copiedAt(4)),
+    { type: 'turn_context', payload: { turn_id: 'own', model: 'gpt-5' }, timestamp: '2026-01-01T00:00:05.000Z' },
+    count(usage(1_000, 110), usage(100, 20), '2026-01-01T00:00:09.000Z'),
+  ].map(value => JSON.stringify(value) + '\n').join(''));
+  const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath));
+  if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Fork accounting failed');
+  expect(result.value.observations).toHaveLength(1);
+  expect(result.value.observations).toMatchObject([
+    { nativeSessionId: 'fork', project: { rootPath: '/fork' }, observation: { tokens: { input: 100, output: 20, total: 120 } } },
+  ]);
+});
+
 it('drains a bounded legacy backfill while preserving its final partial coverage', async () => {
   const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
   const dir = join(homePath, 'sessions'); await mkdir(dir);

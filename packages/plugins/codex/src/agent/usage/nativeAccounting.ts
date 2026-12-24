@@ -14,6 +14,9 @@ import { resolveUsageTokenCategories, type UsageObservationTokens } from '@happi
 
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
+/** Longer than writing the next copied line takes, shorter than any answer from a model. */
+const COPIED_HISTORY_PAUSE_MS = 500;
+
 const codexAccountingFileFormat = {
   retainsPlainFrontierInReadView: true,
   logicalFilePath(path: string) {
@@ -56,9 +59,21 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
       if (!isRecord(record)) return { state, observations: [], incomplete: true };
       const payload = isRecord(record.payload) ? record.payload : null;
       if (record.type === 'session_meta' && payload) {
-        const id = readString(payload.id); const parent = readString(payload.forked_from_id) ?? readString(payload.parent_thread_id);
+        const id = readString(payload.id);
+        // The first header names the conversation this file belongs to. Another
+        // one opens the history an older Codex copied in from its parent.
+        if (id && state.sessionId && id !== state.sessionId) {
+          return { state: { ...state, copiedAt: String(parseTimestampMs(record.timestamp) ?? 0) }, observations: [] };
+        }
+        const parent = readString(payload.forked_from_id) ?? readString(payload.parent_thread_id);
         const cwd = readString(payload.cwd);
         return { state: { ...state, ...(id ? { sessionId: id } : {}), ...(cwd ? { cwd } : {}), ...(parent ? { parentSessionId: parent } : {}) }, observations: [] };
+      }
+      if (state.copiedAt) {
+        // The copy was written in one go, so it ends at the first pause.
+        const { copiedAt, ...own } = state;
+        const writtenAt = parseTimestampMs(record.timestamp) ?? Number(copiedAt);
+        state = writtenAt - Number(copiedAt) < COPIED_HISTORY_PAUSE_MS ? { ...own, copiedAt: String(writtenAt) } : own;
       }
       if (record.type === 'turn_context' && payload) return { state: { ...state,
         ...(readString(payload.model) ? { model: String(payload.model) } : {}),
@@ -70,6 +85,7 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
       if (legacy && tokens && state.parentSessionId) {
         // A forked conversation continues the running total of the one it came from,
         // which has a rollout of its own. Its first request says where it started.
+        if (state.copiedAt) return { state: { ...state, inherited: JSON.stringify(tokens) }, observations: [] };
         const { inherited = JSON.stringify(tokensBeyond(tokens, normalizeCodexTokenUsage(legacy.last_token_usage))) } = state;
         state = { ...state, inherited };
         tokens = tokensBeyond(tokens, JSON.parse(inherited) as UsageObservationTokens | null);
