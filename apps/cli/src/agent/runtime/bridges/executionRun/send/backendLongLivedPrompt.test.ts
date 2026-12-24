@@ -410,6 +410,50 @@ describe('sendBackendLongLivedRun (resume)', () => {
     );
   });
 
+  it.each(['workflow-input-1', undefined])('keeps the Run working until its answer is stored (input %s)', async localInputId => {
+    let controller!: ExecutionRunBackendController;
+    const { runtime } = createTestExecutionRunHostRuntime({
+      deliverInput: async () => {
+        controller.buffer = 'Final turn text';
+        return { status: 'admitted' as const };
+      },
+      waitForTurnCompletion: async () => undefined,
+    });
+    const run = createLongLivedResumableRun({ status: 'running', intent: 'agent' });
+    const runs = new Map([[run.runId, run]]);
+    controller = {
+      kind: 'backend', controllerOccurrenceId: 'long-lived-stored-turn', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'child_runtime_active', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+      turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+      lastMarkerWriteAtMs: 0, failureSignal: failureSignal(), pendingHostBarrier: Promise.resolve(),
+      terminalPromise: new Promise<void>(() => {}), resolveTerminal: () => {},
+    };
+    const readWorking = () => projectExecutionRunPublicState(runs.get(run.runId)!, controller).turnInFlight;
+    const storing = Promise.withResolvers<void>();
+    let answerStored = false;
+    const sendAcp = vi.fn(async () => {
+      await storing.promise;
+      answerStored = true;
+    });
+    const announced: Array<Readonly<{ working: boolean | undefined; answerStored: boolean }>> = [];
+
+    await expect(sendBackendLongLivedRun({
+      runId: run.runId, params: { message: 'Implement it.', ...(localInputId ? { localInputId } : {}) }, runs,
+      controllers: new Map([[run.runId, controller]]), budgetRegistry: null, createRuntime: () => runtime, maxTurns: null,
+      getNowMs: () => 123, finishRun: async () => undefined, sendAcp, parentProvider: 'codex',
+      streamedTranscriptSession: null, writeActivityMarker: async () => undefined,
+      onPublicStateUpdated: () => { announced.push({ working: readWorking(), answerStored }); },
+    })).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(sendAcp).toHaveBeenCalledOnce());
+
+    // An update or another planned end of the host starts as soon as no Run works.
+    expect(readWorking()).toBe(true);
+    storing.resolve();
+    await vi.waitFor(() => expect(announced.at(-1)).toEqual({ working: false, answerStored: true }));
+    expect(announced).not.toContainEqual({ working: false, answerStored: false });
+  });
+
   it('leaves the settled turn\'s text on the public read the daemon observes', async () => {
     let controller!: ExecutionRunBackendController;
     const { runtime } = createTestExecutionRunHostRuntime({

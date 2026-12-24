@@ -15,6 +15,7 @@ import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTran
 import type { ExecutionRunState } from '../executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import {
+  appendExecutionRunControllerHostBarrier,
   readExecutionRunControllerHostBarrier,
   raceExecutionRunControllerFailure,
   throwIfExecutionRunControllerFailed,
@@ -488,7 +489,20 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   });
 
   const runCompletionLoop = async (): Promise<void> => {
+    let answerStored: PromiseWithResolvers<void> | undefined;
+    /** The Agent's turn is over; the Run stays working until its answer is stored, so the host doesn't end between the two. */
+    const endTurnOnceAnswerIsStored = () => {
+      ctrl2.turnInFlight = false;
+      const stored = answerStored = Promise.withResolvers<void>();
+      ctrl2.pendingHostBarrier = appendExecutionRunControllerHostBarrier(ctrl2, stored.promise, () => {
+        if (isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
+          args.onPublicStateUpdated?.(args.runId);
+        }
+      });
+    };
     const admitNextInput = async ({ instructions, localId }: Readonly<{ instructions: string; localId: string }>) => {
+      // The next turn starts behind this answer.
+      answerStored?.resolve();
       const { actionRequestAttributionV1, workPermissionAuthority } = args.runs.get(args.runId)?.launch ?? {};
       const causalPermissionAuthority = workPermissionAuthority ?? args.params.causalPermissionAuthority;
       const result = await sendBackendLongLivedRun({ ...args,
@@ -523,7 +537,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       throwIfExecutionRunControllerFailed(ctrl2);
 
       if (ctrl2.turnEpoch === thisEpoch) {
-        ctrl2.turnInFlight = false;
+        endTurnOnceAnswerIsStored();
         if (
           ctrl2.turnCancelReason === 'outcome_unknown'
           && ctrl2.turnCancelEpoch === thisEpoch
@@ -580,10 +594,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         await args.sendAcp(args.parentProvider, { type: 'message', message: rawText, sidechainId: run.sidechainId }, { localId });
       }
     } catch (e: any) {
+      answerStored?.resolve();
       if (ctrl2.cancelled) return;
       const failedTurn = readRuntimeTurnFailureAlreadySurfacedEvent(e);
       if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
-        ctrl2.turnInFlight = false;
+        endTurnOnceAnswerIsStored();
         releaseTurnInteraction();
         if (localInputId && ctrl2.currentInputTurn) {
           ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, failureContext) };
@@ -598,6 +613,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           reviewComments: args.reviewComments,
           onPublicStateUpdated: args.onPublicStateUpdated, admitNextInput,
         })) return;
+        answerStored?.resolve();
       }
       if (
         ctrl2.turnCancelReason === 'steer'
@@ -707,6 +723,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }
       }
     } finally {
+      answerStored?.resolve();
       releaseInputObservation();
       if (
         isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })
