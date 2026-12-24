@@ -94,7 +94,7 @@ const pendingMessageEligibleForMaterializationWhere = {
 };
 const pendingClaimCandidateSelect = {
     localId: true, messageRole: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true,
-    autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true,
+    autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, position: true, createdAt: true, updatedAt: true,
 } as const;
 export type PendingMaterializationDeliveryStateMode = "provider";
 export type PendingMaterializationDeliveryTiming = "after_foreground_ready" | "after_runtime_idle";

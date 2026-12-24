@@ -4895,7 +4895,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                         position: { lt: existing.position },
                     },
                     select: { status: true, targetExecutionRunId: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true,
-                        inputAdmissionReceipt: true, autonomousExchangeCause: true },
+                        inputAdmissionReceipt: true, autonomousExchangeCause: true, deliveryFailure: true },
                 });
                 for (const row of earlierUnresolved) {
                     if (isUnavailablePendingProviderPredecessor(targetExecutionRunId, row)) continue;

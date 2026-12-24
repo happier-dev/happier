@@ -5,6 +5,7 @@ import {
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
+import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
@@ -24,6 +25,15 @@ export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: st
         && row.providerAction === null;
 }
 
+/** The host refused this input for a Run before its Agent saw it: the refusal is final and stays visible. */
+function isRunInputRefusedBeforeDispatch(row: Readonly<{
+    deliveryState: string | null; deliveryBlockedReason: string | null; deliveryFailure: unknown;
+}>): boolean {
+    const failure = row.deliveryFailure;
+    return row.deliveryState === 'blocked' && row.deliveryBlockedReason === 'provider_rejected_before_acceptance'
+        && typeof failure === 'object' && failure !== null && 'code' in failure && isPreDispatchInputRejectionCodeV1(failure.code);
+}
+
 /**
  * Blocked input no person wrote (a Follow notice, or input an agent caused) keeps its reason without
  * fencing later input. A person's own blocked message holds the queue until they resend or dismiss it;
@@ -35,8 +45,10 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
     providerAction: string | null;
     inputAdmissionReceipt: unknown;
     autonomousExchangeCause: string | null;
+    deliveryFailure: unknown;
 }>): boolean {
-    if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row);
+    if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
+        || isRunInputRefusedBeforeDispatch(row);
     if (row.deliveryState !== 'blocked') return false;
     if (row.deliveryBlockedReason === 'author_must_resend') return true;
     if (row.deliveryBlockedReason === 'autonomous_check_in') return false;
