@@ -525,8 +525,8 @@ Receiver check-in requires the current Account snapshot to be network-confirmed.
 The snapshot publisher admits the first network confirmation of a cached revision
 even when its version is unchanged, preserving equal preference values and
 publishing that readiness once. Later equal-version confirmations remain no-ops.
-This lets retained unstarted input pass its existing admission check without
-changing preferences or resending the input.
+A choice that can't be read holds no message: the exchange keeps the check-in it
+has, or starts with the setting's default of five turns.
 
 Daemon-routed Actions settle inline/release through
 `session.message.reply.observe.v1` on the existing authenticated SessionAction
@@ -562,7 +562,8 @@ retention. Both `wait` and `continue` question answers use that receiver policy:
 a busy asker receives the answer at its next boundary, and an idle asker can
 resume through the existing inactive-session resume owner.
 Returned information has no acknowledgment obligation and does not reset the
-autonomous exchange. Its protected actual sender selects mute policy; display
+autonomous exchange. Its protected actual sender selects mute policy; only a mute
+that was read stops a message, a mute list that can't be read doesn't. Display
 attribution never supplies source authority. Original question/input owners
 choose the destination and answer eligibility; authored metadata cannot do so.
 An answer returned to an Account-origin Ask keeps that original input's exchange

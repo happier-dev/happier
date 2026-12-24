@@ -35,6 +35,9 @@ export const AutonomousExchangeStatusV1Schema = lazyZodSchema(() => z.strictObje
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
 }));
 
+/** The Account preference's default, and the check-in of an exchange whose receiver's choice can't be read. */
+export const DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS = 5;
+
 /** The override object distinguishes explicit Never pause from inheritance. */
 export function resolveAutonomousExchangeAfterTurnsV1(accountAfterTurns: number | null,
   discussionOverride?: Readonly<{ afterTurns: number | null }>): number | null {

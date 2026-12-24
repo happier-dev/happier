@@ -385,8 +385,8 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             receiver: { kind: 'session', sessionId: params.sessionId }, token: params.token,
             ...(params.signal ? { signal: params.signal } : {}),
         });
-        if (scopes === null) return { status: 'outcomeUnknown' };
-        if (isFollowDeliveryMutedV1(scopes, { ...(senderSessionId ? { senderSessionId } : {}),
+        // Only a mute that was read stops a message; a list that can't be read holds nothing back.
+        if (scopes && isFollowDeliveryMutedV1(scopes, { ...(senderSessionId ? { senderSessionId } : {}),
             source: discussionAddressing ? { kind: 'discussion', discussionId: discussionAddressing.discussionId }
                 : { kind: 'session', sessionId: senderSessionId! } })) {
             const validation = buildInputSettlementValidation(request);
@@ -442,13 +442,10 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             if (error instanceof SessionInputDispatchAdmissionError && error.code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) return error;
             throw error;
         });
-    // A missing current preference must not block a person's input or an
-    // informational returned answer.
-    if (mustReadAutonomousCheckIn) {
-        if (autonomousCheckIn instanceof SessionInputDispatchAdmissionError) {
-            return { status: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, error: autonomousCheckIn };
-        }
-        if (!autonomousCheckIn) return { status: 'outcomeUnknown' };
+    // A preference that can't be read holds no message: Home then counts the
+    // exchange by the check-in it already keeps, or by the default.
+    if (mustReadAutonomousCheckIn && autonomousCheckIn instanceof SessionInputDispatchAdmissionError) {
+        return { status: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, error: autonomousCheckIn };
     }
     const finalPayload = settledAuthority ? payload : {
         ...payload,

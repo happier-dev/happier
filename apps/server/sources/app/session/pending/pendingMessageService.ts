@@ -86,7 +86,7 @@ import { readAutonomousExchangeSourceRoot, readCommittedPersonFollowRootInTx, re
     isAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeRootReceiptForAccount,
     AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readDiscussionSettingsInTx } from '@/app/discussions/settings';
-import { AutonomousExchangeStateV1Schema, createAutonomousExchangeStateV1,
+import { AutonomousExchangeStateV1Schema, DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, createAutonomousExchangeStateV1,
     readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { ExecutionRunIdSchema, SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -2676,8 +2676,9 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
     let exchangeRootState: ReturnType<typeof createAutonomousExchangeStateV1> | undefined;
     if (retainedRoot) exchangeRoot = retainedRoot;
     if (exchangeRoot && !returnedAnswer) {
+        // A receiver whose choice can't be read holds nothing back: its exchange keeps the check-in it has, or starts with the default.
         const choice = params.validation?.autonomousCheckIn;
-        if (!choice && !params.settledOriginal) return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.exchange_choice'), holdReason: 'session_input_target_unavailable', exchangeRoot };
+        const initialAfterTurns = choice ? choice.afterTurns : DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS;
         const root = await params.tx.sessionMessage.findUnique({
             where: { sessionId_localId: { sessionId: exchangeRoot.sessionId,
                 localId: exchangeRoot.localId } },
@@ -2689,8 +2690,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         if (!root && exchangeRoot.sessionId === params.targetSessionId && exchangeRoot.localId === params.localId
             && originalReceipt.success && isAutonomousExchangeRootReceiptForAccount(
                 originalReceipt.data, params.accountId, params.targetSessionId)) {
-            if (!choice) return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.exchange_receiver_choice'), holdReason: 'session_input_target_unavailable', exchangeRoot };
-            exchangeRootState = await initializeAutonomousExchangeRootStateInTx(params.tx, choice.afterTurns, addressing?.discussionId);
+            exchangeRootState = await initializeAutonomousExchangeRootStateInTx(params.tx, initialAfterTurns, addressing?.discussionId);
         } else {
             const rootReceipt = root?.session.accountId === params.accountId
                 ? readAutonomousExchangeRootReceiptForAccount(root.inputAdmissionReceipt, params.accountId, exchangeRoot.sessionId)
@@ -2708,8 +2708,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
             const current = state.success
                 ? discussionId || !choice || state.data.afterTurns === choice.afterTurns ? state.data
                     : { ...state.data, afterTurns: choice.afterTurns }
-                : choice ? await initializeAutonomousExchangeRootStateInTx(params.tx, choice.afterTurns, discussionId) : null;
-            if (!current) return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.exchange_state'), holdReason: 'session_input_target_unavailable', exchangeRoot };
+                : await initializeAutonomousExchangeRootStateInTx(params.tx, initialAfterTurns, discussionId);
             if (!state.success || current !== state.data) {
                 const updated = await params.tx.sessionMessage.updateMany({
                     where: { id: root.id, rowRevision: root.rowRevision },

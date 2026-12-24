@@ -2155,6 +2155,37 @@ describe("pendingMessageService (shared sessions)", () => {
             message: { localId: input.localId, requestedAction, providerAction: 'send', content: input.content } });
     });
 
+    // A limited API token's refused message stays visible with its cause; the Run goes on taking everybody else's.
+    it.each([
+        { code: 'permission_mode_not_granted', next: 'next' },
+        { code: 'model_not_granted', next: 'next' },
+        { code: 'provider_refused_input', next: null },
+    ])('hands a Run its next message after one refused with $code: $next', async ({ code, next }) => {
+        const owner = await createAccount("refused-run-input-owner");
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const run = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a', publisherAuthority };
+        const claim = async () => await materializeNextPendingMessage({ ...run, expectedSidechainId: 'sidechain-a' });
+        for (const localId of ['refused', 'next']) {
+            await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, ciphertext: localId });
+            await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId } },
+                data: { targetExecutionRunId: 'run-a' } });
+        }
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'refused' } });
+        expect(await blockPendingDelivery({ ...run, localId: 'refused', reason: 'provider_rejected_before_acceptance',
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'provider_runtime', code, occurredAt: 1 } }))
+            .toMatchObject({ ok: true, didUpdate: true });
+        const claimed = await claim();
+        expect(claimed).toMatchObject({ ok: true, didMaterialize: next !== null });
+        if (next !== null) {
+            expect(claimed).toMatchObject({ message: { localId: next } });
+            expect(await resolveAcceptedPendingDelivery({ ...run, expectedSidechainId: 'sidechain-a', localId: next }))
+                .toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: 'refused' } } }))
+            .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
+    });
+
     it("distinguishes unavailable exact targets from unsupported capabilities before enqueue", async () => {
         const owner = await createAccount("target-capability-preflight-owner");
         const session = await createSession(owner.id);
@@ -3311,9 +3342,10 @@ describe("pendingMessageService (shared sessions)", () => {
             const settlement = { actorUserId: owner.id, sessionId: receiver.id, localId, publisherAuthority: publisher,
                 decision: { kind: 'admit' as const, finalContent, validation: { autonomousCheckIn: { afterTurns: 2 } } } };
             if (step === 12) {
+                // A check-in choice that can't be read holds nothing back.
                 expect(await settlePendingInputAdmission({ ...settlement,
                     decision: { ...settlement.decision, validation: undefined } })).toMatchObject({ ok: true,
-                    result: { status: 'held', code: 'session_input_target_unavailable' } });
+                    result: { status: 'accepted' } });
                 return localId;
             }
             expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true,

@@ -1376,7 +1376,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
               : { senderSessionId: 'sender' }) } }),
       permission: { requestedPermissionCeiling: 'read-only' as const } };
     const unavailable = kind === 'unavailable' || kind === 'malformed' || kind === 'discussion-unavailable';
-    const unmuted = kind === 'attribution-only' || kind === 'discussion-other-source';
+    // Only a mute that was read stops a message.
+    const unmuted = kind === 'attribution-only' || kind === 'discussion-other-source' || unavailable;
     axiosGetMock.mockResolvedValue({ status: kind === 'unavailable' || kind === 'discussion-unavailable' ? 503 : 200,
       data: kind === 'malformed' ? { scopes: null } : { scopes: [
       kind === 'discussion-source' || kind === 'discussion-other-source'
@@ -1419,11 +1420,6 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     }
     expect(axiosGetMock).toHaveBeenCalledWith(expect.stringContaining('/v2/sessions/s1/delivery-mutes'), expect.any(Object));
     expect(deliver).not.toHaveBeenCalled();
-    if (unavailable) {
-      expect(outcome).toMatchObject({ type: 'retryable_transport' });
-      expect(socketAckMock).toHaveBeenCalledTimes(1);
-      return;
-    }
     expect(outcome).toMatchObject({ type: 'no_pending' });
     expect(socketAckMock).toHaveBeenNthCalledWith(2, 'session-pending-admission-settlement-v1',
       expect.objectContaining({ decision: expect.objectContaining({ kind: 'reject', code: 'session_input_muted' }) }));
@@ -1671,7 +1667,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       // The original's immutable authority already admitted this bounded input.
       // A later policy change applies to the next natural request.
       const admitted = state === 'valid' || state === 'permission-broadened' || state === 'permission-narrowed'
-        || state === 'admitted-mute-changed' || state === 'admitted-check-in-unavailable' || homeAwayOnce;
+        || state === 'admitted-mute-changed' || state === 'admitted-check-in-unavailable'
+        || state === 'unadmitted-check-in-unavailable' || homeAwayOnce;
       expect(nativeSend).toHaveBeenCalledTimes(admitted || state === 'revoked' ? 1 : 0);
       if (state === 'revoked') {
         expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('UNRELATED_ORDINARY_INPUT'), expect.anything());
@@ -1680,8 +1677,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         expect(onPromptFailure).not.toHaveBeenCalled();
         expect(observeProviderInputSettlement).not.toHaveBeenCalled();
       } else if (!admitted) {
-        const retryable = state === 'held' || state === 'missing-service' || state === 'settlement-unknown'
-          || state === 'unadmitted-check-in-unavailable';
+        const retryable = state === 'held' || state === 'missing-service' || state === 'settlement-unknown';
         expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'rejected_before_effect', localId, retryable,
           // Admission owns this code; the shared runtime classifier owns the
@@ -1693,7 +1689,9 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       }
       if (state === 'missing-service') expect(axiosGetMock).not.toHaveBeenCalled();
       else expect(axiosGetMock).toHaveBeenCalledWith(expect.stringContaining(`/messages/by-local-id/${localId}`), expect.any(Object));
-      if (admitted) expect(axiosGetMock.mock.calls.some(([url]) => String(url).includes('/delivery-mutes'))).toBe(false);
+      // Only input that wasn't admitted yet reads the current mutes.
+      if (admitted) expect(axiosGetMock.mock.calls.some(([url]) => String(url).includes('/delivery-mutes')))
+        .toBe(state === 'unadmitted-check-in-unavailable');
       if (admitted || state === 'revoked' || state === 'muted' || state === 'held' || state === 'settlement-unknown') {
         expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
           expect.objectContaining({ sessionId: 's1', localId,
@@ -1702,7 +1700,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
               ...(request.sourceSession ? { sourceSession: request.sourceSession } : {}) },
               ...(request.sourceSession ? { sourceSession: request.sourceSession } : {}) } }) }));
         expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
-          expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit', finalContent: original.content }) }));
+          expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit',
+            ...(state === 'unadmitted-check-in-unavailable' ? {} : { finalContent: original.content }) }) }));
       } else expect(socketAckMock).not.toHaveBeenCalled();
     });
 

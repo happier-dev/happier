@@ -153,6 +153,7 @@ import {
   DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,
   SessionPendingQueueDeliveryTimingSchema,
 } from './sessionPendingQueueDeliveryTiming.js';
+import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS } from '../../sessions/messages/autonomousExchangeV1.js';
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
 import {
   DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1,
@@ -2425,7 +2426,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
     approvalReviewerEnabled: accountCatalogDefinition(z.catch(z._default(z.boolean(), false), false), false, { semanticDomain: 'approval reviewer', classification: 'policy', maximumSerializedValueBytes: 64 }),
     coordinationAutonomousCheckIn: accountPreference(
         z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
-        { afterTurns: 5 },
+        { afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS },
         'autonomous exchange check-in',
     ),
     coordinationCoordinatorRoleId: accountPreference(z.string().check(z.minLength(1)), 'orchestrator', 'new coordinator role'),
