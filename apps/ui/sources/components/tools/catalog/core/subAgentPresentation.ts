@@ -1,8 +1,11 @@
+import { readSessionAppliedModelMetadataStateV1 } from '@happier-dev/agents';
+
 import { resolveBuiltInAgentTitle } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { isAgentId, resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { findModelOptionForEffectiveModelId, getModelOptionsForSession } from '@/sync/domains/models/modelOptions';
 import type { ToolCall } from '@/sync/domains/messages/messageTypes';
 import { readNativeSubagentIdentity } from '@/sync/domains/session/subagents/subAgentSidechains/readNativeSubagentIdentity';
+import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import type { Metadata } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
@@ -20,6 +23,14 @@ function readNonBlankString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
+}
+
+function readFirstString(record: Record<string, unknown>, keys: readonly string[]): string | null {
+    for (const key of keys) {
+        const value = readNonBlankString(record[key]);
+        if (value) return value;
+    }
+    return null;
 }
 
 function humanizeAgentType(value: string): string {
@@ -70,6 +81,15 @@ function resolveManagedIntent(input: Record<string, unknown>): string | null {
     return humanizeAgentType(intent);
 }
 
+function resolveNativeSessionModelId(agentId: AgentId, metadata: Metadata | null): string | null {
+    const metadataRecord = metadata as unknown as Record<string, unknown> | null;
+    const applied = readSessionAppliedModelMetadataStateV1(metadataRecord);
+    if (applied?.provider === agentId) return readNonBlankString(applied.modelId);
+
+    const models = readSessionModelsState(metadata);
+    return models?.provider === agentId ? readNonBlankString(models.currentModelId) : null;
+}
+
 export function resolveSubagentToolPresentation(params: {
     tool: ToolCall;
     metadata: Metadata | null;
@@ -83,7 +103,9 @@ export function resolveSubagentToolPresentation(params: {
     const nativeIdentity = isManagedRun ? null : readNativeSubagentIdentity(params.tool);
     const modelId = isManagedRun
         ? readNonBlankString(asRecord(input.requestedConfiguration)?.modelId)
-        : nativeIdentity?.modelId ?? null;
+        : nativeIdentity?.modelId ?? (agentId && agentId !== 'claude'
+            ? readFirstString(input, ['model', 'modelId', 'model_id']) ?? resolveNativeSessionModelId(agentId, params.metadata)
+            : null);
     const modelLabel = resolveModelLabel({ modelId, agentId, metadata: params.metadata });
 
     const targetLabel = isManagedRun
