@@ -3623,6 +3623,13 @@ async function readBotTemplateHttpPurpose(verified: VerifiedSignedChildRequest,
     return patch.success && (patch.data.mode === 'owner' || patch.data.mode === 'owner_migration');
 }
 
+/** Which of the named Sessions its own Session leads: any Action may ask before it acts. The route answers for nothing else. */
+function isOwnSubtreeObservationHttpRead(verified: VerifiedSignedChildRequest, snapshotBatch: SessionReadBatchRequestV1 | null): boolean {
+    const caller = verified.binding.sessionActionOrigin?.caller;
+    return caller?.kind === 'session' && snapshotBatch?.underSessionId === caller.sessionId
+        && verified.effectActionId === verified.binding.actionId;
+}
+
 /** Lifecycle preparation names its subtree. The listing route authorizes the requester and root. */
 function readInstalledLifecycleObservationHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): boolean | null {
@@ -6444,6 +6451,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             || verified.effectActionId !== verified.binding.actionId || !isProtectedForeignApiTokenSessionSendV1(verified.binding)) {
             return refuse('verification_purpose');
         }
+    } else if (isOwnSubtreeObservationHttpRead(verified, snapshotBatch)) {
+        // The batch route keeps the requester's access and the current managed subtree.
     } else if (proof.deploymentPreviewArtifactAdmission !== undefined) {
         const { binding, effectActionId } = verified;
         const artifactId = readArtifactGetHttpPurpose(proof);

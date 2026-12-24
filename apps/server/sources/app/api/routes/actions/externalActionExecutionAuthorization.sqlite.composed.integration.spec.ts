@@ -8723,13 +8723,15 @@ describe("external Action execution authorization", () => {
         const runId = crypto.randomUUID();
         const target = { kind: 'machine' as const, machineId: fixture.machine.id,
             project: { machineId: fixture.machine.id, directory: '/repo' } };
-        const issue = async (actionId: 'workflow.run.start' | 'workflow.run.get' | 'workflow.run.wait' | 'session.list', timeoutSeconds = 300) => {
+        const issue = async (actionId: 'workflow.run.start' | 'workflow.run.get' | 'workflow.run.wait' | 'session.list' | 'session.history.get' | 'session.title.set', timeoutSeconds = 300) => {
             const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
                 caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
                 sourceTurnId: 'workflow-turn', callerPermissionMode: 'default', causalPermissionAuthority: null,
                 requestId: crypto.randomUUID() });
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId, target,
                 input: actionId === 'session.list' ? { underSessionId: session.id, view: 'summary', limit: 20 }
+                    : actionId === 'session.history.get' ? { sessionId: session.id }
+                    : actionId === 'session.title.set' ? { sessionId: session.id, title: 'Title' }
                     : actionId === 'workflow.run.start' ? { runId,
                     source: { kind: 'inline', definition: { version: 1, blocks: ['work'] } } }
                     : actionId === 'workflow.run.wait' ? { runId, conditions: ['terminal'], timeoutSeconds } : { runId } });
@@ -8922,6 +8924,21 @@ describe("external Action execution authorization", () => {
                         origin: { kind: 'run_step', runId } } });
                     const listAuthorization = await issue('session.list');
                     const snapshotPath = '/v2/sessions/read-batch';
+                    // Any Action of this Session may ask which named Sessions it leads, and nothing below another one.
+                    for (const actionId of ['session.history.get', 'session.title.set', 'workflow.run.get'] as const) {
+                        const asking = await issue(actionId);
+                        const observe = (underSessionId: string) => {
+                            const body = { sessionIds: [managedLeaf.json().session.id, unlinkedLeaf.json().session.id],
+                                includeSnapshot: true, includeTurns: false, includeMessages: false, underSessionId };
+                            return app.inject({ method: 'POST', url: snapshotPath, payload: body,
+                                headers: machineHeaders({ authorizationToken: asking.token, effectActionId: actionId,
+                                    path: snapshotPath, method: 'POST', body, privateKey: fixture.keyPair.secretKey }) });
+                        };
+                        const led = await observe(session.id);
+                        expect(led.statusCode, `${actionId}: ${led.body}`).toBe(200);
+                        expect(led.json()).toMatchObject({ results: [{ detail: { status: 200 } }, { detail: { status: 404 } }] });
+                        expect((await observe(managedLeaf.json().session.id)).statusCode, actionId).toBe(401);
+                    }
                     const nestedLeaf = await createLeaf(true, managedLeaf.json().session.id);
                     expect(nestedLeaf.statusCode, nestedLeaf.body).toBe(200);
                     const snapshotRead = (body: Record<string, unknown>) => app.inject({ method: 'POST', url: snapshotPath, payload: body,
@@ -8931,8 +8948,9 @@ describe("external Action execution authorization", () => {
                         const body = { sessionIds: [managedLeaf.json().session.id], includeSnapshot: true,
                             includeTurns: false, includeMessages: false, ...(underSessionId ? { underSessionId } : {}) };
                         const outside = await snapshotRead(body);
-                        expect(outside.statusCode, outside.body).toBe(401);
-                        expect(outside.json()).toMatchObject({ error: 'invalid_token' });
+                        // A list reads with the requester's own access; the route still keeps to the named subtree.
+                        expect(outside.statusCode, outside.body).toBe(200);
+                        expect(outside.json()).toMatchObject({ results: [{ detail: { status: underSessionId ? 404 : 200 } }] });
                     }
                     for (const parts of [{ includeTurns: true, includeMessages: false }, { includeTurns: false, includeMessages: true }]) {
                         const content = await snapshotRead({ sessionIds: [managedLeaf.json().session.id], includeSnapshot: true,
