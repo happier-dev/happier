@@ -19,19 +19,19 @@ describe('linked Zen task session status', () => {
         [{ latestTurnStatus: 'failed' }, 'failed', 'idle'],
         // What runs now comes before a turn that failed earlier.
         [{ latestTurnStatus: 'failed', presence: 'online', runtimeActivityState: 'active', runtimeActivityActiveCount: 1 }, 'working', 'working'],
-        [{ latestTurnStatus: 'cancelled' }, 'stopped', 'idle'],
+        // A stopped turn leaves the Session ready again, but its work was stopped, not handed over for review.
+        [{ latestTurnStatus: 'cancelled' }, 'stopped', 'finished'],
+        // Completed work stays reviewable after its Session went offline.
+        [{ latestTurnStatus: 'completed', active: false, activeAt: 1, presence: 1 }, 'ready_for_review', 'finished'],
     ] as const)('projects canonical session facts %j without deciding Done', (overrides, state, bucket) => {
         const session = createSessionListRenderableSessionFixture({ active: true, activeAt: now, ...overrides });
         const facts = readSessionWorkStatusFacts(session, now);
         expect(resolveTaskSessionStatus({ session, facts })).toMatchObject({ state, presentation: { bucket } });
     });
 
-    it('does not turn an absent, offline or quiet Session into completed work', () => {
+    it('does not turn an absent or quiet Session into completed work', () => {
         expect(resolveTaskSessionStatus(null)).toBeNull();
-        for (const overrides of [{}, { active: false, activeAt: 1, presence: 1, latestTurnStatus: 'completed' as const }]) {
-            const session = createSessionListRenderableSessionFixture({ active: true, activeAt: now, ...overrides });
-            const status = resolveTaskSessionStatus({ session, facts: readSessionWorkStatusFacts(session, now) });
-            expect(status?.state).not.toBe('ready_for_review');
-        }
+        const session = createSessionListRenderableSessionFixture({ active: true, activeAt: now });
+        expect(resolveTaskSessionStatus({ session, facts: readSessionWorkStatusFacts(session, now) })).toBeNull();
     });
 });

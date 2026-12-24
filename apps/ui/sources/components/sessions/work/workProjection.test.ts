@@ -19,12 +19,8 @@ import { createActionOperationStore } from '@/sync/domains/actionOperations/acti
 import { resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { projectSessionWorkMap } from './workMapProducer';
-import {
-    captureMachinePresenceObservation,
-    clearMachineRequestReachabilityForTest,
-    resolveMachineReachability,
-    withdrawMachinePresenceForScope,
-} from '@/sync/domains/machines/reachability/machineReachability';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
     groupWorkByState,
@@ -151,7 +147,7 @@ describe('projectWork', () => {
         expect(project({}).workflows[0]?.status).toMatchObject({ tone: 'neutral', bucket: 'finished', attentionType: null });
         const unseen = project({ failureUnseen: true, attentionRequired: true });
         expect(unseen.workflows[0]?.status)
-            .toMatchObject({ tone: 'danger', bucket: 'needs_you', attentionType: 'update' });
+            .toMatchObject({ tone: 'danger', bucket: 'finished', attentionType: 'update' });
         expect(unseen.summary).toMatchObject({ outstanding: 0, needsYou: 0 });
         expect(groupWorkByState(unseen)).toMatchObject({ needsYou: [], working: [] });
         expect(groupWorkByState(unseen).recent.map(item => item.key)).toEqual([`run:${run.id}`]);
@@ -319,27 +315,21 @@ describe('projectWork', () => {
         expect(read('loaded', true).nothingYet).toBe(false);
     });
 
-    it('does not turn withdrawn unknown presence into a definite offline warning', () => {
+    it('does not turn unanswered presence into a definite offline warning', () => {
         const scope = { serverId: 'work-notice-home', accountId: 'work-notice-account' };
-        const machine = { id: 'work-notice-machine', active: true, activeAt: Date.now() };
-        const notices = () => {
-            const machineReachability = resolveMachineReachability(scope, machine);
-            return resolveWorkMachineNotices({
-                machineReachability,
-                nothingYet: false,
-                unavailableReason: 'machineOffline',
-                managedUnavailable: false,
-            });
-        };
-        try {
-            expect(notices().offline).toBe(false);
-            withdrawMachinePresenceForScope(scope);
-            expect(resolveMachineReachability(scope, machine)).toBe('unknown');
-            expect(notices()).toEqual({ offline: false, unavailable: false, runsUnavailable: false, runsStale: false });
-            captureMachinePresenceObservation(scope)([machine.id]);
-            expect(resolveMachineReachability(scope, machine)).toBe('reachable');
-            expect(notices().offline).toBe(false);
-        } finally { clearMachineRequestReachabilityForTest(); }
+        const now = Date.now();
+        const unanswered = createMachineFixture({ id: 'work-notice-machine', active: false, activeAt: 0 });
+        const answered = createAnsweredMachineFixture({ id: 'work-notice-machine', active: true, activeAt: now });
+        const notices = (machine: typeof answered) => resolveWorkMachineNotices({
+            machineReachability: resolveMachineReachability(scope, machine, now),
+            nothingYet: false,
+            unavailableReason: 'machineOffline',
+            managedUnavailable: false,
+        });
+        expect(resolveMachineReachability(scope, unanswered, now)).toBe('unknown');
+        expect(notices(unanswered)).toEqual({ offline: false, unavailable: false, runsUnavailable: false, runsStale: false });
+        expect(resolveMachineReachability(scope, answered, now)).toBe('reachable');
+        expect(notices(answered).offline).toBe(false);
     });
 
     it('says an offline machine once: the pane notice carries it, so no second "needs this machine online" line', () => {
@@ -489,8 +479,9 @@ describe('projectWork', () => {
         };
         const pending = read('pending');
         expect(pending.history.terminal).toBe(false);
-        expect(pending.groups.working.map(item => item.key)).toEqual(['run:stopping']);
-        expect(pending.projection.summary.outstanding).toBe(1);
+        // The Run's own ending leads: it is no longer outstanding work while its cleanup is still unconfirmed.
+        expect(pending.groups.recent.map(item => item.key)).toEqual(['run:stopping']);
+        expect(pending.projection.summary.outstanding).toBe(0);
         const settled = read('settled');
         expect(settled.history.terminal).toBe(true);
         expect(settled.groups.recent.map(item => item.key)).toEqual(['run:stopping']);

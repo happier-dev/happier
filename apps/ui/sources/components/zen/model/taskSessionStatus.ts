@@ -19,8 +19,9 @@ export function resolveTaskSessionStatus(input: Readonly<{
     const state = presentation.bucket === 'working' ? 'working'
         : input.facts.awareness.operational.primary === 'failed' ? 'failed'
             : presentation.bucket === 'needs_you' ? 'needs_you'
-                : presentation.bucket === 'finished' ? 'ready_for_review'
-                    : presentation.bucket === 'idle' && input.session.latestTurnStatus === 'cancelled' ? 'stopped'
+                // A stopped turn settles its Session too, but nothing was handed over for review.
+                : (presentation.bucket === 'finished' || presentation.bucket === 'idle') && input.session.latestTurnStatus === 'cancelled' ? 'stopped'
+                    : presentation.bucket === 'finished' ? 'ready_for_review'
                         : null;
     if (!state) return null;
     const word = state === 'ready_for_review' ? t('inbox.readySessions')
