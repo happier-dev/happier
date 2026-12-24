@@ -592,7 +592,11 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
     await invalidateManagedMachineInTx(tx, current);
-    if (options.hostedRetentionStop) await recordManagedInfrastructureActionInTx(tx, row.id, 'stop');
+    if (options.hostedRetentionStop) {
+        const asked = readManagedAdmissionState(row.admittedInput).currentAdmission;
+        await recordManagedInfrastructureActionInTx(tx, row.id, 'stop', asked?.kind === 'control'
+            && asked.request.action === MANAGED_POWER_SET_ACTION_ID_V1 && asked.request.input.intent === 'stop' ? asked.actorAccountId : undefined);
+    }
     if (options.hostedRetentionStop && row.enrolledMachineId) {
         await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date() });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
