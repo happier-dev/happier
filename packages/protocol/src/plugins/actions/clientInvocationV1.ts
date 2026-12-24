@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../ui/targetedContributions.js';
 import { ApprovalExecutionOriginV1Schema } from '../../approvals/approvalRequestV1.js';
+import { ActionAutomationNoticesV1Schema } from '../../actions/actionExecutionResult.js';
 import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';
 import { asProtocolZod } from './internalProtocolZodAdapter.js';
@@ -34,11 +35,14 @@ export type UiContributedActionExecuteRequestV1 = z.infer<
 >;
 
 export const UiContributedActionExecuteResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), result: AgentRuntimeJsonValueV1Schema }),
+  z.strictObject({ ok: z.literal(true), result: AgentRuntimeJsonValueV1Schema,
+    /** Automations that did not follow this Action; they never change its result. */
+    automationNotices: z.optional(ActionAutomationNoticesV1Schema) }),
   z.strictObject({
     ok: z.literal(false), errorCode: z.string().check(z.trim(), z.minLength(1)), error: z.string(),
     retryable: z.optional(z.boolean()), data: z.optional(AgentRuntimeJsonValueV1Schema),
     actionHandlerInvocation: z.optional(z.literal('notStarted')),
+    automationNotices: z.optional(ActionAutomationNoticesV1Schema),
   }),
 ]));
 export type UiContributedActionExecuteResponseV1 = z.infer<
