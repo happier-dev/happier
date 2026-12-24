@@ -41,7 +41,7 @@ import type {
 import type { PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
-import { describeMachineDestinationEligibility, resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
+import { describeMachineDestinationEligibility, isMachineStartedOnSend, resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -187,13 +187,15 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         selectedMachineCapabilitiesSnapshot,
     ]);
 
+    const selectedMachineStartsOnSend = isMachineStartedOnSend(params.selectedMachine, scope);
     const isAgentSelectable = React.useCallback((agentId: AgentId): boolean => {
         return isAgentSelectableForNewSession({
             agentId,
             machineAgentsById,
             machineAgentsStatus: machineAgents.status,
+            machineStartsOnSend: selectedMachineStartsOnSend,
         });
-    }, [machineAgentsById, machineAgents.status]);
+    }, [machineAgentsById, machineAgents.status, selectedMachineStartsOnSend]);
 
     const hasPluginAgents = params.resolvedBackendEntries.some(entry => entry.agentCatalogEntry?.identity);
     const accountAvailability = usePluginAccountAvailabilityReader(scope, undefined, { enabled: scope !== null && hasPluginAgents });
@@ -213,11 +215,12 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
         const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
         const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
-            ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status });
+            ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status,
+                machineStartsOnSend: selectedMachineStartsOnSend });
         const machineAgent = getBackendEntryMachineAgent(entry);
         // Cloud stands in for a missing Agent only when it could start with what the person already connected.
         // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
-        const knownMissing = machineAgent && !machineAgent.installed && !machineAgent.stale && !machineAgent.unavailableReason;
+        const knownMissing = machineAgent && !machineAgent.installed && (!machineAgent.stale || selectedMachineStartsOnSend) && !machineAgent.unavailableReason;
         const connectedForCloud = machineAgent?.signIn.connectedServices.some(service => service.connected) === true
             && resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind !== 'native';
         const startsInCloud = !knownMissing || connectedForCloud;
@@ -234,7 +237,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         }
         if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
         return { preferred: null, reason: machineRefusal } as const;
-    }, [acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.selectedMachineId]);
+    }, [selectedMachineStartsOnSend, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.selectedMachineId]);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
@@ -325,8 +328,9 @@ export function useNewSessionAvailabilityState(params: Readonly<{
             candidateBackendEntries: getCompatibleProfileBackendEntries(profile),
             machineAgentsById,
             machineAgentsStatus: machineAgents.status,
+            machineStartsOnSend: selectedMachineStartsOnSend,
         });
-    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status]);
+    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status, selectedMachineStartsOnSend]);
 
     const profileAvailabilityById = React.useMemo(() => {
         if (params.allProfiles.length === 0) return EMPTY_PROFILE_AVAILABILITY_MAP as Map<string, ProfileAvailability>;
@@ -353,6 +357,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         selectedMachineCapabilitiesSnapshot,
         selectedMachineSpawnReadiness,
         selectedMachineStartRefusal,
+        selectedMachineStartsOnSend,
         selectedAgentSettingsReady,
         tmuxRequested,
         showResumePicker,

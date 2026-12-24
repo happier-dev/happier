@@ -80,6 +80,7 @@ import {
 import {
     buildMachineDestinationModel,
     type BuildMachineDestinationModelParams,
+    isMachineStartedOnSend,
 } from './machineSelection/buildMachineDestinationModel';
 import type { ServerScopedMachinePoolGroup } from './machineSelection/useMachineSelectionListModel';
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
@@ -574,7 +575,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     const reachabilityRevision = useMachineReachabilityRevision(true, [...scopesByServerId.values()].map(binding => binding.scope));
     const selectedMachineIsOffline = React.useMemo(() => {
         if (!selectedMachine) return false;
-        return resolveMachineReachability(scope, selectedMachine) === 'unreachable';
+        return resolveMachineReachability(scope, selectedMachine) === 'unreachable' && !isMachineStartedOnSend(selectedMachine, scope);
     }, [reachabilityRevision, selectedMachine, scope]);
     const selectedMachineManagedPresence = useMachineManagedPresence(serverId, selectedMachine);
     const selectedMachineAbsentWord = selectedMachineManagedPresence?.offline?.state === 'resource_absent'

@@ -96,6 +96,8 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
      * ready report, Agents are unready with no per-row reason; the open Agent's pane says why once.
      */
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
+    /** The sleeping computer wakes for this start, so its last known Agents stand and the pane doesn't call it offline. */
+    machineStartsOnSend?: boolean;
 }>;
 
 type MachineAgentsPaneStatus = Readonly<{
@@ -182,7 +184,7 @@ export function buildNewSessionAgentPickerOptions(
     }
 
     const machineAgentsPaneStatus = resolveMachineAgentsPaneStatus({
-        status: params.machineAgentsStatus,
+        status: params.machineStartsOnSend && params.machineAgentsStatus === 'offline' ? undefined : params.machineAgentsStatus,
         machineName: params.selectedMachineName,
         anyAgentWaitingOnMachine: sessionCapableBackendEntries.some((entry) => (
             params.getBackendEntryUnavailabilityReason?.(entry)?.startsWith('agent-not-ready:') === true

@@ -77,6 +77,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedMachineName?: string | null;
     /** The composer machine's inventory status (`useMachineAgents`): an offline machine is said once in the pane. */
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
+    machineStartsOnSend?: boolean;
     /** The agent on the composer's machine, from the one inventory owner (`useMachineAgents`). */
     getBackendEntryMachineAgent?: (entry: ResolvedBackendCatalogEntry) => MachineAgent | null;
     capabilityServerId: string;
@@ -286,6 +287,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             getBackendEntryMachineAgent: params.getBackendEntryMachineAgent,
             selectedMachineName: params.selectedMachineName ?? null,
             machineAgentsStatus: params.machineAgentsStatus,
+            machineStartsOnSend: params.machineStartsOnSend,
             installMachineAgent: (agent: MachineAgent) => runMachineAgentAction(agent, { kind: 'install' }),
             canManageMachine: canManage,
             renderMachineAgentSetup: (_entry: ResolvedBackendCatalogEntry, agent: MachineAgent) => (
@@ -302,6 +304,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.getBackendEntryMachineAgent,
         params.selectedMachineName,
         params.machineAgentsStatus,
+        params.machineStartsOnSend,
         runMachineAgentAction,
         getEngineSelectionForTargetKey,
         handleSelectFavoriteModelOptionValue,

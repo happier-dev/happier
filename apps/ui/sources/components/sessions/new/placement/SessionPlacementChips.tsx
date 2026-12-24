@@ -42,6 +42,7 @@ import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machin
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
+import { isMachineStartedOnSend } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 
 type MachineIsolationWorkKind = keyof MachineIsolationPolicyV1['workKinds'];
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -255,7 +256,7 @@ export function SessionPlacementChips(
   const outcomeLine = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset) ? (
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
       outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
-        snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable',
+        snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable' && !isMachineStartedOnSend(props.machine),
         workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />

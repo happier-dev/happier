@@ -136,6 +136,38 @@ describe('machine launch readiness', () => {
             await hook.unmount();
         }
     });
+    it("offers a sleeping computer's own Agents, and not the ones it doesn't have", async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['opencode', 'codex', 'devin', 'gemini'] });
+        const home = await network.addHome('https://sleeping-computer.example.test', 'sleeping-computer-owner');
+        const inventory = createMachineAgentInventoryStore();
+        inventory.publish('sleeping', { status: 'offline', items: [], lastCheckedAt: null,
+            descriptors: entries.map(({ agentId, title }) => ({ agentId, title })), installedAgentIds: ['opencode'], installedAgentsCheckedAt: 1 });
+        const asleep = (newSessionWake: object) => createMachineFixture({ id: 'sleeping', active: false, activeAt: 1,
+            managedInputRuntime: { state: 'asleep', nativeReady: false, wakeState: 'asleep', newSessionWake } as never });
+        let selectedMachine = asleep({ kind: 'available' });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents: { ...inventory.read('sleeping'), refresh: async () => {} },
+            selectedMachineId: 'sleeping', selectedMachine, capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+            resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
+            selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [selectedMachine], allProfiles: [],
+            offersCloudPlacement: (entry: typeof entries[number]) => entry.agentCatalogEntry.cloudSession === true,
+        }));
+        const selectable = () => entries.filter(hook.getCurrent().isBackendEntrySelectable).map(entry => entry.agentId);
+        try {
+            expect(selectable()).toEqual(['opencode']);
+            expect(hook.getCurrent().selectedMachineStartsOnSend).toBe(true);
+            // A computer the start can't wake keeps reading as offline.
+            selectedMachine = asleep({ kind: 'unavailable', reason: 'controller_unavailable' });
+            await hook.rerender();
+            expect(selectable()).not.toContain('opencode');
+            expect(hook.getCurrent().selectedMachineStartsOnSend).toBe(false);
+        } finally {
+            await hook.unmount();
+        }
+    });
     it('uses Cloud for a missing Agent only when a connected account can start it there', async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');

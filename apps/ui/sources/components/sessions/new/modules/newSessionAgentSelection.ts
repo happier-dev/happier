@@ -19,6 +19,8 @@ export type NewSessionSelectableBackendEntry = Pick<
 type BaseSelectionParams = Readonly<{
     machineAgentsById: Readonly<Record<string, MachineAgent | undefined>>;
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
+    /** The chosen computer sleeps and wakes for this start: what it last reported counts, as it can't be asked now. */
+    machineStartsOnSend?: boolean;
 }>;
 
 /** Launch admission is separate from picker eligibility and retains unresolved draft intent. */
@@ -78,7 +80,11 @@ function resolveAgentUnavailabilityReasonForNewSession(
     params: BaseSelectionParams & Readonly<{ agentId: AgentId }>,
 ): Exclude<NewSessionProfileAvailabilityReason, 'no-supported-cli' | 'cli-not-detected:any' | 'agent-not-ready:any' | 'logged-out:any'> | null {
     const agent = params.machineAgentsById[params.agentId];
-    if (params.machineAgentsStatus === 'offline') return `agent-not-ready:${params.agentId}`;
+    if (params.machineAgentsStatus === 'offline') {
+        if (params.machineStartsOnSend && agent?.installed) return null;
+        return params.machineStartsOnSend && agent?.state === 'notInstalled'
+            ? `cli-not-detected:${params.agentId}` : `agent-not-ready:${params.agentId}`;
+    }
     if (isAgentExecutableSelectable(agent)) return null;
     if (!agent || agent.stale) return `agent-not-ready:${params.agentId}`;
     if (agent.state === 'needsSignIn') return `logged-out:${params.agentId}`;

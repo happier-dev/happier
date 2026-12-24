@@ -118,6 +118,13 @@ export function resolveMachineDestinationPurposeEligibility(
     return { eligible: true };
 }
 
+/** A sleeping cloud computer the start itself wakes ("starts when you send"): not reachable now, and not offline either. */
+export function isMachineStartedOnSend(machine: MachineDisplayRenderable | null | undefined, scope?: MachineReachabilityScope | null): boolean {
+    if (!machine) return false;
+    const eligibility = resolveMachineDestinationPurposeEligibility('session', undefined, machine, scope);
+    return eligibility.eligible && eligibility.managedWake !== undefined;
+}
+
 /** What a Project-work row is about: the script (or service) and its reviewed memory need, when declared. */
 export type MachineDestinationWorkerSubject = Readonly<{ scriptName?: string; memoryDemandBytes?: number }>;
 
