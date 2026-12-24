@@ -23,11 +23,21 @@ import { doAuth } from './auth';
 const terminal = vi.hoisted(() => ({
   choice: 'certificate-enroll',
   offered: undefined as ReadonlyArray<string> | undefined,
+  answers: [] as string[],
 }));
 const platform = vi.hoisted(() => ({ prepareManagedHomeHttps: vi.fn(), stopManagedHomeHttps: vi.fn() }));
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
   loadIrohNodeNative: () => ({ available: true, native: platform }),
+}));
+vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
+  // The terminal is the boundary: each question takes the person's next answer.
+  promptInput: async () => {
+    const answer = terminal.answers.shift();
+    if (answer === undefined) throw new Error('Unexpected terminal question');
+    return answer;
+  },
 }));
 vi.mock('ink', () => ({
   // Exercise the real chooser options at the terminal renderer boundary.
@@ -49,6 +59,7 @@ vi.mock('ink', () => ({
 afterEach(() => {
   terminal.choice = 'certificate-enroll';
   terminal.offered = undefined;
+  terminal.answers = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -192,6 +203,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 it.each([
   'keyed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
+  'keyed, answer lost', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
   'uses the exact offered certificate action for %s',
   async scenario => {
@@ -207,7 +219,31 @@ it.each([
     const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected pairing request'));
+    const lost = scenario.includes('lost');
+    // Outage of the Home after the claim: how many further requests it leaves unanswered.
+    let unanswered = scenario === 'keyed, answer lost and Home away once' ? 1
+      : scenario === 'keyed, answer lost and given up' ? Infinity : 0;
+    if (scenario === 'keyed, answer lost and Home away once') terminal.answers = ['y'];
+    if (scenario === 'keyed, answer lost and given up') terminal.answers = ['n'];
+    const keySignIns: Array<Record<string, unknown>> = [];
+    let createdLocator: string | null = null;
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, body?: unknown): Promise<unknown> => {
+      const answer = (status: number, data: unknown) => ({ status, data, headers: {}, config: {}, statusText: '' });
+      const { pathname } = new URL(url);
+      if (!lost || !pathname.startsWith('/v1/auth') || pathname === '/v1/auth/request') throw new Error('Unexpected pairing request');
+      if (unanswered > 0) {
+        unanswered -= 1;
+        throw new Error('socket hang up');
+      }
+      if (pathname === '/v1/auth/challenge') return answer(200, { ...challenge, challengeId: 'key_sign_in_challenge' });
+      expect(pathname).toBe('/v1/auth');
+      const request = body as Record<string, unknown>;
+      keySignIns.push(request);
+      if (request.proofSuite !== 'ed25519') return answer(401, { error: 'Invalid signature' });
+      return request.publicKey === createdLocator
+        ? answer(200, { success: true, token })
+        : answer(401, { error: 'account-not-found' });
+    });
     const fakeOrigin = 'https://certificate-entry.example.test';
     const identity = 'srv_certificate_entry';
     const certificateToken = (credentialKind: 'account' | 'terminal') => `e30.${Buffer.from(JSON.stringify({
@@ -280,6 +316,10 @@ it.each([
           signature: decodeBase64(body.contentPublicKeySig, 'base64'),
         })).not.toBeNull();
         claimed = true;
+        if (lost) {
+          if (scenario !== 'keyed, request lost') createdLocator = body.publicKey;
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+        }
         return Response.json({ success: true, token: certificateToken(credentialKind) });
       }
       return Response.json({ error: 'unsupported' }, { status: 404 });
@@ -291,8 +331,22 @@ it.each([
         HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0',
       });
       reloadConfiguration();
+      if (scenario === 'keyed, answer lost and given up' || scenario === 'keyed, request lost') {
+        await expect(doAuth({ callerIntent: 'setup-managed' })).rejects.toThrow('fetch failed');
+        await expect(readStoredCredentials()).resolves.toBeNull();
+        // The only key of an Account that may exist is never dropped; one that was not created has none to keep.
+        const shown = log.mock.calls.filter(([line]) => /Account recovery key:/u.test(String(line)));
+        expect(shown).toHaveLength(scenario === 'keyed, request lost' ? 0 : 1);
+        expect(requests.filter(path => path === '/v1/auth/mtls/claim')).toHaveLength(1);
+        expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
+        return;
+      }
       const outcome = await doAuth({ callerIntent: 'setup-managed' });
-      if (scenario === 'keyed') {
+      if (scenario === 'keyed' || lost) {
+        // A lost answer is settled by signing in with the key already sent, never by claiming again.
+        expect(requests.filter(path => path === '/v1/auth/mtls/claim')).toHaveLength(1);
+        expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
+        expect(terminal.answers).toEqual([]);
         expect(claimed, `Reached Home paths: ${requests.join(', ')}`).toBe(true);
         expect(outcome).toMatchObject({ token, encryption: { type: 'dataKey' } });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });

@@ -613,10 +613,11 @@ async function runExecutableHomeAuthentication(
                     && current.certificateTarget.status === 'ready'
                     && current.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
             };
+            const ordinaryTransport = homeTransportFields(await acquireHomeTransport(resolvedTarget));
             const requestOrdinaryHome = createServerFetchAtEndpoint({
                 endpointUrl: callbackTarget.serverUrl,
                 serverId: callbackTarget.serverId,
-                ...homeTransportFields(await acquireHomeTransport(resolvedTarget)),
+                ...ordinaryTransport,
                 isCurrent: isCurrentCertificateHome,
             });
             const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
@@ -664,20 +665,25 @@ async function runExecutableHomeAuthentication(
                 claim: { code: pending.pending, proof },
                 home: { canonicalServerUrl: resolvedTarget.canonicalServerUrl, audience: expectedAudience },
                 target: persistenceTarget,
+                endpoint: { ...resolvedTarget, ...ordinaryTransport },
                 current: isCurrentCertificateHome,
                 post,
                 signal: options.signal,
             });
             if (!completion) return;
-            const { response: finalized, recoverySecret: secret } = completion;
+            const { answer, recoverySecret: secret } = completion;
             try {
-                const result = await finalized.json().catch(() => null);
-                const finalizationRefusal = readCertificateAccountRefusal(finalized.status, result);
-                if (finalizationRefusal) return finalizationRefusal;
-                if (!finalized.ok) throw createAuthenticationFailure(finalized.status, result);
-                if (result?.success !== true || typeof result.token !== 'string') throw new Error('Invalid certificate enrollment completion');
-                const credentials = { token: result.token, secret: encodeBase64(secret, 'base64url') };
-                const teamId = readAdmittedTeam(result);
+                let teamId: string | null | undefined;
+                if ('response' in answer) {
+                    const { response: finalized, json: result } = answer;
+                    const finalizationRefusal = readCertificateAccountRefusal(finalized.status, result);
+                    if (finalizationRefusal) return finalizationRefusal;
+                    if (!finalized.ok) throw createAuthenticationFailure(finalized.status, result);
+                    if (result?.success !== true || typeof result.token !== 'string') throw new Error('Invalid certificate enrollment completion');
+                    teamId = readAdmittedTeam(result);
+                }
+                const token: string = 'token' in answer ? answer.token : answer.json.token;
+                const credentials = { token, secret: encodeBase64(secret, 'base64url') };
                 await completeHomeCredentialAuthentication({
                     outcome: { credentials, recoverySecret: secret },
                     signInMethodId: request.method.id,

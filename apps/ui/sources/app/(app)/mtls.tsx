@@ -265,6 +265,13 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         claim: { code, proof, ...(admissionReference ? { admissionReference } : {}) },
                         home: { canonicalServerUrl: enrollmentHome.canonicalServerUrl, audience },
                         target,
+                        endpoint: {
+                            endpointUrl: address,
+                            serverId,
+                            ...readCarrierTarget(),
+                            ...acquired.transport,
+                            runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                        },
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         post: (path, body, signal) => requestAtTarget(path, {
                             method: 'POST',
@@ -277,8 +284,14 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     });
                     if (!completion) return;
                     recoverySecret = completion.recoverySecret;
-                    res = completion.response;
-                    ({ json, bodyFailure } = await readClaimBody(res));
+                    if ('response' in completion.answer) {
+                        ({ response: res, json } = completion.answer);
+                        // The answer is final here: an unreadable one was already followed by a sign-in with the new key.
+                        bodyFailure = null;
+                    } else {
+                        // This sign-in names no Team; the Team page that opens next reads the person's seat itself.
+                        json = { token: completion.answer.token, teamId: null };
+                    }
                 }
                 if (!res.ok || !json || typeof json.token !== 'string'
                     || (pending.teamContinuation && json.teamId !== null && json.teamId !== pending.teamContinuation.teamId)) {

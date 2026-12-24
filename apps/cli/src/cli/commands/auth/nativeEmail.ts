@@ -399,10 +399,13 @@ type ExistingAccountRecoverySignIn = Readonly<{
 export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn & Readonly<{
   serverApiUrl: string;
   serverIdentityId: string;
+  /** The Home's own address, when this computer selected it by another one. */
+  canonicalServerUrl?: string;
 }>): Promise<string> {
   const captured: CapturedNativeAttempt = {
     serverId: configuration.activeServerId,
-    serverUrl: configuration.serverUrl,
+    serverUrl: input.canonicalServerUrl ?? configuration.serverUrl,
+    startingAddress: { serverUrl: configuration.serverUrl, apiServerUrl: input.serverApiUrl },
     serverApiUrl: input.serverApiUrl,
     serverIdentityId: input.serverIdentityId,
     normalizedEmail: '',

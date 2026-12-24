@@ -681,6 +681,13 @@ proof or an invalid or consumed code returns `401 { error: 'invalid-code' }`.
 A valid claim is consumed once and returns the same 403 error if its Account
 became inactive.
 
+A claim that creates an encrypted Account can commit without its answer
+arriving. The App and the CLI then sign in once with the key they sent, through
+the ordinary key challenge with `requireExistingAccount`, which never creates an
+Account. `account-not-found` means the claim did not commit. While the Home
+stays unreachable they keep the key, offer to check again, and show the
+recovery key before the person gives up.
+
 In 0.3 development, signed-in certificate Connect and Replace also use this
 handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link
 intent, current link, initiating proof hash, Home and allowlisted return URL.

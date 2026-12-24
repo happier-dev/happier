@@ -7,7 +7,7 @@ import { presentFirstKeyCredentialLifecycle } from '@/components/account/present
 
 export type HomeCredentialAuthenticationCompletion = 'completed' | 'retired';
 
-async function discloseProvisionedRecoveryKey(
+export async function discloseProvisionedRecoveryKey(
     recoverySecret: Uint8Array,
     target: RecoveryKeyReminderTarget,
 ): Promise<'saved' | 'later' | 'interrupted'> {

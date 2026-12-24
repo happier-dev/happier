@@ -22,6 +22,7 @@ import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificat
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
 import { promptInput } from '@/terminal/prompts/promptInput';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 export type CliHomeCertificateMethod = 'certificate' | 'certificate-enroll';
@@ -73,6 +74,41 @@ function readToken(payload: CertificatePayload): string | null {
 
 function readRefusal(response: Response, payload: CertificatePayload): CertificateOutcome {
   return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
+}
+
+function printRecoveryKey(secret: Uint8Array): void {
+  console.log(`Account recovery key: ${formatRecoveryKey(secret)}`);
+  console.log('Store this recovery key somewhere safe. It is required to recover this Account.');
+}
+
+/**
+ * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
+ * with it; this never creates an Account. `null` means the Home has none for this key. While the Home cannot be
+ * reached the key stays here, and it is shown before the person gives up on it.
+ */
+async function signInWithUnansweredKey(secret: Uint8Array, home: Readonly<{
+  runtimeOrigin: string;
+  canonicalServerUrl: string;
+  serverIdentityId: string;
+  signal?: AbortSignal;
+}>): Promise<string | null> {
+  const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
+  for (;;) {
+    try {
+      return await runWithServerHttpBaseUrl(home.runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
+        secret, serverApiUrl: home.runtimeOrigin, serverIdentityId: home.serverIdentityId, canonicalServerUrl: home.canonicalServerUrl,
+      }));
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return null;
+      // A cancelled question is the same answer as no.
+      const again = await promptInput('The Home did not answer, so your Account may already exist. Check again [Y/n]? ', { signal: home.signal })
+        .catch(() => 'n');
+      if (!/^n(?:o)?$/iu.test(again.trim())) continue;
+      console.log('If the Account was created, this key opens it:');
+      printRecoveryKey(secret);
+      return null;
+    }
+  }
 }
 
 export async function signInWithCliHomeCertificate(input: Readonly<{
@@ -150,18 +186,28 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     if (!input.current()) return { kind: 'cancelled' };
     // A sent claim can commit even if the terminal is cancelled. Read it and
     // show its recovery key before returning to the normal custody checks.
-    const claimed = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
+    const answer = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
       purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519', credentialKind,
       publicKey: encodeBase64(signing.publicKey, 'base64'), signature: encodeBase64(signature, 'base64'),
       contentPublicKey: encodeBase64(contentPublicKey, 'base64'), contentPublicKeySig: encodeBase64(contentPublicKeySig, 'base64'),
       ...(hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-    });
-    const payload = await readPayload(claimed);
-    if (!claimed.ok) return readRefusal(claimed, payload);
-    const token = readToken(payload);
-    if (!token) return { kind: 'refused' };
-    console.log(`Account recovery key: ${formatRecoveryKey(secret)}`);
-    console.log('Store this recovery key somewhere safe. It is required to recover this Account.');
+    }).then(
+      async response => ({ response, payload: await readPayload(response) }),
+      (failure: unknown) => ({ failure }),
+    );
+    let token = 'response' in answer && answer.response.ok ? readToken(answer.payload) : null;
+    if (!token) {
+      if ('response' in answer && !answer.response.ok && answer.response.status < 500) return readRefusal(answer.response, answer.payload);
+      token = await signInWithUnansweredKey(secret, {
+        runtimeOrigin: input.runtime.runtimeOrigin, canonicalServerUrl: input.canonicalServerUrl,
+        serverIdentityId: input.serverIdentityId, signal: input.signal,
+      });
+      if (!token) {
+        if ('failure' in answer) throw answer.failure;
+        return { kind: 'refused' };
+      }
+    }
+    printRecoveryKey(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     keepMachineKey = true;
     return { kind: 'authenticated', response: { token,

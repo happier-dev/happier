@@ -8,22 +8,59 @@ import {
 
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
+import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
+import { discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { encodeBase64 } from '@/encryption/base64';
+import { Modal } from '@/modal';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
+import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
+
+type ClaimAnswer = Readonly<{ response: Response; json: Awaited<ReturnType<Response['json']>> }>;
+
+/**
+ * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
+ * with it; this never creates an Account. `null` means the Home has none for this key. While the Home cannot be
+ * reached the key stays here, and it is shown before the person gives up on it.
+ */
+async function signInWithUnansweredKey(input: Readonly<{
+    endpoint: EnrollmentEndpoint;
+    target: Parameters<typeof discloseProvisionedRecoveryKey>[1];
+}>, secret: Uint8Array): Promise<string | null> {
+    for (;;) {
+        try {
+            const { token } = await authGetTokenAtEndpoint({
+                ...input.endpoint, secret, proofSuite: 'ed25519', requireExistingAccount: true, requireKeyChallengeV2: true,
+            });
+            return token;
+        } catch (error) {
+            if (error instanceof HappyError && error.code === 'account-not-found') return null;
+            const { title, body } = describeSignInError(error);
+            if (await Modal.confirm(title, body, { confirmText: t('common.retry'), cancelText: t('common.cancel') })) continue;
+            await discloseProvisionedRecoveryKey(secret, input.target);
+            return null;
+        }
+    }
+}
+
+type EnrollmentEndpoint = Omit<AuthGetTokenAtEndpointParams, 'secret' | 'requireKeyChallengeV2' | 'requireExistingAccount' | 'proofSuite' | 'signal'>;
 
 export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     claim: Readonly<{ code: string; proof: string; admissionReference?: string }>;
     home: Readonly<{ canonicalServerUrl: string; audience: Required<KeyChallengeV2Audience> }>;
     target: Parameters<typeof guardAccountEncryptionFirstKeyCredentialMutation>[0];
+    /** Where this Home's ordinary sign-in is asked, over the same connection as `post`. */
+    endpoint: EnrollmentEndpoint;
     current: () => boolean | Promise<boolean>;
     post: (path: string, body: object, signal?: AbortSignal) => Promise<Response>;
     signal?: AbortSignal;
-}>): Promise<Readonly<{ response: Response; recoverySecret: Uint8Array }> | null> {
+}>): Promise<Readonly<{ answer: ClaimAnswer | Readonly<{ token: string }>; recoverySecret: Uint8Array }> | null> {
     const hostedTermsRequired = isHappierCloudServerUrl(input.home.canonicalServerUrl);
     if (hostedTermsRequired && !await requestHostedTermsAcceptance(input.signal)) return null;
     let mayStart = false;
@@ -61,12 +98,22 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
             return null;
         }
         // Once sent the Home may commit. Keep reading the result after a screen is retired so the recovery key can be kept.
-        const response = await input.post('/v1/auth/mtls/claim', {
+        const answer = await input.post('/v1/auth/mtls/claim', {
             purpose: operation.kind, ...input.claim, challengeId: challenge.challengeId, proofSuite: 'ed25519',
             publicKey: encodeBase64(assertion.publicKey), signature: encodeBase64(assertion.signature), ...contentBinding,
             ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-        });
-        return { response, recoverySecret: secret };
+        }).then(
+            async (response): Promise<ClaimAnswer> => ({ response, json: await response.json().catch(() => null) }),
+            (failure: unknown) => ({ failure }),
+        );
+        const answered = 'response' in answer
+            && (answer.response.ok ? typeof answer.json?.token === 'string' : answer.response.status < 500);
+        if (!answered) {
+            const token = await signInWithUnansweredKey(input, secret);
+            if (token !== null) return { answer: { token }, recoverySecret: secret };
+            if ('failure' in answer) throw answer.failure;
+        }
+        return { answer, recoverySecret: secret };
     } catch (error) {
         secret.fill(0);
         throw error;
