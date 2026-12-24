@@ -1,6 +1,6 @@
 import type { ToolCall } from "../messages/index.js";
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
-import { isGenericSubAgentToolName, isStoppedSubAgentToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultStatus } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 export type ToolStatusIndicatorKind =
     | 'permission_blocked'
@@ -114,7 +114,8 @@ export function resolveToolStatusIndicatorKind(
     if (tool.endedWithSession) return 'stopped';
     const result: unknown = tool.result;
     if (result && typeof result === 'object' && !Array.isArray(result)) {
-        const status = (result as Record<string, unknown>).status;
+        // A background task's end carries its status inside the Agent's own result.
+        const status = readSubAgentToolResultStatus(result);
         if (status === 'cancelled' || status === 'interrupted') return 'stopped';
     }
     if (isGenericSubAgentToolName(tool.name) && isStoppedSubAgentToolResult(result)) return 'stopped';

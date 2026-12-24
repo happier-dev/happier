@@ -56,6 +56,12 @@ describe('resolveToolStatusIndicatorKind', () => {
         expect(resolveToolStatusIndicatorKind({ ...failed, state: 'error' }, 'canceled')).toBe('error');
     });
 
+    it('reads a command that Stop ended as stopped when the Agent reports it through its background task', () => {
+        const stopped = createCompletedTool({ content: 'Count', tool_use_result: { status: 'cancelled', result: 'Count' } });
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error' })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error', result: { tool_use_result: { status: 'failed' } } })).toBe('error');
+    });
+
     it('reads a subagent the person stopped as stopped, also when the stop arrives as a tool error', () => {
         const stopped = { ...createCompletedTool({ tool_use_result: { status: 'stopped' } }), name: 'Agent', state: 'error' as const };
         expect(resolveToolStatusIndicatorKind(stopped)).toBe('stopped');
