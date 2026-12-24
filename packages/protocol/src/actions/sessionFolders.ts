@@ -59,6 +59,11 @@ export const SessionSectionsArchiveResultV1Schema = lazyZodSchema(() => z.strict
 export type SessionSectionFolderV1 = Omit<SessionOrganizationFolder, 'displayState'> & Readonly<{ displayState: SessionOrganizationOpenedDisplayStateV1 }>;
 export type SessionSectionActionIdV1 = 'session.folders.list' | 'session.folders.create' | 'session.folders.update'
   | 'session.folders.reorder' | 'session.folders.delete' | 'session.folders.archive' | 'session.folder.set';
+/** The folder Actions that decide by Project, and so may read which Project a checkout belongs to now. */
+export function decidesSessionSectionProjectV1(actionId: string): boolean {
+  return actionId === 'session.folders.reorder' || actionId === 'session.folders.update' || actionId === 'session.folder.set';
+}
+
 export function isSessionSectionActionIdV1(actionId: string): actionId is SessionSectionActionIdV1 {
   return actionId === 'session.folder.set' || actionId === 'session.folders.list' || actionId === 'session.folders.create'
     || actionId === 'session.folders.update' || actionId === 'session.folders.reorder' || actionId === 'session.folders.delete' || actionId === 'session.folders.archive';
