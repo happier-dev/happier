@@ -21,6 +21,7 @@ import {
   SessionSpawnNewInputV2Schema,
   SessionSpawnNewActionInputV2Schema,
   SessionSpawnNewActionInputV2BaseSchema,
+  SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION,
   SessionSpawnNewActionVoiceInputV2Schema,
   SessionSpawnNewHomeActionInputV2Schema,
   SessionSpawnNewHomePlacementV1Schema,
@@ -845,7 +846,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
             ? { ...field, description: 'Use a structured model ref only when the person asks to reuse a Session’s model and its status supplies the ref.' }
             : field),
           { path: 'spokenAgentName', title: 'Spoken Agent name', widget: 'text',
-            description: 'The coding Agent the person named for this Session, as you heard it. The host finds the Agent. Omit it only when the person named none.' },
+            description: SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION },
           { path: 'spokenModelName', title: 'Spoken model name', widget: 'text',
             description: VOICE_SPAWN_NAMED_MODEL_GUIDANCE },
           { path: 'modelSelectionInput', title: 'Model choice by ID', widget: 'json',

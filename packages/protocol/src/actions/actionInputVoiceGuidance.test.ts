@@ -58,7 +58,7 @@ describe('actionInputVoiceGuidance', () => {
 
     expect(targetNotes).toContain('listMachines');
     expect(directoryNotes).toContain('listRecentPaths');
-    expect(agentNotes).toContain('listAgentBackends');
+    expect(agentNotes).toContain('spokenAgentName');
     expect(legacyPathNotes).toBe('');
   });
 
