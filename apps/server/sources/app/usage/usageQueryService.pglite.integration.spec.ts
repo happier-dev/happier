@@ -134,6 +134,36 @@ describe('Usage analytics PostgreSQL event transport', () => {
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1_024);
     });
 
+    it('settles resent history without rewriting records that did not change', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const events = (source: { status: 'partial' | 'available'; historyComplete: boolean; asOfMs: number }, changedInput = 1) =>
+            Array.from({ length: 40 }, (_, index) => ({
+                subject: { kind: 'native', machineId, agent, sourceRootKey: 'root', nativeSessionKey: 'session' },
+                machineId, agentId: 'claude', source: 'claude-native', scope: 'turn_delta', externalKey: `resent-${index}`,
+                observedAt: 100 + index, isCumulative: false,
+                tokens: { input: index ? 1 : changedInput, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: index ? 1 : changedInput },
+                cost: { reportedUsd: null, estimatedUsd: 0.01, currency: 'USD' },
+                accounting: { ...source, inferenceKey: `resent-${index}` },
+            } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
+        const send = (rows: ReturnType<typeof events>, sequence: number) => recordNativeUsageEventBatch(account.id, rows, () => false,
+            rows.length, { machineId, agent, sourceRootKey: 'root', sequence, status: 'partial' });
+        const stored = () => db.usageEvent.findMany({ where: { accountId: account.id, externalKey: { startsWith: 'resent-' } },
+            orderBy: { observedAt: 'asc' }, select: { updatedAt: true, inputTokens: true } });
+
+        expect(await send(events({ status: 'partial', historyComplete: false, asOfMs: 200 }), 1)).toEqual({ acknowledgedCount: 40 });
+        const first = await stored();
+        // The confirmation was lost, and the computer read further before it sent the same records again.
+        expect(await send(events({ status: 'available', historyComplete: true, asOfMs: 900 }), 2)).toEqual({ acknowledgedCount: 40 });
+        expect(await stored()).toEqual(first);
+        expect(await send(events({ status: 'available', historyComplete: true, asOfMs: 901 }, 7), 3)).toEqual({ acknowledgedCount: 40 });
+        const corrected = await stored();
+        expect(corrected[0]!.inputTokens).toBe(7);
+        expect(corrected.slice(1)).toEqual(first.slice(1));
+    });
+
     it('captures 53 accounting slices including filtered TODAY without acquiring an interactive PostgreSQL transaction', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(100),

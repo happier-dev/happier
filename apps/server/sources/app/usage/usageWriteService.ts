@@ -504,6 +504,19 @@ function normalizeUsageOverlap(accountId: string, request: UsageEventIngestReque
     };
 }
 
+/**
+ * How far the computer had read its source when it sent a record says nothing about the record itself. The
+ * source's own fact, settled in the same batch, carries that, so a resend that differs only there changes nothing.
+ */
+function isSameNativeRecordMetadata(stored: unknown, incoming: unknown): boolean {
+    const withoutReadingState = (metadata: unknown) => {
+        const { usageAccounting, ...rest } = (metadata ?? {}) as Record<string, unknown>;
+        const { status, historyComplete: _historyComplete, asOfMs: _asOfMs, ...accounting } = (usageAccounting ?? {}) as Record<string, unknown>;
+        return { ...rest, usageAccounting: status === 'partial' || status === 'available' ? accounting : { ...accounting, status } };
+    };
+    return isDeepStrictEqual(withoutReadingState(stored), withoutReadingState(incoming));
+}
+
 function accountingMetadataForWrite(
     request: UsageEventIngestRequest,
     overlap?: NormalizedUsageOverlap,
@@ -1401,7 +1414,8 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 const previousSequence = readNativeUsageCoverageSequence(existing.metadata);
                 const next = toUsageEventCreateInput(accountId, settledRequest, attribution, idempotencyKey, overlap,
                     settledRequest.subject ?? null, parsedRuntimeAccounting, previousSequence);
-                if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
+                if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value)
+                    && !(key === 'metadata' && isSameNativeRecordMetadata(existing.metadata, value)))) {
                     const incomingSequence = batch?.coverageSequence;
                     if (incomingSequence !== undefined && incomingSequence > (previousSequence ?? 0)) {
                         next.metadata = accountingMetadataForWrite(settledRequest, overlap, settledRequest.subject ?? null,
