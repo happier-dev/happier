@@ -6,9 +6,7 @@ import { logger } from '@/ui/logger';
 import { tmpdir } from 'node:os';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, type WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { socketRpcCodec } from '@happier-dev/sync-client';
-import { bindApiSessionSocketMock, createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { configuration } from '@/configuration';
@@ -154,14 +152,10 @@ describe('scoped Automation daemon admission', () => {
       snapshots.push(opened.content);
       throw captured;
     });
-    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub({ async emitWithAck(event, payload) {
-      if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
-        || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)
-        || !payload.method.startsWith(`${machineId}:`)) throw new Error('Unexpected scoped Machine RPC');
-      const method = payload.method.slice(`${machineId}:`.length);
-      const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
-      // Answer only the Home network boundary. This fixture captures the
-      // accepted snapshot before any receiving admission or Session effect.
+    // This computer answers its own Run in process; a socket through Home is never opened. The fixture
+    // captures the accepted snapshot before any receiving admission or Session effect.
+    mocks.io.mockImplementation(() => { throw new Error('No Home socket for this computer'); });
+    const answerThisMachine = async (method: string): Promise<unknown> => {
       let result: unknown;
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) result = {
         protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { [agentId]: {
@@ -179,8 +173,8 @@ describe('scoped Automation daemon admission', () => {
             ...(r41d ? { [secondOpinionKey]: { available: true } } : {}) } } },
       } };
       else throw new Error(`Unexpected scoped Machine read ${method}`);
-      return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
-    } }));
+      return result;
+    };
     const settings = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
     if (!settings.scopeKey) throw new Error('Missing scoped Account settings');
     const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () =>
@@ -195,9 +189,7 @@ describe('scoped Automation daemon admission', () => {
     const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId });
     const coordinate = runtime.createCoordinatorForMachine({ machineId,
       machineAdmissionTransport: async () => { throw new Error('No Session effect before accepted snapshot'); },
-      machineActionDirectTargetTransport: { machineId, invoke: async () => {
-        throw new Error('No local Machine shortcut before accepted snapshot');
-      } },
+      machineActionDirectTargetTransport: { machineId, invoke: answerThisMachine },
     });
     const admission = coordinate({ runId, automationId: 'automation-1', attempt: 1, expectedRevision: 1,
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
