@@ -230,6 +230,32 @@ describe('xAI WebSocket driver', () => {
     expect([...socket.listeners.values()].every((listeners) => listeners.size === 0)).toBe(true);
   });
 
+  it('names the reply whose sound ended, because the next one may already be under way', async () => {
+    const socket = new FakeWebSocket('');
+    const protocol = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const decoded: unknown[] = [];
+    const drained: (() => void)[] = [];
+    const driver = createXaiWebSocketDriver({
+      auth: { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: 'xai-client-secret.short', expiresAtMs: Date.now() + 300_000 },
+      model: 'grok-voice-think-fast-1.0', conversationId: null, sessionUpdate: { type: 'session.update', session: {} },
+      createWebSocket: () => {
+        queueMicrotask(() => { socket.readyState = FakeWebSocket.OPEN; socket.emit('open'); });
+        return socket;
+      },
+      onAudioDelta: () => true,
+      captureOutputPlayback: () => ({ waitForDrain: () => new Promise(resolve => { drained.push(() => resolve('completed')); }) }),
+    });
+    await driver.open({ signal: new AbortController().signal, onTransport: vi.fn(), onRemoteClose: vi.fn(),
+      onControl: event => decoded.push(...protocol.decodeControl(event as Parameters<typeof protocol.decodeControl>[0])) });
+    for (const id of ['word', 'question']) {
+      socket.emit('message', { data: JSON.stringify({ type: 'response.output_audio.delta', event_id: `${id}-sound`, response_id: id, item_id: `${id}-item`, delta: 'AA==' }) });
+      socket.emit('message', { data: JSON.stringify({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed', output: [] } }) });
+    }
+    for (const finish of drained) finish();
+    await vi.waitFor(() => expect(decoded.filter(event => (event as { type: string }).type === 'assistant_output_stopped'))
+      .toEqual(['word', 'question'].map(responseId => ({ type: 'assistant_output_stopped', responseId }))));
+  });
+
   it('enforces the measured inbound UTF-8 byte cap before parsing xAI controls', async () => {
     const socket = new FakeWebSocket('');
     const onControl = vi.fn();

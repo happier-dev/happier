@@ -375,7 +375,7 @@ export type VoiceRealtimeCanonicalEvent =
     | Readonly<{ type: 'response_created'; responseId: string }>
     | Readonly<{ type: 'response_finished'; responseId: string }>
     | Readonly<{ type: 'assistant_output_started'; itemId?: string; responseId?: string }>
-    | Readonly<{ type: 'assistant_output_stopped' }>
+    | Readonly<{ type: 'assistant_output_stopped'; responseId?: string }>
     | Readonly<{ type: 'transcript'; event: VoiceTranscriptCanonicalEvent }>
     | Readonly<{
         type: 'tool_calls';

@@ -12810,7 +12810,7 @@ class Sync {
                 { allowHasMoreInference: true, deferHistoryStartCoverage: true },
             );
         }
-        this.applyMessages(session.id, boundedMessages, { replaceExisting: true });
+        this.applyMessages(session.id, boundedMessages, { replaceExisting: true, alreadyThere: true });
         this.publishSessionMessagesHistoryStartCoverage(session.id);
         this.transcriptAuthorityKeyBySessionId.set(session.id, authorityKey);
         this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(session.id);
@@ -13077,7 +13077,7 @@ class Sync {
                   isSessionKnown: read.isSessionKnown,
                   request: requestMessages,
                   sessionReceivedMessages: this.sessionReceivedMessages,
-                  applyMessages: (sid, messages) => this.applyMessages(sid, messages),
+                  applyMessages: (sid, messages) => this.applyMessages(sid, messages, { alreadyThere: true }),
                   onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                   markMessagesLoaded: (sid) => {
                       this.publishSessionMessagesHistoryStartCoverage(sid);
@@ -16839,7 +16839,8 @@ class Sync {
     private applyMessages = (
         sessionId: string,
         messages: NormalizedMessage[],
-        options?: { notifyVoice?: boolean; replaceExisting?: boolean }
+        /** `alreadyThere`: the page a Session opens with. Voice takes it as context, never as news. */
+        options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean }
     ) => {
         const session = storage.getState().sessions[sessionId] ?? null;
         const notificationAddress = normalizeSessionAddress(session?.serverId, sessionId);
@@ -16915,10 +16916,11 @@ class Sync {
                 }
             }
             if (notificationAddress && m.length > 0) {
-                voiceHooks.onMessages(notificationAddress, m);
+                voiceHooks.onMessages(notificationAddress, m, { alreadyThere: options?.alreadyThere === true });
             }
             const latestReadyEventSeq = (result as { latestReadyEventSeq?: number }).latestReadyEventSeq;
-            if (notificationAddress && result.hasReadyEvent && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, latestReadyEventSeq)) {
+            if (notificationAddress && result.hasReadyEvent && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, latestReadyEventSeq)
+                && options?.alreadyThere !== true) {
                 voiceHooks.onReady(notificationAddress, m);
             }
         }

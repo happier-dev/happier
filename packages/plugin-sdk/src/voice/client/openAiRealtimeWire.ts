@@ -173,10 +173,15 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         return responseId && admit(eventId) ? [{ type: 'response_created', responseId }] : [];
       }
       case 'output_audio_buffer.cleared':
-      case 'output_audio_buffer.stopped':
+      case 'output_audio_buffer.stopped': {
         // The WebRTC buffer reports a separate cleared edge.
         if (xai && event.type === 'output_audio_buffer.cleared') return [];
-        return admit(eventId) && options.stopOutput('provider') ? [{ type: 'assistant_output_stopped' }] : [];
+        if (!admit(eventId)) return [];
+        // A short reply can stop playing after the next one began, so a stop that names its reply keeps the name.
+        const responseId = readId(event.response_id);
+        return options.stopOutput('provider') || responseId
+          ? [{ type: 'assistant_output_stopped', ...(responseId ? { responseId } : {}) }] : [];
+      }
       case 'response.done': {
         const response = record(event.response);
         const responseId = readId(response?.id) ?? (xai ? readId(event.response_id) : null);

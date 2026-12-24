@@ -371,7 +371,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null; defaultTargetPolicy?: 'account-preference' }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null; catalogOnly?: true }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
@@ -415,10 +415,10 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
     return target.success ? [target.data] : [];
   });
   // Inventory suggestions wait for ready Agents. Session start resolves the
-  // Account choice against the Machine catalog alone; launch admission checks
-  // that Agent, so it never waits for the Machine's readiness probes.
-  const usesReadiness = params.defaultTargetPolicy !== 'account-preference';
-  if (usesReadiness && machineId && lifetime) await refreshMachineAgents({ serverId: lifetime.scope.serverId, machineId, accountLifetime: lifetime });
+  // Account choice, or the Agent named aloud, against the Machine catalog alone;
+  // launch admission checks that Agent, so it never waits for the Machine's readiness probes.
+  const usesReadiness = params.catalogOnly !== true;
+  if (usesReadiness && machineId && lifetime) await refreshMachineAgents({ serverId: lifetime.scope.serverId, machineId, accountLifetime: lifetime, skipLatestVersion: true });
   const machineAgents = machineId && lifetime ? readMachineAgentsForScope(lifetime, machineId).agents : [];
   const preferred = resolvePreferredBackendTarget({ ...readLastUsedBackendSelection(settingsScope), availableBackendTargets,
     ...(machineId && usesReadiness ? { machineAgents } : {}) });

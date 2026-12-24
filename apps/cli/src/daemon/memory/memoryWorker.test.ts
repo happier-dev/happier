@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createCompactSessionListRowFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { Credentials, StoredCredentials } from '@/persistence';
@@ -927,6 +928,7 @@ describe('memoryWorker', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v2/sessions/read-batch') return { status: 200,
         data: createSessionReadBatchResponseFixture({ request: body, sessions: projectOnly ? [] : [session()] }) };
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => readable ? artifact(id) : null);
       if (path === '/v1/account/project-rows/read') return projectAccountRowReadResponse(projectRows(), body);
       if (path === '/v1/account/project-rows/list') return { status: 200,
         data: { status: 'listed', coverage: 'complete', rows: [] } };
@@ -942,10 +944,19 @@ describe('memoryWorker', () => {
     const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
     const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
-    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [] } });
+    const { connectInProcessMemoryIndexer } = await import('./testkit/inProcessMemoryIndexer');
+    let documentWrites = 0;
+    const fetchDecryptedTranscriptPageAfterSeq = async () => [];
+    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', deps: { fetchDecryptedTranscriptPageAfterSeq,
+      connectIndexer: async host => {
+        const indexer = await connectInProcessMemoryIndexer({ credentials, machineId: 'machine_1', host, fetchDecryptedTranscriptPageAfterSeq });
+        return { ...indexer, indexDocuments: async (update, signal) => { documentWrites += 1; await indexer.indexDocuments(update, signal); } };
+      } } });
     try {
       await worker.ensureUpToDate('s1');
       expect(worker.getDeepDbPath()).toBeTruthy();
+      const firstDocumentWrites = documentWrites;
+      expect(firstDocumentWrites).toBeGreaterThan(0);
       const dbPath = worker.getDeepDbPath()!;
       const { openDeepIndexDb } = await import('./deepIndex/deepIndexDb');
       const db = openDeepIndexDb({ dbPath });
@@ -991,6 +1002,8 @@ describe('memoryWorker', () => {
       const documentsOnly = await search(['documents']);
       expect(documentsOnly.ok && documentsOnly.hits.every(hit => hit.type === 'artifact')).toBe(true);
       expect(documentsOnly.ok && documentsOnly.hits).toHaveLength(5);
+      // Each write starts the indexer's own process, and the person waits for it.
+      expect(documentWrites, 'Documents that are indexed as they are need no writer').toBe(firstDocumentWrites);
       const sessionsOnly = await search(['sessions']);
       expect(sessionsOnly).toMatchObject({ ok: true, hits: [expect.objectContaining({ sessionId: 's1',
         seqFrom: mode === 'hints' ? 2 : 1, summary: mode === 'hints' ? 'quartz hinted session' : 'quartz session' })] });
@@ -1045,7 +1058,9 @@ describe('memoryWorker', () => {
       }));
       accountAttached = false;
       revision = 2;
+      const writesBeforeRevision = documentWrites;
       const revised = await search();
+      expect(documentWrites).toBe(writesBeforeRevision + 1);
       expect(revised.ok && revised.hits.some(hit => hit.summary === 'quartz index')).toBe(false);
       replaceAccountDuringSessionRead = true;
       const retiredAccount = await search();
@@ -1117,7 +1132,12 @@ describe('memoryWorker', () => {
     const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
     const { logger } = await import('@/ui/logger');
     const diagnostics = vi.spyOn(logger, 'infoFile');
-    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1' });
+    const { connectInProcessMemoryIndexer } = await import('./testkit/inProcessMemoryIndexer');
+    let documentWrites = 0;
+    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', deps: { connectIndexer: async host => {
+      const indexer = await connectInProcessMemoryIndexer({ credentials, machineId: 'machine_1', host });
+      return { ...indexer, indexDocuments: async (update, signal) => { documentWrites += 1; await indexer.indexDocuments(update, signal); } };
+    } } });
     try {
       await vi.advanceTimersByTimeAsync(0);
       await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
@@ -1126,6 +1146,7 @@ describe('memoryWorker', () => {
       expect(inventoryReads).toBe(initialInventoryReads);
       expect(promptReads, 'No document consumer requested admission while idle').toBe(0);
       expect(await worker.resolveDocumentSearchScope!({ type: 'global' })).toMatchObject({ state: 'ready', eligibleDocuments: [] });
+      expect(documentWrites, 'With nothing to write, a search does not wait for the writer to start').toBe(0);
       expect(promptReads).toBeGreaterThan(0);
       const admittedReads = promptReads;
       await vi.advanceTimersByTimeAsync(10_000);

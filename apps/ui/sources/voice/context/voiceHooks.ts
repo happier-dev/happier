@@ -421,7 +421,8 @@ export const voiceHooks = {
     return true;
   },
 
-  onMessages(addressInput: SessionAddress, messages: Message[]) {
+  /** `alreadyThere`: what a Session held when it opened. Voice gets it as context and announces none of it. */
+  onMessages(addressInput: SessionAddress, messages: Message[], { alreadyThere = false }: Readonly<{ alreadyThere?: boolean }> = {}) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     // This is the incumbent newly-applied sync channel, not a transcript scan.
@@ -461,7 +462,7 @@ export const voiceHooks = {
       const summary = summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address));
       if (summary) {
         const update = formatNewMessages(address, filtered, getVoiceContextPrefs(address));
-        if (toldByWatch || filtered.some(message => message.kind === 'agent-text')) {
+        if (alreadyThere || toldByWatch || filtered.some(message => message.kind === 'agent-text')) {
           reportContextualUpdate(sink, sessionId, update, 'session_context');
           return;
         }

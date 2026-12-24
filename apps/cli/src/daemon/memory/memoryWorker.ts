@@ -605,7 +605,11 @@ export async function prepareMemoryWorker(params: Readonly<{
       includeArchivedSessions: basis.includeArchivedSessions, signal,
       getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
       readProjectContext: (projectRef, signal) => readCliProjectPromptStackContext({ credentials: params.credentials, projectRef, signal }),
-      writeIndex: (update, signal) => call((indexer, signal) => indexer.indexDocuments(update, signal), signal),
+      // The writer is its own process. A search does not wait for it to start when the index already holds these documents.
+      writeIndex: async (update, signal) => {
+        if (withReaders((_tier1, deep) => deep?.holdsDocumentIndexData(update) === true)) return;
+        await call((indexer, signal) => indexer.indexDocuments(update, signal), signal);
+      },
       assertCurrent: () => { if (stopped || desired !== basis) throw new Error('memory_document_scope_changed'); } });
   };
   const unsubscribeInstall = subscribeOptionalRuntimeInstallSuccess(key => {

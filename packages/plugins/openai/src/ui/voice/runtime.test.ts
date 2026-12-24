@@ -188,7 +188,7 @@ describe('OpenAI Realtime runtime contribution', () => {
           expect(decoded).toContainEqual(expect.objectContaining({ type: 'tool_calls', calls: [
             expect.objectContaining({ callId: 'first' }), expect.objectContaining({ callId: 'second' }),
           ] }));
-          expect(decoded).toContainEqual({ type: 'assistant_output_stopped' });
+          expect(decoded).toContainEqual({ type: 'assistant_output_stopped', responseId: 'reply' });
         });
         const speaking = leaf.playHostText!({ text: 'Shall I send it?', signal });
         if (reason === 'initial') {

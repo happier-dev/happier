@@ -7,7 +7,7 @@ import { vi } from 'vitest';
 import { MemorySearchQueryV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 
 import { openSqliteDatabaseSync } from '../../persistence/sqliteSync';
-import { openDeepIndexDb, openDeepIndexReader } from './deepIndexDb';
+import { openDeepIndexDb, openDeepIndexReader, type DeepIndexDocumentEntry } from './deepIndexDb';
 
 function countRows(dbPath: string, table: string): number {
   const db = openSqliteDatabaseSync(dbPath);
@@ -280,6 +280,14 @@ describe('deepIndexDb', () => {
       expect.soft(writeCount() - initialWrites).toBe(0);
       expect(db.searchDocuments({ query: 'original', eligibleDocuments: [{ ref, revision }], maxResults: 1 }))
         .toEqual([expect.objectContaining({ ref, revision, factId: 'fact' })]);
+      // The daemon asks its reader the same question before it starts the writer.
+      const holds = (change: Partial<{ revision: typeof revision; entries: DeepIndexDocumentEntry[] }>, prune = true) =>
+        db.holdsDocumentIndexData({ documents: [{ ref, revision, entries, ...change }], prune });
+      expect(holds({})).toBe(true);
+      expect(holds({ revision: { headerVersion: 1, bodyVersion: 2 } })).toBe(false);
+      expect(holds({ entries: [{ ...entries[0], location: 'archive' }] })).toBe(false);
+      expect(db.holdsDocumentIndexData({ documents: [], prune: false })).toBe(true);
+      expect(db.holdsDocumentIndexData({ documents: [], prune: true }), 'A detached document still has to go').toBe(false);
 
       for (const nextRevision of [{ headerVersion: 2, bodyVersion: 1 }, { headerVersion: 2, bodyVersion: 2 }]) {
         const before = writeCount();

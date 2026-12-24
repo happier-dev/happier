@@ -303,6 +303,7 @@ type Attempt = {
   unregisterDecisionLedger: () => void;
   currentResponseInterrupted: boolean;
   pendingReadoutForReply: ReadonlySet<string> | null;
+  replyIdForReadout: string | null;
   replyFinishedForReadout: boolean;
   outputStoppedForReadout: boolean;
 };
@@ -962,7 +963,9 @@ export function createVoiceConversationController(
           } else if (event.type === 'assistant_output_started' && attempt.outputStoppedByPerson) {
             continue;
           }
-          if (event.type === 'assistant_output_stopped') {
+          // The word said before a tool call can end after the question began. Only the question's own end counts.
+          if (event.type === 'assistant_output_stopped'
+            && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
             attempt.outputStoppedForReadout = true;
             maybeMarkPendingReadoutComplete(attempt);
           }
@@ -978,6 +981,7 @@ export function createVoiceConversationController(
             attempt.currentResponseInterrupted = false;
             attempt.responseRequested = !deps.clientRequestsResponses;
             attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
+            attempt.replyIdForReadout = event.responseId;
             attempt.replyFinishedForReadout = false;
             attempt.outputStoppedForReadout = false;
             if (!attempt.responseInputs.has(event.responseId)) {
@@ -1169,6 +1173,7 @@ export function createVoiceConversationController(
       unregisterDecisionLedger: () => {},
       currentResponseInterrupted: false,
       pendingReadoutForReply: null,
+      replyIdForReadout: null,
       replyFinishedForReadout: false,
       outputStoppedForReadout: false,
     };

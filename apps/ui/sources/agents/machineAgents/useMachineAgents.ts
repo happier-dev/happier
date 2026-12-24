@@ -176,7 +176,7 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
 }
 
 /** Shared inventory/selected-Agent refresh; the credential lifetime, never focused Home, owns transport. */
-export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; signal?: AbortSignal; retryWhileObserved?: AbortSignal }>): Promise<void> {
+export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; signal?: AbortSignal; retryWhileObserved?: AbortSignal; /** Set by a caller that shows no newer version, so it waits for none. */ skipLatestVersion?: true }>): Promise<void> {
     const lifetime = input.accountLifetime;
     if (input.signal?.aborted || !lifetime.isCurrent() || lifetime.scope.serverId !== input.serverId) return;
     readMachineAgentsForScope(lifetime, input.machineId);
@@ -270,7 +270,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
             // Enrich the same admitted cache only for a demanded full inventory. A failed
             // readiness probe retains its own failure/recovery policy, not a second probe here.
             const observed = machineAgentInventoryStore.read(scopeKey(lifetime, input.machineId));
-            if (!input.agentId && !input.target && observed.status === 'ready') {
+            if (!input.skipLatestVersion && !input.agentId && !input.target && observed.status === 'ready') {
                 const installedKeys = new Set(observed.agents.filter(agent => agent.installed && !agent.stale).map(buildMachineAgentInventoryKey));
                 const updateAgents = requestedAgents.filter(agent => installedKeys.has(buildMachineAgentInventoryKey(agent)));
                 if (updateAgents.length) await refreshCapabilities(buildMachineAgentsDetectRequest({

@@ -259,11 +259,13 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           if (parsed.type === 'response.done' && typeof parsed.event_id === 'string' && input.captureOutputPlayback) {
             const playback = input.captureOutputPlayback();
             const eventId = `pcm-playback-stopped:${parsed.event_id}`;
+            const responseId = record(parsed.response)?.id ?? parsed.response_id;
             // Both a drained tail and a locally cleared tail have stopped
             // playing. A retired transport cannot publish an output edge.
             void playback?.waitForDrain(handlers.signal).then(() => {
               if (!closing && !handlers.signal.aborted) {
-                handlers.onControl({ type: 'output_audio_buffer.stopped', event_id: eventId });
+                handlers.onControl({ type: 'output_audio_buffer.stopped', event_id: eventId,
+                  ...(typeof responseId === 'string' && responseId ? { response_id: responseId } : {}) });
               }
             }, () => {});
           }

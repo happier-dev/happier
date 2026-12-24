@@ -481,6 +481,12 @@ describe('voiceHooks sink routing', () => {
 
     const address = { serverId: TEST_SERVER_ID, sessionId: 's1' };
     const reply = (text: string, createdAt: number) => [{ kind: 'agent-text', text, createdAt } as any];
+    // What the Session already held when it opened is never announced as if it had just happened.
+    const failedRun = [{ kind: 'tool-call', id: 'run', localId: null, createdAt: 0, children: [], tool: { name: 'SubAgentRun', state: 'completed',
+      input: { intent: 'review' }, createdAt: 0, startedAt: 0, completedAt: 0, description: null,
+      result: { status: 'failed', summary: 'The old check failed.', error: { code: 'invalid_output' } } } } as any];
+    voiceHooks.onMessages(address, failedRun, { alreadyThere: true });
+    expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('The old check failed.'));
     voiceHooks.onMessages(address, reply('I will wait for the first check.', 1));
     voiceHooks.onMessages(address, reply('The review is finished.', 2));
 

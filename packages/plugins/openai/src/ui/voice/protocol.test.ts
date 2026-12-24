@@ -545,13 +545,13 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.stopped', event_id: 'audio-buffer-2', response_id: 'response-1',
-    })).toEqual([{ type: 'assistant_output_stopped' }]);
+    })).toEqual([{ type: 'assistant_output_stopped', responseId: 'response-1' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.started', event_id: 'audio-buffer-3', response_id: 'response-2',
     })).toEqual([{ type: 'assistant_output_started', responseId: 'response-2' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.cleared', event_id: 'audio-buffer-4', response_id: 'response-2',
-    })).toEqual([{ type: 'assistant_output_stopped' }]);
+    })).toEqual([{ type: 'assistant_output_stopped', responseId: 'response-2' }]);
   });
 
   it('resets decoder state on a session boundary and ignores unattributable events', () => {
@@ -645,7 +645,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([{ type: 'assistant_output_started', responseId: 'response-1' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.stopped', event_id: 'buffer-stop', response_id: 'response-1',
-    })).toEqual([{ type: 'assistant_output_stopped' }]);
+    })).toEqual([{ type: 'assistant_output_stopped', responseId: 'response-1' }]);
   });
 
   it('does not let incomplete response.done events block a later completed response', () => {

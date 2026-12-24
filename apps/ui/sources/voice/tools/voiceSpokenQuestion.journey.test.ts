@@ -145,26 +145,32 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         /** From here on the voice service can say the App's exact words. */
         speakExactWords: () => { speaksExactWords = true; },
         personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
-        /** The reply in which the model calls this tool. The next reply says what came back. */
-        async calls(toolName: string, args: Record<string, unknown>): Promise<Record<string, any>> { // Untyped tool-result JSON.
+        /** The reply in which the model calls this tool, after a first word if it says one. The next reply says what came back. */
+        async calls(toolName: string, args: Record<string, unknown>, { word = false } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
             const responseId = `reply-${++reply}`;
             const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
             const goesOn = new Promise<void>(resolve => { continued = resolve; });
             deliver({ type: 'response_created', responseId });
+            if (word) deliver({ type: 'assistant_output_started', responseId });
             deliver({ type: 'tool_calls', responseId, calls: [{ v: 1, responseId, callId: `call-${reply}`, toolName, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
             const [result] = await answered;
             deliver({ type: 'response_finished', responseId });
             await goesOn;
             return result!;
         },
-        /** Voice says its reply; the person may speak over it. */
-        async reads({ over = false } = {}) {
+        /** Voice says its reply; the person may speak over it. The word before the tool call may end only now. */
+        async reads({ over = false, wordEnds = false } = {}) {
+            const wordId = `reply-${reply}`;
             const responseId = `reply-${++reply}`;
             deliver({ type: 'response_created', responseId });
             deliver({ type: 'assistant_output_started', responseId });
-            if (over) deliver({ type: 'input_speech_started' });
+            if (over && !wordEnds) deliver({ type: 'input_speech_started' });
             deliver({ type: 'response_finished', responseId });
-            deliver({ type: 'assistant_output_stopped' });
+            if (wordEnds) {
+                deliver({ type: 'assistant_output_stopped', responseId: wordId });
+                if (over) deliver({ type: 'input_speech_started' });
+            }
+            deliver({ type: 'assistant_output_stopped', responseId });
             await new Promise(resolve => setTimeout(resolve, 0));
         },
         tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
@@ -293,6 +299,22 @@ describe('What Voice asks aloud before it does something', () => {
         await vi.waitFor(() => expect(call.waiting()).toEqual([]));
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(call.told).toEqual([]);
+    });
+
+    it('hears no yes over the question when the word it said before asking ends only then', async () => {
+        await begin();
+        const asked = await call.calls('action_execute', { actionId: 'settings.set', input: { anchor: SETTING, value: 1100 } }, { word: true });
+        const { artifactId } = asked.output.result ?? asked.output;
+        await call.reads({ wordEnds: true, over: true });
+        call.personSpeaks();
+        expect(await says(artifactId)).toMatchObject({ status: 'success', summary: asked.summary });
+        expect(call.saved()).toBe(0);
+
+        // Asked again to its end, the yes counts, also when a word came first.
+        await call.reads({ wordEnds: true });
+        call.personSpeaks();
+        expect(await says(artifactId)).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(1);
     });
 
     it('asks a new question for other content, and a yes to the first one never covers it', async () => {

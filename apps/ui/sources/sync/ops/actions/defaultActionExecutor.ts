@@ -1584,8 +1584,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }
   };
   type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
-  const readAgentCatalogInventory = async (args: AgentsBackendsListArgs, defaultTargetPolicy?: 'account-preference') => {
-    const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args;
+  const readAgentCatalogInventory = async (args: AgentsBackendsListArgs) => {
     if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
     const settings = captured?.rawSettingsBaseline
       ? Promise.resolve(captured.rawSettingsBaseline) : accountContext.readRawSettingsSnapshot();
@@ -1594,12 +1593,12 @@ function deferActionPort<T>(create: () => T): () => T {
     ]);
     const preferences = captured?.rawSettingsBaseline ? captured.settings : settingsParse(raw);
     accountContext.assertCurrent();
-    return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey,
+    return listAgentBackendsForVoiceTool({ ...args,
       serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
-      backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null, defaultTargetPolicy });
+      backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
   };
   const resolveDefaultSessionAgentTarget = async (machineId: string | undefined) => {
-    const inventory = await readAgentCatalogInventory({ machineId, sessionCreateOnly: true }, 'account-preference');
+    const inventory = await readAgentCatalogInventory({ machineId, sessionCreateOnly: true, catalogOnly: true });
     return inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
   };
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{

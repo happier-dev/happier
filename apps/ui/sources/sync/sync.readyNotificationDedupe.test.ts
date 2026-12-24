@@ -22,6 +22,8 @@ afterAll(async () => {
 type SyncReadyNotificationTestAccess = Readonly<{
     notifyReadyProjectionAdvance: (sessionId: string, seq: number, serverId: string | null) => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => unknown;
+    fetchMessages: (sessionId: string) => Promise<void>;
+    activeServerSessionIds: Set<string>;
 }>;
 
 function readyMessage(seq: number): NormalizedMessage {
@@ -29,6 +31,10 @@ function readyMessage(seq: number): NormalizedMessage {
         id: `ready-${seq}`, seq, localId: null, createdAt: 1_000 + seq,
         isSidechain: false, role: 'event', content: { type: 'ready' },
     };
+}
+
+function storedMessage(seq: number, v: unknown) {
+    return { id: `stored-${seq}`, seq, localId: null, sidechainId: null, content: { t: 'plain', v }, createdAt: seq, updatedAt: seq };
 }
 
 describe('Sync ready notification dedupe', () => {
@@ -57,6 +63,10 @@ describe('Sync ready notification dedupe', () => {
             if (path === '/v1/artifacts') return Response.json([]);
             if (path === '/v1/friends') return Response.json({ friends: [] });
             if (path === '/v1/kv') return Response.json({ items: [] });
+            if (path === '/v1/sessions/opened/messages') return Response.json({ hasMore: false, nextAfterSeq: null, messages: [
+                storedMessage(1, { role: 'agent', content: { type: 'acp', provider: 'claude', data: { type: 'message', message: 'The ledger total is 42.' } } }),
+                storedMessage(2, { role: 'agent', content: { type: 'event', id: 'ready-2', data: { type: 'ready' } } }),
+            ] });
             return null;
         });
         const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
@@ -95,6 +105,29 @@ describe('Sync ready notification dedupe', () => {
         expect(voiceOnReady).toHaveBeenNthCalledWith(2, { serverId: homeA.id, sessionId: 's1' }, []);
         // The Home's committed personal event tells the person (a991cf812df); a projection or catch-up never does.
         expect(events).toEqual([]);
+    });
+
+    it('gives Voice what an opened Session already held as context, and tells it only about what finishes from then on', async () => {
+        const { sync } = await import('./sync');
+        const { storage } = await import('./domains/state/storage');
+        const { voiceHooks } = await import('@/voice/context/voiceHooks');
+        const voiceOnMessages = vi.spyOn(voiceHooks, 'onMessages');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        storage.getState().applySessions([createSessionFixture({ id: 'opened', serverId: homeA.id, seq: 2, active: true, encryptionMode: 'plain' })]);
+
+        syncForTest.activeServerSessionIds.add('opened');
+        await syncForTest.fetchMessages('opened');
+
+        expect(storage.getState().sessionMessages.opened?.isLoaded).toBe(true);
+        expect(voiceOnMessages).toHaveBeenCalledWith({ serverId: homeA.id, sessionId: 'opened' },
+            [expect.objectContaining({ kind: 'agent-text', text: 'The ledger total is 42.' })], { alreadyThere: true });
+        expect(voiceOnReady).not.toHaveBeenCalled();
+
+        // The same end of a turn, read again, is still old. The next one is news.
+        syncForTest.notifyReadyProjectionAdvance('opened', 2, homeA.id);
+        expect(voiceOnReady).not.toHaveBeenCalled();
+        syncForTest.applyMessages('opened', [readyMessage(3)]);
+        expect(voiceOnReady).toHaveBeenCalledTimes(1);
     });
 
     it('keeps equal Session ids on different Homes in separate ready frontiers', async () => {

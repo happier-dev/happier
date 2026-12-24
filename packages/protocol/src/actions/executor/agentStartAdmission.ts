@@ -270,7 +270,7 @@ function matchSpokenAgentName(agents: readonly AgentBackendInventoryItem[], spok
 async function resolveSpokenSessionAgentV1({ spokenAgentName, ...input }: SessionSpawnNewActionAuthoringInputV2,
     deps: Pick<ActionExecutorDeps, 'agentsBackendsList'>): Promise<SessionSpawnNewActionAuthoringInputV2> {
     if (spokenAgentName === undefined) return input;
-    const listed = await deps.agentsBackendsList?.({ machineId: input.executionTarget?.machineId, sessionCreateOnly: true });
+    const listed = await deps.agentsBackendsList?.({ machineId: input.executionTarget?.machineId, sessionCreateOnly: true, catalogOnly: true });
     const agentTarget = matchSpokenAgentName(listed?.items ?? [], spokenAgentName);
     if (!agentTarget) throw createActionExecuteFailureError({ ...actionInputIssueFailure({ code: 'unknown_agent', path: ['spokenAgentName'],
         message: 'No single Agent has this name. Ask which Agent the person means; listAgentBackends has the names.' }), effectAttempted: false });

@@ -25,6 +25,7 @@ export type DeepIndexDocumentEntry = Readonly<{
   location: MemoryDocumentSearchHitV1['location'];
   text: string;
 }>;
+export type DeepIndexDocument = DeepIndexDocumentIdentity & Readonly<{ entries: readonly DeepIndexDocumentEntry[] }>;
 export type DeepIndexDocumentSearchHit = DeepIndexDocumentIdentity & DeepIndexDocumentEntry & Readonly<{
   rank: number;
   score: number;
@@ -105,7 +106,9 @@ export type DeepIndexDbHandle = Readonly<{
     text: string;
   }>>;
   getDeepIndexStats: () => DeepIndexStats;
-  replaceDocumentIndexData: (args: DeepIndexDocumentIdentity & Readonly<{ entries: readonly DeepIndexDocumentEntry[] }>) => void;
+  replaceDocumentIndexData: (args: DeepIndexDocument) => void;
+  /** Whether a write of these documents would change nothing, so no writer is needed. */
+  holdsDocumentIndexData: (args: Readonly<{ documents: readonly DeepIndexDocument[]; prune: boolean }>) => boolean;
   /** Counts indexed facts only after current scope and exact revision admission. */
   getDocumentFactCounts: (args: Readonly<{ eligibleDocuments: readonly DeepIndexDocumentIdentity[] }>) =>
     readonly (DeepIndexDocumentIdentity & Readonly<{ indexedFactCount: number }>)[];
@@ -164,7 +167,7 @@ export type ExternalSourceState = Readonly<{
 
 export type DeepIndexReader = Pick<DeepIndexDbHandle,
   'getExternalSourceState' | 'listExternalSourceStates' | 'getExternalSourceItemCursor' |
-  'loadEmbeddings' | 'listChunksWithoutEmbeddings' | 'getDeepIndexStats' | 'getDocumentFactCounts' |
+  'loadEmbeddings' | 'listChunksWithoutEmbeddings' | 'getDeepIndexStats' | 'holdsDocumentIndexData' | 'getDocumentFactCounts' |
   'searchDocuments' | 'listIndexedSessionIds' | 'hasSessionChunks' | 'hasSessionIndexData' | 'hasSessionArtifactsOutsidePolicy' |
   'search' | 'close'>;
 
@@ -436,6 +439,7 @@ export function openDeepIndexReader(args: Readonly<{ dbPath: string }>): DeepInd
       loadEmbeddings: handle.loadEmbeddings,
       listChunksWithoutEmbeddings: handle.listChunksWithoutEmbeddings,
       getDeepIndexStats: handle.getDeepIndexStats,
+      holdsDocumentIndexData: handle.holdsDocumentIndexData,
       getDocumentFactCounts: handle.getDocumentFactCounts,
       searchDocuments: handle.searchDocuments,
       listIndexedSessionIds: handle.listIndexedSessionIds,
@@ -602,6 +606,30 @@ function createDeepIndexDbHandle(db: SqliteDatabaseSync): DeepIndexDbHandle {
       (SELECT COUNT(*) FROM document_entries) AS deepDocumentEntryCount;
   `);
 
+  const projectDocumentEntries = (entries: readonly DeepIndexDocumentEntry[]) => entries.flatMap(entry => {
+    const text = entry.text.trim();
+    return text ? [{ factId: entry.factId ?? null, location: serializeDocumentLocation(entry.location), text }] : [];
+  });
+  type ProjectedDocumentEntries = ReturnType<typeof projectDocumentEntries>;
+  const holdsDocument = ({ ref, revision }: DeepIndexDocumentIdentity, projectedEntries: ProjectedDocumentEntries): boolean => {
+    const indexedRevision = selectDocumentRevisionStmt.get(ref.serverId, ref.artifactId) as
+      (AccountArtifactRevision & { documentId: number }) | undefined;
+    if (indexedRevision?.headerVersion !== revision.headerVersion || indexedRevision.bodyVersion !== revision.bodyVersion) return false;
+    // Expiry can move a fact into archive without changing the Artifact revision.
+    const indexedEntries = selectDocumentEntriesStmt.all(indexedRevision.documentId) as ProjectedDocumentEntries;
+    return indexedEntries.length === projectedEntries.length && indexedEntries.every((entry, index) => {
+      const projected = projectedEntries[index];
+      return entry.factId === projected.factId && entry.location === projected.location && entry.text === projected.text;
+    });
+  };
+  const listDocumentsOutside = (eligibleDocuments: readonly DeepIndexDocumentIdentity[]): IndexedDocumentRow[] => {
+    const eligible = new Set(eligibleDocuments.map(documentIdentityKey));
+    return (listIndexedDocumentsStmt.all() as IndexedDocumentRow[]).filter(row => !eligible.has(documentIdentityKey({
+      ref: { serverId: row.serverId, artifactId: row.artifactId },
+      revision: { headerVersion: Number(row.headerVersion), bodyVersion: Number(row.bodyVersion) },
+    })));
+  };
+
   const embeddingKey = (sessionId: string, seqFrom: number, seqTo: number): string => `${sessionId}:${seqFrom}-${seqTo}`;
 
   const encodeEmbeddingBlob = (embedding: Float32Array): Buffer => {
@@ -642,24 +670,12 @@ function createDeepIndexDbHandle(db: SqliteDatabaseSync): DeepIndexDbHandle {
       // Schema is ensured at open time.
     },
     replaceDocumentIndexData: ({ ref, revision, entries }) => {
-      const projectedEntries = entries.flatMap(entry => {
-        const text = entry.text.trim();
-        return text ? [{ factId: entry.factId ?? null, location: serializeDocumentLocation(entry.location), text }] : [];
-      });
+      const projectedEntries = projectDocumentEntries(entries);
       db.exec('BEGIN IMMEDIATE');
       try {
-        const indexedRevision = selectDocumentRevisionStmt.get(ref.serverId, ref.artifactId) as
-          (AccountArtifactRevision & { documentId: number }) | undefined;
-        if (indexedRevision?.headerVersion === revision.headerVersion && indexedRevision.bodyVersion === revision.bodyVersion) {
-          // Expiry can move a fact into archive without changing the Artifact revision.
-          const indexedEntries = selectDocumentEntriesStmt.all(indexedRevision.documentId) as typeof projectedEntries;
-          if (indexedEntries.length === projectedEntries.length && indexedEntries.every((entry, index) => {
-            const projected = projectedEntries[index];
-            return entry.factId === projected.factId && entry.location === projected.location && entry.text === projected.text;
-          })) {
-            db.exec('COMMIT');
-            return;
-          }
+        if (holdsDocument({ ref, revision }, projectedEntries)) {
+          db.exec('COMMIT');
+          return;
         }
         deleteDocumentStmt.run(ref.serverId, ref.artifactId);
         // Both native SQLite adapters return this insertion result shape.
@@ -678,6 +694,9 @@ function createDeepIndexDbHandle(db: SqliteDatabaseSync): DeepIndexDbHandle {
         throw error;
       }
     },
+    holdsDocumentIndexData: ({ documents, prune }) =>
+      documents.every(document => holdsDocument(document, projectDocumentEntries(document.entries)))
+        && (!prune || listDocumentsOutside(documents).length === 0),
     getDocumentFactCounts: ({ eligibleDocuments }) => {
       const documents = [...new Map(eligibleDocuments.map(document => [documentIdentityKey(document), document])).values()];
       const counts: Array<DeepIndexDocumentIdentity & { indexedFactCount: number }> = [];
@@ -741,20 +760,12 @@ function createDeepIndexDbHandle(db: SqliteDatabaseSync): DeepIndexDbHandle {
       }));
     },
     pruneDocumentIndexData: ({ eligibleDocuments }) => {
-      const eligible = new Set(eligibleDocuments.map(documentIdentityKey));
       db.exec('BEGIN IMMEDIATE');
       try {
-        let removed = 0;
-        for (const row of listIndexedDocumentsStmt.all() as IndexedDocumentRow[]) {
-          if (eligible.has(documentIdentityKey({
-            ref: { serverId: row.serverId, artifactId: row.artifactId },
-            revision: { headerVersion: Number(row.headerVersion), bodyVersion: Number(row.bodyVersion) },
-          }))) continue;
-          deleteDocumentByIdStmt.run(row.documentId);
-          removed += 1;
-        }
+        const outside = listDocumentsOutside(eligibleDocuments);
+        for (const row of outside) deleteDocumentByIdStmt.run(row.documentId);
         db.exec('COMMIT');
-        return removed;
+        return outside.length;
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;

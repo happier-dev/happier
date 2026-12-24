@@ -2,6 +2,7 @@ import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
   AgentsBackendsListOutputSchema} from '@happier-dev/protocol/actions/agentBackendInventory';
@@ -253,7 +254,7 @@ describe('agent catalog voice tools', () => {
     const inventory = await listAgentBackendsForVoiceTool(scope);
     expect(inventory).not.toHaveProperty('defaultTargetKey');
 
-    const start = await listAgentBackendsForVoiceTool({ ...scope, defaultTargetPolicy: 'account-preference' });
+    const start = await listAgentBackendsForVoiceTool({ ...scope, catalogOnly: true });
     expect(start.defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
     expect(start.items.find(item => item.targetKey === start.defaultTargetKey)?.agentTarget).toEqual(target);
   });
@@ -281,15 +282,53 @@ describe('agent catalog voice tools', () => {
     const held = (promise: Promise<unknown>) => Promise.race([promise.then(() => 'settled'),
       new Promise(resolve => setTimeout(() => resolve('held'), 2_000))]);
     try {
-      const start = listAgentBackendsForVoiceTool({ ...scope, sessionCreateOnly: true, defaultTargetPolicy: 'account-preference' });
+      const start = listAgentBackendsForVoiceTool({ ...scope, sessionCreateOnly: true, catalogOnly: true });
       expect(await held(start)).toBe('settled');
       expect((await start).defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
+      // Neither does the Agent the person names aloud.
+      const spoken = prepareSessionStartActionInvocationV1(async input => ({ input, defaults: { context: {}, authoredChoices: {} } } as never),
+        { spokenAgentName: 'review bot', executionTarget: { serverId: catalogHomeId, machineId: 'm1' }, directory: { kind: 'managed' } },
+        { surface: 'voice' }, { agentsBackendsList: args => listAgentBackendsForVoiceTool({ ...args, serverId: catalogHomeId }) });
+      expect(await held(spoken)).toBe('settled');
+      expect((await spoken).input.agentTarget).toEqual(target);
       // Control: the public inventory still waits for Machine readiness.
       expect(await held(listAgentBackendsForVoiceTool(scope))).toBe('held');
       expect(detected).toHaveBeenCalled();
     } finally {
       readiness.resolve({ protocolVersion: 1, results: {} });
     }
+  });
+
+  it('lists the Agents once their readiness is read, without waiting for their makers to name a newer version', async () => {
+    await serveBackendEnablement({ ...defaultBackendEnablement, 'agent:acme.review/review-bot': true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', active: true, activeAt: Date.now(), storageMode: 'plain' })], true,
+      { sourceServerId: catalogHomeId, sourceAccountId: catalogAccountId });
+    machineContributionRegistryProjectionDescribeMock.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({
+      v: 2, generation: 1, agentsById: { 'plugin-review-bot': { id: 'plugin-review-bot', identity: { pluginId: 'acme.review', localId: 'review-bot' },
+        title: 'Review Bot Plugin', settingsBackendId: 'plugin-review-bot', channel: 'plugin', isBuiltIn: false, providerOwnedEnvironmentKeys: [],
+        capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+    }) });
+    const vendorVersions = createDeferred<void>();
+    const readinessRead: string[] = [];
+    machineCapabilitiesDetect = async params => {
+      const requests = (params as { requests?: { id: string; params?: { includeLatestVersion?: boolean } }[] }).requests ?? [];
+      if (requests.some(request => request.params?.includeLatestVersion)) await vendorVersions.promise;
+      else readinessRead.push(...requests.map(request => request.id));
+      return { protocolVersion: 1, results: Object.fromEntries(requests.map(({ id }) => [id, { ok: true, checkedAt: Date.now(),
+        data: id === 'tool.acpAgentInventory' ? { items: [] } : { agentId: id.slice(4), title: 'Review', installed: true, version: '1',
+          update: { supported: false, command: null }, updateSupported: false, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+          platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+          isLoggedIn: true, authStatus: { state: 'logged_in', checkedAt: Date.now() } } }])) };
+    };
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+    try {
+      const listing = listAgentBackendsForVoiceTool({ machineId: 'm1', serverId: catalogHomeId });
+      const settled = await Promise.race([listing, new Promise<null>(resolve => setTimeout(() => resolve(null), 2_000))]);
+      expect(readinessRead).toContain('cli.plugin-review-bot');
+      expect(settled?.items).toContainEqual(expect.objectContaining({ label: 'Review Bot Plugin', readiness: expect.any(String) }));
+    } finally { vendorVersions.resolve(); }
   });
 
   it('publishes remembered native preference without asserting Machine readiness', async () => {
