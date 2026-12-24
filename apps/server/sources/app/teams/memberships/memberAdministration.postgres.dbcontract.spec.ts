@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { TEAM_MEMBERS_PAGE_LIMIT_MAX_V1 } from "@happier-dev/protocol/teams";
 
 import { getTeamMemberForActorInTx, listTeamMembersForActorInTx } from "./memberAdministration";
 import { listTeamsForActorInTx } from "../queries";
@@ -75,6 +76,31 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team member adm
             expect(detail).toMatchObject({ ok: true, value: { id: readerMembership.id, capabilities: { suspend: true } } });
             console.info("TEAM_MEMBERS_ADMITTED_CONTEXT_COST", { members: [2, 122], pageSelects: [small.selects, large.selects], detailSelects });
             expect([small.selects, large.selects, detailSelects]).toEqual([6, 6, 6]);
+
+            // This read starts at the persisted consent boundary. The signed route suite
+            // covers the actual grant/consent writer, separate from the physical read census.
+            await client.account.update({ where: { id: owner!.id }, data: { supporterRing: true } });
+            const readRingPage = async (supporterEnabled: boolean) => {
+                selects = 0;
+                const readInput = {
+                    teamId: team.id, actorAccountId: reader!.id, filter: "all" as const,
+                    limit: TEAM_MEMBERS_PAGE_LIMIT_MAX_V1, supporterEnabled,
+                };
+                const result = await client.$transaction(tx => listTeamMembersForActorInTx(tx, readInput),
+                    { isolationLevel: "RepeatableRead" });
+                const physicalSelects = selects;
+                if (!result.ok) throw new Error(`The admitted Team member could not read the roster: ${result.error}`);
+                expect(result.value.items).toHaveLength(100);
+                const account = result.value.items.find(item => item.id === ownerMembership.id)?.account;
+                expect(account).toBeDefined();
+                return { account, physicalSelects };
+            };
+            const noRing = await readRingPage(false);
+            const withRing = await readRingPage(true);
+            console.info("TEAM_ROSTER_SUPPORTER_PHYSICAL_SELECTS", { members: 100, off: noRing.physicalSelects, on: withRing.physicalSelects });
+            expect(withRing.physicalSelects).toBe(noRing.physicalSelects);
+            expect(noRing.account).not.toHaveProperty("supporter");
+            expect(withRing.account).toMatchObject({ supporter: true });
 
             // A non-admin reader retains visibility but never gains management.
             expect((await page(reader!.id)).result).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
