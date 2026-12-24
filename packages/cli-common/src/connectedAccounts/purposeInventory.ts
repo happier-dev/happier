@@ -1,6 +1,6 @@
 import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef,
-  QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
+  QualifiedConnectedAccountGroupV4, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import { PluginError } from '../plugins/errors.js';
 import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -21,6 +21,8 @@ export type ConnectedAccountPurposeTargetSource = Readonly<{
   listAccounts(service: QualifiedConnectedAccountRef['service'], signal: AbortSignal, observationOnly?: boolean): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   listTeamResources?: (signal: AbortSignal) => Promise<readonly ConnectedAccountPurposeTeamResource[]>;
   readGroup?: (ref: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>, signal: AbortSignal) => Promise<QualifiedConnectedAccountGroupV4 | null>;
+  /** Lets the pool's switch owner move on from an active account the Home already knows is signed out. */
+  leaveSignedOutAccount?: (event: Readonly<{ account: QualifiedConnectedAccountRef; credentialRevision: ConnectedServiceCredentialRevisionV1 }>) => Promise<void>;
 }>;
 
 export type ConnectedAccountPurposeInventoryEntry = Readonly<{

@@ -3557,6 +3557,11 @@ member. The Pool's automatic-switch policy, auth-expiry opt-out and Manual
 strategy remain authoritative; auth-expiry switching is enabled by default within
 that policy. The coordinator commits the same lease/CAS/generation transition
 used by usage-limit rotation. A member stays excluded until its health recovers.
+When a Session, message, background Run or the model list for one needs a Pool
+whose active member was already marked signed out, for example because someone
+made it active by hand, the same coordinator is asked once before the selection
+is read again. An unreachable service or a gateway that did not start never asks
+for that move.
 Passive reads reflect the committed active member and never choose an alternative
 themselves. If rotation cannot select a healthy member, they retain the typed
 reconnect reason. Ordinary rotation preserves Team resource/model selections;

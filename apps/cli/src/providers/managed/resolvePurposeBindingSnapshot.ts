@@ -6,10 +6,18 @@ import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requ
 import { ProviderOperationAbandonedError } from '../operationLifetime';
 import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 
+/** A source that needs a new sign-in keeps that reason, thrown directly or carried as a start failure's cause. */
+export function signedOutSourceProviderError(error: unknown, context: Readonly<{ connectionId?: string; machineId: string }>): ProviderErrorV1 | null {
+  if (!isConnectedAccountSourceReconnectRequiredError(error)) return null;
+  const carried = typeof error === 'object' && error !== null && 'errorCode' in error;
+  return providerErrorFromRpcFailure(carried ? { code: error.errorCode, failureCause: error } : error, context);
+}
+
 /** Binding absence requires repair; an unreadable Home cannot establish absence. */
 export function providerManagedPurposeBindingError(error: unknown, context: Readonly<{ connectionId?: string; machineId: string }>): ProviderErrorV1 {
   if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
-  if (isConnectedAccountSourceReconnectRequiredError(error)) return providerErrorFromRpcFailure(error, context);
+  const signedOut = signedOutSourceProviderError(error, context);
+  if (signedOut) return signedOut;
   const typed = ProviderErrorV1Schema.safeParse(error);
   if (typed.success) return typed.data;
   try { rethrowRequesterHomeReadFailure(error); }

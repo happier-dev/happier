@@ -250,6 +250,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   const runAccountId = surface === 'managed-provider-authority' ? 'default' : 'work';
   let ownerConnectedServices: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | undefined;
   let guestPool: QualifiedConnectedAccountGroupV4 | undefined;
+  let signedOutGuestAccountId: string | undefined;
   const directory = await mkdtemp(join(tmpdir(), 'requester-profiles-'));
   let current = true;
   let revision = 2;
@@ -463,11 +464,12 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
       if (path === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
         service: runService, accounts: [runAccountId, ...(guestPool ? ['second'] : [])].map(accountId => ({
-          ref: { service: runService, accountId }, status: 'connected', authenticationModeId: 'oauth',
+          ref: { service: runService, accountId }, status: accountId === signedOutGuestAccountId ? 'needs_reauth' : 'connected', authenticationModeId: 'oauth',
           revisionSemantics: 'revisioned', credentialRevision: runCredentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
       }) };
       if (path === '/v4/connect/qualified/quotas') return { status: 404, data: { error: 'connect_quotas_not_found' } };
       if (guestPool && path === '/v4/connect/qualified/group') return { status: 200, data: { group: guestPool } };
+      if (guestPool && path === '/v4/connect/qualified/groups') return { status: 200, data: { groups: [guestPool] } };
       const credentialAccountId = new URL(url).searchParams.get('ref')?.includes('"second"') ? 'second' : runAccountId;
       if (path === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
         ref: { service: runService, accountId: credentialAccountId }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
@@ -762,6 +764,17 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         });
         const [post, patch] = [writePool('post'), writePool('patch')];
         const poolBinding = { purpose, target: { kind: 'group' as const, ...guestPool.ref } };
+        // One that stands on a signed-out account moves on there too.
+        const freshPool = guestPool;
+        signedOutGuestAccountId = runAccountId;
+        const requester = runtime;
+        const movedOn = await runWithServerHttpBaseUrl('https://alice-home.test', () => requester.resolveManagedPurposeBindingIntentSelection({
+          purpose, target: poolBinding.target, serviceRefs: [runService], signal: new AbortController().signal }));
+        expect({ account: movedOn.resolved?.account.accountId, poolWrites }).toEqual({ account: 'second',
+          poolWrites: ['https://bob-home.test/v4/connect/qualified/group/active-account guest'] });
+        poolWrites.length = 0;
+        signedOutGuestAccountId = undefined;
+        guestPool = freshPool;
         handled.length = 0;
         const poolLease = await authority.operationAuthority.activate({ identity: purpose.consumer, operationId: 'guest-pool', purposes: [purpose],
           purposeBindings: { v: 1, bindings: [poolBinding] }, requestAuthUses: [{ purpose, materialization }], isCurrent: () => true });
@@ -779,7 +792,8 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           // The refused account is no longer the pool's, so the caller looks up again.
           expect({ moved: moved.status, authorization: next.headers.authorization, handled, poolWrites }).toEqual({
             moved: 'stale_context', authorization: 'Bearer fixture-bob-second', handled: [],
-            poolWrites: ['https://bob-home.test/v4/connect/qualified/group/active-account guest'] });
+            // The refused account is remembered with its pool before the pool moves.
+            poolWrites: ['runtime-state', 'active-account'].map(write => `https://bob-home.test/v4/connect/qualified/group/${write} guest`) });
         } finally { await poolLease.cleanup(); post.mockRestore(); patch.mockRestore(); guestPool = undefined; }
         // A guest whose account came as a grant has no renewal or usage reading here, so nobody's is touched.
         const { createSessionGrantConnectedAccounts } = await import('../connectedServices/sessionGrants/sessionGrantConnectedAccounts');

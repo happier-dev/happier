@@ -231,6 +231,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     allowNativeAccountState: bootstrap.allowNativeAccountCredentials === true,
     accountPluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap, isCurrent, signal: lifetime.signal }),
     connectedAccountsOwner: purposes.owner,
+    bindSignedOutPoolMove: move => purposes.bindSignedOutPoolMove(event => withHome(() => move(event))),
     activatePurposeBindings: purposes.activatePurposeBindings,
     providerAccountUsageStore, connectedServiceRuntimeQuotaSnapshots, daemonSessionMutationCustody,
     qualifiedConnectedAccountEstablishedRuntimeOwner: established,

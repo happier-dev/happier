@@ -17,6 +17,7 @@ import {
   startPublicManagedProviderRuntime,
   type PublicManagedProviderRuntimeStartFailureCode,
 } from '@/providers/lifecycle/publicManagedProviderRuntimeStart';
+import { signedOutSourceProviderError } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type {
   ProviderManagedProbeHostAuthorizationTicket,
@@ -30,6 +31,10 @@ type AcquireProviderCatalogRegistryLease = () => Promise<PluginRuntimeRegistryLe
 
 function managedCatalogAcquisitionError(error: unknown, ticket: ProviderManagedProbeHostAuthorizationTicket,
   phase: string): ProviderErrorV1 {
+  const signedOut = signedOutSourceProviderError(error, {
+    connectionId: ticket.connectionId, machineId: ticket.machineId,
+  });
+  if (signedOut) return signedOut;
   const providerError = ProviderErrorV1Schema.safeParse(error);
   return providerError.success ? providerError.data : createProviderErrorV1('provider_endpoint_unavailable', {
     connectionId: ticket.connectionId, machineId: ticket.machineId,
@@ -47,6 +52,10 @@ function managedCatalogLaunchError(input: Readonly<{
     machineId: input.ticket.machineId,
     ...(input.failureCause ? { failureCause: input.failureCause } : {}),
   };
+  const signedOut = signedOutSourceProviderError(input.failureCause, {
+    connectionId: input.ticket.connectionId, machineId: input.ticket.machineId,
+  });
+  if (signedOut) return signedOut;
   switch (input.code) {
     case 'managed_provider_request_invalid':
       return createProviderErrorV1('provider_probe_authorization_invalid', context);

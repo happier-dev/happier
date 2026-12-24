@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -11,6 +11,7 @@ import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { createBuiltInQualifiedNativeRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createCredentialHealthPoolRotation } from '../connectedServices/runtimeAuth/createCredentialHealthPoolRotation';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
 // This is the existing CLI/Home source-composition corridor: resolve each app's
@@ -185,4 +186,86 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
     expect(events).toBe(1);
     expect(listGroups).toHaveBeenCalledOnce();
   } finally { await h.dispose(); }
+});
+
+describe('a Session needs a Pool whose active account is already signed out', () => {
+  const setup = async (input: Readonly<{ autoSwitch?: boolean; backupNeedsReauth?: boolean } & Pick<Parameters<typeof createCredentialHealthPoolRotation>[0],
+    'consumeCommittedGeneration'> & Partial<Pick<Parameters<typeof createCredentialHealthPoolRotation>[0], 'listGroups'>>> = {}) => {
+    stubRejectedCodexRefresh();
+    const h = await createBuiltInQualifiedNativeRefreshHarness({ groupBinding: true, backupNeedsReauth: input.backupNeedsReauth,
+      groupPolicy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ autoSwitch: input.autoSwitch ?? true }) });
+    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+    runtimeRegistry.registerTarget({ pid: 1, agentId: 'codex', sessionId: 'mid-turn', materializationKey: 'mid-turn',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'work' } } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group', serviceId: 'openai-codex',
+        groupId: 'pool', activeProfileId: 'work', fallbackProfileId: 'backup', generation: 7, policy: null, credentialRevision: h.firstRevision }]) } });
+    h.purposeRuntime.bindSignedOutPoolMove(createCredentialHealthPoolRotation({ token: h.credentials.token,
+      accountScope: { serverId: 'test-home', accountId: 'test-account' },
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => h.now,
+      consumeCommittedGeneration: input.consumeCommittedGeneration,
+      runtimeRegistry, api: h.qualifiedApi, listGroups: input.listGroups ?? h.qualifiedApi.listGroups }));
+    const need = () => h.purposeRuntime.owner.resolveBindingIntentSelection({
+      purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+      target: { kind: 'group', service: h.service, groupId: 'pool' }, serviceRefs: [h.service], signal: new AbortController().signal });
+    return { h, need };
+  };
+
+  it('goes on with the healthy account when a person made the signed-out one active', async () => {
+    const { h, need } = await setup();
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      expect((await need()).resolved).toMatchObject({ account: { accountId: 'backup' }, group: { generation: 8 } });
+      expect((await need()).resolved).toMatchObject({ account: { accountId: 'backup' }, group: { generation: 8 } });
+      expect(h.qualifiedApi.setActiveAccount).toHaveBeenCalledOnce();
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps saying "sign in again" while no account is left, and goes on once the second one is signed in', async () => {
+    const { h, need } = await setup({ backupNeedsReauth: true });
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      await expect(need()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+      expect(h.qualifiedApi.setActiveAccount).not.toHaveBeenCalled();
+      h.storeHealth('backup', 'connected');
+      h.purposeRuntime.invalidate();
+      expect((await need()).resolved).toMatchObject({ account: { accountId: 'backup' }, group: { generation: 8 } });
+    } finally { await h.dispose(); }
+  });
+
+  it('stays on the signed-out account when the person turned automatic moves off', async () => {
+    const { h, need } = await setup({ autoSwitch: false });
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      await expect(need()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+      expect(h.qualifiedApi.setActiveAccount).not.toHaveBeenCalled();
+    } finally { await h.dispose(); }
+  });
+
+  it('does not wait until a Session in the middle of its turn has taken the new account', async () => {
+    const consume = vi.fn(() => new Promise<never>(() => {}));
+    const { h, need } = await setup({ consumeCommittedGeneration: consume });
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      expect((await need()).resolved).toMatchObject({ account: { accountId: 'backup' }, group: { generation: 8 } });
+      expect(consume).toHaveBeenCalledOnce();
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps saying "sign in again" when the move itself fails', async () => {
+    const { h, need } = await setup({ listGroups: async () => { throw new Error('Home is away'); } });
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      await expect(need()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+    } finally { await h.dispose(); }
+  });
+
+  it('moves nothing when a page only looks at the Pool', async () => {
+    const { h } = await setup();
+    try {
+      h.storeHealth('work', 'needs_reauth');
+      await h.purposeRuntime.observeTargetAvailability({ kind: 'group', service: h.service, groupId: 'pool' },
+        new AbortController().signal).catch(() => undefined);
+      expect(h.qualifiedApi.setActiveAccount).not.toHaveBeenCalled();
+    } finally { await h.dispose(); }
+  });
 });

@@ -1,7 +1,8 @@
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { constants } from 'node:os';
-import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { readCarriedActionFailureCause } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type {
@@ -82,7 +83,9 @@ function readStartupFailure(error: unknown): PublicManagedProviderRuntimeStartup
   return Object.freeze({
     phase: 'runtime_start', errorClass: diagnostic.errorClass,
     failureCause: readCarriedActionFailureCause(error)
-      ?? normalizeActionExecutorThrownError(cause, 'providers.runtime_start').failureCause,
+      ?? (isConnectedAccountSourceReconnectRequiredError(cause)
+        ? projectActionFailureCauseV1(cause, 'providers.runtime_start', { allowUnknownErrorCode: true })
+        : normalizeActionExecutorThrownError(cause, 'providers.runtime_start').failureCause),
     ...(message ? { message } : {}),
     ...(stderrLine ? { stderrLine } : {}),
     ...(errorCode ? { errorCode } : {}),

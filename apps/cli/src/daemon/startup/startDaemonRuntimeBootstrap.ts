@@ -209,6 +209,8 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
     connectedServicesBindingsRaw: unknown;
     signal?: AbortSignal;
   }>) => Promise<AgentSpawnQualifiedPurposeBindingSnapshot | null>;
+  /** Gives whoever resolves a pool the move away from an account that is already signed out. */
+  bindSignedOutPoolMove?: (move: ReturnType<typeof createCredentialHealthPoolRotation>) => void;
   activatePurposeBindings?: ConstructorParameters<
     typeof ConnectedServiceRefreshCoordinator
   >[0]['activatePurposeBindings'];
@@ -466,7 +468,7 @@ export async function startDaemonConnectedServiceRuntime(
     | 'onQualifiedConnectedAccountCredentialUpdated' | 'qualifiedConnectedAccountEstablishedRuntimeOwner'
     | 'resolveConnectedServiceQualifiedPurposeBindingSnapshot' | 'resolveQualifiedConnectedAccountPeerClass'
     | 'resolveQualifiedConnectedAccountPeerOperationTransport' | 'resolveConnectedAccountUsageIdentity'
-    | 'resolveConnectedAccountStatusConsent' | 'activatePurposeBindings'> & Readonly<{
+    | 'resolveConnectedAccountStatusConsent' | 'activatePurposeBindings' | 'bindSignedOutPoolMove'> & Readonly<{
     accountSettingsSnapshot?: () => import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot | null;
     nativeAccountSettingsReady?: Promise<boolean>;
     readRequesterQuotaStartupSessionId?: () => string | null;
@@ -570,6 +572,7 @@ export async function startDaemonConnectedServiceRuntime(
         });
       },
     });
+    params.bindSignedOutPoolMove?.(onReauthRequired);
     connectedServiceRefreshCoordinator = new ConnectedServiceRefreshCoordinator({
       api: params.api,
       credentials: params.credentials,

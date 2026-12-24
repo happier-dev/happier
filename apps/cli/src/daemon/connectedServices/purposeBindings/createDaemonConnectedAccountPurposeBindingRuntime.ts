@@ -34,6 +34,7 @@ import type {
 import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
 import { logger } from '@/ui/logger';
+import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { createPurposeTargetResolver } from './resolveTarget';
 import { createCoordinatorInventory } from './coordinatorInventory';
 import { createActionPurposeBindingAdmission, materializeOpenedTeamDirectMaterial, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
@@ -155,6 +156,7 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     publish(): void;
   }>): Promise<void>;
   bindSessionRestartOwner(owner: DaemonConnectedAccountPurposeSessionRestartOwner): void;
+  bindSignedOutPoolMove(move: NonNullable<ConnectedAccountPurposeTargetSource['leaveSignedOutAccount']>): void;
   subscribeInvalidations(listener: (event?: RequesterConnectedAccountObservation) => void): () => void;
   invalidate(event?: RequesterConnectedAccountObservation, reason?:
     | 'machine-account-changes' | 'machine-recovery' | 'credential-updated'
@@ -436,7 +438,10 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
   };
 
+  // The pool move needs the coordinators, which are built after this runtime.
+  let signedOutPoolMove: ConnectedAccountPurposeTargetSource['leaveSignedOutAccount'];
   const resolveTarget = createPurposeTargetResolver({ available: params.qualifiedApi !== undefined,
+    get leaveSignedOutAccount() { return signedOutPoolMove; },
     resolveService, listAccounts: listServiceAccounts,
     ...(params.qualifiedApi ? { readGroup: (ref, signal) => params.qualifiedApi!.readGroup(ref, signal) } : {}),
   });
@@ -994,6 +999,16 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         throw new Error('Connected Accounts session restart authority is already bound');
       }
       sessionRestartOwner = nextOwner;
+    },
+    bindSignedOutPoolMove(move) {
+      // The read that follows says what the person can do; a failed move never replaces it.
+      signedOutPoolMove = async event => {
+        try { await move(event); }
+        catch (error) {
+          logger.warn('[DAEMON RUN] Pool did not leave its signed-out account', { service: event.account.service,
+            error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [event.account.accountId] }) });
+        }
+      };
     },
     subscribeInvalidations(listener) {
       invalidationListeners.add(listener);

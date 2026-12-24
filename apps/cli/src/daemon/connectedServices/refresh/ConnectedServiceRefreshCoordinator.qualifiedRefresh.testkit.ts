@@ -114,7 +114,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     },
   });
   const backupAccount = { service, accountId: 'backup' };
-  const backupCredential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+  let backupCredential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
     ref: backupAccount, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
     credentialRevision: firstRevision, configurationRevision: null,
     content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
@@ -304,6 +304,13 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     coordinator, api, admittedRuntime, registry: admittedRuntime.registry, controller, establishedRuntimeOwner, credentials, happyHomeDir, purposeRuntime,
     account, service, firstRevision, secondRevision, thirdRevision, now,
     acquireRefreshLease, mutateCredential, mutateCredentialHealth, readCredential, getAccountEncryptionMode,
+    /** What the Home stores for an account when nobody on this machine is told about it. */
+    storeHealth(accountId: string, status: 'connected' | 'needs_reauth') {
+      const health: ConnectedServiceCredentialHealthV1 = { v: 1, status, reconnectRequired: status === 'needs_reauth' };
+      if (accountId === backupAccount.accountId) {
+        backupCredential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...backupCredential, health });
+      } else qualifiedHealth = health;
+    },
     async dispose() {
       try { await admittedRuntime.dispose(); }
       finally { if (ownsHome) await rm(happyHomeDir, { recursive: true, force: true }); }

@@ -23,7 +23,7 @@ import type {
   ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
-import { providerManagedPurposeBindingError } from '@/providers/managed/resolvePurposeBindingSnapshot';
+import { providerManagedPurposeBindingError, signedOutSourceProviderError } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import { logger } from '@/ui/logger';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 
@@ -92,7 +92,8 @@ function failForCoordinatorCode(
   if (code === 'managed_provider_runtime_unavailable') {
     throw createProviderErrorV1('provider_contribution_unavailable', { machineId });
   }
-  throw createProviderErrorV1('provider_endpoint_unavailable', { machineId,
+  throw signedOutSourceProviderError(startupFailure?.failureCause, { machineId })
+    ?? createProviderErrorV1('provider_endpoint_unavailable', { machineId,
     ...(startupFailure ? { failureCause: startupFailure.failureCause } : {}),
   });
 }
@@ -310,7 +311,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
     if (failure !== null || result === null) {
       const providerError = ProviderErrorV1Schema.safeParse(failure);
       if (providerError.success) throw providerError.data;
-      throw createProviderErrorV1('provider_endpoint_unavailable', {
+      throw signedOutSourceProviderError(failure, { machineId: input.machineId }) ?? createProviderErrorV1('provider_endpoint_unavailable', {
         machineId: input.machineId,
         failureCause: projectActionFailureCauseV1(failure, 'providers.runtime_acquire'),
       });

@@ -20,7 +20,7 @@ import { createConnectedAccountPurposeTargetAccountListing, projectConnectedAcco
 import type { ConnectedAccountConfiguredEndpoint } from './configuredOrigins.js';
 import type { ConnectedAccountPurposeMaterializationInput } from './purposeMaterialization.js';
 export { readConnectedAccountPurposeProfileLabel } from './purposeInventory.js';
-import type { PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4,
+import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4,
   QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 export type ConnectedAccountPurposeTargetObservation = Readonly<{
@@ -40,7 +40,7 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
 export class ConnectedAccountSourceReconnectRequiredError extends Error {
   readonly code = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
   readonly retryable = false;
-  constructor() {
+  constructor(readonly account?: QualifiedConnectedAccountRef, readonly credentialRevision?: ConnectedServiceCredentialRevisionV1) {
     super(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
     this.name = 'ConnectedAccountSourceReconnectRequiredError';
   }
@@ -240,8 +240,21 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
 export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
   type Target = QualifiedConnectedAccountPurposeBindingTargetV1;
   type ResolvedAccount = ConnectedAccountPurposeResolvedTarget & Readonly<{ observation: ConnectedAccountPurposeTargetObservation }>;
-  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<
-    ResolvedAccount | Readonly<{ borrowedMemberKey: string }> | null> => {
+  type Selection = ResolvedAccount | Readonly<{ borrowedMemberKey: string }> | null;
+  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<Selection> => {
+    try {
+      return await readCommittedSelection(target, signal, observationOnly, accountInUse);
+    } catch (error) {
+      // The pool moves when an account is found signed out. Without a healthy member then, or with
+      // that account picked by hand since, the next one who needs the pool asks for the move once.
+      if (observationOnly || target.kind !== 'group' || !input.leaveSignedOutAccount
+        || !(error instanceof ConnectedAccountSourceReconnectRequiredError) || !error.account || !error.credentialRevision) throw error;
+      await input.leaveSignedOutAccount({ account: error.account, credentialRevision: error.credentialRevision });
+      signal.throwIfAborted();
+      return await readCommittedSelection(target, signal, observationOnly, accountInUse);
+    }
+  };
+  const readCommittedSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<Selection> => {
     const service = await input.resolveService(target.kind === 'account' ? target.account.service : target.service, signal);
     if (!service || !input.available) return null;
     const group = target.kind === 'group' && input.readGroup
@@ -265,7 +278,7 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
         ? { service: target.service, accountId: group.activeConnectedAccountId } : null;
     const selected = selectedRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, selectedRef)) : undefined;
     if (selected && isConnectedServiceCredentialHealthStatusReconnectRequired(selected.status)) {
-      throw new ConnectedAccountSourceReconnectRequiredError();
+      throw new ConnectedAccountSourceReconnectRequiredError(selected.ref, selected.credentialRevision);
     }
     const profile = group && !keptAccount ? resolveQualifiedConnectedAccountGroupActiveAccountV4({ group, accounts,
       authentication: service.authentication, now: Date.now() })

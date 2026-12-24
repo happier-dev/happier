@@ -4246,6 +4246,7 @@ export async function startDaemon(
       },
       activatePurposeBindings:
         connectedAccountPurposeBindingRuntime.activatePurposeBindings,
+      bindSignedOutPoolMove: connectedAccountPurposeBindingRuntime.bindSignedOutPoolMove,
       onQualifiedConnectedAccountCredentialUpdated: (account) => {
         connectedAccountPurposeBindingRuntime.invalidate({ services: [account.service] }, 'credential-updated');
       },
