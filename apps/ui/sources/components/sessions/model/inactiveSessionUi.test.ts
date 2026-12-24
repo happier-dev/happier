@@ -30,16 +30,16 @@ describe('getInactiveSessionUiState', () => {
 
     it('explains access withdrawal instead of inviting an unavailable resume', () => {
         expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: true,
-            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            isMachineOnline: true, machineAccessRemoved: true }))
             .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
         expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: true,
-            isMachineOnline: false, lifecycleStateReason: 'machine_access_withdrawn' }))
+            isMachineOnline: false, machineAccessRemoved: true }))
             .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
         expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: false,
-            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            isMachineOnline: true, machineAccessRemoved: true }))
             .toMatchObject({ shouldShowInput: false, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
         expect(getInactiveSessionUiState({ isSessionActive: true, isResumable: true,
-            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            isMachineOnline: true, machineAccessRemoved: true }))
             .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: null });
     });
     it('does not claim unsupported context when eligibility is unknown and input is not authorized', () => {

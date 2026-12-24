@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { MachineDeletedSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { HomeSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -63,13 +63,13 @@ function getStoredMachineTargetSchema(): typeof SessionInputMachineTargetV1Schem
     return resolvedStoredMachineTargetSchema;
 }
 
-let resolvedLifecycleReasonSchema: typeof MachineDeletedSessionLifecycleReasonSchema | null = null;
-function getLifecycleReasonSchema(): typeof MachineDeletedSessionLifecycleReasonSchema {
+let resolvedLifecycleReasonSchema: typeof HomeSessionLifecycleReasonSchema | null = null;
+function getLifecycleReasonSchema(): typeof HomeSessionLifecycleReasonSchema {
     if (resolvedLifecycleReasonSchema === null) {
-        void MachineDeletedSessionLifecycleReasonSchema._zod;
+        void HomeSessionLifecycleReasonSchema._zod;
         resolvedLifecycleReasonSchema = getResolvedLazyDefinitionValue(
-            MachineDeletedSessionLifecycleReasonSchema,
-        ) as typeof MachineDeletedSessionLifecycleReasonSchema;
+            HomeSessionLifecycleReasonSchema,
+        ) as typeof HomeSessionLifecycleReasonSchema;
     }
     return resolvedLifecycleReasonSchema;
 }

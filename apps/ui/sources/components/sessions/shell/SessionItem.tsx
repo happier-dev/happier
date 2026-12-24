@@ -11,6 +11,7 @@ import { useSessionManagedWakeStatus } from '@/components/sessions/pending/useSe
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_ROW_METRICS, HAPPIER_META_COLUMN_STYLE, HappierMaterialRoleProvider, resolveHappierCollectionTreeChildIndentPx, resolveVerticalScrollEdgeMaskStyle, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionLiveManagedSessionCountV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import React from 'react';
@@ -74,7 +75,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { ContextMenu } from '@/components/ui/forms/dropdown/ContextMenu';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import {
     resolveSessionRowPresentation,
 } from './row/resolveSessionRowPresentation';
@@ -691,7 +692,7 @@ const SessionItemContent = React.memo(
         );
         // The Session view's typed access-loss fact, read from the same owner,
         // so the row never says "Ready" beside a body that says access was removed.
-        const machineAccessRemoved = isSessionMachineAccessRemoved({ session: resolvedSession });
+        const machineAccessRemoved = useSessionMachineAccessRemoved(resolvedSession, serverId);
         const resolvedSelectionKey = selectionKey ?? '';
         const occurrenceTestId = occurrenceId ?? resolvedSession.id;
         const resolvedSelectionOccurrenceKey = occurrenceId ?? resolvedSelectionKey;
@@ -1351,7 +1352,7 @@ const SessionItemContent = React.memo(
             awareness: sessionStatus.awareness, request: workFacts.currentRequest,
         } : null, [botHoverEnabled, resolvedSession, serverId, sessionNameResolved, sessionStatus.awareness, workFacts.currentRequest]);
         // An ended Session's reason takes precedence over observations from its former writer.
-        const endReasonKey = !session.active && session.lifecycleStateReason ? 'session.machineDeleted'
+        const endReasonKey = !session.active && session.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON ? 'session.machineDeleted'
             : machineAccessRemoved ? 'session.accessWithdrawn' : null;
         const sessionWorkStatus = workflowOccurrence?.lifecycle
             ? resolveWorkflowInvocationWorkStatus(workflowOccurrence.lifecycle, workflowOccurrence)

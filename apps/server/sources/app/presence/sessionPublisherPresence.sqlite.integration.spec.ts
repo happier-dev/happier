@@ -19,6 +19,11 @@ import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { publishSessionPublisherClose } from "./publishSessionPublisherClose";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { readSessionPlacementLifecycleReason } from '@/app/session/messages/sessionInputAdmission';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodeBase64 } from 'privacy-kit';
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -144,6 +149,49 @@ describe("session publisher presence on SQLite", () => {
             await deadlines.stop();
             vi.useRealTimers();
         }
+    });
+
+    it("says that access was removed when a guest's Session ends on a computer no longer shared", async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const guest = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }, select: { id: true } });
+        const grant = { actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: 'account' as const, accountId: guest.id } };
+        const share = async () => expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
+        await getOrCreateServerIdentityId();
+        await share();
+        const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(), metadata: '{}' },
+            select: { id: true } });
+        const binding = { accountId: guest.id, machineId: machine.id, sessionId: session.id };
+        await db.accessKey.create({ data: { ...binding, data: 'encrypted' } });
+        const presence = createSessionPublisherPresence();
+        const start = async () => {
+            const socket = {};
+            expect(await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            return socket;
+        };
+        const storedReason = async () => readSessionPlacementLifecycleReason(await db.session.findUniqueOrThrow({
+            where: { id: session.id }, select: { id: true, accountId: true, runtimeMachineTarget: true } }));
+
+        const endedWhileShared = await presence.closePublisher({ socket: await start() });
+        expect(endedWhileShared).toMatchObject({ status: 'closed' });
+        expect(endedWhileShared).not.toHaveProperty('lifecycleStateReason');
+        expect(await storedReason()).toBeUndefined();
+
+        const socket = await start();
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+        expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed',
+            lifecycleStateReason: 'machine_access_withdrawn' });
+        expect(await storedReason()).toBe('machine_access_withdrawn');
+
+        await share();
+        await start();
+        expect(await storedReason()).toBeUndefined();
     });
 
     it("settles an idle publisher's reported wake independently of its activity count", async () => {

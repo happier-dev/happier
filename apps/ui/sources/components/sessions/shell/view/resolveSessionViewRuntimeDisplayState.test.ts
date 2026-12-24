@@ -39,6 +39,7 @@ function resolveRuntime(overrides: Partial<RuntimeInput>) {
         externalControlFooter: null,
         providerName: 'Muse',
         machineName: 'NLDW4',
+        machineAccessRemoved: false,
         ...overrides,
     });
 }
@@ -70,7 +71,7 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
             metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' },
         });
         // One message per state: the title names it, the body says which Machine, by name.
-        expect(resolveNotice({ session })).toEqual({
+        expect(resolveNotice({ session, machineAccessRemoved: true })).toEqual({
             title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NLDW4' }),
         });
         expect(t('session.accessWithdrawnBody', { machine: 'NLDW4' })).toContain('NLDW4');
@@ -82,6 +83,17 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         const session = createSessionFixture({ active: false, lifecycleStateReason: 'machine_deleted' });
         expect(resolveNotice({ session, isMachineReachable: false, machineReachability: 'unreachable' }))
             .toEqual(expect.objectContaining({ title: 'Machine deleted' }));
+    });
+
+    it('names removed access, not missing Agent support, when only the Home could record the end', () => {
+        const session = createSessionFixture({ active: false, lifecycleStateReason: 'machine_access_withdrawn' });
+        expect(resolveNotice({ session, isResumable: false, machineAccessRemoved: true })).toEqual({
+            title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NLDW4' }),
+        });
+        // Access is back: the record alone says nothing any more, and the message box is there.
+        const back = resolveRuntime({ session, isResumable: true, machineAccessRemoved: false });
+        expect(back.bottomNotice).toBeNull();
+        expect(back.inactiveUi).toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.inactiveResumable' });
     });
 
     it('reads the deletion reason only from the Home lifecycle projection', () => {

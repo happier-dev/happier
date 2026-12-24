@@ -18,7 +18,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { storage, useSession, useSetting } from '@/sync/domains/state/storage';
-import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { sync } from '@/sync/sync';
 import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
@@ -274,7 +274,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const pendingInputServerId = props.serverId?.trim()
         || session?.serverId
         || resolvePreferredServerIdForSessionId(props.sessionId);
-    const machineAccessRemoved = isSessionMachineAccessRemoved({ session });
+    const machineAccessRemoved = useSessionMachineAccessRemoved(session, pendingInputServerId);
     const serverFeaturesSnapshot = useServerFeaturesSnapshotForServerId(pendingInputServerId ?? null, {
         enabled: Boolean(pendingInputServerId),
     });

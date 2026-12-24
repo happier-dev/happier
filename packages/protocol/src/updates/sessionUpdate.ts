@@ -1,5 +1,5 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
-import { MachineDeletedSessionLifecycleReasonSchema } from '../sessions/metadata/sessionDisplaySchemasV1.js';
+import { HomeSessionLifecycleReasonSchema } from '../sessions/metadata/sessionDisplaySchemasV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
@@ -38,7 +38,7 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     latestTurnAuthorityInput: z.optional(SessionTurnAuthorityInputV1Schema),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(timestamp())),
-    lifecycleStateReason: z.optional(MachineDeletedSessionLifecycleReasonSchema),
+    lifecycleStateReason: z.optional(HomeSessionLifecycleReasonSchema),
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
     runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),

@@ -20059,7 +20059,9 @@ were still working or waiting. It preserves the archive state. The next
 publisher registration replaces that placement.
 
 The Home stores the content-free `machine_deleted` reason alongside the retained
-placement. It projects the optional `lifecycleStateReason` through the existing
+placement. It stores `machine_access_withdrawn` the same way when a guest's
+Session ends after its Machine is no longer shared: that runner may hold no owner
+sign-in to publish the reason above. It projects the optional `lifecycleStateReason` through the existing
 Session record and live update audiences, including when the metadata is E2EE.
 Older placement records and readers remain compatible. No migration or new
 audience is needed.

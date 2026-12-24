@@ -1,5 +1,4 @@
-import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, SessionLifecycleStateReasonSchema, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 export type InactiveSessionNoticeKind = 'none' | 'not-resumable' | 'machine-offline';
 
 export type InactiveSessionUiState = Readonly<{
@@ -14,8 +13,9 @@ export function getInactiveSessionUiState(opts: {
     lifecycleState?: unknown;
     /** Earlier launch writers expose only the first message owned by the launch. */
     localLaunchStarting?: boolean;
-    lifecycleStateReason?: SessionLifecycleStateReason | MachineDeletedSessionLifecycleReason;
-    metadataLifecycleStateReason?: unknown;
+    lifecycleStateReason?: HomeSessionLifecycleReason;
+    /** The access-loss owner's answer (`isSessionMachineAccessRemoved`); the record alone doesn't decide it. */
+    machineAccessRemoved?: boolean;
     /** Null means the viewer has no owner facts; it is not an unsupported-context verdict. */
     isResumable: boolean | null;
     isMachineOnline: boolean | null;
@@ -33,15 +33,12 @@ export function getInactiveSessionUiState(opts: {
         return { shouldShowInput: true, inactiveStatusTextKey: null, noticeKind: 'none' };
     }
 
-    const reason = opts.lifecycleStateReason
-        ?? (opts.metadataLifecycleStateReason === undefined
-            ? undefined : SessionLifecycleStateReasonSchema.safeParse(opts.metadataLifecycleStateReason).data);
-    if (reason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
+    if (opts.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
         return { shouldShowInput: opts.allowInputWhileInactive === true || opts.isResumable === true,
             inactiveStatusTextKey: 'session.machineDeleted', noticeKind: 'none' };
     }
 
-    if (reason === 'machine_access_withdrawn') {
+    if (opts.machineAccessRemoved) {
         return { shouldShowInput: opts.allowInputWhileInactive === true || opts.isResumable === true,
             inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' };
     }

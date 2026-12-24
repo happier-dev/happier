@@ -16,6 +16,7 @@ import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneSco
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NotSourceControlRepositoryState, SourceControlSessionInactiveState, SourceControlStaleSnapshotNotice, SourceControlUnavailableState } from '@/components/workspaces/scm/states';
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
@@ -227,11 +228,12 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         projectPath: project?.key?.rootPath ?? null,
     });
     const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
+    const machineAccessRemoved = useSessionMachineAccessRemoved(session, props.serverId);
     const inactiveUi = getInactiveSessionUiState({
         isSessionActive: session?.active === true,
         lifecycleState: session?.metadata?.lifecycleState,
         lifecycleStateReason: session?.lifecycleStateReason,
-        metadataLifecycleStateReason: session?.metadata?.lifecycleStateReason,
+        machineAccessRemoved,
         isResumable: null,
         isMachineOnline: machineReachability === 'unknown' ? null : machineReachable,
     });

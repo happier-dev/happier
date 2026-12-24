@@ -1,4 +1,4 @@
-import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { Socket } from "socket.io";
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { EphemeralUpdate, SessionPersonalEventEphemeralV1, UpdateContainer } from "@happier-dev/protocol/updates";
@@ -152,7 +152,7 @@ export type UpdateEvent = {
     latestTurnId?: string | null | undefined;
     latestTurnStatus?: PrimaryTurnStatusV1 | null | undefined;
     latestTurnStatusObservedAt?: number | null | undefined;
-    lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
+    lifecycleStateReason?: HomeSessionLifecycleReason;
     lastRuntimeIssue?: SessionRuntimeIssueV1 | null | undefined;
     rollbackEligibleTurnStarts?: readonly number[] | undefined;
     archivedAt?: number | null | undefined;

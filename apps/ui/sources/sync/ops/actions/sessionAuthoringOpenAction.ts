@@ -61,7 +61,7 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
         const approvalProfile = approvalProfileId && metadata.approvalProfileTeamOrGroupDerived !== true
             ? await account.readArtifactHeader(approvalProfileId, { signal: context.signal }) : null;
         let configuration = buildNewSessionTempDataFromSessionConfiguration({ session,
-            machineId: isSessionMachineAccessRemoved({ session }) ? null : target?.machineId ?? metadata.machineId ?? null,
+            machineId: isSessionMachineAccessRemoved({ session, serverId: address.serverId }) ? null : target?.machineId ?? metadata.machineId ?? null,
             directoryOverride: target?.basePath ?? metadata.path ?? null, approvalProfile });
         if (input.seed?.directoryIntent?.kind === 'managed') {
             configuration = { ...configuration, directory: '', directoryKind: 'managed' };

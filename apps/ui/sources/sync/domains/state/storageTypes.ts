@@ -1,6 +1,6 @@
 import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { TranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
@@ -104,7 +104,7 @@ export interface Session {
     latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1,
     latestTurnStatus?: PrimaryTurnStatusV1 | null,
     latestTurnStatusObservedAt?: number | null,
-    lifecycleStateReason?: MachineDeletedSessionLifecycleReason,
+    lifecycleStateReason?: HomeSessionLifecycleReason,
     rollbackEligibleTurnStarts?: readonly number[] | null,
     sessionTurns?: SessionTurnsProjectionV1 | null,
     latestReadyEventSeq?: number | null,

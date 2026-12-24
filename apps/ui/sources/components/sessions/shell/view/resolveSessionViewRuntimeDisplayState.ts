@@ -32,6 +32,7 @@ type Input = Readonly<{
     externalControlFooter: SessionViewExternalControlFooter | null;
     providerName: string;
     machineName: string;
+    machineAccessRemoved: boolean;
 }>;
 
 const SESSION_VIEW_RUNTIME_DISPLAY_STATE_CACHE = new LruMap<string, SessionViewRuntimeDisplayState>({
@@ -51,7 +52,7 @@ function buildCacheKey(input: Input): string {
         input.session.historicalContentReadOnly === true,
         input.session.archivedAt != null ? 1 : 0,
         input.session.lifecycleStateReason ?? null,
-        input.session.metadata?.lifecycleStateReason ?? null,
+        input.machineAccessRemoved,
         input.session.metadata?.lifecycleState ?? null,
         input.session.presence ?? '',
         input.session.agentState?.controlledByUser === true ? 1 : 0,
@@ -84,7 +85,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
     });
     const inactiveUi = getInactiveSessionUiState({
         lifecycleStateReason: input.session.lifecycleStateReason,
-        metadataLifecycleStateReason: input.session.metadata?.lifecycleStateReason,
+        machineAccessRemoved: input.machineAccessRemoved,
         isSessionActive: input.isSessionActive,
         lifecycleState: input.session.metadata?.lifecycleState,
         localLaunchStarting: input.localLaunchStarting,

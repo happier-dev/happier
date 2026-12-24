@@ -1,7 +1,7 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { readInheritedUndispatchedPendingInTx } from '@/app/session/pending/retainedPendingContext';
 import type { Prisma } from '@prisma/client';
-import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { SessionRuntimeActivitySnapshotSchema, type SessionRuntimeActivitySnapshot } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionPublisherGenerationV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
@@ -15,7 +15,7 @@ import {
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
+import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -203,7 +203,7 @@ export type CloseSessionPublisherResult =
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
         badgeAttentionChanged: boolean;
-        lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
+        lifecycleStateReason?: HomeSessionLifecycleReason;
         projection?: SessionRuntimeActivityProjectionUpdate;
         turnProjection?: Readonly<{
             latestTurnId: string | null;
@@ -611,7 +611,8 @@ async function closeSessionPublisherBindingInTx(
         const target = readRetainedSessionMachineBinding({ ...session, id: params.binding.sessionId });
         if (target?.machineId !== retiredPlacement.machineId || target.homeId !== retiredPlacement.homeId
             || target.installationId !== retiredPlacement.installationId) return { status: "superseded" };
-        if (!session.active && readSessionPlacementLifecycleReason({ ...session, id: params.binding.sessionId })) {
+        if (!session.active && readSessionPlacementLifecycleReason({ ...session, id: params.binding.sessionId })
+            === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
             return { status: "already_inactive" };
         }
     }
@@ -640,6 +641,13 @@ async function closeSessionPublisherBindingInTx(
         }
         return { status: "already_inactive" };
     }
+    // A guest's runner may hold no owner sign-in to say why it ended, so the Home records the lost access itself.
+    const withdrawnPlacement = !retiredPlacement && placement && "machineId" in placement
+        && await resolveCommittedSessionInputMachineTargetInTx(tx, { ...session, id: params.binding.sessionId },
+            { discloseToSessionOwner: true }) === "access_removed"
+        ? { ...placement, lifecycleStateReason: 'machine_access_withdrawn' as const }
+        : undefined;
+    const endedPlacement = retiredPlacement ?? withdrawnPlacement;
     const updated = await tx.session.updateMany({
         where: {
             id: params.binding.sessionId,
@@ -657,7 +665,7 @@ async function closeSessionPublisherBindingInTx(
         },
         data: {
             active: false,
-            ...(retiredPlacement ? { runtimeMachineTarget: retiredPlacement } : {}),
+            ...(endedPlacement ? { runtimeMachineTarget: endedPlacement } : {}),
             ...(params.authority.kind !== "legacy-heartbeat"
                 ? { publisherGenerationLastActiveAt: null }
                 : {}),
@@ -710,7 +718,7 @@ async function closeSessionPublisherBindingInTx(
                 session satisfies SessionActivityBadgeInputs,
                 { ...session, active: false },
             ),
-        ...(retiredPlacement ? { lifecycleStateReason: retiredPlacement.lifecycleStateReason } : {}),
+        ...(endedPlacement ? { lifecycleStateReason: endedPlacement.lifecycleStateReason } : {}),
         ...(activity.status === "applied" ? { projection: activity.projection } : {}),
         ...(turnResult?.ok && turnResult.didApply
             ? {

@@ -1,7 +1,7 @@
 import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
-import { MachineDeletedSessionLifecycleReasonSchema } from '../metadata/sessionDisplaySchemasV1.js';
+import { HomeSessionLifecycleReasonSchema } from '../metadata/sessionDisplaySchemasV1.js';
 import { SessionObservedControlsV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 import { createSessionSystemSessionV1Schema } from '../metadata/systemSessionV1.js';
 export { createSessionSystemSessionV1Schema, SessionSystemSessionV1Schema, readSystemSessionMetadataFromMetadata, isHiddenSystemSession, buildSystemSessionMetadataV1, type SessionSystemSessionV1 } from '../metadata/systemSessionV1.js';
@@ -472,7 +472,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
-    lifecycleStateReason: z.optional(MachineDeletedSessionLifecycleReasonSchema),
+    lifecycleStateReason: z.optional(HomeSessionLifecycleReasonSchema),
     /** Execution location projected from the committed placement by the admitted detail reader. */
     runtimePlacement: z.optional(z.strictObject({ kind: z.literal('home') })),
     runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),

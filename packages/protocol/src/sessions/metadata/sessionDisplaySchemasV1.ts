@@ -46,8 +46,11 @@ export function readSessionAuthoredDisplayV1(work: unknown) {
 
 /** Content-free explanation attached to the existing Session lifecycle. */
 export const MACHINE_DELETED_SESSION_LIFECYCLE_REASON = 'machine_deleted' as const;
-export const MachineDeletedSessionLifecycleReasonSchema = z.literal(MACHINE_DELETED_SESSION_LIFECYCLE_REASON);
-export type MachineDeletedSessionLifecycleReason = z.infer<typeof MachineDeletedSessionLifecycleReasonSchema>;
+/** Ends the Home records itself, for a Session whose own runner cannot or may not publish one. */
+export const HomeSessionLifecycleReasonSchema = z.union([
+  z.literal(MACHINE_DELETED_SESSION_LIFECYCLE_REASON), SessionLifecycleStateReasonSchema,
+]);
+export type HomeSessionLifecycleReason = z.infer<typeof HomeSessionLifecycleReasonSchema>;
 
 /** Closed recipient-safe display facts. Request ledgers and private metadata never enter this leaf. */
 export const SessionSharedDisplayV1Schema = lazyZodSchema(() => z.strictObject({

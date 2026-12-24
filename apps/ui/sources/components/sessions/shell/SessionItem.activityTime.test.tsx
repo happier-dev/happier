@@ -4,6 +4,7 @@ import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { Typography } from '@/constants/Typography';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
@@ -241,13 +242,32 @@ describe('SessionItem activity time', () => {
         storageModule.storage.setState(previousStorageState, true);
     });
 
-    it('shows the recorded access-withdrawal cause on an ended Session row', async () => {
-        const session = createSessionFixture({ id: 'withdrawn-row', active: false,
-            metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } });
+    it.each([
+        ['the runner', { metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } }],
+        ['the Home', { lifecycleStateReason: 'machine_access_withdrawn' }],
+    ] as const)('shows the access-withdrawal cause %s recorded on an ended Session row', async (_recorder, recorded) => {
+        const session = createSessionFixture({ id: 'withdrawn-row', active: false, ...recorded });
         const rowViewModel = createSessionItemRowViewModel({ session, serverId: 'server_a' });
         const screen = await renderScreen(<ArchiveProgressSessionItem session={session} rowViewModel={rowViewModel}
             serverId="server_a" pinned={false} selected={false} compact={false} />);
         expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
+    });
+
+    it('stops saying access was withdrawn once the computer is in the list again', async () => {
+        const { act } = await import('react-test-renderer');
+        const session = createSessionFixture({ id: 'returned-row', active: false, lifecycleStateReason: 'machine_access_withdrawn',
+            metadata: { path: '/repo', host: 'host', machineId: 'returned-machine' } });
+        const rowViewModel = createSessionItemRowViewModel({ session, serverId: 'server_a' });
+        const applyList = (machines: Parameters<ReturnType<typeof storageModule.storage.getState>['applyMachines']>[0]) => {
+            storageModule.storage.getState().applyMachines(machines, true, { sourceServerId: 'server_a' });
+            storageModule.storage.getState().markMachineListSettled('server_a');
+        };
+        await act(async () => { applyList([]); });
+        const screen = await renderScreen(<ArchiveProgressSessionItem session={session} rowViewModel={rowViewModel}
+            serverId="server_a" pinned={false} selected={false} compact={false} />);
+        expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
+        await act(async () => { applyList([createMachineFixture({ id: 'returned-machine', storageMode: 'plain' })]); });
+        expect(screen.getTextContent()).not.toContain(t('session.accessWithdrawn'));
     });
 
     it('says a paused Bot starts nothing new, and only on a Bot', async () => {

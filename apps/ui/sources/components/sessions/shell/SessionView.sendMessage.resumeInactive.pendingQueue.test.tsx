@@ -2685,6 +2685,29 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
+    it.each([
+        ['the Home', { lifecycleStateReason: 'machine_access_withdrawn' as const }],
+        ['the runner', { metadata: { lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } }],
+    ])('gives the message box back once the withdrawn computer is in the list again, recorded by %s', async (_recorder, recorded) => {
+        setMachineOnline(true);
+        const screen = await renderSessionView();
+        try {
+            await act(async () => {
+                storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+                storage.getState().markMachineListSettled(runtime.serverId);
+                updateSession({ active: false, ...recorded,
+                    ...('metadata' in recorded ? { metadata: { ...currentSession().metadata!, ...recorded.metadata } as Session['metadata'] } : {}) });
+            });
+            expect(screen.findByTestId('session-requester-access-removed')).toBeTruthy();
+            expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+            await act(async () => { setMachineOnline(true); });
+            expect(screen.findByTestId('session-requester-access-removed')).toBeNull();
+            expect(screen.tree.findAllByType('AgentInput' as never)).not.toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('offers Continue for recovered historical content without submitting to the old Session', async () => {
         const screen = await renderSessionView();
         try {
