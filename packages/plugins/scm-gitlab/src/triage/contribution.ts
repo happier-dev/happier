@@ -18,7 +18,7 @@ import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
  */
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { ActionConfirmationInputField, ActionInputHints, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionConfirmationInputField, PluginActionDeclaration, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   TriageSourceDescriptorV1Schema,
@@ -302,9 +302,9 @@ type TriageActionDeclaration = Readonly<{
   execution: typeof GITLAB_ACCOUNT_EXECUTION | Readonly<{ target: 'daemon' }>;
   dangerLevel: 'safe' | 'writesLocal';
   operation?: typeof TRIAGE_REVIEW_WORKSPACE_OPERATION_V1;
-  confirmation?: Readonly<{ title: string; confirmLabel: string; inputFields: readonly ActionConfirmationInputField[] }>;
+  confirmation?: Readonly<{ title: PluginLocalizedStringV2; confirmLabel: PluginLocalizedStringV2; inputFields: readonly ActionConfirmationInputField[] }>;
   confirmationWhen?: Readonly<{ presentUserUi: false }>;
-  inputHints?: ActionInputHints;
+  inputHints?: PluginActionDeclaration['inputHints'];
   inputSchema: PluginJsonSchema;
   resultSchema: PluginJsonSchema;
   hostAccess: readonly string[];
@@ -319,7 +319,7 @@ type TriageActionDeclaration = Readonly<{
  */
 type GitlabMutationActionDeclaration = Readonly<{
   id: string;
-  title: string;
+  title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['global'];
   surfaces: readonly ['ui', 'agent', 'mcp', 'cli', 'plugin'];
@@ -369,7 +369,7 @@ function declareOperationAction(input: Readonly<{
       inputHints: { fields: [{
         path: INSTANCE_ACCOUNT_BINDING.path, title: { key: 'plugins.scmGitlab.text.gitlabAccount', fallback: 'GitLab account' }, widget: 'select',
         required: true, connectedAccountOptions: true,
-      }] } satisfies ActionInputHints,
+      }] } satisfies PluginActionDeclaration['inputHints'],
       confirmation: {
         title: { key: 'plugins.scmGitlab.text.prepareGitlabReviewWorkspace', fallback: 'Prepare GitLab review workspace' },
         confirmLabel: 'Prepare workspace',

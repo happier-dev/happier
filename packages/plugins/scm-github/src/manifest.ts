@@ -23,7 +23,7 @@ import {
   definePlugin,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import type { ActionInputHints, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1, GITHUB_PREVIEW_STATUS_WORKFLOW_V1 } from './triage/previewStatusWorkflow.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { connectedAccountActionFormSelectionV1JsonSchema, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -208,7 +208,7 @@ const GITHUB_REPOSITORY_SETUP_INPUT_HINTS = {
     widget: 'text',
     required: true,
   }],
-} satisfies ActionInputHints;
+} satisfies PluginActionDeclaration['inputHints'];
 
 const GITHUB_CREDENTIAL_SELECTION_SCHEMA = connectedAccountActionFormSelectionV1JsonSchema();
 const GITHUB_REPOSITORY_SOURCE_CONFIG_SCHEMA = GithubRepositorySourceConfigV1Schema.jsonSchema;

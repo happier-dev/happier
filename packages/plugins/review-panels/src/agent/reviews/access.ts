@@ -1,6 +1,6 @@
 import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 
 // A native panel shares its daemon's environment. The Review roster supplies
 // one run per selected runner and owns account/member composition.
@@ -10,7 +10,7 @@ export const ROBOREV_PANEL_OPTION_HINT = {
   widget: 'text',
   description: { key: 'bundledPlugins.reviewPanels.text.chooseOneRunnerPerReviewRosterEntry', fallback: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.' },
   disabledWhen: { op: 'truthy', path: 'reviewRunnerSelected' },
-} satisfies InputFieldHint;
+} satisfies NonNullable<PluginActionDeclaration['inputHints']>['fields'][number];
 
 export const ROBOREV_EXPLICIT_RUNNER_REFUSAL = {
   option: ROBOREV_PANEL_OPTION_HINT.path,

@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
 
 const entryDetail = 'happier.triage/actions/entries/read-detail-v1';
@@ -21,7 +22,7 @@ const locatorFields = {
 
 type FieldHint = Readonly<{
     path: string;
-    title: string;
+    title: PluginLocalizedStringV2;
     widget: 'text' | 'json';
     required: true;
     description: string;
