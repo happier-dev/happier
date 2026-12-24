@@ -27,6 +27,7 @@ import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { freezeAutomationRunInput } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -209,18 +210,23 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         publishStatus: status => client.publishAgentIsolationStatus(status) });
                     if (options.server) client.registerMachineAgentIsolationRoutes(native.effects);
                     const host = { credentials, serverHttpBaseUrl, isCurrent: async () => true };
+                    // What Home hands the computer for a Run on this Preset.
+                    const input = freezeAutomationRunInput({ cause: { kind: 'manual', invokedAt: 100 }, assignmentMachineIds: [machineId],
+                        triggerEvidenceEnvelope: null, recipeFeaturePolicy: { workflowsEnabled: true },
+                        definition: { targetType: null, templateVersion: 1, templateCiphertext: JSON.stringify({ v: 2, templateVersion: 1,
+                            workflow: { t: 'plain', v: { workspace: { directory: homeDir }, executionTarget: { kind: 'session' },
+                                inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+                                    identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [{ kind: 'step', id: 'work',
+                                    document: { text: 'Do the work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } },
+                            presetTarget: { homeId, presetId }, triggerEvidence: null }) } });
+                    if (input.kind !== 'available') throw new Error(input.reason);
                     const run = async (stop = new AbortController().signal) => {
                         const ended: { worked?: string; failed?: string } = {};
                         await executeClaimedRun({ machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000, signal: stop,
                             claimed: { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Nightly', enabled: true },
                                 run: { id: job.requestId, automationId: 'automation-1', attempt: 1, revision: 1, recipeKind: 'workflow-v2',
                                     leaseExpiresAt: Date.now() + 120_000, triggerId: null, cause: { kind: 'manual', invokedAt: 100 },
-                                    resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ v: 2, templateVersion: 1,
-                                        workflow: { t: 'plain', v: { workspace: { directory: homeDir }, executionTarget: { kind: 'session' },
-                                            inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
-                                                identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [{ kind: 'step', id: 'work',
-                                                document: { text: 'Do the work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } },
-                                        presetTarget: { homeId, presetId }, triggerEvidence: null }) } },
+                                    resultDelivery: { kind: 'none' }, executionInputEnvelope: input.executionInputEnvelope } },
                             claimClient: { heartbeatRun: async () => { throw new Error('The lease outlives this Run'); },
                                 failRun: async failure => { ended.failed = failure.errorCode; } },
                             resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness }),

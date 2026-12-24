@@ -4,7 +4,6 @@ import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/au
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -42,13 +41,12 @@ function isDirectWorkflowRunClaim(
   return claimed.run.automationId === null;
 }
 
-/** Home names the Run's Preset in clear; without a named controller, this computer may still owe its own setup. */
+/**
+ * A Run's frozen input holds only its Workflow, never the Preset it was placed on: this computer's Home record alone says
+ * whether setup is owed. An encrypted Account's Home-made computer holds no Account key, so it can't open its sealed setup.
+ */
 function mayOweCreationSetup(claimed: ClaimableAutomationRunPayload): boolean {
-  // An encrypted Account's Home-made computer holds no Account key, so its sealed setup can't be opened here.
-  if (claimed.accountCurrentness.mode !== 'plain' || claimed.run.recipeKind !== 'workflow-v2') return false;
-  const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(claimed.run.executionInputEnvelope);
-  return parsed.kind === 'available' && parsed.recipe.presetTarget !== undefined
-    && parsed.recipe.presetTarget.controllerMachineId === undefined;
+  return claimed.accountCurrentness.mode === 'plain' && claimed.run.recipeKind === 'workflow-v2';
 }
 
 type AutomationV3RunFailureSettlement = Readonly<{

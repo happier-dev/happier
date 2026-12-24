@@ -6,17 +6,16 @@ import { finishOwnCreationSetup } from './managedCreationSetup';
 
 const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
 const token = `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.sig`;
-const homeCreated = { homeId: 'srv_home', presetId: 'cloud-preset' };
 
-/** Claims one Run on an enrolled computer; Home's HTTP is the boundary. Returns what the Run did and how often it read the computer. */
-async function runClaim(options: Readonly<{ presetTarget?: Readonly<{ homeId: string; presetId: string; controllerMachineId?: string }>;
-  controllerId?: string; baked?: boolean; setupState?: 'skipped' | 'succeeded' }>) {
+/** Claims one Run on a computer; Home's HTTP is the boundary. Returns what the Run did and how often it read the computer. */
+async function runClaim(options: Readonly<{ ordinary?: boolean; controllerId?: string; baked?: boolean; setupState?: 'skipped' | 'succeeded' }>) {
   let managedReads = 0;
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
     if (path !== managedMachineActionEndpointPathV1('machines.managed.list')) throw new Error(`Unexpected Home request: ${path}`);
     managedReads += 1;
     expect(body).toEqual({ homeId: 'srv_home', enrolledMachineId: 'guest' });
+    if (options.ordinary) return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: [] }) };
     const launch = { provider: { pluginId: 'example.cloud', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} };
     return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: [{ presetContent: { recipientEnvelope: null,
       content: { t: 'plain', v: { v: 1, name: 'Cloud', launch,
@@ -36,12 +35,11 @@ async function runClaim(options: Readonly<{ presetTarget?: Readonly<{ homeId: st
     claimed: { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Nightly', enabled: true },
       run: { id: 'cloud-run', automationId: 'automation-1', attempt: 1, revision: 1, recipeKind: 'workflow-v2',
         leaseExpiresAt: Date.now() + 120_000, triggerId: null, cause: { kind: 'manual', invokedAt: 100 },
-        resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ v: 2, templateVersion: 1,
-          workflow: { t: 'plain', v: { workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
-            inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
-              identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [{ kind: 'step', id: 'work',
-              document: { text: 'Do the work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } },
-          ...(options.presetTarget ? { presetTarget: options.presetTarget } : {}), triggerEvidence: null }) } },
+        resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ t: 'plain', v: {
+          workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
+          inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+            identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [{ kind: 'step', id: 'work',
+            document: { text: 'Do the work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } }) } },
     claimClient: { heartbeatRun: vi.fn(), failRun: async failure => { events.push(`failed ${failure.errorCode}`); } },
     resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness }),
     // Reaching the coordinator is the Run starting its own work: the next step opens a Session.
@@ -59,12 +57,11 @@ describe('a computer that owes no setup of its own', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it.each([
-    { name: 'its controller sets it up', options: { presetTarget: homeCreated, controllerId: 'laptop' }, reads: 1 },
-    { name: 'its prepared image has nothing left to do', options: { presetTarget: homeCreated, baked: true }, reads: 1 },
-    { name: 'the person continued without setup', options: { presetTarget: homeCreated, setupState: 'skipped' as const }, reads: 1 },
-    { name: 'the Run names a controller', options: { presetTarget: { ...homeCreated, controllerMachineId: 'laptop' } }, reads: 0 },
-    { name: 'it is an ordinary computer', options: {}, reads: 0 },
-  ])('starts work directly when $name', async ({ options, reads }) => {
-    expect(await runClaim(options)).toEqual({ events: ['work'], managedReads: reads });
+    { name: 'its controller sets it up', options: { controllerId: 'laptop' } },
+    { name: 'its prepared image has nothing left to do', options: { baked: true } },
+    { name: 'the person continued without setup', options: { setupState: 'skipped' as const } },
+    { name: 'it is an ordinary computer', options: { ordinary: true } },
+  ])('starts work after one look at its Home record when $name', async ({ options }) => {
+    expect(await runClaim(options)).toEqual({ events: ['work'], managedReads: 1 });
   });
 });
