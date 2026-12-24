@@ -5853,6 +5853,19 @@ bound Session host: standalone MCP excludes them from tools and resources, while
 Session-host MCP retains its current-viewer presentation command. MCP remains Account
 automation; reaching a daemon does not confer present-user authority or waive approval.
 
+#### Events a connected assistant subscribes to
+
+`apps/server/sources/app/api/routes/mcp/remoteMcpEvents.ts` owns the sending side of
+SEP-3415: `session.needs_you`, `session.finished` and `run.finished`, by
+`events/stream` and by signed webhook. The writers that commit a Session request, a
+Turn's end or a Run's end announce an id-only notice after their transaction
+(`eventRouter.announceMcpEventNotice`), which the cluster broadcast carries to every
+node. The node holding a subscription checks the credential and its access, reads the
+content through `session.status.get`, `session.transcript.get` or `workflow.run.get`,
+and sends. Subscriptions live in that node's memory for at most 30 minutes between
+renewals, so a restart loses them until the client renews. A renewal that reaches
+another node moves the subscription there.
+
 ### Widget instance placement (development)
 
 Widget Action specs own input-dependent execution placement. Account-owned placements use

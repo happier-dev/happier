@@ -1,0 +1,29 @@
+import { z } from 'zod';
+import type { Server } from 'socket.io';
+
+/** Server-side (cluster) notice of something a connected assistant can subscribe to; every node serves its own subscriptions. */
+export const MCP_EVENT_NOTICE = 'happier:mcp-event:v1';
+
+const id = z.string().min(1);
+const McpEventNoticeSchema = z.discriminatedUnion('name', [
+    z.object({ name: z.literal('session.needs_you'), accountId: id, sessionId: id, turnId: id, requestId: id, occurredAt: z.number() }).strict(),
+    z.object({ name: z.literal('session.finished'), accountId: id, sessionId: id, turnId: id,
+        outcome: z.enum(['completed', 'failed', 'stopped']), occurredAt: z.number() }).strict(),
+    z.object({ name: z.literal('run.finished'), accountId: id, runId: id,
+        outcome: z.enum(['succeeded', 'failed', 'cancelled', 'outcome_uncertain']), occurredAt: z.number() }).strict(),
+    /** One node now holds this webhook subscription, or nobody does (null): the others let go of it. */
+    z.object({ name: z.literal('subscription.held'), subscriptionId: id, holderId: id.nullable() }).strict(),
+]);
+
+export type McpEventNotice = z.infer<typeof McpEventNoticeSchema>;
+export type McpEventOccurrence = Exclude<McpEventNotice, { name: 'subscription.held' }>;
+
+/** Reuse the authenticated server-side adapter path; this event is never accepted from a client socket. */
+export function registerMcpEventNoticeHandler(io: Pick<Server, 'on' | 'off'>, receive: (notice: McpEventNotice) => void): () => void {
+    const handler = (raw: unknown) => {
+        const parsed = McpEventNoticeSchema.safeParse(raw);
+        if (parsed.success) receive(parsed.data);
+    };
+    io.on(MCP_EVENT_NOTICE, handler);
+    return () => { io.off(MCP_EVENT_NOTICE, handler); };
+}

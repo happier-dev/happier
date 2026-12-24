@@ -36,6 +36,7 @@ import { classifyLiveSessionDelivery, projectSessionDeliveryForSocket, socketCon
 import { admitLiveSessionDelivery, withdrawSessionConsumption } from '@/app/api/socket/sessionConsumption';
 import { MACHINE_ACCESS_LOSS_EVENT, type MachineAccessLoss } from './machineAccessLoss';
 import { ACCOUNT_SIGN_IN_REVOKED_EVENT, SIGN_IN_POLICY_CHANGED_EVENT } from './signInPolicyChange';
+import { MCP_EVENT_NOTICE, type McpEventNotice } from './mcpEventNotice';
 import { SESSION_INPUT_REPLY_CHANGED_EVENT, type SessionInputReplyChange } from '@/app/session/messages/sessionInputReplyWake';
 import { PRESENCE_DEADLINE_EVENT, type PresenceDeadlineNotification } from '@/app/presence/presenceDeadlineNotification';
 import { getDbProviderFromEnv } from '@/storage/db';
@@ -282,6 +283,23 @@ class EventRouter {
     announceSessionInputReplyChange(change: SessionInputReplyChange): void {
         this.receiveSessionInputReplyChange(change);
         this.broadcastServerSideEvent?.(SESSION_INPUT_REPLY_CHANGED_EVENT, change);
+    }
+
+    private readonly mcpEventNoticeListeners = new Set<(notice: McpEventNotice) => void>();
+
+    onMcpEventNotice(listener: (notice: McpEventNotice) => void): () => void {
+        this.mcpEventNoticeListeners.add(listener);
+        return () => { this.mcpEventNoticeListeners.delete(listener); };
+    }
+
+    receiveMcpEventNotice(notice: McpEventNotice): void {
+        for (const listener of [...this.mcpEventNoticeListeners]) listener(notice);
+    }
+
+    /** Reaches the assistants subscribed on this node and on every peer node. */
+    announceMcpEventNotice(notice: McpEventNotice): void {
+        this.receiveMcpEventNotice(notice);
+        this.broadcastServerSideEvent?.(MCP_EVENT_NOTICE, notice);
     }
 
     private readonly accountSignInRevokedListeners = new Set<(accountId: string) => void>();

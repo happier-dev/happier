@@ -1,0 +1,247 @@
+import { randomBytes, randomUUID } from "node:crypto";
+
+import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { MCP_EVENTS_EXTENSION_ID, MCP_SUBSCRIPTION_ID_META_KEY } from "@happier-dev/protocol/mcp/protocol2026V1";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { auth } from "@/app/auth/auth";
+import { eventRouter } from "@/app/events/eventRouter";
+import { createStandardWebhooksHmacVerifierV1 } from "@/app/plugins/webhooks/verifiers/catalog";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
+import { cancelWorkflowRun } from "@/app/workflows/workflowRunService";
+import { db } from "@/storage/db";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+
+import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
+
+let harness: LightSqliteHarness;
+beforeAll(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: "happier-remote-mcp-events-", initAuth: true, initEncrypt: true });
+}, 120_000);
+afterAll(async () => { await harness?.close(); });
+
+const authentication = createPresentUserSessionAccessAuthentication();
+const WEBHOOK_URL = "https://receiver.example/hook";
+const secret = `whsec_${randomBytes(32).toString("base64")}`;
+
+type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: Record<string, any> }>;
+
+/** The computer that can open the content, and the assistant's public address: the two network boundaries. */
+let computerOnline: boolean;
+let deliveries: Delivery[];
+let answers: number[];
+let echo: boolean;
+const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope }) => {
+    if (!computerOnline) return { kind: "unavailable" } as never;
+    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }
+        : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
+            : { run: { state: "cancelled" }, result: "Stopped early" };
+    return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+        v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
+    }) };
+};
+const receiver: typeof fetch = async (_url, init) => {
+    const body = String(init?.body);
+    const json = JSON.parse(body);
+    if (json.type === "verification") return Response.json({ challenge: echo ? json.challenge : "other" });
+    deliveries.push({ headers: init?.headers as Record<string, string>, body, json });
+    return new Response(null, { status: answers.shift() ?? 200 });
+};
+
+function createApp() {
+    const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app as never);
+    registerRemoteMcpRoutes(app as never, { dispatch, events: { fetch: receiver } });
+    return app;
+}
+
+let app: ReturnType<typeof createApp>;
+let owner: Awaited<ReturnType<typeof connect>>;
+beforeEach(async () => {
+    computerOnline = true;
+    deliveries = [];
+    answers = [];
+    echo = true;
+    app = createApp();
+    owner = await connect();
+});
+afterEach(async () => {
+    vi.useRealTimers();
+    await app.close();
+});
+
+async function connect() {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(),
+        label: await preparePlainAccountApiTokenLabel(account.id, "Assistant") });
+    const call = async (method: string, params: Record<string, unknown> = {}) => {
+        const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+            headers: { authorization: `Bearer ${pat.token}` }, payload: { jsonrpc: "2.0", id: 1, method, params } }));
+        return readRemoteMcpTestResponse(response) as { result?: any; error?: any };
+    };
+    return { accountId: account.id, ...pat, call,
+        subscribe: (name: string, args?: Record<string, unknown>, delivery: object = { mode: "webhook", url: WEBHOOK_URL, secret }) =>
+            call("events/subscribe", { name, ...(args ? { arguments: args } : {}), delivery }) };
+}
+
+async function createSession(accountId: string) {
+    const { id } = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: true } });
+    let observedAt = Date.now();
+    const turn = async (action: string, turnId: string) => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+        mutation: { v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++ } })).toMatchObject({ ok: true });
+    return { id, turn, ask: async (turnId: string) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+        expectedVersion: 0, agentStateCiphertext: "{}", pendingUserActionRequestCount: 1,
+        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now() }],
+    })).toMatchObject({ ok: true }) };
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 200));
+
+describe("events a connected assistant subscribes to", () => {
+    it("tells an assistant what a Session asks and what its Agent answered", async () => {
+        const discovered = await owner.call("server/discover");
+        expect(discovered.result.capabilities.extensions).toEqual({ [MCP_EVENTS_EXTENSION_ID]: {}, ...discovered.result.capabilities.extensions });
+        const listed = await owner.call("events/list");
+        expect(listed.result.events).toHaveLength(3);
+        for (const event of listed.result.events) {
+            expect(event).toMatchObject({ delivery: ["push", "webhook"], inputSchema: { type: "object" }, payloadSchema: { type: "object" } });
+        }
+
+        const session = await createSession(owner.accountId);
+        const stranger = await createSession((await connect()).accountId);
+        for (const name of ["session.needs_you", "session.finished"]) {
+            const { result } = await owner.subscribe(name);
+            expect(result).toMatchObject({ resultType: "complete", id: expect.any(String), cursor: null, truncated: false });
+            expect(Date.parse(result.refreshBefore)).toBeGreaterThan(Date.now());
+        }
+        for (const { turn, ask } of [stranger, session]) {
+            await turn("begin", "t1");
+            await ask("t1");
+        }
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+        const { headers, body, json } = deliveries[0]!;
+        expect(json).toMatchObject({ name: "session.needs_you", eventId: expect.any(String), cursor: null, data: {
+            sessionId: session.id, turnId: "t1", requestId: "ask",
+            status: { session: { title: "Release plan" }, pendingRequests: [{ arguments: { question: "Ship it?" } }] },
+            answer: { id: "m1", text: "All tests pass." },
+        } });
+        expect(new URL(json.data.url)).toMatchObject({ pathname: expect.stringMatching(new RegExp(`/session/${session.id}$`, "u")) });
+        const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+            idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+        verifier.update(Buffer.from(body));
+        expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+
+        await session.turn("complete", "t1");
+        await session.turn("begin", "t2");
+        await session.turn("cancel", "t2");
+        await vi.waitFor(() => expect(deliveries).toHaveLength(3));
+        expect(deliveries.slice(1).map(({ json }) => [json.name, json.data.turnId, json.data.outcome]))
+            .toEqual([["session.finished", "t1", "completed"], ["session.finished", "t2", "stopped"]]);
+    });
+
+    it("still tells that a Run ended when no computer can open it, and again when the first attempt fails", async () => {
+        await owner.subscribe("run.finished");
+        const run = await db.automationRun.create({ data: { accountId: owner.accountId, originKind: "direct", causeKind: null, state: "queued",
+            scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}" } });
+        computerOnline = false;
+        answers = [503, 200];
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await cancelWorkflowRun({ accountId: owner.accountId, runId: run.id, expectedRevision: 0 });
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+        await vi.waitFor(async () => {
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(deliveries).toHaveLength(2);
+        });
+        expect(deliveries[1]!.body).toBe(deliveries[0]!.body);
+        expect(deliveries[1]!.headers["webhook-id"]).toBe(deliveries[0]!.headers["webhook-id"]);
+        expect(deliveries[0]!.json.data).toEqual({ runId: run.id, outcome: "cancelled", url: expect.stringContaining(`/workflows/runs/${run.id}`) });
+    });
+
+    it("asks nobody for the content of an event when the person set that read to ask first", async () => {
+        const actions = { "session.status.get": { approvalRequiredSurfaces: ["mcp"] }, "session.transcript.get": { approvalRequiredSurfaces: ["mcp"] } };
+        await db.account.update({ where: { id: owner.accountId }, data: { settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: { v: 1, actions } } }) } });
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.finished");
+        await session.turn("begin", "t1");
+        await session.turn("complete", "t1");
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+        expect(deliveries[0]!.json.data).toEqual({ sessionId: session.id, turnId: "t1", outcome: "completed", url: expect.any(String) });
+    });
+
+    it("sends to an address only after it confirmed, and only what the connection may read", async () => {
+        const other = await connect();
+        const foreign = await createSession(other.accountId);
+        expect((await owner.subscribe("session.finished", { sessionId: foreign.id })).error.code).toBe(-32024);
+        expect((await owner.subscribe("session.renamed")).error.code).toBe(-32023);
+        expect((await owner.subscribe("session.finished", {}, { mode: "webhook", url: "http://receiver.example/hook", secret })).error.code).toBe(-32602);
+        echo = false;
+        expect((await owner.subscribe("session.finished")).error).toMatchObject({ code: -32027, data: { reason: "challenge_failed" } });
+        await foreign.turn("begin", "t1");
+        await foreign.turn("complete", "t1");
+        await settle();
+        expect(deliveries).toEqual([]);
+    });
+
+    it("stops with the subscription, with the connection, and when another node takes the subscription over", async () => {
+        const session = await createSession(owner.accountId);
+        const finish = async (turnId: string) => { await session.turn("begin", turnId); await session.turn("complete", turnId); await settle(); };
+        const { result } = await owner.subscribe("session.finished");
+        await finish("t1");
+        expect(deliveries).toHaveLength(1);
+
+        eventRouter.receiveMcpEventNotice({ name: "subscription.held", subscriptionId: result.id, holderId: "another-node" });
+        await finish("t2");
+        expect(deliveries).toHaveLength(1);
+
+        expect((await owner.subscribe("session.finished")).result.id).toBe(result.id);
+        expect((await owner.call("events/unsubscribe", { name: "session.finished", delivery: { url: WEBHOOK_URL } })).error).toBeUndefined();
+        await finish("t3");
+        expect(deliveries).toHaveLength(1);
+
+        await owner.subscribe("session.finished");
+        await auth.revokeApiToken({ accountId: owner.accountId, tokenId: owner.tokenId });
+        await finish("t4");
+        await finish("t5");
+        expect(deliveries.slice(1).map(({ json }) => json)).toEqual([{ type: "terminated", error: { code: -32024, message: expect.any(String) } }]);
+    });
+
+    it("pushes events on an open stream", async () => {
+        const session = await createSession(owner.accountId);
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
+            payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name: "session.finished", arguments: { sessionId: session.id } } } });
+        const closing = new AbortController();
+        const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
+            headers: { ...headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(payload) });
+        const messages: Record<string, any>[] = [];
+        const reading = (async () => {
+            let pending = "";
+            for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+                pending += chunk;
+                const lines = pending.split("\n");
+                pending = lines.pop()!;
+                messages.push(...lines.filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))));
+            }
+        })().catch(() => undefined);
+        await vi.waitFor(() => expect(messages).toHaveLength(1));
+        await session.turn("begin", "t1");
+        await session.turn("complete", "t1");
+        await vi.waitFor(() => expect(messages).toHaveLength(2));
+        closing.abort();
+        await reading;
+        const _meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 };
+        expect(messages).toMatchObject([
+            { method: "notifications/events/active", params: { cursor: null, truncated: false, _meta } },
+            { method: "notifications/events/event", params: { name: "session.finished", _meta, data: { sessionId: session.id, answer: { text: "All tests pass." } } } },
+        ]);
+    });
+});

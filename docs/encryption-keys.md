@@ -568,6 +568,10 @@ readable too, and so does Redis when a Home runs several servers, because they
 pass the call between them by publish/subscribe. Home doesn't write either to its
 database, its logs, its caches or the retained Redis stream, and the response is
 `no-store`. Other Accounts on the Home and Machine owners see nothing new.
+The events a connection subscribes to read their content through the same signed
+calls (`apps/server/sources/app/api/routes/mcp/remoteMcpEvents.ts`), so the same rule
+decides. Without the consent, or with no such Machine online, the event goes out with
+ids, outcome and link only.
 
 Approval rules still apply: a held Action is sealed for its person with the
 installed sign-in, and a deferred replay runs under that person's own decision. An

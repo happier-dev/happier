@@ -3024,10 +3024,11 @@ export async function writeSessionRuntimeActivityProjectionInTx(params: {
     if (write.count === 1 && scheduledWake?.outcome && !sessionRuntimeScheduledWakesEqual(previousWake, scheduledWake)) {
         const session = await params.tx.session.findUnique({
             where: { id: sessionId },
-            select: { latestTurnStatus: true, latestTurnId: true, agentStateVersion: true, seq: true },
+            select: { accountId: true, latestTurnStatus: true, latestTurnId: true, agentStateVersion: true, seq: true },
         });
         if (session?.latestTurnStatus === "completed" && session.latestTurnId) {
             await publishInterruptedSessionWakeInTx(params.tx, {
+                ownerAccountId: session.accountId,
                 sessionId, turnId: session.latestTurnId, outcome: scheduledWake.outcome,
                 agentStateVersion: session.agentStateVersion, transcriptSeq: session.seq,
             });
@@ -3251,6 +3252,8 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
             followEvent: occurrence.followEvent, onceOccurrence, acceptedOnceAccountIds,
             ...(input.runtimeComposition ? { runtimeComposition: input.runtimeComposition } : {}),
         }));
+        afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.needs_you', accountId: input.ownerAccountId, sessionId: input.sessionId,
+            turnId: occurrence.sourceTurnId, requestId: occurrence.requestId, occurredAt: Date.now() }));
     }
 }
 
@@ -3962,7 +3965,7 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
             // The activity report can arrive before the corresponding foreground completion.
             if (params.completedTurn?.sessionId === session.id && params.completedTurn.turnId === session.latestTurnId) {
                 await publishInterruptedSessionWakeInTx(tx, {
-                    sessionId: session.id, turnId: params.completedTurn.turnId, outcome: wakeOutcome,
+                    ownerAccountId: session.accountId, sessionId: session.id, turnId: params.completedTurn.turnId, outcome: wakeOutcome,
                     agentStateVersion: session.agentStateVersion, transcriptSeq: session.seq,
                 });
             }
@@ -3970,6 +3973,8 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
         }
         const turnId = await readSessionFinishedTurnInTx(tx, session, nowMs);
         if (turnId === null) continue;
+        afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.finished', accountId: session.accountId, sessionId: session.id, turnId,
+            outcome: 'completed', occurredAt: nowMs }));
         if (session.active) {
             const payload = { id: randomKeyNaked(12), createdAt: nowMs, body: {
                 t: 'session-finished' as const, sessionId: session.id, turnId,
@@ -3999,6 +4004,7 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
 
 /** Use the same interruption delivery for a turn mutation and a confirmed publisher exit. */
 async function publishSessionTurnInterruptionInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
     sessionId: string;
     event: "failed" | "cancelled";
     turnId: string;
@@ -4015,6 +4021,8 @@ async function publishSessionTurnInterruptionInTx(tx: Tx, input: Readonly<{
     const acceptedOnceAccountIds = await acceptSessionPersonalEventOnceInTx(tx, {
         sessionId, event, onceOccurrence,
     });
+    afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.finished', accountId: input.ownerAccountId, sessionId, turnId,
+        outcome: event === "failed" ? 'failed' : 'stopped', occurredAt: Date.now() }));
     for (const recipientAccountId of input.recipientAccountIds) {
         scheduleSessionPersonalEvent(tx, recipientAccountId, { type: "session-personal-event", sessionId, eventId, event, turnId });
     }
@@ -4025,6 +4033,7 @@ async function publishSessionTurnInterruptionInTx(tx: Tx, input: Readonly<{
 }
 
 async function publishInterruptedSessionWakeInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
     sessionId: string;
     turnId: string;
     outcome: SessionRuntimeScheduledWakeOutcome;
@@ -4435,6 +4444,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
             if (lifecycleEvent === "parentTurnFailed" || lifecycleEvent === "parentTurnCancelled") {
                 await publishSessionTurnInterruptionInTx(tx, {
+                    ownerAccountId: writeAuthority.accountId,
                     sessionId,
                     event: lifecycleEvent === "parentTurnFailed" ? "failed" : "cancelled",
                     turnId: targetTurnId,

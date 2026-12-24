@@ -22,7 +22,7 @@ import type {
     AutomationRunWithAutomation,
 } from "./automationTypes";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
-import { projectAutomationRunState } from "./automationTypes";
+import { isTerminalAutomationRunState, projectAutomationRunState } from "./automationTypes";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 
 export type AutomationAssignmentResidencyTarget = string | null | Readonly<{
@@ -226,6 +226,10 @@ export function emitAutomationRunTransition(params: {
         && (params.previousState !== null || params.run.state === "queued");
     if (publishesLifecycle) {
         try {
+            const { id: runId, state: outcome, updatedAt } = params.run;
+            if (isTerminalAutomationRunState(outcome) && outcome !== "skipped") {
+                eventRouter.announceMcpEventNotice({ name: "run.finished", accountId: params.accountId, runId, outcome, occurredAt: updatedAt.getTime() });
+            }
             eventRouter.emitUpdate({
                 userId: params.accountId,
                 payload: {

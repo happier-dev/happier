@@ -153,6 +153,30 @@ plan and organization settings: see
 [Skills from MCP servers in Claude Code](https://code.claude.com/docs/en/mcp).
 Other assistants ignore the Skill and use the tools as before.
 
+### Events for an assistant (0.3 development)
+
+A connected assistant can ask your Home to tell it when something happens, so it
+doesn't have to keep looking:
+
+| Event | When | What it carries |
+| --- | --- | --- |
+| `session.needs_you` | A Session asks you a question or for an approval | The Session's state, the question or approval, and the Agent's last message |
+| `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's last message |
+| `run.finished` | A Workflow Run ended | The Run and its result |
+
+Each event also has a link that opens the Session or Run in Happier. The assistant
+gets events for Sessions you own, or for one Session it names that it may read,
+and for Runs you started or scheduled. What it may read is what you allowed when
+you connected it. The content comes from one of your computers. When none that can
+open it is online, the event arrives without the content.
+
+There is nothing to switch on in Happier: the assistant subscribes, and
+disconnecting it ends its events. Whether an assistant uses events depends on the
+app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
+open stream (`events/stream`) and signed calls to an `https` address
+(`events/subscribe`). A signed-call subscription lasts up to 30 minutes, and the
+app renews it. When a Home restarts, events until the next renewal are lost.
+
 ### Choose what an assistant can do
 
 When an assistant signs in, Happier opens in your browser. Sign in to the Home

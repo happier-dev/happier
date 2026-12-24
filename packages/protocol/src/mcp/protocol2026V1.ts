@@ -289,6 +289,7 @@ export type McpEventDeliveryModeV1 = z.infer<typeof McpEventDeliveryModeV1Schema
 
 export const McpEventDefinitionV1Schema = z.object({
   name: z.string().check(z.minLength(1)),
+  title: z.optional(z.string()),
   description: z.optional(z.string()),
   inputSchema: z.optional(z.record(z.string(), z.unknown())),
   payloadSchema: z.optional(z.record(z.string(), z.unknown())),
@@ -362,7 +363,8 @@ export const McpEventsSubscribeRequestSchema = z.object({
     arguments: z.optional(z.record(z.string(), z.unknown())),
     delivery: z.optional(McpEventsWebhookDeliveryConfigSchema),
     cursor: z.optional(z.nullable(z.string())),
-    ttlMs: z.optional(z.number()),
+    /** Null asks for a subscription without an end; the server still decides. */
+    ttlMs: z.optional(z.nullable(z.number())),
     // Transitional fields retained for existing callers
     event: z.optional(z.string().check(z.minLength(1))),
     input: z.optional(z.record(z.string(), z.unknown())),

@@ -42,7 +42,7 @@ import {
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
 import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { MCP_EVENTS_EXTENSION_ID, SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from "@happier-dev/protocol/workflows/workflowWorkspaceV1";
 
@@ -67,6 +67,8 @@ import {
     resolveRemoteMcpPublicBaseUrl,
     type RegisterRemoteMcpOAuthRoutesDependencies,
 } from "./registerRemoteMcpOAuthRoutes";
+import { createRemoteMcpEvents, type RemoteMcpEventsDependencies } from "./remoteMcpEvents";
+import { readRemoteMcpExecution } from "./remoteMcpExecution";
 import { REMOTE_MCP_SESSIONS_SKILL_MARKDOWN, REMOTE_MCP_SESSIONS_SKILL_NAME } from "./remoteMcpSessionsSkill";
 import {
     compactRemoteMcpInputSchema,
@@ -89,11 +91,13 @@ const REMOTE_MCP_CAPABILITIES = Object.freeze({
     tools: Object.freeze({
         listChanged: false,
     }),
+    extensions: { [MCP_EVENTS_EXTENSION_ID]: {} },
 });
 
 export type RegisterRemoteMcpRoutesDependencies = Readonly<{
     dispatch?: ExternalActionDaemonDispatcher;
     oauth?: RegisterRemoteMcpOAuthRoutesDependencies;
+    events?: Pick<RemoteMcpEventsDependencies, "fetch">;
 }>;
 
 const FALLBACK_OBJECT_JSON_SCHEMA = Object.freeze({
@@ -383,14 +387,6 @@ function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
     return controller.signal;
 }
 
-function tryParseJson(raw: string): unknown {
-    try {
-        return JSON.parse(raw);
-    } catch {
-        return null;
-    }
-}
-
 async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
@@ -638,26 +634,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
 
-    const parsed = "response" in result.prepared
-        ? result.prepared.response
-        : tryParseJson(result.prepared.body);
-    if (
-        parsed !== null
-        && typeof parsed === "object"
-        && "execution" in parsed
-        && (parsed as { execution?: unknown }).execution !== null
-        && typeof (parsed as { execution?: unknown }).execution === "object"
-    ) {
-        const execution = (parsed as {
-            execution: {
-                ok?: boolean;
-                result?: unknown;
-                errorCode?: string;
-                error?: string;
-                details?: unknown;
-                failureCause?: unknown;
-            };
-        }).execution;
+    const { body: parsed, execution } = readRemoteMcpExecution(result);
+    if (execution) {
         if (execution.ok === true) {
             const outcome = execution.result;
             if (outcome && typeof outcome === "object"
@@ -707,6 +685,7 @@ export function registerRemoteMcpRoutes(
     // request. The key is the in-process HTTP exchange, never a client ID.
     const requestContext = new WeakMap<Request, FastifyRequest>();
     let skills: Promise<SkillCatalog> | undefined;
+    const events = createRemoteMcpEvents({ dispatch, ...dependencies.events });
     const mcp = createMcpHandler(async ({ requestInfo }) => {
         const request = requestInfo && requestContext.get(requestInfo);
         const mcpServer = new McpServer(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
@@ -714,6 +693,7 @@ export function registerRemoteMcpRoutes(
             [`${REMOTE_MCP_SESSIONS_SKILL_NAME}/SKILL.md`]: REMOTE_MCP_SESSIONS_SKILL_MARKDOWN,
         }), { strict: true });
         (await skills).attach(mcpServer);
+        events.attach(mcpServer, request);
         const { server } = mcpServer;
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
             const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(
@@ -758,7 +738,10 @@ export function registerRemoteMcpRoutes(
         });
         return mcpServer;
     }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
-    app.addHook("preClose", () => mcp.close());
+    app.addHook("preClose", () => {
+        events.close();
+        return mcp.close();
+    });
 
     const handleMcpRequest = async (request: FastifyRequest, reply: FastifyReply) => {
         const exchange = await toWebRequest(request.raw, request.body, {

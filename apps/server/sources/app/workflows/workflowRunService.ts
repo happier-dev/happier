@@ -80,6 +80,7 @@ import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim'
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
+import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isTerminalAutomationRunStateV3 } from "@happier-dev/protocol/automations/automationRunStateV3";
 import { LAST_SUCCEEDED_TRIGGER_RUN_ORDER } from "@/app/automations/automationPersistenceSelect";
@@ -4221,6 +4222,9 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 prepareWorkflowReplyHandoff: params.state === "succeeded",
                 eventPayload: { machineId: params.machineId },
             });
+        } else if (transitionsToTerminal && !sameTerminalCustodySettlement && params.state !== "skipped") {
+            afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: "run.finished", accountId: params.accountId, runId: params.runId,
+                outcome: params.state as "succeeded" | "failed" | "cancelled" | "outcome_uncertain", occurredAt: now.getTime() }));
         }
         const row: WorkflowRunProjectionRow = terminalAutomationState
             ? await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunProjectionSelect }) as WorkflowRunProjectionRow
@@ -4520,6 +4524,9 @@ export async function cancelWorkflowRunTx(
                 ? { eventPayload: { reason: "permanent_target_loss" } }
                 : {}),
         });
+    } else if (settlesNow) {
+        afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: "run.finished", accountId: params.accountId, runId: params.runId,
+            outcome: terminalState, occurredAt: now.getTime() }));
     }
     const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
     let reconciledDelivery = null as OriginDeliverySignal | null;

@@ -14,6 +14,7 @@ import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVE
 import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
+import { registerMcpEventNoticeHandler } from '@/app/events/mcpEventNotice';
 import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
@@ -451,6 +452,7 @@ export function startSocket(app: Fastify, options: Readonly<{
     const releaseAccountSignInRevokedNotice = registerAccountSignInRevokedHandler(io, accountId => eventRouter.receiveAccountSignInRevoked(accountId));
     const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
     const releaseSessionInputReplyChanged = registerSessionInputReplyChangedHandler(io, change => eventRouter.receiveSessionInputReplyChange(change));
+    const releaseMcpEventNotice = registerMcpEventNoticeHandler(io, notice => eventRouter.receiveMcpEventNotice(notice));
     // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
@@ -1442,6 +1444,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         releaseSignInPolicyEviction();
         releaseAccountSignInRevokedNotice();
         releaseSessionInputReplyChanged();
+        releaseMcpEventNotice();
         releaseAccountSignInRevocation();
         releaseClusterPushReconcile();
         try {

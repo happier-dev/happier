@@ -243,6 +243,13 @@ export function createStandardWebhooksHmacVerifierV1(params: Readonly<{
     };
 }
 
+/** Signs what `createStandardWebhooksHmacVerifierV1` checks, for the deliveries Happier sends itself. */
+export function signStandardWebhookV1(input: Readonly<{ secret: string; id: string; timestamp: string; body: string }>): string {
+    const key = decodeStandardWebhookSigningKeyV1(input.secret);
+    if (!key) throw new Error('A webhook signing secret must be whsec_ followed by base64');
+    return `v1,${createHmac('sha256', key).update(`${input.id}.${input.timestamp}.${input.body}`).digest('base64')}`;
+}
+
 /** Resend signs the Svix message id, timestamp, and exact raw request bytes. */
 function createInboundEmailVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
     return createStandardWebhooksHmacVerifierV1({
