@@ -2110,6 +2110,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 text: 'Each screen tells the voice colleague what you are looking at, so “why did this fail?” means the run in front of you. It can act on that screen through the same Actions you use.',
                 points: [
                     'Choose whether voice can see the Happier window: off, on demand, or automatic.',
+                    'Share a browser tab or a window, mark what you mean, and let it work there with your yes.',
                     'Waiting approvals and questions are read aloud, with a tap to confirm.',
                     'The transcript stays with the Actions it ran.',
                 ],

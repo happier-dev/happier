@@ -1,7 +1,7 @@
 // Round 11 · Voice. Copy: locked Neon Copy Sheet r11/copy/voice.md VERBATIM.
 // Composition: centered hero with desktop + phone Voice Island → 12-mark 48px dotted ecosystem wall (#ecosystem)
 // → the voice agent as a colleague across sessions (#voice-agent) → Dictation vs a Voice conversation (#two-ways)
-// → 20-row full feature index (#capabilities) → three ways to run the voice engine (#pipeline: Happier Voice, your own pipeline, realtime providers)
+// → 21-row full feature index (#capabilities) → three ways to run the voice engine (#pipeline: Happier Voice, your own pipeline, realtime providers)
 // → across your sessions (#across-sessions) → screen context and acting in place (#screen-aware)
 // → 4 alternating 50/50 unclipped spotlights (#steering, #brief-me, #transcripts, #setup-recovery)
 // → interactive 6-stop spoken-turn loop (#hands-free-loop) → 6-tab daily Voice controls & privacy showcase (#voice-tools)
@@ -710,9 +710,12 @@ function mountScreenAware(sec) {
 }
 
 const SCREEN_POINTS = [
-  { icon: 'capture', title: 'Structured context, never screen scraping', text: 'Turn Current UI context to On demand or Automatic in Voice settings. Voice reads the context available from the active Happier screen—route, active record, and selection, never pixels and never other apps. Capture depends on device permissions and host support.' },
+  { icon: 'capture', title: 'Knows the Happier screen in front of you', text: 'Turn Current UI context to On demand or Automatic in Voice settings. Voice then reads the page, record and selection you have open in Happier, as text. Other apps stay out of it until you share one.' },
   { icon: 'workflow', title: 'Act where you are working', text: 'Supported screens—Design Studio, the Workflow editor, text Artifacts, and scheduled Social posts—expose their own commands, such as revising a selected layer or workflow step. Every command follows your normal Action approval rules and editor Undo.' },
   { icon: 'target', title: 'Stay pinned when you browse', text: 'Start Voice from a specific session and it stays bound to that task even while you open another page, until you ask it to switch.' },
+  { icon: 'browser', title: 'Show it a tab or a window', text: 'Share one browser tab, window or display and ask about it. Point, draw and blur on the picture before Voice sees it, and stop sharing whenever you like.' },
+  { icon: 'pointer', title: 'Let it do the clicking', text: 'With See and use, Voice fills in forms and works in what you shared. It reads the details back and asks before it sends anything. Say “stop” or take over at any moment.' },
+  { icon: 'clock', title: 'Record it, or have it keep watch', text: 'Record the shared window and send the clip to a session with your question. Or say “tell me when this changes”, about part of the picture, a Run or a session.' },
 ];
 const screenPointsHTML = () => `<ul class="ed-bn vsa__pts" style="--n:3" data-quiet>${SCREEN_POINTS.map((p) => `<li class="ed-bn__item"><div class="ed-bn__head">${dotIcon(p.icon, 22)}<h3>${p.title}</h3></div><p>${p.text}</p></li>`).join('')}</ul>
   <p class="vag__more">${moreLink('/features/sessions', 'See Side Chat across screens')}${moreLink('/features/design', 'Edit a canvas in Design')}</p>`;
@@ -851,6 +854,7 @@ export default {
         { icon: 'devices', title: 'Desktop-to-phone handoff', text: 'Pick up an active Voice conversation on your phone with best-effort sync retiring your desktop mic.', href: '#voice-tools' },
         { icon: 'gauge', title: 'Guided setup &amp; Try it', text: 'Check Hear, Think, and Speak step by step and run an in-place Try it call before relying on it.', href: '#setup-recovery' },
         { icon: 'capture', title: 'Include in Voice', text: 'Turn it on for any session you follow so Voice keeps it in context while you talk.', href: '#brief-me' },
+        { icon: 'pointer', title: 'Show it a tab or a window', text: 'Share a browser tab, window or display, mark what you mean, and let Voice look or work there with your yes.', href: '#screen-aware' },
         { icon: 'lock', title: 'Paths and tool arguments stay private', text: 'File paths and tool arguments are never sent to a voice provider, and each provider shows where your voice goes.', href: '#voice-tools' },
         { icon: 'terminal', title: 'Command Palette &amp; Voice Plugin SDK', text: 'Every Voice control is an Action you can trigger from the Command Palette, CLI, or plugins.', href: '#under-the-hood' },
       ],
@@ -880,8 +884,8 @@ export default {
       type: 'custom',
       id: 'screen-aware',
       eyebrow: 'Screen context',
-      title: 'Knows which screen you are on, and can act there',
-      lede: 'Voice reads the context available from the active Happier screen, using the same structured context layer as Side Chat. Capture depends on device permissions and host support. Ask about what is open, or have Voice run a command that screen exposes.',
+      title: 'Sees what you show it, and can act there',
+      lede: 'Voice knows the Happier screen you have open, so you can ask about it or have it changed. Share a browser tab, window or display, and it can look at that too. Sharing depends on the build and on device permissions.',
       html: `${screenAwareHTML()}${screenPointsHTML()}`,
       mount: mountScreenAware,
     },
@@ -1062,7 +1066,7 @@ export default {
           label: 'UI context',
           icon: 'capture',
           title: 'Current UI context',
-          text: 'Set Current UI context to Off, On demand, or Automatic. Voice reads the structured context and scoped commands published by the active Happier screen—such as Design, Workflows, Artifacts, or Social—never pixels and never other apps.',
+          text: 'Set Current UI context to Off, On demand, or Automatic. Voice reads the structured context and scoped commands published by the active Happier screen, such as Design, Workflows, Artifacts, or Social. It never includes other apps; those you share one at a time.',
           pic: { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' },
           cap: 'Choose whether voice can see the Happier window: off, on demand, or automatic.',
         },
