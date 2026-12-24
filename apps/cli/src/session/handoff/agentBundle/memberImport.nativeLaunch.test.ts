@@ -37,6 +37,8 @@ import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
 let onStagedBundleRead: (() => void) | undefined;
+/** The one user everybody's Agents run as, when this computer has no users of their own for people. */
+let sharedUserHome: string | undefined;
 let projectExportPath: ((path: unknown) => unknown) | undefined;
 let projectExportRealpath: ((path: unknown) => unknown) | undefined;
 
@@ -95,9 +97,17 @@ vi.mock('node:child_process', async importOriginal => {
 vi.mock('@happier-dev/cli-common/process', async importOriginal => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
   return { ...actual, execFileWithDeadline: async (...input: Parameters<typeof actual.execFileWithDeadline>) => {
+    if (sharedUserHome && input[0] === 'getent' && input[1]?.at(-1) === 'happier-agent') {
+      return { stdout: `happier-agent:x:2401:2401::${sharedUserHome}:/bin/sh\n`, stderr: '' };
+    }
     if (!input[2]?.inputBytes || input[1]?.at(-1) !== 'agent-launch') return actual.execFileWithDeadline(...input);
     const frame = await readAgentLaunchFrame(Readable.from([input[2].inputBytes], { objectMode: false }), undefined, true);
     expect(input[1].at(-2)).toBe(memberCli);
+    if ('action' in frame && frame.action === 'retire_operation' && sharedUserHome) {
+      const home = sharedUserHome;
+      await boundary.identity.run('member', () => retireAgentLaunchOperationRuntime(home, frame.runtimeHome));
+      return { stdout: '', stderr: '' };
+    }
     if ('action' in frame && frame.action === 'resolve_cwd') {
       return { stdout: JSON.stringify({ status: 'resolved', cwd: frame.cwd, workspaceRoots: frame.workspaceRoots }), stderr: '' };
     }
@@ -108,7 +118,7 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
     return { stdout: '', stderr: '' };
   } };
 });
-afterEach(() => { boundary.reset(); onStagedBundleRead = undefined; vi.unstubAllEnvs(); });
+afterEach(() => { boundary.reset(); onStagedBundleRead = undefined; sharedUserHome = undefined; vi.unstubAllEnvs(); });
 
 function memberDaemon(backing: string, signal = new AbortController().signal, options?: Readonly<{
   accountId?: string;
@@ -540,6 +550,80 @@ it.skipIf(process.platform !== 'linux').each([
         await expect(readFile(join(launchHome!, codexRelativePath), 'utf8')).resolves.toBe(transcript);
       } else throw new Error(`Missing imported ${agentId} transcript source`);
     } finally { await launch.auth?.cleanupOnExit?.(); }
+  });
+});
+
+// With one user for everybody, the Session starts in a folder of its own below that user's home. A move reads and writes only there.
+it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and from their Session\'s own folder on a computer with one user for everybody', async () => {
+  const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  onTestFinished(() => plugins.dispose());
+  const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
+  const originalFs = { ...nativeFs };
+  Object.assign(nativeFs, workspaceCheckoutFilesystemBoundary(originalFs));
+  syncBuiltinESMExports();
+  onTestFinished(() => { Object.assign(nativeFs, originalFs); syncBuiltinESMExports(); });
+  await withTempDir('handoff-shared-user-', async root => {
+    vi.stubEnv('CLAUDE_CONFIG_DIR', undefined);
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', undefined);
+    const member = memberDaemon(root, undefined, { role: 'manage' });
+    const home = '/home/happier-agent';
+    sharedUserHome = home;
+    boundary.mounts = [{ path: home, backing: join(root, 'shared-home'), uid: process.getuid!(), gid: process.getgid!(), mode: 0o40700 }];
+    await mkdir(join(root, 'shared-home'), { mode: 0o700 });
+    const agentIsolation = { managedHappierBinaryPath: memberCli,
+      read: () => ({ enabled: true, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] }) };
+    const daemon = { agentIsolation, resolveHostHomeServerIdentityId: member.resolveHostHomeServerIdentityId, nativeOperationRuntime: {
+      prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
+        machine: agentIsolation, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation' }) } };
+    boundary.launch = async (input, output) => {
+      const frame = await readAgentLaunchFrame(input);
+      if ('action' in frame) throw new Error('Expected a native launch');
+      expect(frame.nativeIdentity).toBeUndefined();
+      await publishAgentLaunchMaterials(frame, home);
+      const previousEnvironment = process.env;
+      process.env = { ...previousEnvironment, ...frame.environment, HOME: home };
+      try {
+        await runWorkspaceEffectWorker([], { input, output, signal: member.context.signal, currentDirectory: () => home });
+      } finally { process.env = previousEnvironment; }
+    };
+    const ownerTranscript = join(home, '.claude/projects/owner/private.jsonl');
+    await mkdir(dirname(ownerTranscript), { recursive: true });
+    await writeFile(ownerTranscript, '{"type":"assistant","text":"another person"}\n');
+
+    const sessionId = 'moved-session';
+    const targetPath = join(root, 'any-folder');
+    await mkdir(targetPath);
+    const record = { type: 'assistant', text: 'moved' };
+    const prepared = await prepareMemberSessionHandoffImport(member.context, daemon);
+    const imported = await prepared!.import({ sessionId, targetPath, sessionStorageMode: 'persisted', signal: member.context.signal,
+      bundle: { agentId: 'claude', remoteSessionId: 'native', transcriptBase64: Buffer.from(`${JSON.stringify(record)}\n`).toString('base64') } });
+
+    const launch = await prepareDaemonConnectedServices({
+      catalogAgentId: 'claude', normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
+      effectiveResume: imported.remoteSessionId, options: { directory: targetPath },
+      preparedAgentIsolationIdentity: { nativeIdentity: { agentUid: 2401, agentGid: 2401, home } },
+      credentials: { token: 'fixture', encryption: null }, api: {
+        getAccountEncryptionMode: async () => 'plain',
+      } as Parameters<typeof prepareDaemonConnectedServices>[0]['api'],
+      activeServerDir: join(root, 'server'), connectedServicesMaterializationBaseDir: join(root, 'materialized'),
+      processEnv: { HOME: join(root, 'custodian') }, connectedServiceRefreshCoordinator: null, pluginRuntimeRegistry: plugins.registry,
+    });
+    if (!launch.ok) throw new Error(launch.result.errorMessage);
+    onTestFinished(async () => { await launch.auth?.cleanupOnExit?.(); });
+    const source = imported.directSource;
+    if (source.kind !== 'claudeConfig' || !source.projectId) throw new Error('Missing imported Claude project');
+    expect(source.configDir).toBe(launch.agentLaunchMaterials?.environment.CLAUDE_CONFIG_DIR);
+    await expect(readdir(join(home, '.claude/projects'))).resolves.toEqual(['owner']);
+
+    const runtime = await prepareSessionHandoffMemberRuntime(member.context, daemon);
+    const leave = (file: string, from: Readonly<Record<string, string>>, conversation: string) => writeMemberSessionHandoffArtifact({
+      member: runtime!, agentId: 'claude', materializationKey: sessionId, filePath: join(root, file), signal: member.context.signal,
+      request: { sessionId: conversation, metadata: { externalSessionSource: { kind: 'claudeConfig', ...from } } } });
+    await leave('own.bin', { configDir: source.configDir!, projectId: source.projectId }, 'native');
+    expect(await readSessionHandoffAgentBundleRecords(await readSessionHandoffAgentBundleFile(join(root, 'own.bin')))).toEqual([record]);
+    await expect(leave('other.bin', { configDir: join(home, '.claude'), projectId: 'owner' }, 'private')).rejects.toThrow();
+    expect(boundary.childFailure).toBeUndefined();
   });
 });
 

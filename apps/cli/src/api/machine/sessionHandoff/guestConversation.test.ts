@@ -25,7 +25,7 @@ import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget'
 const SESSION = 'guest-session';
 const CONVERSATION = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
 const REFUSAL = { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/OpenCode.*own computer/u) };
-const SAME_USER_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/same user.*yet/u) };
+const SAME_USER_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/same user.*Full access/u) };
 const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ capabilities: {}, features: {
   sessions: { enabled: true, handoff: { enabled: true } },
   machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
@@ -107,6 +107,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
   it.each([
     { actor: 'guest', role: 'use', placement: 'member', refused: true },
     { actor: 'guest', role: 'manage', placement: 'member', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'sharedAgent', refused: true },
     { actor: 'guest', role: 'manage', placement: 'daemon', refused: false },
     { actor: 'owner', role: 'manage', placement: 'daemon', refused: false },
   ] as const)('from it: $actor ($role, $placement) refused before the Session stops: $refused', async ({ actor, role, placement, refused }) => {
@@ -163,11 +164,12 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
       ? { lastErrorCode: REFUSAL.errorCode, lastErrorMessage: REFUSAL.error } : { lastErrorMessage: 'imported' });
   });
 
-  // With one user for everybody, the import would write into the computer owner's own Claude folder.
+  // With one user for everybody, Full access gives the Session a folder of its own there, like one started there.
   it.each([
     { actor: 'guest', role: 'use', placement: 'member', member: true, refused: false },
     { actor: 'guest', role: 'manage', placement: 'member', member: true, refused: false },
-    { actor: 'guest', role: 'manage', placement: 'sharedAgent', member: false, refused: true },
+    { actor: 'guest', role: 'use', placement: 'sharedAgent', member: true, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'sharedAgent', member: true, refused: false },
     { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
   ] as const)("a Claude conversation of $actor ($role, $placement) stays out of the owner's folder, refused: $refused", async ({ actor, role, placement, member, refused }) => {
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };

@@ -146,20 +146,23 @@ export async function readSessionHandoffGuestRefusal(
 ): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
   if (!isSessionHandoffGuest(context)) return null;
   const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
-  // One separate user for everybody: a guest's conversation would lie in the same Agent home as the owner's.
-  if (placement === 'sharedAgent' || placement === 'member' && operation === 'importBundle' && !context?.machineAdmission) {
+  const admission = context?.machineAdmission;
+  // Whoever works as the user everybody's Agents run as reaches everybody's files there: that is Full access.
+  if (placement === 'sharedAgent' && admission?.role !== 'manage' || placement === 'member' && operation === 'importBundle' && !admission) {
     return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
-      error: 'Everybody\'s Sessions on that computer run as the same user, so a guest\'s can\'t be moved yet. Start a new one instead.' };
+      error: 'Everybody\'s Sessions on that computer run as the same user. Moving one needs Full access to it. You can start a new one instead.' };
   }
   if (!agentId) return null;
-  if (placement === 'daemon' && !await hasSessionHandoffGuestHome(agentId)) return SESSION_HANDOFF_GUEST_HOME_MISSING;
+  if (placement === 'daemon' && !await hasSessionHandoffGuestHome(agentId, true)) return SESSION_HANDOFF_GUEST_HOME_MISSING;
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
   const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation, guest: true,
     ...(placement === 'daemon' ? { ownHome: true } : {}), ...conversation });
   // Without a Session an Agent may also answer that it lacks one; only its word about guests counts here.
-  return availability?.available === false && availability.reasonCode === 'guest_unsupported'
-    ? { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
-      error: availability.safeMessage ?? SESSION_HANDOFF_GUEST_HOME_MISSING.error } : null;
+  if (availability?.available === false && availability.reasonCode === 'guest_unsupported') {
+    return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
+      error: availability.safeMessage ?? SESSION_HANDOFF_GUEST_HOME_MISSING.error };
+  }
+  return placement === 'sharedAgent' && !await hasSessionHandoffGuestHome(agentId, false) ? SESSION_HANDOFF_GUEST_HOME_MISSING : null;
 }
 
 /** The member import returns the Agent's native result; the host projects it once, as here. */

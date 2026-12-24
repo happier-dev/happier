@@ -72,6 +72,17 @@ export async function readSettledMachineIsolationPolicy<T>(input: Readonly<{
   return input.signal?.aborted ? snapshot : input.read();
 }
 
+/** The one user everybody's Agents run as here, once its setup is proved. A Session and a move of one both start from it. */
+export async function prepareSharedAgentNativeIdentity(agentIsolation: HostAgentIsolationLaunchContext | undefined,
+  identity: HostRequesterExecutionIdentity, signal?: AbortSignal) {
+  await agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal });
+  const snapshot = agentIsolation?.read();
+  assertHostRequesterExecutionAdmissionForHost({ identity, snapshot, agentLaunchKind: 'exec' });
+  // Only this placement reads the native identity; every runner loads the policy above at start.
+  const { readAgentIsolationNativeIdentity } = await import('./agentIsolationNativeIdentity');
+  return { snapshot, identity: await readAgentIsolationNativeIdentity(signal) };
+}
+
 /** Whether this Machine may run a Session directly on itself now; false too while its policy can't be read. */
 export async function mayRunSessionsDirectly(input: Readonly<{
   readMachineMetadataSnapshot?(): MachineMetadataFieldReadV1;
@@ -199,13 +210,8 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
     if (placement === 'daemon') return undefined;
     const requesterIdentity = { ...identity, homeServerIdentityId };
     if (placement === 'sharedAgent') {
-      await options.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal });
-      const snapshot = options.agentIsolation?.read();
-      assertHostRequesterExecutionAdmissionForHost({ identity, snapshot, agentLaunchKind: 'exec' });
-      // Only this placement reads the native identity; every runner loads the policy above at start.
-      const { readAgentIsolationNativeIdentity } = await import('./agentIsolationNativeIdentity');
-      return { kind: 'sharedAgent', requesterIdentity, snapshot,
-        identity: await readAgentIsolationNativeIdentity(signal) };
+      return { kind: 'sharedAgent', requesterIdentity,
+        ...await prepareSharedAgentNativeIdentity(options.agentIsolation, identity, signal) };
     }
     if (!options.agentIsolation?.prepareMember) throw new PluginError({ code: 'agent_isolation_unavailable',
       message: 'Requester native setup is unavailable', retryable: false });

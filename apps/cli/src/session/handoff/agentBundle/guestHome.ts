@@ -23,20 +23,21 @@ export async function readAgentStateSharingDescriptor(
 }
 
 /** The Agent's own id and its declared home, or `null` when a guest's Session can't have one. */
-async function readGuestNativeHome(agentId: string) {
+async function readGuestNativeHome(agentId: string, requesterOwned = true) {
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
     const agent = lease.registry.contributes.agents.find(candidate => areSameAgentRoutingIdentity(candidate.id, agentId));
     const descriptor = agent && await readAgentStateSharingDescriptor(lease.registry, agent.id);
-    return agent && descriptor?.nativeHome && supportsConnectedServiceNativeHome(descriptor, true)
+    return agent && descriptor?.nativeHome && supportsConnectedServiceNativeHome(descriptor, requesterOwned)
       ? { agentId: agent.id, nativeHome: descriptor.nativeHome } : null;
   } finally {
     await lease.release();
   }
 }
 
-export async function hasSessionHandoffGuestHome(agentId: string): Promise<boolean> {
-  return await readGuestNativeHome(agentId) !== null;
+/** `requesterOwned`: below that person's own folders; otherwise below the home of the user everybody's Agents run as. */
+export async function hasSessionHandoffGuestHome(agentId: string, requesterOwned: boolean): Promise<boolean> {
+  return await readGuestNativeHome(agentId, requesterOwned) !== null;
 }
 
 /**
