@@ -24,6 +24,9 @@ it('titles a finding with its first sentence when a review tool gives one paragr
     title: 'Totals drop a line', summary: 'The loop stops early.\n\nUse len(items).' });
   expect(await materializedFinding({ title: 'Compare the owner', summary: 'Compare the owner\n\n`!=` lets strangers in.' }))
     .toEqual({ title: 'Compare the owner', summary: '`!=` lets strangers in.' });
+  // A tool that prints its title in bold: the title is already set off, so its marks go.
+  expect(await materializedFinding({ title: '**Compare the owner**', summary: '**Compare the owner**\n\n`!=` lets strangers in.' }))
+    .toEqual({ title: 'Compare the owner', summary: '`!=` lets strangers in.' });
 });
 
 it('keeps a title its reviewer wrote', async () => {
