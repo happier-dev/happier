@@ -68,6 +68,8 @@ export type PluginInvocationServicesSeed = Readonly<{
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
     requesterSavedSecretCustodyWithheld?: true;
+    /** Decided once when the Action is admitted: another person's work doesn't use what is the executing Account's own. */
+    accountUseRefusal?: NonNullable<ReturnType<typeof import('@happier-dev/protocol/actions/actionRequestAttributionV1').readAccountChangeRefusalV1>>;
     growthPlacementAccount?: import('./growthPlacement').GrowthPlacementAccount;
     homeMediaReadFeatures?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>;
     /** Exact host-admitted managed data role; no role, link, or ref reaches plugin input. */

@@ -29,6 +29,7 @@ import type {
     SettingsService,
 } from '@happier-dev/plugin-sdk/settings';
 
+import { assertMayUseAccount } from './accountUse';
 import type { StablePluginEventsBroker } from './events';
 import { clonePluginPlainData } from '../../plainData';
 import type { PluginInvocationServicesSeed } from './types';
@@ -795,6 +796,7 @@ export function createStablePluginSettingsOwner(params: Readonly<{
             values: Readonly<Record<string, JsonValue>>;
         }>> {
             const { model, seed } = input;
+            assertMayUseAccount(seed);
             assertSupportedScope(model, params.recordStore);
             assertCurrent(seed, input.signal);
             const patch = clonePlainData(input.patch, 'settingsActionPatch');
@@ -911,6 +913,7 @@ export function createStablePluginSettingsOwner(params: Readonly<{
                 reset: boolean;
                 value?: JsonValue;
             }>): Promise<Readonly<{ scope: SettingsScopeRef; revision: string }>> {
+                assertMayUseAccount(seed);
                 assertSupportedScope(model, params.recordStore);
                 assertCurrent(seed, input.signal);
                 const field = fieldOrThrow(model, input.id);

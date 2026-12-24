@@ -237,6 +237,8 @@ export type InvokeTargetActionParams = Readonly<{
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
     requesterSavedSecretCustodyWithheld?: true;
+    /** Another person's work: the Action's services don't use what is the executing Account's own. */
+    accountUseRefusal?: PluginInvocationServicesSeed['accountUseRefusal'];
     /**
      * Exact target-occurrence fact from an admitted targeted operation. It is
      * private Action-dispatch evidence, not a caller assertion or SDK input.
@@ -824,6 +826,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
                     ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+                    ...(invocation.accountUseRefusal ? { accountUseRefusal: invocation.accountUseRefusal } : {}),
                     actionInput: input,
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }

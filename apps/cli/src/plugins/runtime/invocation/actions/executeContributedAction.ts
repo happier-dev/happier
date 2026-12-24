@@ -654,6 +654,8 @@ export async function executeContributedAction(params: Readonly<{
   if (accountChangeRefusal) {
     return { matched: true, result: actionHandlerNotStartedFailure(accountChangeRefusal.errorCode, accountChangeRefusal.error) };
   }
+  // An Action that declares nothing still runs; the services it gets don't use what is the Account's own.
+  const accountUseRefusal = chosenByAccount ? null : readAccountChangeRefusalV1(params.approvalContext);
   const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
   const requesterPolicy = params.approvalContext?.externalRequesterPolicy;
   const sourceAdmittedPolicy = requesterPolicy?.admittedSessionCollector ? requesterPolicy : undefined;
@@ -1279,6 +1281,7 @@ export async function executeContributedAction(params: Readonly<{
             installationId: params.approvalReplayInstallationId } }
         : {}),
       ...resolvePluginInvocationSecretCustody(params.approvalContext, requesterAuthorization),
+      ...(accountUseRefusal ? { accountUseRefusal } : {}),
       ...(params.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope } : {}),
       ...(params.approvalContext?.invocationServices?.machineConnectorSecrets
         ? { machineConnectorSecrets: params.approvalContext.invocationServices.machineConnectorSecrets }

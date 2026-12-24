@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { assertMayUseAccount } from './accountUse';
 import { runGrowthSeoCrawl } from './growthSeoCrawl';
 import type { PluginInvocationServicesSeed } from './types';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -31,6 +32,7 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         }
     }
     async function postPlacement(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+        assertMayUseAccount(seed);
         const { status, data } = await request('post', siteId, `/placement${suffix}`, signal, body);
         if (status === 403 && suffix === '') {
             const refusal = growthPlacementAdmissionRefusalSchema.safeParse(data);
@@ -52,6 +54,7 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         if (!parsed.success) throw unavailable();
         return parsed.data;
     }, async eraseSite(siteId: string, options?: { signal?: AbortSignal }) {
+        assertMayUseAccount(seed);
         const signal = options?.signal ?? seed.signal;
         const { status, data } = await request('delete', siteId, '', signal);
         const parsed = growthSiteEraseResultSchema.safeParse(data);
@@ -83,8 +86,10 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         return parsed.data;
     }, async runSeoCrawl(siteId: string, input: { baseUrl: string; maxPages: number; displayName: string },
         options: { idempotencyKey: string; signal?: AbortSignal }) {
+        assertMayUseAccount(seed);
         return runGrowthSeoCrawl(captured, siteId, input, options.idempotencyKey, options.signal ?? seed.signal);
     }, async measureSpeed(siteId: string, input: GrowthSpeedInput, options?: { signal?: AbortSignal }) {
+        assertMayUseAccount(seed);
         const { status, data } = await request('post', siteId, '/speed', options?.signal ?? seed.signal, input);
         if (status === 409) {
             const refused = growthSpeedRefusalSchema.safeParse(data);
@@ -94,6 +99,7 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         if (status !== 200 || !parsed.success) throw unavailable();
         return parsed.data;
     }, async retryIndexNow(siteId: string, input: GrowthIndexNowRetryInput, options?: { signal?: AbortSignal }) {
+        assertMayUseAccount(seed);
         const signal = options?.signal ?? seed.signal;
         const { status, data } = await request('post', siteId, '/indexnow/retry', signal, input);
         if (status === 409 && data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') {

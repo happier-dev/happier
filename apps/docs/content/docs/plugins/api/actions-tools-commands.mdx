@@ -345,6 +345,9 @@ predicate when only some inputs do this, for example
 work inside the Session, such as reading, querying or editing files. The owner's own
 requests don't change.
 
+An Action that declares nothing still runs for another person, but it can't change your
+plugin's settings there: `set` and `reset` fail with `permission_denied`.
+
 Prefer stable error codes over parsing text. See
 [Diagnostics](/plugins/testing/diagnostics) for the public guard and the
 diagnostic workflow.

@@ -10201,6 +10201,9 @@ A plugin Action answers with the optional `changesAccount` in its
 also where an Action publishes in the Account's name, deletes at a connected service or creates something there on the
 Account's bill, and
 `bundledActions.accountChanges.test.ts` fails for an effect without an answer.
+An Action that declares nothing still runs for another person. The same answer travels with it, and the services that
+change what the Account keeps ask it at their own owner (`services/accountUse.ts`): the plugin's settings, and moving,
+erasing, crawling, measuring or resubmitting a website. Reading the plugin's settings and a website's rows stays open.
 Two owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
 makes anything when a child it prepared would be refused. Memory writes are refused when their target is the Account's own memory, which
 every Session of the owner reads; Project and Bot memory stay open, and an Account that can't be read refuses.
