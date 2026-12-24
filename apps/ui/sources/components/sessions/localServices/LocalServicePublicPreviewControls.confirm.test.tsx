@@ -751,6 +751,30 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
+    it('claims nothing about sharing before the computer has reported it', async () => {
+        const unread = createLocalServicePublicPreviewState();
+        const capabilityDisabledReasons = { preview: [], publicPreview: [],
+            sharing: { home: true, temporary: false, homeQuickTunnel: false } };
+        expect(resolveLocalServicePublicLinkOffer({ state: unread, launchTarget: target, capabilityDisabledReasons })).toBeNull();
+        const result = await renderWithAppProviders(
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={unread}
+                actions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }}
+                capabilityDisabledReasons={capabilityDisabledReasons} />,
+        );
+        expect(result.tree.toJSON()).toBeNull();
+        await result.unmount();
+    });
+
+    it('leaves a page in the Browser free of a standing note about sharing that is turned off', async () => {
+        const result = await renderWithAppProviders(
+            <LocalServicePublicPreviewControls launchTargets={[]} browserTarget={target.browserTarget}
+                state={policyDisabledPreviewState}
+                actions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }} />,
+        );
+        expect(result.tree.toJSON()).toBeNull();
+        await result.unmount();
+    });
+
     it('disables creation when the Home has no allowed tunnel ports', async () => {
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls

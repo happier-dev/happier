@@ -9,7 +9,7 @@ import { isWorkspacePathWithin } from '../inventory/provenance';
 import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { buildLocalServicePreviewBrowserTarget, listLocalServicePreviewResources, type LocalServicePreviewRegistry } from '../preview/registry';
-import { readProjectManagedServicePreviewEndpoint } from '../preview/projectEndpoint';
+import { formatProjectManagedServicePreviewAddress, readProjectManagedServicePreviewEndpoint } from '../preview/projectEndpoint';
 import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
 import type { LocalServiceLauncherRunTarget, LocalServiceRunTargetDiscovery, LocalServiceRunTargetDiscoveryOptions } from './runTargets';
 import type { LocalServiceLauncherHistoryStore } from './leaves';
@@ -121,6 +121,7 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
             diagnostics.push({ code, severity, ...(message !== undefined ? { message } : {}) });
         }
     }
+    const previewEndpoint = handle.kind === 'workspace' ? readProjectManagedServicePreviewEndpoint(handle) : null;
     return {
         id: handle.serviceId, source: 'managed_service',
         sourceClass: { kind: 'managed_service', managedServiceId: handle.instanceId },
@@ -136,7 +137,8 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
         ...(handle.terminalView ? { terminalView: handle.terminalView } : {}),
         ...(handle.kind === 'workspace' && handle.portSource ? { portSource: handle.portSource } : {}),
         ...(handle.kind === 'workspace' ? { browserTarget: { kind: 'localServicePreview' as const,
-            targetId: handle.serviceId, machineId: handle.workspace.machineId, display: { title } } } : {}),
+            targetId: handle.serviceId, machineId: handle.workspace.machineId, display: { title,
+                ...(previewEndpoint ? { addressLabel: formatProjectManagedServicePreviewAddress(previewEndpoint) } : {}) } } } : {}),
         ...(handle.kind === 'workspace' ? { subtitle: handle.cwd } : {}), confidence: 'high',
         state: snapshot.state === 'starting' ? 'starting' : 'available',
         serviceState: snapshot.state,
@@ -153,8 +155,7 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
         // A Failed Workspace occurrence stays supervised until dismissed, and Restart admits it (stop the remnant, then
         // start again): it is still managed. Preview registration needs a serving occurrence.
         actions: active || (snapshot.state === 'failed' && handle.kind === 'workspace' && servingCurrent)
-            ? ['manage', ...(active && handle.kind === 'workspace' && readProjectManagedServicePreviewEndpoint(handle)
-                ? ['register_preview' as const] : [])] : [],
+            ? ['manage', ...(active && previewEndpoint ? ['register_preview' as const] : [])] : [],
     };
 }
 

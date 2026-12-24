@@ -13995,7 +13995,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             revealUrlA11y: 'Mostra il link completo',
             hideUrlA11y: 'Nascondi il link',
             expiresInClock: ({ clock }: { clock: string }) => `Scade tra ${clock}`,
-            groupFooter: 'I link condivisi vengono registrati nel log di audit di questa macchina.',
     },
     worktreePorts: {
         ownPorts: `Questo spazio di lavoro ha porte proprie, così non entra mai in conflitto con altre copie.`,

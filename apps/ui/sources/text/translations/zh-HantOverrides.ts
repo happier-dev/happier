@@ -11415,7 +11415,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             revealUrlA11y: '顯示完整連結',
             hideUrlA11y: '隱藏連結',
             expiresInClock: ({ clock }: { clock: string }) => `${clock} 後過期`,
-            groupFooter: '共用連結會記錄在這台機器的稽核日誌中。',
         },
         worktreePorts: {
             ownPorts: `此工作區有自己的連接埠，因此不會與其他簽出衝突。`,

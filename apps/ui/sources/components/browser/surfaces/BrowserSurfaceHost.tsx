@@ -1028,7 +1028,9 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // The page in view says which browser it is in; the last choice speaks only before a page is open.
     const shownTarget: BrowserTargetChoice | undefined = focusedView?.adapterKind === 'userBrowserExtension' ? 'userBrowser'
         : hasManagedView ? 'managed' : targetChoice;
-    const targetSwitcher = props.targetSwitcher ? { ...props.targetSwitcher,
+    // A service's preview outside the managed Browser is shown by the person's own device: it is in neither.
+    const previewOnThisDevice = focusedView?.target.kind === 'localServicePreview' && !hasManagedView;
+    const targetSwitcher = props.targetSwitcher && !previewOnThisDevice ? { ...props.targetSwitcher,
         machineName: props.targetSwitcher.machineName ?? browserMachineName,
         ...(props.targetSwitcher.session && sessionFacts.present && sessionFacts.title !== null
             ? { session: { ...props.targetSwitcher.session, title: sessionFacts.title } }

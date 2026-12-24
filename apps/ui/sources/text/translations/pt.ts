@@ -13876,7 +13876,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
             revealUrlA11y: 'Mostrar o link completo',
             hideUrlA11y: 'Ocultar o link',
             expiresInClock: ({ clock }: { clock: string }) => `Expira em ${clock}`,
-            groupFooter: 'Os links compartilhados ficam registrados no log de auditoria desta máquina.',
     },
     worktreePorts: {
         ownPorts: `Este espaço de trabalho tem as suas próprias portas, por isso nunca colide com outras cópias.`,

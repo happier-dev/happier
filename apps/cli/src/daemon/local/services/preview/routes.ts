@@ -34,7 +34,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { admitLocalServicePreviewRequest, isRequesterSessionRunningHere } from './requester';
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { matchesProjectManagedServiceTarget } from '@/plugins/runtime/invocation/services/projectServiceResolution';
-import { readProjectManagedServicePreviewEndpoint } from './projectEndpoint';
+import { formatProjectManagedServicePreviewAddress, readProjectManagedServicePreviewEndpoint } from './projectEndpoint';
 import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { formatLocalServiceLauncherTitle } from '../launch/suggestions';
 import { readProcessCensus } from '@/processes/census/processCensus';
@@ -306,17 +306,16 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                         && isDeepStrictEqual(readProjectManagedServicePreviewEndpoint(handle), endpoint);
                 };
                 const selection = handle.declaration.selection;
+                const display = { title: formatLocalServiceLauncherTitle(selection.kind === 'manifest' ? selection.name : selection.source.target),
+                    addressLabel: formatProjectManagedServicePreviewAddress(endpoint) };
                 const registration = registerLocalServicePreview(input.registry, {
                     previewId: existing?.previewId ?? handle.instanceId,
                     // Existing server registrations retain their original immutable binding.
                     machineId: input.machineId, serviceTarget: existing?.serviceTarget ?? serviceTarget,
-                    browserTarget: { kind: 'localServicePreview', targetId: handle.serviceId, machineId: input.machineId,
-                        display: { title: formatLocalServiceLauncherTitle(handle.declaration.selection.kind === 'manifest'
-                            ? handle.declaration.selection.name : handle.declaration.selection.source.target) } },
+                    browserTarget: { kind: 'localServicePreview', targetId: handle.serviceId, machineId: input.machineId, display },
                     owner: { kind: 'user', id: handle.requester.accountId }, target: endpoint,
                     initialPath: request.initialPath ?? existing?.initialPath ?? { pathname: '/', search: '' },
-                    display: existing?.display ?? { title: formatLocalServiceLauncherTitle(selection.kind === 'manifest' ? selection.name : selection.source.target),
-                        addressLabel: `${endpoint.host === '::1' ? '[::1]' : endpoint.host}:${endpoint.port}` },
+                    display: existing?.display ?? display,
                     originMode: 'host', ...(existing?.policy ? { policy: existing.policy } : {}),
                 }, { retirementSignal: handle.retirementSignal, async isCurrent(observation) {
                     if (!handle.isCurrent() || handle.retirementSignal.aborted) return false;

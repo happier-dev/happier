@@ -345,6 +345,11 @@ describe('createLocalServiceLauncherFeed', () => {
             });
             inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine-a', generatedAt: 2_000,
                 refreshState: 'idle', entries: [direct, child, unrelated], diagnostics: [] });
+            // Before its first Open, the row already names the service's own address for the Browser it opens.
+            const unopened = await createLocalServiceLauncherFeed({ machineId: 'machine-a', projectManagedServices: owner,
+                inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry() }).getSnapshot();
+            expect(unopened.targets.find(target => target.id === handle.serviceId)?.browserTarget)
+                .toMatchObject({ targetId: handle.serviceId, display: { addressLabel: `127.0.0.1:${port}` } });
             const serviceTarget = { kind: 'managed_service' as const, machineId: handle.workspace.machineId,
                 workspaceId: handle.workspace.id, managedServiceId: handle.instanceId, cwd: handle.cwd, declaration: handle.declaration };
             const retiredPreview = registerLocalServicePreview(previewRegistry, { previewId: 'a-retired-preview', machineId: 'machine-a',

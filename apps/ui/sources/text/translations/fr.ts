@@ -13603,7 +13603,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             revealUrlA11y: 'Afficher le lien complet',
             hideUrlA11y: 'Masquer le lien',
             expiresInClock: ({ clock }: { clock: string }) => `Expire dans ${clock}`,
-            groupFooter: 'Les liens partagés sont enregistrés dans le journal d’audit de cette machine.',
     },
     worktreePorts: {
         ownPorts: `Cet espace de travail a ses propres ports, il n’entre donc jamais en conflit avec d’autres copies.`,

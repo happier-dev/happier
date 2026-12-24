@@ -13408,7 +13408,6 @@ export const zhHans: TranslationStructure = {
             revealUrlA11y: '显示完整链接',
             hideUrlA11y: '隐藏链接',
             expiresInClock: ({ clock }: { clock: string }) => `${clock} 后过期`,
-            groupFooter: '共享链接会记录在这台机器的审计日志中。',
     },
     worktreePorts: {
         ownPorts: `此工作区有自己的端口，因此不会与其他检出冲突。`,

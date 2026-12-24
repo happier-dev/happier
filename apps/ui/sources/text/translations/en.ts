@@ -14794,7 +14794,6 @@ const enLocalServices = {
     revealUrlA11y: 'Show the full link',
     hideUrlA11y: 'Hide the link',
     expiresInClock: ({ clock }: { clock: string }) => `Expires in ${clock}`,
-    groupFooter: 'Shared links are recorded in this machine’s audit log.',
   },
   worktreePorts: {
     ownPorts: `This workspace has its own ports, so it never collides with other checkouts.`,

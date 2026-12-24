@@ -13670,7 +13670,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             revealUrlA11y: 'Vollständigen Link anzeigen',
             hideUrlA11y: 'Link ausblenden',
             expiresInClock: ({ clock }: { clock: string }) => `Läuft in ${clock} ab`,
-            groupFooter: 'Geteilte Links werden im Audit-Log dieses Rechners festgehalten.',
         },
         worktreePorts: {
             ownPorts: `Dieser Arbeitsbereich hat eigene Ports und kollidiert so nie mit anderen Checkouts.`,

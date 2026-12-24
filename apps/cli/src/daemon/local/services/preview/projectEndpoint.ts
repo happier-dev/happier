@@ -12,3 +12,8 @@ export function readProjectManagedServicePreviewEndpoint(handle: WorkspaceProjec
     if (!read.ok) return null;
     return { scheme: 'http', host: read.endpoint.host, port: read.endpoint.port };
 }
+
+/** How a person knows this service: its own address, whichever host carries its preview. */
+export function formatProjectManagedServicePreviewAddress(endpoint: LocalServicePreviewTargetV1): string {
+    return `${endpoint.host === '::1' ? '[::1]' : endpoint.host}:${endpoint.port}`;
+}

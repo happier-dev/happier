@@ -46,7 +46,7 @@ export function useLocalServicePublicPreviewStateController(
     input: UseLocalServicePublicPreviewStateInput,
 ): LocalServicePublicPreviewStateController {
     const presented = useLayoutPresentationActive();
-    const enabled = (input.enabled ?? true) && presented;
+    const enabled = input.enabled ?? true;
     const machineId = normalizeId(input.machineId);
     const sessionId = normalizeId(input.sessionId);
     const previewId = normalizeId(input.previewId);
@@ -68,7 +68,8 @@ export function useLocalServicePublicPreviewStateController(
     }, [input.nowMs, input.statusClient]);
 
     const subscribe = React.useCallback((onStoreChange: () => void): (() => void) => {
-        if (!active || !machineId) {
+        // A hidden pane stops watching and keeps the last known shares.
+        if (!active || !presented || !machineId) {
             return () => {};
         }
         return subscribeLocalServicePublicPreviewStore(
@@ -79,7 +80,7 @@ export function useLocalServicePublicPreviewStateController(
                 ...(nowMsRef.current ? { nowMs: nowMsRef.current } : {}),
             },
         );
-    }, [active, machineId, storeKey]);
+    }, [active, machineId, presented, storeKey]);
 
     const getSnapshot = React.useCallback((): LocalServicePublicPreviewState => (
         active && machineId

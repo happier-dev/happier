@@ -248,9 +248,13 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId={browserSessionId} platform="web"
             initialBrowserState={initialBrowserState} localServicePreviewState={previewState}
             onViewTargetChange={onViewTargetChange} testID="admitted-preview"
+            applyTargetSwitcherToView targetSwitcher={{ selectedTarget: 'managed', extensionConnected: false,
+                extensionAutomationAvailable: false, onSelectTarget: () => {} }}
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
                 contextEnabled: false, automationEnabled: false, recordingEnabled: false }} />);
         await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(`${viewerOrigin}/a`));
+        // The person's own device shows this page: neither Chrome nor the managed Browser does.
+        expect(screen.findByTestId('browser-target-switcher')).toBeNull();
         await act(async () => { screen.findByType('iframe').props.onLoad(); });
         await act(async () => { screen.changeTextByTestId('admitted-preview-address', 'http://localhost:5173/b?tab=2#heading'); });
         await act(async () => { screen.findByTestId('admitted-preview-address')?.props.onSubmitEditing?.(); });

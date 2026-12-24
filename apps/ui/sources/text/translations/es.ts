@@ -13765,7 +13765,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             revealUrlA11y: 'Mostrar el enlace completo',
             hideUrlA11y: 'Ocultar el enlace',
             expiresInClock: ({ clock }: { clock: string }) => `Caduca en ${clock}`,
-            groupFooter: 'Los enlaces compartidos quedan registrados en el registro de auditoría de esta máquina.',
     },
     worktreePorts: {
         ownPorts: `Este espacio de trabajo tiene sus propios puertos, así nunca choca con otras copias.`,

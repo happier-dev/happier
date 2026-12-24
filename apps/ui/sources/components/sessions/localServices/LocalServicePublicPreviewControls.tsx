@@ -445,6 +445,11 @@ function publicLinkOfferForTarget(
     return { kind: 'disabled', subtitle: unavailable ? `${homeDisabledSubtitle} ${unavailable}` : homeDisabledSubtitle };
 }
 
+/** The computer has not yet said what it can share. A Home known to be off keeps its own reason. */
+function awaitsSharingStatus(state: LocalServicePublicPreviewState, reasons: LocalServiceCapabilityDisabledReasons | undefined): boolean {
+    return state.generatedAt === null && reasons?.sharing?.home !== false;
+}
+
 export function resolveLocalServicePublicLinkOffer(input: Readonly<{
     state: LocalServicePublicPreviewState | null | undefined;
     launchTarget: LocalServiceLaunchTargetV1;
@@ -452,7 +457,7 @@ export function resolveLocalServicePublicLinkOffer(input: Readonly<{
 }>): LocalServicePublicLinkOffer | null {
     const { state } = input;
     const [target] = publicPreviewTargets([input.launchTarget]);
-    if (!state || !target) return null;
+    if (!state || !target || awaitsSharingStatus(state, input.capabilityDisabledReasons)) return null;
     const now = Date.now();
     if (visibleExposuresForTarget(state, target).some((exposure) => !hasExposureEnded(exposure, now))) return null;
     return publicLinkOfferForTarget(target, state, countOpenExposures(state), input.capabilityDisabledReasons);
@@ -741,7 +746,6 @@ function ExposureRow(props: Readonly<{
                     <Text style={styles.qrHint}>{t('localServices.pane.publicLinkScanHint')}</Text>
                 </View>
             ) : null}
-            {!temporaryRoute ? <Text style={styles.note}>{t('localServices.publicPreview.groupFooter')}</Text> : null}
         </Animated.View>
     );
 }
@@ -848,7 +852,7 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
         [actions, props.browserTarget, props.launchTargets, props.serviceTitle, state],
     );
 
-    if (!state || !actions) {
+    if (!state || !actions || awaitsSharingStatus(state, capabilityDisabledReasons)) {
         return null;
     }
 
@@ -866,7 +870,8 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
     const allDisabledTargets: readonly PublicPreviewDisabledTarget[] = targetRows
         .flatMap(({ target, exposures, offer }) => exposures.length === 0 && offer.kind === 'disabled'
             ? [{ ...target, subtitle: offer.subtitle }] : []);
-    const disabledTargets = props.reasonsInList ? [] : allDisabledTargets;
+    // A page in the Browser is there to be used: why its service can't be shared stays on the service's own row.
+    const disabledTargets = props.reasonsInList || props.browserTarget ? [] : allDisabledTargets;
     if (exposureRows.length === 0 && hostedCreatableTargets.length === 0 && disabledTargets.length === 0) {
         return null;
     }

@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -108,6 +109,22 @@ describe('useLocalServicePublicPreviewState', () => {
         }));
         expect(selectLocalServicePublicPreviewRows(hook.getCurrent().state)).toEqual([exposure]);
         expect(hook.getCurrent().state.refreshState).toBe('idle');
+    });
+
+    it('keeps the last known shares while its pane is hidden', async () => {
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const statusClient: LocalServicePublicPreviewStatusClient = vi.fn(async () => ({ ok: true as const, snapshot }));
+        const { useLocalServicePublicPreviewStateController } = await import('./useLocalServicePublicPreviewState');
+        let presented = true;
+        const hook = await renderHook(() => useLocalServicePublicPreviewStateController({
+            machineId: 'machine_1', sessionId: 'session_1', serverId: home.id, statusClient, nowMs: () => 1_900,
+        }), { wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider> });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(selectLocalServicePublicPreviewRows(hook.getCurrent().state)).toEqual([exposure]);
+
+        presented = false;
+        await hook.rerender();
+        expect(selectLocalServicePublicPreviewRows(hook.getCurrent().state)).toEqual([exposure]);
     });
 
     it('preserves the last public preview snapshot when an invalidation refresh fails', async () => {

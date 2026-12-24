@@ -14069,7 +14069,6 @@ localTailscale: {
             revealUrlA11y: 'リンク全体を表示',
             hideUrlA11y: 'リンクを非表示',
             expiresInClock: ({ clock }: { clock: string }) => `あと${clock}で期限切れ`,
-            groupFooter: '共有リンクはこのマシンの監査ログに記録されます。',
     },
     worktreePorts: {
         ownPorts: `このワークスペースには専用のポートがあるため、ほかのチェックアウトと衝突しません。`,

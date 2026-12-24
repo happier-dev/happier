@@ -12987,7 +12987,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             revealUrlA11y: 'Mostra l’enllaç complet',
             hideUrlA11y: 'Amaga l’enllaç',
             expiresInClock: ({ clock }: { clock: string }) => `Caduca en ${clock}`,
-            groupFooter: 'Els enllaços compartits queden registrats al registre d’auditoria d’aquesta màquina.',
         },
         worktreePorts: {
             ownPorts: `Aquest espai de treball té els seus propis ports, així no xoca mai amb altres còpies.`,

@@ -13595,7 +13595,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             revealUrlA11y: 'Pokaż pełny link',
             hideUrlA11y: 'Ukryj link',
             expiresInClock: ({ clock }: { clock: string }) => `Wygasa za ${clock}`,
-            groupFooter: 'Udostępnione linki są zapisywane w dzienniku audytu tej maszyny.',
     },
     worktreePorts: {
         ownPorts: `Ten obszar roboczy ma własne porty, więc nigdy nie koliduje z innymi kopiami.`,
