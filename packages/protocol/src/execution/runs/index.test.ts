@@ -801,6 +801,7 @@ describe('executionRuns protocol', () => {
     } as const;
 
     expect(ExecutionRunStartRequestSchema.safeParse(valid).success).toBe(true);
+    expect(ExecutionRunStartRequestSchema.safeParse({ ...valid, permissionMode: 'workspace_write' }).success).toBe(true);
     expect(ExecutionRunStartRequestSchema.safeParse({
       ...valid,
       instructions: 'x'.repeat(200_001),

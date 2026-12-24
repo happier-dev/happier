@@ -3520,6 +3520,39 @@ describe('executionRuns session RPC handlers', () => {
     expect(started.errorCode).toBe('permission_denied');
   });
 
+  it('runs a task in the mode the person chose', async () => {
+    const openedModes: string[] = [];
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, {
+          sessionId: 'sess_1',
+          cwd: process.cwd(),
+          parentProvider: 'claude',
+          createBackend: (options) => {
+            openedModes.push(options.permissionMode);
+            return createStaticBackend('done');
+          },
+          sendAcp: async () => {},
+        });
+      },
+    });
+
+    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      intent: 'task',
+      modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Fix the typo in README.md.',
+      permissionMode: 'workspace_write',
+      retentionPolicy: 'ephemeral',
+      runClass: 'bounded',
+      ioMode: 'request_response',
+    });
+
+    expect(started).toMatchObject({ runId: expect.any(String) });
+    await vi.waitFor(() => expect(openedModes).toEqual(['workspace_write']));
+  });
+
   it('accepts canonical UI read-only permission tokens when starting a review run', async () => {
     const client = createEncryptedRpcTestClient({
       scopePrefix: 'sess_1',

@@ -33,7 +33,7 @@ const PERMISSION_MODE_POLICY_BY_INTENT: Readonly<Record<ExecutionRunIntent, Exec
   plan: 'safe_only',
   delegate: 'permissive',
   agent: 'permissive',
-  task: 'safe_only',
+  task: 'permissive',
   voice_agent: 'permissive',
   side_question: 'safe_only',
   memory_hints: 'safe_only',
@@ -110,7 +110,11 @@ export function validateExecutionRunStartIntentPolicy(args: Readonly<{
       details: actionInputIssueFailure(...issues).details };
   }
   if (!isSafePermissionModeForIntent(args.intent, args.permissionMode)) {
-    return { ok: false, error: 'Permission denied', errorCode: 'permission_denied' };
+    return {
+      ok: false,
+      error: args.intent === 'review' || args.intent === 'plan' ? 'Reviews and plans run read-only' : 'This Run is read-only',
+      errorCode: 'permission_denied',
+    };
   }
 
   return { ok: true };

@@ -755,12 +755,6 @@ export function refineExecutionRunStartRequest(
       || (task === 'session_title' && !SessionTitleTaskInputV1Schema.safeParse(parsedInput.data.input).success)) {
       ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('Invalid declared task input', ['intentInput', 'input']) });
     }
-    if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
-      ctx.addIssue({
-        code: 'custom',
-        ...actionInputRefinementMessage('task runs do not allow write-capable permission modes', ['permissionMode']),
-      });
-    }
     if (value.retentionPolicy !== 'ephemeral') {
       ctx.addIssue({
         code: 'custom',

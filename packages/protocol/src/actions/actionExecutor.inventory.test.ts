@@ -1060,13 +1060,13 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.executionRunStart).not.toHaveBeenCalled();
   });
 
-  it('rejects agent execution.run.start above the caller permission ordinal', async () => {
+  it.each(['delegate', 'task'] as const)('rejects agent execution.run.start of a %s above the caller permission ordinal', async (intent) => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
     const res = await executor.execute('execution.run.start', {
       sessionId: 'session_1',
-      intent: 'delegate',
+      intent,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       instructions: 'Run this task.',
       permissionMode: 'workspace_write',

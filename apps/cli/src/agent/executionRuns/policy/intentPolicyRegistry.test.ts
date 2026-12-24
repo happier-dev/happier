@@ -55,7 +55,7 @@ describe('executionRun intent policy registry', () => {
     }
   });
 
-  it('keeps general Agent, delegate, and voice-agent permission-intent capable while bounded evidence/read intents stay safe-only', () => {
+  it('keeps general Agent, delegate, task, and voice-agent permission-intent capable while bounded evidence/read intents stay safe-only', () => {
     expect(EXECUTION_RUN_INTENT_POLICY_REGISTRY.review.permissionModePolicy).toBe('safe_only');
     expect(EXECUTION_RUN_INTENT_POLICY_REGISTRY.plan.permissionModePolicy).toBe('safe_only');
     expect(EXECUTION_RUN_INTENT_POLICY_REGISTRY.delegate.permissionModePolicy).toBe('permissive');
@@ -75,6 +75,21 @@ describe('executionRun intent policy registry', () => {
     expect(isSafePermissionModeForIntent('memory_hints', 'workspace_write')).toBe(false);
     expect(isSafePermissionModeForIntent('scm_commit_message', 'workspace_write')).toBe(false);
     expect(isSafePermissionModeForIntent('scm_diff_summary', 'workspace_write')).toBe(false);
+  });
+
+  it.each(['workspace_write', 'safe-yolo', 'yolo'])('starts a task in the %s mode the person chose', (permissionMode) => {
+    expect(validateExecutionRunStartIntentPolicy({ intent: 'task', permissionMode,
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' })).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['review', 'Reviews and plans run read-only'],
+    ['plan', 'Reviews and plans run read-only'],
+    ['side_question', 'This Run is read-only'],
+  ] as const)('says that a %s runs read-only when a wider mode was chosen', (intent, error) => {
+    expect(validateExecutionRunStartIntentPolicy({ intent, permissionMode: 'workspace_write',
+      retentionPolicy: defaultExecutionRunRetention(intent), runClass: defaultExecutionRunClass(intent),
+      ioMode: defaultExecutionRunIoMode(intent) })).toEqual({ ok: false, error, errorCode: 'permission_denied' });
   });
 
   it('gates voice-agent execution through the canonical voice.agent feature decision', () => {
