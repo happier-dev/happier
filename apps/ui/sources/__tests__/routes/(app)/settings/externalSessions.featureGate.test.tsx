@@ -51,16 +51,15 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
 
 vi.mock('@/components/settings/externalSessions/ExternalSessionsSettingsView', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/components/settings/externalSessions/ExternalSessionsSettingsView')>()),
-    default: (props: Record<string, unknown>) => {
+    ExternalSessionsSettingsView: (props: Record<string, unknown>) => {
         settingsViewRenderSpy();
         return React.createElement('ExternalSessionsSettingsView', props);
     },
 }));
 
 vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => ({
-        selectedTarget: administrationTargetState.selectedTarget,
-        candidates: [
+    useMachineAdministrationTargetSelection: () => {
+        const candidates = [
             {
                 target: { serverIdentityId: 'srv_saved', machineId: 'machine-shared' },
                 displayName: 'Saved machine',
@@ -77,10 +76,19 @@ vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
                 observation: 'live',
                 observedAt: 1,
             },
-        ],
-        selectTarget: selectTargetSpy,
-        resolveExecutionTarget: () => null,
-    }),
+        ];
+        const { selectedTarget } = administrationTargetState;
+        const machine = candidates.find(({ target }) => target.serverIdentityId === selectedTarget?.serverIdentityId
+            && target.machineId === selectedTarget.machineId);
+        return {
+            selectedTarget,
+            state: selectedTarget && machine ? { kind: 'online', target: selectedTarget, machine } : { kind: 'unselected' },
+            candidates,
+            pickerRows: [],
+            selectTarget: selectTargetSpy,
+            resolveExecutionTarget: () => null,
+        };
+    },
 }));
 
 vi.mock('@/components/ui/surfaces/SurfaceStateCard', () => ({
