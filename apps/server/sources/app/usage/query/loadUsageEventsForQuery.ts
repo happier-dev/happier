@@ -138,14 +138,17 @@ export async function loadLinkedUsageEventEvidence<Value>(tx: Tx, accountId: str
     return rows;
 }
 
-/** IDs already admitted within this snapshot identify bodies by primary key. A body `captured` before is not read again. */
-export async function loadAdmittedUsageEventBodies(tx: Tx, eventIds: readonly string[],
+/**
+ * IDs already admitted within this snapshot identify bodies by primary key. A body `captured` before is not read again.
+ * MySQL reads the whole table for a list of IDs alone; with the Account beside it, it uses the key.
+ */
+export async function loadAdmittedUsageEventBodies(tx: Tx, accountId: string, eventIds: readonly string[],
     captured: readonly UsageQueryEvent[]): Promise<UsageQueryEvent[]> {
     const admitted = new Set(eventIds);
     const rows = captured.filter(row => admitted.has(row.id));
     for (const row of rows) admitted.delete(row.id);
     for (const ids of portableQueryChunks({ values: [...admitted], bindingsPerValue: 1, fixedBindings: 2 })) {
-        rows.push(...await tx.usageEvent.findMany({ where: { id: { in: [...ids] } }, select: usageEventSelect }));
+        rows.push(...await tx.usageEvent.findMany({ where: { accountId, id: { in: [...ids] } }, select: usageEventSelect }));
     }
     return rows.sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime());
 }

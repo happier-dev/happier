@@ -260,7 +260,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const partial = await readPartialNativeUsageSources(tx, accountId);
 
     let rows: UsageAnalyticsSnapshot['rows'];
-    if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, admittedBodyIds, events.bodies);
+    if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, accountId, admittedBodyIds, events.bodies);
     else rows = events.rows;
     // SQL captures counts by Session; the committed accounting population
     // selects which Session counts contribute to each response.
