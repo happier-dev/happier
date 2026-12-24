@@ -52,9 +52,12 @@ describe('activate', () => {
         environmentUses: expect.arrayContaining([
           { purpose: 'kimi-api-key', environmentKey: 'KIMI_API_KEY' },
           { purpose: 'xai-api-key', environmentKey: 'XAI_API_KEY' },
-          { purpose: 'gemini', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS' },
           { purpose: 'github-copilot', environmentKey: 'COPILOT_GITHUB_TOKEN' },
         ]),
+        // A Google service account arrives as a file; the variable names that file, never the key itself.
+        environmentUnsetUses: [{ purpose: 'gemini', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS' }],
+        fileEnvironmentUses: [{ purpose: 'gemini', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS',
+          fileId: 'google-service-account.json' }],
         requestAuthUses: [{
           purpose: 'anthropic-model-request',
           materialization: {
@@ -183,6 +186,7 @@ describe('activate', () => {
       v: 1,
       adapterVersion: OPENCODE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion,
       supportsModelSettings: true,
+      requestRoutingProtocols: ['openai-responses'],
       prepare: expect.any(Function),
       materialize: expect.any(Function),
     });
@@ -197,6 +201,7 @@ describe('activate', () => {
     const externalSessions = agent?.externalSessions;
     expect(Object.keys(externalSessions ?? {}).sort()).toEqual([
       'listCandidates',
+      'localHistory',
       'pageTranscript',
       'readAccounting',
       'readAfterTranscript',
@@ -223,7 +228,9 @@ describe('activate', () => {
     const discovery = activation.registration('mcp.discoverySources', 'config');
     expect(discovery).toEqual(expect.any(Function));
     if (!discovery) throw new Error('Missing OpenCode MCP discovery registration');
-    await expect(Reflect.apply(discovery, undefined, [{}])).resolves.toEqual({
+    const context = { services: { exec: { readEnvironment: (names: readonly string[]) =>
+      Object.fromEntries(names.map(name => [name, process.env[name]]).filter(([, value]) => value !== undefined)) } } };
+    await expect(Reflect.apply(discovery, undefined, [{}, context])).resolves.toEqual({
       items: [],
       detectedServers: [{
         provider: 'opencode',

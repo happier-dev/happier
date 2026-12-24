@@ -114,6 +114,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     });
 
     expect(runtime.surfaces?.handoff).toEqual({
+      evaluateAvailability: expect.any(Function),
       exportBundle: expect.any(Function),
       importBundle: expect.any(Function),
       extractMediaScannableRecords: expect.any(Function),

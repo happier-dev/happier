@@ -144,13 +144,10 @@ describe('OpenCode selected native accounts', () => {
     }
   });
   it.each(['muse-spark-1.3-contributor', 'muse-spark-1.2-contributor'])('launches %s through the managed Provider config without raw Muse auth', async model => {
-    const directory = await mkdtemp(join(tmpdir(), 'OPENCODE-MANAGED-MUSE-'));
     const provider = 'happier_managed_muse';
     const config = { enabled_providers: [provider], model: `${provider}/${model}`,
       provider: { [provider]: { npm: '@ai-sdk/openai', options: { baseURL: 'http://127.0.0.1:8317/v1',
         apiKey: '{env:HAPPIER_OPENCODE_PROVIDER_API_KEY}' }, models: { [model]: { name: model } } } } };
-    await mkdir(join(directory, 'opencode'));
-    await writeFile(join(directory, 'opencode/opencode.json'), JSON.stringify(config));
     const f = launchFixture({ purpose: 'meta-inference',
       service: { pluginId: 'happier.agent.muse', localId: 'muse-account' },
       materialize: museAccountRuntimeDefinition.materialize,
@@ -175,24 +172,22 @@ describe('OpenCode selected native accounts', () => {
         requestApproval: boundary.sessions.current.permissions.requestDecision },
     } } as unknown as AgentRuntimeContext;
     const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal });
+    const session = await runtime.sessions!.open({ kind: 'create', sessionId: 'managed-muse', cwd: '/repo',
+      providerBinding: { connectionId: ProviderConnectionIdSchema.parse('pc_managed_muse'), adapterBindingKey: provider,
+        model: { id: model, name: model }, materialization: { v: 1, kind: 'spawnEnv' } },
+      launchEnvironment: { values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'fake-route-secret', OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, unset: ['META_API_KEY'] },
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } },
+    }, context);
     try {
-      const session = await runtime.sessions!.open({ kind: 'create', sessionId: 'managed-muse', cwd: '/repo',
-        providerBinding: { connectionId: ProviderConnectionIdSchema.parse('pc_managed_muse'), adapterBindingKey: provider,
-          model: { id: model, name: model }, materialization: { v: 1, kind: 'configFile', rootPath: directory, relativePaths: ['opencode/opencode.json'] } },
-        launchEnvironment: { values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'fake-route-secret' }, unset: ['META_API_KEY'] },
-        runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } },
-      }, context);
-      try {
-        const spec = vi.mocked(boundary.managedServices.supervise).mock.calls[0]![0];
-        if (spec.mode.kind !== 'spawn') throw new Error('Expected managed native launch');
-        const env = spec.mode.launch.env!;
-        expect(env.HAPPIER_OPENCODE_PROVIDER_API_KEY).toBe('fake-route-secret');
-        expect(env).not.toHaveProperty('META_API_KEY');
-        expect(env).not.toHaveProperty('OPENCODE_AUTH_CONTENT');
-        expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider[provider].options).toEqual(config.provider[provider].options);
-        expect(f.acquisitions()).toBe(0);
-      } finally { await session.dispose(); }
-    } finally { await rm(directory, { recursive: true, force: true }); }
+      const spec = vi.mocked(boundary.managedServices.supervise).mock.calls[0]![0];
+      if (spec.mode.kind !== 'spawn') throw new Error('Expected managed native launch');
+      const env = spec.mode.launch.env!;
+      expect(env.HAPPIER_OPENCODE_PROVIDER_API_KEY).toBe('fake-route-secret');
+      expect(env).not.toHaveProperty('META_API_KEY');
+      expect(env).not.toHaveProperty('OPENCODE_AUTH_CONTENT');
+      expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider[provider].options).toEqual(config.provider[provider].options);
+      expect(f.acquisitions()).toBe(0);
+    } finally { await session.dispose(); }
   });
   it.each([...cases, { ...cases[2], provider: 'google-vertex',
     context: producerContext({ serviceAccountJson }, 'service-account'), serviceAccountJson }])(

@@ -80,10 +80,9 @@ describe('OpenCode plugin manifest', () => {
       delivery: ['newTurn', 'steer', 'followUp'],
       cancel: true,
       configuration: true,
-      compaction: { events: true },
+      compaction: { events: true, manual: true },
       catalog: { active: ['skills'] },
     });
-    expect(agent?.capabilities.sessions?.compaction).not.toHaveProperty('manual');
     expect(agent?.capabilities.sessions).not.toHaveProperty('usageLimitRecovery');
   });
 

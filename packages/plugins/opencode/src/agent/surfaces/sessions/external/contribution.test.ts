@@ -202,6 +202,8 @@ describe('OpenCode public External Sessions contribution', () => {
           accountingSources: ['opencode-native-accounting'],
           resourceKey: expect.stringMatching(/^opencode-resource-v2:external:[A-Za-z0-9_-]{43}$/u),
           changeObservation: 'observe_resource',
+          rootField: 'directory',
+          rootPath: '/tmp/project',
         },
       },
     });
@@ -262,6 +264,7 @@ describe('OpenCode public External Sessions contribution', () => {
           accountingSources: ['opencode-native-accounting'],
           resourceKey: expect.stringMatching(/^opencode-resource-v2:managed:[A-Za-z0-9_-]{43}$/u),
           changeObservation: 'observe_resource',
+          rootField: 'directory',
         },
       },
     });

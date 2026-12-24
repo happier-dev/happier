@@ -59,6 +59,7 @@ describe('FX plugin manifest', () => {
         schema: { fields: [
           { kind: 'literal', name: 'kind', value: 'fxHome' },
           { kind: 'string', name: 'storageRoot', min: 1, nullish: true },
+          { kind: 'string', name: 'transcriptPath', min: 1, nullish: true },
         ] },
         key: { segments: [{ kind: 'literal', value: 'fxHome' }] },
         instances: [{ kind: 'default', constants: {} }],

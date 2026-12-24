@@ -9,6 +9,12 @@ import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
+/** The host reads only the asked names from its own process environment. */
+const readEnvironment = (names: readonly string[]) => Object.fromEntries(names.flatMap(name => {
+  const value = process.env[name];
+  return value === undefined ? [] : [[name, value]];
+}));
+
 describe('OpenCode plugin activation MCP discovery', () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -51,7 +57,7 @@ describe('OpenCode plugin activation MCP discovery', () => {
     const result = await Reflect.apply(registration, undefined, [{
       sessionId: 'session_1',
       directory: projectRoot,
-    }]);
+    }, { services: { exec: { readEnvironment } } }]);
 
     expect(result).toEqual({
       items: [],
@@ -66,7 +72,7 @@ describe('OpenCode plugin activation MCP discovery', () => {
         remote: { url, headers: [] },
         envKeys: [],
         enabled,
-        source: { kind: 'project', path: join(opencodeDir, 'opencode.json') },
+        source: { kind: 'project', path: join(opencodeDir, 'opencode.json'), workspaceRoot: projectRoot },
       })),
       warnings: [],
     });
@@ -106,7 +112,7 @@ describe('OpenCode plugin activation MCP discovery', () => {
     const result = await Reflect.apply(registration, undefined, [{
       sessionId: 'session_1',
       directory: projectRoot,
-    }]);
+    }, { services: { exec: { readEnvironment } } }]);
 
     expect(result).toEqual({
       items: [],
@@ -120,7 +126,7 @@ describe('OpenCode plugin activation MCP discovery', () => {
         remote: { url, headers: [] },
         envKeys: [],
         enabled: null,
-        source: { kind: 'project', path: join(opencodeDir, 'opencode.json') },
+        source: { kind: 'project', path: join(opencodeDir, 'opencode.json'), workspaceRoot: projectRoot },
       })),
       warnings: [],
     });
