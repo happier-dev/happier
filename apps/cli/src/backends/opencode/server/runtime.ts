@@ -2330,6 +2330,7 @@ export function createOpenCodeServerRuntime(params: {
     readonly toolName: string;
     readonly parentSidechainId: string | null;
   };
+  type NativeChildOutcome = { error?: unknown };
   type NativeChildSession = {
     readonly remoteSessionId: string;
     readonly sidechainId: string;
@@ -2339,7 +2340,7 @@ export function createOpenCodeServerRuntime(params: {
     readonly description?: string;
     readonly calls: Map<string, NativeChildCall>;
     callRevision: number;
-    run?: { callId: string; observationLost: boolean; legacyPromptId?: string };
+    run?: { callId: string; observationLost: false; legacyOutcome?: NativeChildOutcome } | { observationLost: true };
   };
   const nativeChildByRemoteSessionId = new Map<string, NativeChildSession>();
   const activeNativeChildren = new Set<NativeChildSession>();
@@ -2367,12 +2368,13 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const startNativeChildRun = (child: NativeChildSession, legacyPromptId?: string): void => {
-    // After a gap, V1 busy, attention and receipts identify only the child.
-    if (child.run && (!child.run.observationLost || (!child.usesExecutionEvents && !legacyPromptId))) return;
-    if (child.run && child.usesExecutionEvents) retireNativeChildAttention(child.remoteSessionId);
+  const startNativeChildRun = (child: NativeChildSession): void => {
+    // V1 activity identifies the child, even across a gap.
+    // Wait for observed idle before opening another observation.
+    if (child.run && (!child.run.observationLost || !child.usesExecutionEvents)) return;
+    if (child.run) retireNativeChildAttention(child.remoteSessionId);
     const callId = randomUUID();
-    child.run = { callId, observationLost: false, ...(legacyPromptId ? { legacyPromptId } : {}) };
+    child.run = { callId, observationLost: false };
     child.callRevision += 1;
     params.session.sendAgentMessage(provider, {
       type: 'tool-call', callId, name: 'SubAgent', id: callId,
@@ -2387,12 +2389,7 @@ export function createOpenCodeServerRuntime(params: {
     error?: unknown,
   ): Promise<void> => {
     const run = child.run?.observationLost ? undefined : child.run;
-    if (status !== 'unknown') {
-      child.run = undefined;
-    } else if (run) {
-      // Keep native requests answerable when the outcome witness is lost.
-      run.observationLost = true;
-    }
+    child.run = undefined;
     // Flush the child transcript even when its execution start was missed.
     await flushStreamWritersForSidechainBoundary(child.sidechainId).catch((flushError) => {
       logger.infoFile('[OpenCodeServer] opencode_child_settlement_flush_failed');
@@ -2410,21 +2407,31 @@ export function createOpenCodeServerRuntime(params: {
     });
   };
 
-  const settleNativeChild = async (remoteSessionId: string, error?: unknown): Promise<void> => {
+  const settleNativeChild = async (remoteSessionId: string, outcome?: NativeChildOutcome): Promise<void> => {
     const child = getActiveNativeChild(remoteSessionId);
     if (!child) return;
     activeNativeChildren.delete(child);
     if (!child.background) nativeChildByRemoteSessionId.delete(remoteSessionId);
     child.callRevision += 1;
     retireNativeChildAttention(remoteSessionId);
-    const status = !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
+    const error = outcome?.error;
+    const status = !outcome ? 'unknown' : !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
     await finishNativeChildRun(child, status, error);
   };
-  const settleNativeChildFromAssistantInfo = async (remoteSessionId: string, info: Record<string, unknown>, c: OpenCodeServerRuntimeClient | null): Promise<void> => {
+  const observeNativeChildAssistant = async (remoteSessionId: string, info: Record<string, unknown>, c: OpenCodeServerRuntimeClient | null): Promise<void> => {
     const child = getActiveNativeChild(remoteSessionId);
-    if (!child || child.usesExecutionEvents || asRecord(info.time)?.completed === undefined) return;
-    if (child.run?.legacyPromptId && readNonBlankOpaqueIdentifier(info.parentID) !== child.run.legacyPromptId) return;
-    if (info.error) return settleNativeChild(remoteSessionId, info.error);
+    if (!child || child.usesExecutionEvents || child.run?.observationLost) return;
+
+    // V1 may publish another busy or start a new assistant after a completed
+    // message. For background runs only idle confirms that this work ended.
+    const run = child.run;
+    if (run) {
+      run.legacyOutcome = info.error ? { error: info.error }
+        : classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success' ? {} : undefined;
+      return;
+    }
+    if (child.background || asRecord(info.time)?.completed == null) return;
+    if (info.error) return settleNativeChild(remoteSessionId, { error: info.error });
     const completion = classifyOpenCodeAssistantCompletion(info);
     if (completion.kind !== 'terminal_success') return;
 
@@ -2433,16 +2440,20 @@ export function createOpenCodeServerRuntime(params: {
     const generation = evidence === 'length' ? await readSettlementApiGenerationBestEffort(c, remoteSessionId) : undefined;
     if (getActiveNativeChild(remoteSessionId) !== child || child.callRevision !== revision
       || !isTerminalAssistantEvidence(evidence, generation)) return;
-    return settleNativeChild(remoteSessionId);
+    return settleNativeChild(remoteSessionId, {});
   };
 
   const closeLostNativeChildObservations = async (): Promise<void> => {
     const interruptedObservations: Array<Promise<void>> = [];
-    for (const child of activeNativeChildren) {
-      // Session activity cannot identify an execution across a stream gap.
-      if (!child.run) continue;
-      delete child.run.legacyPromptId;
-      if (!child.run.observationLost) interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+    for (const child of nativeChildByRemoteSessionId.values()) {
+      if (child.run?.observationLost) continue;
+      if (child.run) {
+        interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+        child.run = { observationLost: true };
+      } else if (!child.usesExecutionEvents) {
+        // A registered child may have started or been reused while disconnected.
+        child.run = { observationLost: true };
+      }
     }
     await Promise.all(interruptedObservations);
   };
@@ -3511,9 +3522,13 @@ export function createOpenCodeServerRuntime(params: {
     // A matched history receipt can confirm the same V1 promotion as live progress.
     // Only live progress can reactivate an inactive registration, without changing its sidechain.
     if (child && childCall && isBackground) {
+      // V1 supplies the same child job ID when it promotes an already running
+      // foreground task. Its initial busy may predate the background transition.
+      const livePromotion = !child.background && metadata?.background === true && metadata.jobId === child.remoteSessionId;
       child.background = true;
       if (!child.usesExecutionEvents && provenance.source === 'provider-live-subscription' && !isTerminalStatus) {
         activeNativeChildren.add(child);
+        if (livePromotion) startNativeChildRun(child);
       }
     }
 
@@ -3572,10 +3587,6 @@ export function createOpenCodeServerRuntime(params: {
     const publishTerminalPart = (): void => {
       if (!forwardingIsCurrent() || toolResultSentByCallId.has(callKey)) return;
       if (isBackgroundLaunch && child && childCall) {
-        // A live V1 acknowledgement can open a newly observed child run. A receipt
-        // recovered from history confirms submission after the execution may have ended.
-        if (provenance.source === 'provider-live-subscription' && !child.usesExecutionEvents
-          && getActiveNativeChild(child.remoteSessionId) === child) startNativeChildRun(child);
         publishToolResult(createSubAgentLaunchReceipt(child.sidechainId));
         return;
       }
@@ -4324,9 +4335,17 @@ export function createOpenCodeServerRuntime(params: {
     const childSessionId = identity?.sessionId ?? '';
     const child = childSessionId && childSessionId !== sessionId ? nativeChildByRemoteSessionId.get(childSessionId) : undefined;
     if (child) {
-      const legacyBackground = child.background && !child.usesExecutionEvents;
-      const legacyBusy = legacyBackground && type === 'session.status' && asRecord(eventRecord?.status)?.type === 'busy';
-      if (child.background && (eventRecord?.executionStarted === true || legacyBusy)) {
+      const legacyChild = !child.usesExecutionEvents;
+      const legacyBackground = legacyChild && child.background;
+      const legacyStatus = legacyChild && type === 'session.status' ? asRecord(eventRecord?.status)?.type : undefined;
+      if (legacyChild && (child.background || child.run?.observationLost)
+        && (legacyStatus === 'idle' || type === 'session.idle')) {
+        const outcome = child.run?.observationLost ? undefined : child.run?.legacyOutcome;
+        if (activeNativeChildren.has(child)) return settleNativeChild(childSessionId, outcome);
+        child.run = undefined;
+        return;
+      }
+      if (child.background && (eventRecord?.executionStarted === true || (legacyBackground && legacyStatus === 'busy'))) {
         activeNativeChildren.add(child);
         startNativeChildRun(child);
         return;
@@ -4336,12 +4355,12 @@ export function createOpenCodeServerRuntime(params: {
         startNativeChildRun(child);
       }
       const outcome = eventRecord?.executionOutcome;
-      if (outcome === 'succeeded') return settleNativeChild(childSessionId);
-      if (outcome === 'failed') return settleNativeChild(childSessionId, eventRecord?.error ?? new Error('OpenCode child failed'));
+      if (outcome === 'succeeded') return settleNativeChild(childSessionId, {});
+      if (outcome === 'failed') return settleNativeChild(childSessionId, { error: eventRecord?.error ?? new Error('OpenCode child failed') });
       if (outcome === 'interrupted' && eventRecord?.interruptionReason !== 'shutdown') {
         const error = new Error('OpenCode child interrupted');
         error.name = 'AbortError';
-        return settleNativeChild(childSessionId, error);
+        return settleNativeChild(childSessionId, { error });
       }
     }
 
@@ -4361,28 +4380,16 @@ export function createOpenCodeServerRuntime(params: {
       const infoSessionId = identity?.sessionId ?? '';
       if (!infoSessionId) return;
       if (infoSessionId !== sessionId) {
-        const projection = classifyOpenCodeMessageForProjection(info);
-        if (projection.kind === 'user_transcript') {
-          const child = getActiveNativeChild(infoSessionId);
-          // V1 also updates old user messages to attach a summary. Only a live prompt
-          // and an assistant start naming it can replace the lost observation.
-          if (child && !child.usesExecutionEvents && child.run?.observationLost
-            && !info.summary && projection.messageId) child.run.legacyPromptId = projection.messageId;
-          return;
-        }
-        if (projection.kind !== 'assistant_transcript') return;
-        const started = asRecord(info.time)?.completed == null;
-        const child = started ? observeNativeChildActivity(infoSessionId) : getActiveNativeChild(infoSessionId);
+        if (classifyOpenCodeMessageForProjection(info).kind !== 'assistant_transcript') return;
+        const child = asRecord(info.time)?.completed == null
+          ? observeNativeChildActivity(infoSessionId) : getActiveNativeChild(infoSessionId);
         if (!child) return;
-        const parentId = readNonBlankOpaqueIdentifier(info.parentID);
-        if (started && !child.usesExecutionEvents && child.run?.observationLost
-          && parentId && parentId === child.run.legacyPromptId) startNativeChildRun(child, parentId);
         const childMessageId = normalizeString(info.id);
         if (childMessageId) {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, childMessageId);
           flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: childMessageId });
         }
-        return settleNativeChildFromAssistantInfo(infoSessionId, info, client);
+        return observeNativeChildAssistant(infoSessionId, info, client);
       }
       const projection = classifyOpenCodeMessageForProjection(info);
       const infoMessageId = projection.messageId || normalizeString(info.id);

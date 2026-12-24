@@ -12058,15 +12058,20 @@ describe('createOpenCodeServerRuntime', () => {
       directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: toolPart } },
     });
     try {
-      const background = { sessionId: childId, background: true };
+      const background = { sessionId: childId, background: true, jobId: childId };
+      const childBusy = () => client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.status', properties: { sessionID: childId, status: { type: 'busy' } },
+      } });
       if (evidence === 'retained') {
         await emitTask({ ...part('completed', background), id: 'previous-part', callID: 'previous-task' });
-        await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'previous-child-message', completed: 1, finish: 'stop' });
+        await childBusy();
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'previous-child-message' });
         await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
           expect.objectContaining({ output: { status: 'completed', sidechainId: childId } }),
         ]));
       }
       await emitTask(part('running', { sessionId: childId }));
+      if (evidence === 'live') await childBusy();
       if (evidence === 'history') {
         const parentSettlement = promptPromise.catch(() => undefined);
         await runtime.cancel();
@@ -12078,6 +12083,11 @@ describe('createOpenCodeServerRuntime', () => {
         await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
       } else {
         await emitTask(part('running', background));
+        if (evidence === 'live') {
+          await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'promoted-child-message' });
+        } else {
+          await childBusy();
+        }
         await emitTask(part('completed', background));
       }
       const sidechainId = evidence === 'retained' ? childId : task.callID;
@@ -12098,7 +12108,9 @@ describe('createOpenCodeServerRuntime', () => {
       expect(childRuns).toHaveLength(evidence === 'retained' ? 2 : 1);
       const run = childRuns.at(-1);
       expect(run?.input).toMatchObject({ sidechainId });
-      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
+      if (evidence === 'retained') {
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'promoted-child-message' });
+      }
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
         expect.objectContaining({ callId: run?.callId, output: { status: 'completed', sidechainId } }),
       ]));
@@ -12642,12 +12654,22 @@ describe('createOpenCodeServerRuntime', () => {
         state: { status: 'completed', input: { prompt: callID }, metadata: { sessionId: childId, background: true } },
       } },
     } });
-    const settleChild = (messageId: string) => emitAssistantMessageUpdated(client, { sessionId: childId, messageId, finish: 'stop' });
+    const childStatus = (type: 'busy' | 'idle') => client.__emitAndWait({
+      directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: childId, status: { type } } },
+    });
+    const settleChild = async (messageId: string, previousOutcomeCount: number) => {
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId, finish: 'stop' });
+      // OpenCode's loop publishes busy again before noticing the completed assistant and going idle.
+      await childStatus('busy');
+      expect(childOutcomes()).toHaveLength(previousOutcomeCount);
+      await childStatus('idle');
+    };
     const childOutcomes = () => sentAgentMessagesOfType(session, 'tool-result')
       .filter((result) => (result as { output?: { status?: string } }).output?.status === 'completed');
     try {
       await sendTask('first');
-      await settleChild('previous-child-message');
+      await childStatus('busy');
+      await settleChild('previous-child-message', 0);
       await expect.poll(childOutcomes).toHaveLength(1);
       await sendTask('follow-up');
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
@@ -12664,7 +12686,8 @@ describe('createOpenCodeServerRuntime', () => {
       await expect.poll(() => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
         .map((row) => row.body.message)).toEqual(['Previous child text']);
       expect(childOutcomes()).toHaveLength(1);
-      await settleChild('next-child-message');
+      await childStatus('busy');
+      await settleChild('next-child-message', 1);
       await expect.poll(childOutcomes).toHaveLength(2);
     } finally {
       await runtime.reset();
@@ -12674,10 +12697,10 @@ describe('createOpenCodeServerRuntime', () => {
 
   it.each([2, 20])('closes interrupted V1 observations without a status lookup for %i children', async (childCount) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
-    const sendTask = (childId: string, callId = childId) => client.__emitAndWait({ directory: '/tmp', payload: {
+    const sendTask = (childId: string, callId = childId, status = 'completed') => client.__emitAndWait({ directory: '/tmp', payload: {
       type: 'message.part.updated', properties: { part: {
         id: callId, type: 'tool', sessionID: 'ses_1', messageID: 'parent', callID: callId, tool: 'task',
-        state: { status: 'completed', input: { prompt: callId }, metadata: { sessionId: childId, background: true } },
+        state: { status, input: { prompt: callId }, metadata: { sessionId: childId, background: true } },
       } },
     } });
     const childStates = () => sentAgentMessagesOfType(session, 'tool-result')
@@ -12685,23 +12708,29 @@ describe('createOpenCodeServerRuntime', () => {
       .filter((output) => output?.sidechainId && output.status !== 'async_launched');
     const childId = 'busy-child-0';
     const reconnect = () => client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+    const childStatus = (sessionID: string, type: 'idle' | 'busy') =>
+      client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID, status: { type } } } });
     try {
       const activeChildren = Array.from({ length: childCount - 1 }, (_, index) => `busy-child-${index}`);
       const children = ['idle-child', ...activeChildren];
-      for (const id of children) await sendTask(id);
+      for (const id of children) {
+        if (id === childId) continue;
+        await sendTask(id);
+        await childStatus(id, 'busy');
+      }
       await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
       await promptPromise;
+      // A child can be known from Task metadata before its busy frame or receipt arrives.
+      await sendTask(childId, childId, 'running');
       client.sessionStatusList.mockClear();
       client.sessionStatusList.mockResolvedValue(Object.fromEntries(activeChildren.map((id) => [id, { type: 'busy' }])));
       await reconnect();
-      const lost = children.map((sidechainId) => ({ sidechainId, status: 'unknown' }));
+      const lost = children.filter(id => id !== childId).map((sidechainId) => ({ sidechainId, status: 'unknown' }));
       await expect.poll(childStates).toEqual(lost);
       expect(client.sessionStatusList).not.toHaveBeenCalled();
 
       await reconnect();
-      await client.__emitAndWait({ directory: '/tmp', payload: {
-        type: 'session.status', properties: { sessionID: childId, status: { type: 'busy' } },
-      } });
+      await childStatus(childId, 'busy');
       await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'ambiguous-child-terminal', finish: 'stop' });
       expect(childStates()).toEqual(lost);
 
@@ -12710,12 +12739,31 @@ describe('createOpenCodeServerRuntime', () => {
       const emitChildMessage = (info: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: {
         type: 'message.updated', properties: { info: { sessionID: resumedChildId, ...info } },
       } });
-      await emitChildMessage({ id: 'new-child-prompt', role: 'user', time: { created: 3 } });
-      await emitChildMessage({ id: 'new-child-reply', role: 'assistant', parentID: 'new-child-prompt', time: { created: 4 } });
-      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'old-child-prompt', finish: 'stop', time: { completed: 5 } });
+      // V1 can replay a user prompt with a new ID during the old run's automatic
+      // compaction, even after accepting a follow-up for this same background job.
+      await emitChildMessage({ id: 'replayed-child-prompt', role: 'user', time: { created: 3 } });
+      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'replayed-child-prompt', time: { created: 4 } });
+      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'replayed-child-prompt', finish: 'stop', time: { completed: 5 } });
       expect(childStates()).toEqual(lost);
-      await emitChildMessage({ id: 'new-child-reply', role: 'assistant', parentID: 'new-child-prompt', finish: 'stop', time: { completed: 6 } });
-      await expect.poll(childStates).toEqual([...lost, { sidechainId: resumedChildId, status: 'completed' }]);
+
+      await sendTask(resumedChildId, 'while-still-busy');
+      await emitChildMessage({ id: 'later-old-child-reply', role: 'assistant', finish: 'stop', time: { completed: 6 } });
+      expect(childStates()).toEqual(lost);
+      await childStatus(resumedChildId, 'idle');
+      await client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.idle', properties: { sessionID: resumedChildId },
+      } });
+      await childStatus(resumedChildId, 'busy');
+      await emitChildMessage({ id: 'observed-child-reply', role: 'assistant', finish: 'stop', time: { completed: 7 } });
+      await childStatus(resumedChildId, 'idle');
+      const settled = [...lost, { sidechainId: resumedChildId, status: 'completed' }];
+      await expect.poll(childStates).toEqual(settled);
+
+      // A retained child can also start again while the transport is disconnected.
+      await reconnect();
+      await childStatus(resumedChildId, 'busy');
+      await emitChildMessage({ id: 'missed-reuse-child-reply', role: 'assistant', finish: 'stop', time: { completed: 8 } });
+      expect(childStates()).toEqual(settled);
       expect(client.sessionStatusList).not.toHaveBeenCalled();
     } finally {
       await runtime.reset();
@@ -12964,6 +13012,10 @@ describe('createOpenCodeServerRuntime', () => {
       expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
         expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
       ]);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toHaveLength(1);
+      await client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'busy' } },
+      } });
       const legacyChildRuns = sentAgentMessagesOfType(session, 'tool-call').filter((call) => (call as { callId?: string }).callId !== 'background-task');
       expect(legacyChildRuns).toEqual([expect.objectContaining({
         name: 'SubAgent', input: expect.objectContaining({ sidechainId: 'ses_child' }),
