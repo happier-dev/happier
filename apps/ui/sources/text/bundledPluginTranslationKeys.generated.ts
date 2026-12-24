@@ -2100,6 +2100,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.retainSharedSecret'
     | 'plugins.database.connect.retireTeamLogin'
     | 'plugins.database.connect.shareWithTeam'
+    | 'plugins.database.connect.sharedWith'
     | 'plugins.database.connect.source'
     | 'plugins.database.connect.sourceFile'
     | 'plugins.database.connect.sourceFileDetail'
@@ -8809,6 +8810,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.retainSharedSecret",
   "plugins.database.connect.retireTeamLogin",
   "plugins.database.connect.shareWithTeam",
+  "plugins.database.connect.sharedWith",
   "plugins.database.connect.source",
   "plugins.database.connect.sourceFile",
   "plugins.database.connect.sourceFileDetail",

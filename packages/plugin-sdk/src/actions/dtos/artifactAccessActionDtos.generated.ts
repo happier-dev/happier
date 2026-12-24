@@ -30,6 +30,7 @@ export type ArtifactAccessActionResultById = {
         owner?: ActionDtoShape_7329bd0273040256;
         canManageGrants?: boolean | undefined;
         canDelete?: boolean | undefined;
+        ownerTeamMember?: true | undefined;
         inheritedAudienceAccess?: 'admin' | 'comment' | 'edit' | 'view' | undefined;
         missingAudience?: ActionDtoShape_117dda1690097b36;
         writtenByOthers?: boolean | undefined;

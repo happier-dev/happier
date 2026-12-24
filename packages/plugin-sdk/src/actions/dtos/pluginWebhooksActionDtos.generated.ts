@@ -205,12 +205,12 @@ export type PluginWebhooksActionResultById = {
         webhookEndpointId: string;
         revision: number;
         contribution: ActionDtoShape_ced0351403049665;
-        targetMaterialization: ActionDtoShape_0de21da4479caadb;
         sourceInstanceId: string;
         routing: 'accountEndpoint' | 'providerInstallation';
         readiness: 'credentialDisclosureLost' | 'providerConfirmationRequired' | 'ready' | 'routeUnavailable' | 'targetUnavailable';
         publicUrl: string;
         createdAt: number;
+        targetMaterialization?: ActionDtoShape_5e4da86f0e94a150;
         routingPolicy?: undefined | ActionDtoShape_024dfc672fa3205d | ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_d20a3ed426d49855 | ActionDtoShape_4c44c8bfa81012bf | ActionDtoShape_e82669fa5f64d7c8 | ActionDtoShape_c76784393061bddf;
         senderPolicyKind?: 'discordSenderAllowListV1' | 'emailSenderAllowListV1' | 'linearActorAllowListV1' | 'slackSenderAllowListV1' | 'telegramSenderAllowListV1' | undefined;
         revokedAt?: number | undefined;

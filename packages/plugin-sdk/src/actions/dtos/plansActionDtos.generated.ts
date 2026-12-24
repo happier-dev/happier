@@ -80,8 +80,8 @@ export type PlansActionInputById = {
         } | {
             kind: 'heartbeat';
             target: {
-                webhookEndpointId: string;
                 graceMs: number;
+                webhookEndpointId?: string | undefined;
             };
             intervalSeconds: number;
             timeoutMs: number;
