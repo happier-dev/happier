@@ -48,6 +48,7 @@ import { useActiveHomeUnavailable } from '@/components/navigation/connectionStat
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { WidgetAddSurface } from '@/components/widgets/add/WidgetAddSurface';
+import { listWidgetMenuIds, useWidgetMenuFocus, WidgetRemovalFocusProvider } from '@/components/widgets/widgetRemovalFocus';
 import { useAccountWidgetAddSections, type AccountWidgetSurfaceLabels } from '@/components/widgets/add/accountWidgetAddSections';
 import { WidgetFrame, type WidgetFramePlacement } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
@@ -322,7 +323,11 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
         title={t(organizing ? 'common.done' : 'entityDragDrop.organize.title')}
         onPress={() => { void chromeCommands.invoke(`${chromeKey}:organize`); }} /> : null;
 
+    const readyItems = ready?.items;
+    const menuOrder = React.useMemo(() => readyItems ? listWidgetMenuIds(readyItems) : null, [readyItems]);
+
     return (
+        <WidgetRemovalFocusProvider order={menuOrder} fallbackRef={addAnchorRef}>
         <View ref={drop.ref} onLayout={drop.onLayout} testID={props.testID} style={styles.area}>
             {props.dashboard ? null : <WidgetAreaHeader
                 title={props.title}
@@ -434,6 +439,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
                 />
             ) : null}
         </View>
+        </WidgetRemovalFocusProvider>
     );
 });
 
@@ -960,6 +966,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     });
 
     const menuSurface = useWidgetMenuSurface({ title, testID: `${testID}.menu` });
+    const menuFocus = useWidgetMenuFocus(instance.id);
     const choices = resolveWidgetSizeChoicesV1(surface.owner.kind, candidate?.sizeDeclaration);
     const sizeLimit = parent ? resolveWidgetGroupChildSizeLimit({ group: parent.group, groupName: describeWidgetGroup(parent.group, props.childTitle),
         surface: surface.owner.kind, sizes: choices.sizes }) : undefined;
@@ -1012,7 +1019,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                     definition: buildWidgetDefinitionActions({ onAbout: definition.about, ...(props.canEdit ? { onAddTo: definition.addTo } : {}) }),
                     surface: [...values.actions, ...(props.canEdit ? bodyActions ?? [] : [])],
                     remove: props.canEdit ? [{ id: 'remove', title: t('common.remove'), icon: 'trash', destructive: true,
-                        onPress: () => { void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
+                        onPress: () => { menuFocus.leaving(); void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
                 });
                 return <View style={styles.header}>
                     {props.canEdit && props.organizing ? grip : null}
@@ -1023,6 +1030,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 compactActionIds={[]}
                 overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
                 overflowTriggerTestID={`${testID}.menuTrigger`}
+                onOverflowTriggerFocusTargetChange={menuFocus.ref}
                 renderOverflowSurface={menuSurface}
                 onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
                 renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}

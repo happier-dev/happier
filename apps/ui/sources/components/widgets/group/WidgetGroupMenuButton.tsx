@@ -5,6 +5,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { t } from '@/text';
 import { useWidgetMenuSurface } from '@/components/widgets/flow/WidgetFlowShell';
 import { WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
+import { useWidgetMenuFocus } from '@/components/widgets/widgetRemovalFocus';
 
 import {
   buildWidgetGroupActions,
@@ -30,6 +31,8 @@ export function WidgetGroupMenuButton(
   }>,
 ) {
   const title = describeWidgetGroup(props.input.group, props.input.childTitle);
+  const { operations } = props.input;
+  const menuFocus = useWidgetMenuFocus(props.input.group.id);
   const menuSurface = useWidgetMenuSurface({
     title, meta: t('widgetFrame.groupWidgetCount', { count: props.input.group.children.length }), testID: props.testID,
   });
@@ -54,7 +57,9 @@ export function WidgetGroupMenuButton(
             `${props.testID}.options`,
           )
         }
-        actions={buildWidgetGroupActions(props.input)}
+        onOverflowTriggerFocusTargetChange={menuFocus.ref}
+        actions={buildWidgetGroupActions({ ...props.input, operations: { ...operations,
+          remove: (groupId) => { menuFocus.leaving(); operations.remove(groupId); } } })}
       />
     </View>
   );

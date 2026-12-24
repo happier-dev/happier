@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { useWidgetMenuFocus } from '@/components/widgets/widgetRemovalFocus';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { t } from '@/text';
 
@@ -75,6 +76,7 @@ export function HubSectionMenu(props: Readonly<{
     const framed = isHomeHubCardSection(section);
     const revealed = useWidgetMenuAlwaysShown() || props.hovered === true;
     const title = homeHubSectionTitle(section);
+    const menuFocus = useWidgetMenuFocus(section.id);
     const surfaceDefault = useWidgetFrameSurfaceDefault('home');
     // Menu events consume rejection; the layout queue retains the failed intent for Customize's Retry.
     // Only sections drawn in the widget frame have a frame to show or hide.
@@ -104,6 +106,7 @@ export function HubSectionMenu(props: Readonly<{
                 // Every entry of a grouped widget's menu shows at once; nothing is cut at the menu's foot.
                 overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
                 overflowTriggerTestID={`home-hub.${section.id}.menuTrigger`}
+                onOverflowTriggerFocusTargetChange={menuFocus.ref}
                 {...(section.kind !== 'widget' ? {
                     overflowTriggerAccessibilityLabel: `${t('settingsOverview.homeSectionOptions')}: ${title}`,
                 } : {})}
@@ -138,7 +141,7 @@ export function HubSectionMenu(props: Readonly<{
                             ? t('settingsOverview.homeRemoveWidget')
                             : t('settingsOverview.homeHideSection'),
                         icon: 'eye-slash' as const,
-                        onPress: () => { void (section.kind === 'widget' ? layout.remove(section.id) : layout.setHidden(section.id, true)).catch(() => {}); },
+                        onPress: () => { menuFocus.leaving(); void (section.kind === 'widget' ? layout.remove(section.id) : layout.setHidden(section.id, true)).catch(() => {}); },
                     }] : [],
         };
     }

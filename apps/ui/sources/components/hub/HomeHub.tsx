@@ -64,6 +64,7 @@ import { HOME_HUB_ATTENTION_SECTION_ID, HOME_HUB_COMPOSER_SECTION_ID, HOME_HUB_S
 import { WidgetMachineAddRecoveryContext } from '@/components/widgets/surface/WidgetMachineNotice';
 import type { HubComposerSuggestionsPresentation } from './composer/HubComposerSection';
 import { HomeJoiningMachineWatch } from './composer/HomeJoiningMachinePlacement';
+import { WidgetRemovalFocusProvider } from '@/components/widgets/widgetRemovalFocus';
 import { HubWidgetSection } from './HubWidgetSection';
 import { HomeBotFaces } from './HomeBotFaces';
 import { readHomeHubCardSizeV1, type HomeHubSection } from './layout/homeHubLayout';
@@ -519,6 +520,10 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         .flatMap(section => section.hidden || section.kind === 'builtin' ? [] : section.kind === 'group' ? section.children : [section])
         .filter(section => !section.hidden && section.widget && section.instance.definition.kind === 'builtin' && isUsageQueryWidget(section.instance.definition.id))
         .map(section => section.instance.id), [layout.sections]);
+    // Reading order of the drawn cards' menus: focus follows it when a card is removed.
+    const menuOrder = React.useMemo(() => layout.hasSnapshot ? layout.sections.filter(section => !section.hidden)
+        .flatMap(section => section.kind === 'group' ? [section.id, ...section.children.map(child => child.id)] : [section.id]) : null, [layout.hasSnapshot, layout.sections]);
+    const customizeRef = React.useRef<View>(null);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
     // The Look chip stands over the art or in the header, as the background decides; its panel outlives that move.
@@ -826,7 +831,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         <View style={styles.headerActions}>
             {!heroActive ? <LookChip target={HOME_LOOK_TARGET} open={lookOpen} onOpenChange={setLookOpen} /> : null}
             {heroActive ? null : briefEntry}
-            {customizeOpen ? null : <HubCustomizeButton onPress={openCustomize} />}
+            {customizeOpen ? null : <View ref={customizeRef} collapsable={false}><HubCustomizeButton onPress={openCustomize} /></View>}
         </View>
     );
     const sections = (
@@ -848,7 +853,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             <SessionSurfaceEntityFeedback kind="home-section" scope={accountScope} address={null} testID="home-hub.widget-move" />
             <SessionSurfaceEntityTargetFeedback drag={homeDrop} testID="home-hub.widget-move" />
             <UsageWidgetBatchProvider enabled={!prepainting && !layout.preview} clauses={usageClauses} queryWidgetIds={usageWidgetIds}>
-                {sectionList}
+                <WidgetRemovalFocusProvider order={menuOrder} fallbackRef={customizeRef}>{sectionList}</WidgetRemovalFocusProvider>
             </UsageWidgetBatchProvider>
             {customizeOpen && widgetDrag && surface ? (
                 <HomeNewRowTarget widgetDrag={widgetDrag} surface={surface} layout={layout} topLevelIds={topLevelIds} sourceItem={movement.sourceItem} />
