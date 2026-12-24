@@ -49,7 +49,9 @@ export async function validatePreparedDeploymentHead(input: Readonly<{
       homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_prepare_pr_home',
         canonicalServerUrl: 'https://prepare-pr-home.test', revision: 1,
         endpoints: [{ kind: 'https', url: 'https://prepare-pr-home.test' }] }) };
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { ...settings.servers, [serverId]: profile } });
+    const savedSettings = { ...settings, servers: { ...settings.servers, [serverId]: profile } };
+    vi.spyOn(persistence, 'readSettings').mockResolvedValue(savedSettings);
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue(savedSettings);
     const previousHome = configuration.happyHomeDir;
     const incumbentServices = new Set(runtime.registry.projectManagedServices.listProjectServices());
     const lifetime = new AbortController();

@@ -1,3 +1,5 @@
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { validatePreparedDeploymentHead } from './prepareDeploymentValidation.composed.testkit';
@@ -75,7 +77,8 @@ import { managedMachineActionEndpointPathV1, ManagedListInputV1Schema, ManagedLi
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -105,6 +108,8 @@ const publicKey = Buffer.from(installationKeys.publicKey).toString('base64');
 type BoundRead = Readonly<{ headers: unknown; method: 'GET' | 'POST'; path: string; body?: unknown; effectActionId: string }>;
 function verifiesPrepareRead(read: BoundRead) {
   const headers = read.headers && typeof read.headers === 'object' ? read.headers : {};
+  // Project rows are the requester's own Account data: read with that person's sign-in, never the signed Action.
+  if (read.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return Reflect.get(headers, 'Authorization') === `Bearer ${token}`;
   return Reflect.get(headers, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER) === 'prepare-proof'
     && Reflect.get(headers, EXTERNAL_ACTION_EFFECT_ACTION_HEADER) === read.effectActionId
     && verifyExternalActionMachineRequestV1({ authorizationToken: 'prepare-proof', effectActionId: read.effectActionId,
@@ -176,6 +181,12 @@ function attachPreparationRpcPeer(socket: Awaited<ReturnType<typeof createReques
   const machineId = machineAdmission.machineId;
   socket.server.on('connection', peer => peer.on('rpc-call', async (packet: unknown, acknowledge: (result: unknown) => void) => {
     try {
+      // The asking Session's own runner, reached through Home, reports what its Agent runs with.
+      if (packet && typeof packet === 'object' && Reflect.get(packet, 'method') === `prepare-caller:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`) {
+        acknowledge({ ok: true, result: { sessionId: 'prepare-caller', turnId: 'prepare-turn', selection: { status: 'applied',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, modelId: null, connectedServices: null } } });
+        return;
+      }
       if (!packet || typeof packet !== 'object' || !('method' in packet) || typeof packet.method !== 'string'
         || !packet.method.startsWith(machineId + ':') || !('params' in packet)) throw new Error('Unexpected preparation RPC');
       // Home is the substituted network boundary. Preserve the request carrier
@@ -306,10 +317,15 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
         content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: emptyConnectedAccountCatalogRecordV1('purposes') }) }) };
     if (String(url).includes('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+    if (new URL(String(url)).pathname === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed',
+      rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } };
+    if (new URL(String(url)).pathname === '/v1/account/entity-rows/acp') return { status: 200, data: { status: 'absent' } };
+    if (new URL(String(url)).pathname === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false,
+      coverage: { status: 'complete', unclassifiedCount: 0 } } };
     if (String(url).includes('/v2/sessions/prepare-caller')) return { status: 200,
       data: { session: { ...createSessionNotificationContextFixture('prepare-caller'),
         ...createSessionRecordFixture({ id: 'prepare-caller', encryptionMode: 'plain', machineId: workspace.machineId,
-          metadata: JSON.stringify({ machineId: workspace.machineId, path: rootPath }), dataEncryptionKey: null }) } } };
+          metadata: JSON.stringify({ machineId: workspace.machineId, path: rootPath, flavor: 'claude' }), dataEncryptionKey: null }) } } };
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'prepare-account' } };
     if (String(url).endsWith('/v2/account/settings')) return { status: 200,
       data: { content: { t: 'plain', v: { actionsSettingsV1: actionsSettings } }, version: 1 } };
@@ -739,7 +755,7 @@ function sessionCallerRegression() {
       defaultSessionId: 'foreign-session', actionRequestId: 'prepare-request', originalActionEnvelope: custody.envelope,
       externalActionTarget: { kind: 'machine', machineId: 'workspace-daemon' }, externalActionExecutionAuthorization: forged,
     });
-    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
     expect(f.dispatched).toEqual([]);
   });
 
@@ -1066,20 +1082,19 @@ describe('Prepare native workspace to normal Session handoff', () => {
   });
 
   it.each([
-    { error: Object.assign(new Error('Private Prepare diagnostic bearer=prepare-secret'),
-      { code: 'project_account_rows_unavailable', response: { status: 503 } }),
-      errorCode: 'project_account_rows_unavailable', errorClass: 'Error', httpStatus: 503 },
-    { error: new TypeError('Private Prepare diagnostic bearer=prepare-secret'),
-      errorCode: 'action_failed', errorClass: 'TypeError', httpStatus: null },
-  ])('retains the original Prepare exception cause through Action settlement ($errorCode)', async ({ error, errorCode, errorClass, httpStatus }) => {
+    { answer: { status: 503, data: { error: 'Private Prepare diagnostic bearer=prepare-secret' } },
+      phase: 'project_rows.read', errorCode: 'project_account_rows_unavailable', errorClass: 'HttpStatusError', httpStatus: 503 },
+    { answer: new TypeError('Private Prepare diagnostic bearer=prepare-secret'),
+      phase: 'deployments.prepare', errorCode: 'action_failed', errorClass: 'TypeError', httpStatus: null },
+  ])('retains the original Prepare exception cause through Action settlement ($errorCode)', async ({ answer, phase, errorCode, errorClass, httpStatus }) => {
     const f = fixture();
     // Home HTTP is the system boundary; keep admitted row reads, Prepare and
     // the public Action result projection real beneath this failed request.
-    f.post.mockRejectedValueOnce(error);
+    if (answer instanceof Error) f.post.mockRejectedValueOnce(answer); else f.post.mockResolvedValueOnce(answer);
     const result = await f.execute();
-    expect(result).toMatchObject({ ok: false, errorCode, failureCause: {
-      phase: 'deployments.prepare', errorClass, httpStatus,
-      errorCode: 'code' in error ? error.code : null,
+    // The answer names what to look at; its cause keeps the Home's own refusal.
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: {
+      phase, errorClass, httpStatus, errorCode: answer instanceof Error ? null : errorCode,
     } });
     expect(JSON.stringify(result)).not.toContain('prepare-secret');
     expect(JSON.stringify(result)).not.toContain('Private Prepare diagnostic');
@@ -1169,7 +1184,8 @@ describe('Prepare native workspace to normal Session handoff', () => {
     const f = fixture();
     f.refuseNativeLaunch(code);
     const result = await f.execute();
-    expect(result).toMatchObject({ ok: false, errorCode: code, error: code,
+    expect(result).toMatchObject({ ok: false, errorCode: code,
+      error: code === 'agent_signed_out' ? expect.stringContaining('Sign in to the Agent') : code,
       details: { type: 'error', code, retryable: false, agentId: 'claude' } });
     if (code === 'agent_signed_out') expect(result).toMatchObject({ details: { launchError: {
       kind: 'launch_error', code, failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
@@ -1234,7 +1250,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
     const accountId = 'prepare-pr-account';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-    const credentials = { token, encryption: null };
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const serverId = 'prepare-pr-home';
     const machineId = 'prepare-pr-machine';
@@ -1278,6 +1294,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       serverHttpBaseUrl: 'https://prepare-pr-home.test',
       machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => nativeRpc.invokeLocal(method, request, options) },
       sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
         prepare: (request, options) => prepareSessionCreationTarget({ request, signal: options?.signal }),
         // Runner launch and Home persistence are external boundaries. The actual
         // creator composes metadata, checks correspondence and admits the input.
@@ -1363,7 +1380,8 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       const restoreActionId = brief.match(/\bdeployments\.backups\.\w+\b/u)?.[0];
       const restoreSpec = listActionSpecsForSurface('agent').find(spec => spec.id === restoreActionId);
       expect(restoreSpec, 'Import handoff must name the admitted public restore Action').toMatchObject({
-        id: 'deployments.backups.restore', safety: 'danger', sideEffectClass: 'write', approvalScope: 'environment',
+        id: 'deployments.backups.restore', safety: 'danger', sideEffectClass: 'write',
+        approvalScope: { subjectKinds: ['environment', 'backup', 'database'] },
       });
     }
 
@@ -1407,7 +1425,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
     const actualSpawn = childProcess.spawn;
     vi.spyOn(childProcess, 'spawn').mockImplementation((command, args, options) => {
       const isGit = /(?:^|[/\\])git(?:\.exe)?$/.test(command);
-      return actualSpawn(command, isGit && isHostGitPush({ bin: 'git', args: [...(args ?? [])] })
+      return actualSpawn(command, isGit && isHostGitPush({ bin: 'git', args: (args ?? []).filter(arg => arg !== '--no-optional-locks') })
         ? ['-c', 'remote.origin.pushurl=' + remote.remotePath, ...(args ?? [])] : isGit && args?.includes('fetch')
           ? ['-c', 'remote.origin.url=' + remote.remotePath, ...args.map(arg => arg === 'https://github.com/prepare/app.git' ? remote.remotePath : arg)] : args, options);
     });
