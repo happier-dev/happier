@@ -55,7 +55,7 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
     } finally { await f.dispose(); }
 });
 
-it('asks once for one wish: the start of a panel, never each design it saves or a proposal waiting for its answer', () => {
+it('asks once for one wish: the start of a panel, never each design it saves', () => {
     const agentAsks = (action: { confirmation?: unknown }, input: unknown) =>
         pluginActionRequiresPresentUserIntent(action as Parameters<typeof pluginActionRequiresPresentUserIntent>[0], 'agent', input, 'account_automation');
     const pressAsks = (action: { confirmation?: unknown }, input: unknown) =>
@@ -63,7 +63,8 @@ it('asks once for one wish: the start of a panel, never each design it saves or 
     expect(agentAsks(designPanelStartAction, { brief: 'A bolder hero' })).toBe(true);
     expect(pressAsks(designPanelStartAction, { brief: 'A bolder hero' })).toBe(false);
     expect(agentAsks(designPanelResultActions[ids.panelSaveVariant], { title: 'Bold', html: '<h1>Bold</h1>' })).toBe(false);
-    expect(agentAsks(designProposalActions[ids.proposalsCreate], { target: { frameId } })).toBe(false);
+    // A proposal opens a Discussion, which asks by itself: this one question names the design and covers it.
+    expect(agentAsks(designProposalActions[ids.proposalsCreate], { target: { frameId } })).toBe(true);
     // The person who sets Ask for an Action is still asked.
     expect(agentAsks({ ...designPanelResultActions[ids.panelSaveVariant], approvalRequiredByActionSettings: true } as never, { title: 'Bold' })).toBe(true);
 });
