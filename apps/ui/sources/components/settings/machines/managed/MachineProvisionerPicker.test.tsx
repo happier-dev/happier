@@ -319,7 +319,7 @@ describe('provisioner picker demand', () => {
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
     const { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostRecordV1Schema } = await import('@happier-dev/protocol/remoteHosts/remoteHostRecordV1');
     const host = RemoteHostRecordV1Schema.parse({ id: 'host-a', name: 'Build host', createdAt: 1, updatedAt: 1, lastUsedAt: null,
-      ssh: { target: 'builder@example.test', authMode: 'agent' } });
+      ssh: { target: 'builder@example.test', authMode: 'password', passwordSecretRef: 'happier:shared-secret:v1:host-password' } });
     harness.answer(serverId, `GET ${REMOTE_HOST_ROWS_ROUTE_V1}`, {
       body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [host] } } },
     });
@@ -514,7 +514,7 @@ describe('provisioner picker demand', () => {
       [createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now() })]);
     const { useAttachableRemoteWorkspaces } = await import('./useAttachableRemoteWorkspaces');
     const hook = await renderHook((bindingId: string | undefined) => useAttachableRemoteWorkspaces({
-      serverId, open: true, remoteHostId: 'host-a', bindingId }), { initialProps: undefined });
+      serverId, open: true, remoteHost: { id: 'host-a', name: 'Build host' }, bindingId }), { initialProps: undefined });
     try {
       await waitForHomeGovernance(() => expect(hook.getCurrent(), JSON.stringify(hook.getCurrent())).toMatchObject({ kind: 'choose_account', accounts: [{}] }));
       const state = hook.getCurrent();

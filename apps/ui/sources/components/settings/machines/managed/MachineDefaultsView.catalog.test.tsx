@@ -166,7 +166,8 @@ describe('Machine Defaults declarations and controller-local availability', () =
             }
         });
         if (operation === 'retention') {
-            const field = screen.findAll(node => node.props?.itemTrigger?.title === 'When unused')[0];
+            const { t } = await import('@/text');
+            const field = screen.findAll(node => node.props?.itemTrigger?.title === t('managedRetention.whenUnused'))[0];
             expect(field).toBeTruthy();
             await act(async () => field!.props.onSelect('unused:stop:1800000'));
         }
