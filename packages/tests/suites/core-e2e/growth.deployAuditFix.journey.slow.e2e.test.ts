@@ -118,7 +118,7 @@ it('audits each deploy of an added site, hands the fault to an agent and reopens
   expect(noindex).toMatchObject({ severity: 'Critical', pages: [baseUrl] });
 
   // "Fix with agent" opens a Session in the site's project with this prompt; that Agent reads the same audit.
-  const { prompt } = fixIssueIntent({ name: site.displayName }, noindex!);
+  const { prompt } = fixIssueIntent({ id: site.id, name: site.displayName }, noindex!);
   const session = await fixture.assertKnownGoodSessionControl(actor, machine, { prompt, permissionMode: 'default' });
   const read = await fixture.executeSessionMcpAction(actor, { sessionId: session.sessionId, logPath: agent.logPath },
     'action.invoke', { action: { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit }, input: { siteId: site.id } });
