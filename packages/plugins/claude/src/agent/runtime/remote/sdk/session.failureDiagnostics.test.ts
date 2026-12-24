@@ -97,6 +97,9 @@ describe('Claude SDK turn failure diagnostics', () => {
             const sending = native.send({ inputIds: ['input'], input: { text: 'continue' },
                 delivery: { kind: 'newTurn', turnId: 'resumed-turn' } });
             await vi.waitFor(() => expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toContain(providerSessionId));
+            // Claude Code 2.1.358 sends this result first and exits after it.
+            await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0,
+                session_id: providerSessionId, errors: [`No conversation found with session ID: ${providerSessionId}`] });
             await exec.exitWith({ exitCode: 1, signal: null,
                 stderr: `No conversation found with session ID: ${providerSessionId}\n` });
 

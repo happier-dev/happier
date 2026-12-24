@@ -333,9 +333,16 @@ export function createClaudeSdkNoResultError(
     return new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
 }
 
+const MISSING_CONVERSATION = /^No conversation found with session ID:/mu;
+
+function isMissingConversationResult(message: SDKMessage): boolean {
+    return message.type === 'result' && message.is_error === true && Array.isArray(message.errors)
+        && message.errors.some(error => typeof error === 'string' && MISSING_CONVERSATION.test(error));
+}
+
 function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boolean, resuming: boolean): Error | null {
     if (resuming && result.exitCode === 1 && !result.signal
-        && /^No conversation found with session ID:/mu.test(result.stderr)) {
+        && MISSING_CONVERSATION.test(result.stderr)) {
         return new PluginError({ code: CLAUDE_RESUME_STATE_MISSING_CODE, retryable: false,
             message: 'Claude could not find the native conversation to resume.' });
     }
@@ -858,6 +865,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
         if (!isSdkMessage(record)) return;
         if (record.type === 'system' && record.subtype === 'init') this.receivedSessionInit = true;
+        // Claude exits right after this result; the exit reports the missing conversation with its own code.
+        if (this.config.options?.resume && !this.receivedSessionInit && isMissingConversationResult(record)) return;
         this.promptSettlement.observeMessage(record);
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.

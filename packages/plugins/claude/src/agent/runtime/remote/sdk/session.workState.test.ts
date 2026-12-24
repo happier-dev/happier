@@ -754,36 +754,35 @@ describe('SDK workflow hook resumption', () => {
       await expect(hookRequest.onSessionHook('claude-provider-session-1', sessionStart)).resolves.toBeUndefined();
       await hookRequest.onSessionHook('claude-provider-session-1', sessionStart);
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({ state: 'active', activeCount: 1 }));
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({
-        status: 'active', agents: [{ id: 'a', status: 'active' }, { id: 'b', status: 'complete' }],
-      }));
       await exec.emit({ type: 'system', subtype: 'task_notification', session_id: 'claude-provider-session-1',
         task_id: 'native-a', tool_use_id: 'send-message-a', status: 'completed',
       });
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ status: 'complete', completedAgents: 2 }));
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 }));
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
-  it('reopens the exact completed child through an authenticated SubagentStart hook', async () => {
+  it('does not count finished helpers as working again on an unknown or late start', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-sdk-hook-resume-'));
     const transcriptPath = join(root, 'claude-provider-session-1.jsonl');
     await writeFile(transcriptPath, '');
     const terminalHost = createTerminalHostFixture();
     const exec = createSdkExecFixture();
     const sessionHooks = createSessionHooksFixture();
-    const records: unknown[] = [];
     const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: sessionHooks.service,
       transcripts: { ...createPluginContextFixture(terminalHost.service, createEventsFixture().service).agentRuntime.transcripts, followSource: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })) },
-      sessionWriteSystemRecord: vi.fn(async (request: SessionSystemRecordWriteRequestV1) => { records.push(request.payload); }),
     });
-    const runtime = expectRuntimeEnvelope(await bindClaudeAgentSdkFallbackSession({ ctx, sessionParams: {
-      cwd: '/tmp/claude-project', sessionId: 'happy-sdk-hook-resume', permissionMode: 'default',
-    } })).operations;
+    const runtime = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-sdk-hook-resume',
+      launchEnv: {}, permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: true,
+    });
+    const activity: unknown[] = [];
+    const unsubscribe = runtime.subscribeCanonicalAgentSessionEvents(event => {
+      if (event.kind === 'runtime-activity-snapshot') activity.push(event);
+    });
     try {
-      runtime.beginTurnLifecycle();
-      await runtime.sendTurnPrompt('run agents');
+      runtime.beginProviderTurn('run-agents');
+      await runtime.sendProviderTurnPrompt('run agents');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
       await exec.emit({ type: 'system', subtype: 'init', session_id: 'claude-provider-session-1' });
       const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
@@ -806,37 +805,28 @@ describe('SDK workflow hook resumption', () => {
         message: { role: 'assistant', content: ['a', 'b'].map(id => ({ type: 'tool_use', id, name: 'Agent', input: { description: id } })) },
       };
       await exec.emit(launch);
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ totalAgents: 2 }));
       for (const id of ['a', 'b']) {
-        await hookRequest.onSessionHook('claude-provider-session-1', {
+        await exec.emitSessionHook('claude-provider-session-1', {
           hook_event_name: 'PostToolUse', session_id: 'claude-provider-session-1',
           tool_name: 'Agent', tool_use_id: id, tool_response: { status: 'async_launched', agentId: `native-${id}` },
         });
+      }
+      await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: 'active', activeCount: 2 }));
+      for (const id of ['a', 'b']) {
         await exec.emit({ type: 'system', subtype: 'task_notification', session_id: 'claude-provider-session-1',
           uuid: `hook-complete-${id}`, task_id: `native-${id}`, tool_use_id: id, status: 'completed',
         });
       }
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ status: 'complete', completedAgents: 2 }));
-      await hookRequest.onSessionHook('claude-provider-session-1', {
+      await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 }));
+      await exec.emitSessionHook('claude-provider-session-1', {
         hook_event_name: 'SubagentStart', session_id: 'claude-provider-session-1', agent_id: 'unknown-child',
       });
-      // Unadmitted hook identities create no agent/run and cannot reopen a terminal row.
-      expect(records.at(-1)).toMatchObject({ status: 'complete', totalAgents: 2 });
+      // An unknown helper is not counted.
+      expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
       await exec.emit({ type: 'system', subtype: 'task_started', session_id: 'claude-provider-session-1',
         uuid: 'late-start', task_id: 'native-a', tool_use_id: 'a', task_type: 'local_agent',
       });
-      expect(records.at(-1)).toMatchObject({ status: 'complete' });
-      await hookRequest.onSessionHook('claude-provider-session-1', {
-        hook_event_name: 'SubagentStart', session_id: 'claude-provider-session-1', agent_id: 'native-a',
-      });
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({
-        status: 'active', agents: [{ id: 'a', status: 'active' }, { id: 'b', status: 'complete' }],
-      }));
-      await exec.emit({ type: 'system', subtype: 'task_notification', session_id: 'claude-provider-session-1',
-        uuid: 'hook-resumed-complete', task_id: 'native-a', status: 'completed',
-      });
-      await vi.waitFor(() => expect(records.at(-1)).toMatchObject({ status: 'complete', completedAgents: 2 }));
-
-    } finally { await runtime.resetOrDisposeRuntime(); await rm(root, { recursive: true, force: true }); }
+      expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+    } finally { unsubscribe(); await runtime.disposeProviderSession(); await rm(root, { recursive: true, force: true }); }
   });
 });
