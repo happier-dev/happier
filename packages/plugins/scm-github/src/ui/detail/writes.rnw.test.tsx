@@ -1299,9 +1299,9 @@ describe('the mounted GitHub write controls', () => {
       await actionHost(detail).press('Publish 1 comment');
     });
     await expect(detail.getByText(
-      '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published. Reload this entry before deciding whether to try again.',
+      '1 comment is on GitHub. Unconfirmed comments: 1. Reload this entry before deciding whether to try again.',
     )).resolves.toMatchObject({
-      content: '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published. Reload this entry before deciding whether to try again.',
+      content: '1 comment is on GitHub. Unconfirmed comments: 1. Reload this entry before deciding whether to try again.',
     });
     await expect(detail.getByText('Publication outcome unknown')).resolves.toBeDefined();
   });
@@ -1375,7 +1375,7 @@ describe('the mounted GitHub write controls', () => {
       content: 'Review partially published',
     });
     await expect(detail.getByText(
-      '0/1 review comments published; 0 unconfirmed; 1 not published. Verdict not published. Ask another account to review.',
+      'Comments not published: 1. Verdict not published. Ask another account to review.',
     )).resolves.toBeDefined();
     await expect(detail.queryByText('Publication outcome unknown')).resolves.toBeUndefined();
   });

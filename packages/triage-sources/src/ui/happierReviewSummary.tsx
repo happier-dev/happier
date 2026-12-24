@@ -14,7 +14,12 @@ import {
   type HappierReviewSummaryHandle,
 } from '@happier-dev/plugin-ui/components';
 import { useTriagePageRefresh } from './activityAgent.js';
-import { useTriageDetailReviewAnyway, useTriageReviewPublicationOpenerV1 } from './detailPanelNavigation.js';
+import {
+  useTriageDetailReviewAnyway,
+  useTriageReviewPublicationOpenerV1,
+  useTriageReviewPublicationReportV1,
+} from './detailPanelNavigation.js';
+import { ReviewPublicationOutcome } from './reviewPublicationResult.js';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 type TriageReviewSkipSummaryV1 = NonNullable<TriageDetailSurfaceInputV1['reviewSkip']>;
@@ -56,13 +61,22 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }
   useTriagePageRefresh(refresh);
   const text = usePluginTranslation();
   const openPublish = useTriageReviewPublicationOpenerV1(publish?.panel ?? '');
-  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{
+  const published = useTriageReviewPublicationReportV1();
+  const card = <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{
     roundOrdinal,
     ...(observedHead === undefined ? {} : { observedHead }),
     ...(publish === undefined || openPublish === undefined ? {} : { publish: {
       title: text('plugins.triage.publication.publishTo', 'Publish to {forge}…', { forge: publish.forgeName }), onPress: openPublish,
     } }),
   }} />;
+  return (
+    <Stack gap="small">
+      {card}
+      {published === undefined ? null : (
+        <ReviewPublicationOutcome reading={published.answer} requestedVerdict={published.requestedVerdict} forgeName={published.forgeName} />
+      )}
+    </Stack>
+  );
 }
 
 /**

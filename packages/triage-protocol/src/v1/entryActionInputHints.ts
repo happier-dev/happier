@@ -1,3 +1,5 @@
+import type { ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
+
 const entryDetail = 'happier.triage/actions/entries/read-detail-v1';
 const reobserve = 'happier.triage/actions/entries/reobserve-v1';
 
@@ -34,6 +36,17 @@ export const triageReviewPublicationPlanInputDescriptionV1 =
     + 'Use reviews.list to identify the review and reviews.comments.list or reviews.comments.get for the selected proposals. '
     + 'Each entry uses the proposal id as happierCommentId and serverRevision as expectedServerRevision, with its anchor, snapshot and publication body. '
     + 'Set the verdict to the requested review decision.';
+
+/** The verdict a person confirms before publishing a Review, in the words of the Publish step's own choices. */
+export const triageReviewPublicationVerdictConfirmationFieldV1 = {
+    path: 'publicationPlan.verdict.kind',
+    title: 'Verdict',
+    valueLabels: {
+        comment: { key: 'plugins.triage.publication.verdict.comment', fallback: 'Comment' },
+        approve: { key: 'plugins.triage.publication.verdict.approve', fallback: 'Approve' },
+        requestChanges: { key: 'plugins.triage.publication.verdict.requestChanges', fallback: 'Request changes' },
+    } satisfies Record<ReviewCommentPublicationVerdictV1['kind'], unknown>,
+};
 
 /** The public read-to-write handoff for Actions that target a configured source entry. */
 export function triageEntryActionInputHintsV1(locator: keyof typeof locatorFields, ...fields: FieldHint[]) {

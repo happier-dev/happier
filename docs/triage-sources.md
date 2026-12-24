@@ -1997,8 +1997,11 @@ result beside the publish entry.
 The Triage frame keeps whether the step is open (`publication` in the panel
 navigation), so the Review card on Overview opens it with "Publish to …" in
 whichever panel the forge keeps the form. The card offers it for a finished
-Review of the observed head while the forge offers publishing; it says nothing
-about earlier publications, because the page holds no such fact.
+Review of the observed head while the forge offers publishing. A step opened
+from the card ends back on Overview, after Cancel and after a complete success;
+the frame keeps that success (`publication.published`) until the step opens
+again, and the card says it. The card says nothing about publications made
+before this page was open, because the page holds no such fact.
 
 When GitHub declines an approval or request for changes on the reviewer's own
 pull request, publication reports `github_review_own_pull_request`. The reviewer

@@ -1037,6 +1037,8 @@ function TriageDetailHeaderActions(props: Readonly<{ header: TriageDetailHeaderV
   );
 }
 
+type PublicationReport = NonNullable<TriageDetailPanelNavigationV1['publication']>['published'];
+
 export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactElement {
   const context = useSurfaceContext();
   const hostApi = usePluginHostApi();
@@ -1074,19 +1076,25 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     candidate.outcome.kind === 'unresolved' ? [candidate.outcome.failure] : []
   ))[0] : undefined;
   const primaryWriteKey = selected === null ? null : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
-  const [sourceChanges, setSourceChanges] = React.useState({ key: primaryWriteKey, open: false, publishing: false });
+  const [sourceChanges, setSourceChanges] = React.useState<Readonly<{
+    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean; published?: PublicationReport;
+  }>>({ key: primaryWriteKey, open: false, publishing: false });
   if (sourceChanges.key !== primaryWriteKey) setSourceChanges({ key: primaryWriteKey, open: false, publishing: false });
   const sourceChangesOpen = sourceChanges.key === primaryWriteKey && sourceChanges.open;
   const actionsNavigation = React.useMemo<TriageDetailActionsNavigationV1>(() => ({
     open: () => { setSourceChanges(current => ({ ...current, key: primaryWriteKey, open: true })); },
-    close: () => { setSourceChanges({ key: primaryWriteKey, open: false, publishing: false }); },
+    close: () => { setSourceChanges(({ published }) => ({ key: primaryWriteKey, open: false, publishing: false, published })); },
   }), [primaryWriteKey]);
-  // The Review card on Overview opens the Publish step that another panel holds, so the frame keeps it.
+  // The Review card on Overview opens the Publish step that another panel holds and shows what it published,
+  // so the frame keeps both.
   const publishing = sourceChanges.key === primaryWriteKey && sourceChanges.publishing;
-  const publication = React.useMemo(() => ({
-    open: publishing,
-    onOpenChange: (next: boolean) => { setSourceChanges(current => ({ ...current, key: primaryWriteKey, publishing: next })); },
-  }), [primaryWriteKey, publishing]);
+  const { fromOverview, published } = sourceChanges;
+  const publication = React.useMemo<NonNullable<TriageDetailPanelNavigationV1['publication']>>(() => ({
+    open: publishing, fromOverview, published,
+    onOpenChange: (next, change) => {
+      setSourceChanges(({ open }) => ({ key: primaryWriteKey, open, publishing: next, ...change }));
+    },
+  }), [fromOverview, primaryWriteKey, published, publishing]);
   const actionsPanelNavigation = React.useMemo<TriageDetailPanelNavigationV1>(() => ({
     panels: ['overview'], select: actionsNavigation.close, publication,
   }), [actionsNavigation, publication]);

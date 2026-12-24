@@ -316,15 +316,13 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       ...FIXTURE.detailInput,
       linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
     } as unknown as JsonValue, {
-      'plugins.triage.publication.result.counts': '{published}/{total} publié · {uncertain} incertain · {failed} non publié · {verdict}',
-      'plugins.triage.publication.result.verdict.notRequested': 'aucun verdict',
+      'plugins.triage.publication.result.commentsOne': '1 commentaire est sur {forge}.',
     });
 
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await act(async () => detail.controls.press('Publish comment'));
 
-    await expect(detail.queryByText('1/1 publié · 0 incertain · 0 non publié · aucun verdict')).resolves.toBeDefined();
-    await expect(detail.queryByText('No verdict requested')).resolves.toBeUndefined();
+    await expect(detail.queryByText('1 commentaire est sur Bitbucket.')).resolves.toBeDefined();
   });
 
   it('hands an applied write to the target-owned re-observation seam', async () => {

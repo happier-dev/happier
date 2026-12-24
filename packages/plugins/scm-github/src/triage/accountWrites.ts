@@ -1,7 +1,7 @@
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ScmFileViewedSetResultV1 } from '@happier-dev/plugin-sdk/scm';
 import type { GithubTriageInvocationContext } from './invocation.js';
-import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1,
+import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1,
   TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
@@ -1022,7 +1022,7 @@ const triageReviewConversationRoles = defineGithubAccountHttpActions({
           ...githubEntryReviewFields,
           { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
           { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'publicationPlan.verdict.kind', title: 'Verdict' },
+          triageReviewPublicationVerdictConfirmationFieldV1,
           { path: 'publicationPlan.verdict.body', title: 'Review summary' },
         ],
       },

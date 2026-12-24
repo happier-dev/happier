@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { TriageEntryRefV1, TriagePagedPanelStateV1 } from '@happier-dev/triage-protocol/v1';
 
 import { resolveTriageCrossCopyContext } from './crossCopyContext.js';
+import type { TriageReviewPublicationReportV1 } from './reviewPublicationResult.js';
 
 export type TriageDetailFixPullRequestNavigationV1 = Readonly<{
   entryRef: TriageEntryRefV1;
@@ -54,7 +55,14 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
    */
   reviewAnyway?: () => void;
   /** The entry's one Publish step: any of its panels can open it, the panel that holds the form shows it. */
-  publication?: Readonly<{ open: boolean; onOpenChange(open: boolean): void }>;
+  publication?: Readonly<{
+    open: boolean;
+    /** The step was opened from the Overview's Review card, so ending it returns there. */
+    fromOverview?: boolean;
+    /** What the last publication from that card put on the service, until the step opens again. */
+    published?: TriageReviewPublicationReportV1;
+    onOpenChange(open: boolean, change?: Readonly<{ fromOverview?: boolean; published?: TriageReviewPublicationReportV1 }>): void;
+  }>;
 }>;
 
 /** A complete file walk supplies the badge without another provider request. */
@@ -104,11 +112,28 @@ export function TriageDetailPanelNavigationProvider(props: Readonly<{
   );
 }
 
-/** Whether the Publish step is open. The frame keeps it across panels; a standalone page keeps its own. */
-export function useTriageReviewPublicationOpenV1(): readonly [open: boolean, onOpenChange: (open: boolean) => void] {
-  const shared = React.useContext(TriageDetailPanelNavigationContext)?.publication;
+/** Opens or ends the Publish step; a finished publication ends it with its report. */
+export type TriageReviewPublicationOpenChangeV1 = (open: boolean, published?: TriageReviewPublicationReportV1) => void;
+
+/**
+ * Whether the Publish step is open. The frame keeps it across panels; a standalone page keeps its own. A step the
+ * person opened from the Overview's Review card ends back on the Overview, which then says what was published.
+ */
+export function useTriageReviewPublicationOpenV1(): readonly [open: boolean, onOpenChange: TriageReviewPublicationOpenChangeV1] {
+  const navigation = React.useContext(TriageDetailPanelNavigationContext);
+  const shared = navigation?.publication;
   const [open, setOpen] = React.useState(false);
-  return shared === undefined ? [open, setOpen] : [shared.open, shared.onOpenChange];
+  if (shared === undefined) return [open, (next) => { setOpen(next); }];
+  return [shared.open, (next, published) => {
+    const returns = !next && shared.fromOverview === true;
+    shared.onOpenChange(next, returns && published !== undefined ? { published } : undefined);
+    if (returns) navigation?.select('overview');
+  }];
+}
+
+/** The last publication made from the Overview's Review card, for that card to say. */
+export function useTriageReviewPublicationReportV1(): TriageReviewPublicationReportV1 | undefined {
+  return React.useContext(TriageDetailPanelNavigationContext)?.publication?.published;
 }
 
 /** Goes to the panel that holds the Publish step with the step open, or `undefined` when the frame cannot. */
@@ -117,7 +142,7 @@ export function useTriageReviewPublicationOpenerV1(panel: string): (() => void) 
   const openPanel = useTriageDetailPanelOpener(panel);
   return publication === undefined || openPanel === undefined ? undefined : () => {
     openPanel();
-    publication.onOpenChange(true);
+    publication.onOpenChange(true, { fromOverview: true });
   };
 }
 

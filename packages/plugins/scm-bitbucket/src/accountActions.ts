@@ -1,4 +1,4 @@
-import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, TriageSourcesContributionProtocolV1, TriageSourceConnectedAccountInputsV1 } from '@happier-dev/triage-protocol/v1';
+import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1, TriageSourcesContributionProtocolV1, TriageSourceConnectedAccountInputsV1 } from '@happier-dev/triage-protocol/v1';
 import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE } from './triage/source/descriptor.js';
 import { resolveBitbucketTriageResource } from './triage/source/resourceLinks.js';
 import { BITBUCKET_TRIAGE_ACTION_IDS, getBitbucketSourceEntryAction, listBitbucketInstancesAction, scanBitbucketSourceAction } from './triage/source/actions.js';
@@ -313,7 +313,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
           ...bitbucketEntryReviewFields,
           { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
           { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'publicationPlan.verdict.kind', title: 'Verdict' },
+          triageReviewPublicationVerdictConfirmationFieldV1,
           { path: 'publicationPlan.verdict.body', title: 'Review summary' },
         ],
       },

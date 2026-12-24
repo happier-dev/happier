@@ -8,15 +8,13 @@ import { Item } from './List.js';
 import { usePluginTranslation, type PluginTranslate } from './PluginUiProvider.js';
 import { Card } from './Surface.js';
 
-const KEY = 'happier.plugin-ui.reviewPublication';
-
 function severityLabel(text: PluginTranslate, proposal: ReviewCommentProposalWithBodyV1): string | null {
   const severity = proposal.finding?.severity;
   if (severity === undefined) return null;
   switch (reviewFindingSeverityGroup(severity)) {
-    case 'blockers': return text(`${KEY}.severity.blocker`, 'Blocker');
-    case 'nits': return text(`${KEY}.severity.nit`, 'Nit');
-    case 'shouldFix': return text(`${KEY}.severity.shouldFix`, 'Should fix');
+    case 'blockers': return text('happier.plugin-ui.reviewPublication.severity.blocker', 'Blocker');
+    case 'nits': return text('happier.plugin-ui.reviewPublication.severity.nit', 'Nit');
+    case 'shouldFix': return text('happier.plugin-ui.reviewPublication.severity.shouldFix', 'Should fix');
   }
 }
 
@@ -46,7 +44,7 @@ const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: R
   const facts = [
     severityLabel(text, props.proposal),
     locationLabel(props.proposal),
-    props.posted ? text(`${KEY}.inlineComment`, 'inline comment') : text(`${KEY}.notPosted`, 'not posted'),
+    props.posted ? text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
   ];
   return <Item
     testID={`review-publication-finding-${props.proposal.id}`}
@@ -84,8 +82,8 @@ export const ReviewPublicationFindings = memo(function ReviewPublicationFindings
   if (props.proposals.length === 0) return null;
   const selected = new Set(props.selectedIds);
   return <Field
-    label={text(`${KEY}.findings`, 'Findings')}
-    description={text(`${KEY}.findingsCount`, '{selected} of {total} · ignored ones are never posted', {
+    label={text('happier.plugin-ui.reviewPublication.findings', 'Findings')}
+    description={text('happier.plugin-ui.reviewPublication.findingsCount', '{selected} of {total} · ignored ones are never posted', {
       selected: props.selectedIds.length, total: props.proposals.length,
     })}
   >

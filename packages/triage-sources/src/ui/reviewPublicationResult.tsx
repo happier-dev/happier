@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { ReviewCommentPublicationResultV1 } from '@happier-dev/plugin-sdk/reviews';
+import type { ReviewCommentPublicationResultV1, ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
@@ -117,29 +117,46 @@ function rejectionTitle(reason: string, forge: string, text: PluginTranslate): s
   }
 }
 
-function settledDescription(publication: ReviewCommentPublicationResultV1, text: PluginTranslate): string {
+type VerdictKind = ReviewCommentPublicationVerdictV1['kind'];
+
+/** What is on the service now, then only what is unclear or missing. */
+function settledSentences(
+  publication: ReviewCommentPublicationResultV1,
+  requestedVerdict: VerdictKind | undefined,
+  forge: string,
+  text: PluginTranslate,
+): readonly string[] {
   const count = (kind: string) => publication.entries.filter((entry) => entry.outcome.kind === kind).length;
-  const total = publication.entries.length;
   const published = count('published');
   const uncertain = count('uncertain');
-  const verdictKind = verdictOutcomeOf(publication)?.kind;
-  const verdict = verdictKind === undefined ? text(`${KEY}.result.verdict.notRequested`, 'No verdict requested')
-    : verdictKind === 'published' ? text(`${KEY}.result.verdict.published`, 'Verdict published')
-      : verdictKind === 'uncertain' ? text(`${KEY}.result.verdict.uncertain`, 'Verdict unconfirmed')
-        : text(`${KEY}.result.verdict.failed`, 'Verdict not published');
-  return total === 0 ? verdict : text(
-    `${KEY}.result.counts`,
-    '{published}/{total} review comments published; {uncertain} unconfirmed; {failed} not published. {verdict}.',
-    { published, total, uncertain, failed: total - published - uncertain, verdict },
-  );
+  const failed = publication.entries.length - published - uncertain;
+  const verdict = verdictOutcomeOf(publication)?.kind;
+  const verdictSentence = verdict === 'published'
+    ? requestedVerdict === 'approve' ? text(`${KEY}.result.verdict.approved`, 'Approved.')
+      : requestedVerdict === 'requestChanges' ? text(`${KEY}.result.verdict.changesRequested`, 'Changes requested.')
+        // A plain review has no answer to name; its summary is worth a word when no comment says it arrived.
+        : published === 0 ? text(`${KEY}.result.summaryPublished`, 'The review summary was published.') : ''
+    : verdict === 'uncertain' ? text(`${KEY}.result.verdict.uncertain`, 'Verdict unconfirmed.')
+      : verdict === 'failed' ? text(`${KEY}.result.verdict.failed`, 'Verdict not published.') : '';
+  return [
+    published === 0 ? '' : published === 1 ? text(`${KEY}.result.commentsOne`, '1 comment is on {forge}.', { forge })
+      : text(`${KEY}.result.commentsMany`, '{count} comments are on {forge}.', { count: published, forge }),
+    uncertain === 0 ? '' : text(`${KEY}.result.unconfirmed`, 'Unconfirmed comments: {count}.', { count: uncertain }),
+    failed === 0 ? '' : text(`${KEY}.result.failed`, 'Comments not published: {count}.', { count: failed }),
+    verdictSentence,
+  ];
 }
 
-function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Readonly<{
+export function ReviewPublicationOutcome({ reading, requestedVerdict, forgeName, describeFailure }: Readonly<{
   reading: ReviewPublicationReading;
+  /** The verdict this press sent, which the service's answer does not repeat. */
+  requestedVerdict?: VerdictKind;
   forgeName: string;
-  describeFailure: (failure: TriageSourceFailureV1) => string;
+  /** The service's own wording for its failures; the shared source wording otherwise. */
+  describeFailure?: (failure: TriageSourceFailureV1) => string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const failureText = describeFailure ?? ((failure: TriageSourceFailureV1) => describeTriageSourceFailureV1(failure, '', text));
   const reload = text(`${KEY}.reload`, 'Reload this entry before deciding whether to try again.');
   switch (reading.kind) {
     case 'none': return null;
@@ -153,7 +170,7 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
       description={reload} />;
     case 'rejected': return <Banner tone="warning" title={reading.title ?? rejectionTitle(reading.reason, forgeName, text)}
       {...(reading.description !== undefined ? { description: reading.description }
-        : reading.failure !== undefined ? { description: describeFailure(reading.failure) } : {})} />;
+        : reading.failure !== undefined ? { description: failureText(reading.failure) } : {})} />;
     case 'settled': {
       if (reading.unrecorded !== undefined) return <Banner tone="warning" {...reading.unrecorded} />;
       const { publication, failure, note } = reading;
@@ -165,10 +182,10 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
           : mustReload ? text(`${KEY}.result.unknown`, 'Publication outcome unknown')
             : text(`${KEY}.result.partial`, 'Review partially published')}
         description={[
-          settledDescription(publication, text),
+          ...settledSentences(publication, requestedVerdict, forgeName, text),
           summaryLandedWithoutVerdict(publication) ? text(`${KEY}.result.summaryPublished`, 'The review summary was published.') : '',
           note ?? '',
-          failure === undefined ? '' : describeFailure(failure),
+          failure === undefined ? '' : failureText(failure),
           mustReload ? reload : '',
         ].filter(Boolean).join(' ')}
       />;
@@ -176,14 +193,27 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
   }
 }
 
+/** A finished publication, kept by the frame so the place the person returns to can say it. */
+export type TriageReviewPublicationReportV1 = Readonly<{
+  forgeName: string;
+  answer: Extract<TriageReviewPublicationAnswerV1, { kind: 'settled' }>;
+  requestedVerdict?: VerdictKind;
+}>;
+
 /** What a press put on the service, so its place stops offering it. `complete` when nothing it asked for is left. */
-export type TriageReviewPublishedV1 = Readonly<{ commentIds: readonly string[]; verdict: boolean; complete: boolean }>;
+export type TriageReviewPublishedV1 = Readonly<{
+  commentIds: readonly string[];
+  verdict: boolean;
+  complete: boolean;
+  report: TriageReviewPublicationReportV1;
+}>;
 
 export type TriageReviewPublicationActionV1 = Readonly<{
   mustReload: boolean;
   controllerFor: (
     prepareInput: () => JsonValue | null,
     onSettled?: (execution: PluginActionExecution<unknown>) => void,
+    requestedVerdict?: VerdictKind,
   ) => PluginUiActionControlController;
   outcome: React.ReactElement;
 }>;
@@ -202,18 +232,20 @@ export function useTriageReviewPublicationActionV1({ forgeName, readAnswer, desc
   const text = usePluginTranslation();
   const completePostMutation = useTriagePostMutationCompletion();
   const [execution, setExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+  const requested = React.useRef<VerdictKind | undefined>(undefined);
   const inFlight = React.useRef(false);
   const read = (value: PluginActionExecution<unknown>) => readTriageReviewPublication(value, (result) => readAnswer(result, text));
   const reading = read(execution);
   const { mustReload } = triageReviewPublicationEffect(reading);
   return {
     mustReload,
-    controllerFor: (prepareInput, onSettled) => ({
+    controllerFor: (prepareInput, onSettled, requestedVerdict) => ({
       prepare() {
         if (inFlight.current || mustReload) return null;
         const input = prepareInput();
         if (input === null) return null;
         inFlight.current = true;
+        requested.current = requestedVerdict;
         setExecution({ status: 'pending' });
         return { input };
       },
@@ -227,12 +259,13 @@ export function useTriageReviewPublicationActionV1({ forgeName, readAnswer, desc
           commentIds: answer.publication.entries.flatMap((entry) => entry.outcome.kind === 'published' ? [entry.happierCommentId] : []),
           verdict: verdictOutcomeOf(answer.publication)?.kind === 'published',
           complete: publishedCompletely(answer),
+          report: { forgeName, answer, requestedVerdict: requested.current },
         });
         void completeTriagePostMutationIfNeeded(completePostMutation, settled,
           (value) => triageReviewPublicationEffect(read(value)).mayHaveChanged);
       },
     }),
-    outcome: <ReviewPublicationOutcome reading={reading} forgeName={forgeName}
-      describeFailure={describeFailure ?? ((failure) => describeTriageSourceFailureV1(failure, '', text))} />,
+    outcome: <ReviewPublicationOutcome reading={reading} requestedVerdict={requested.current} forgeName={forgeName}
+      describeFailure={describeFailure} />,
   };
 }

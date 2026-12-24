@@ -1,5 +1,5 @@
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
-import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1 } from '@happier-dev/triage-protocol/v1';
+import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
 import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 /**
@@ -837,7 +837,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           ...gitlabEntryReviewFields,
           { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
           { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'publicationPlan.verdict.kind', title: 'Verdict' },
+          triageReviewPublicationVerdictConfirmationFieldV1,
           { path: 'publicationPlan.verdict.body', title: 'Review summary' },
           { path: 'acknowledgedPreexistingDraftIds', title: 'Acknowledged drafts' },
         ],

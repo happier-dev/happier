@@ -1,4 +1,4 @@
-import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, TriageSourcesContributionProtocolV1, TriageSourceConnectedAccountInputsV1 } from '@happier-dev/triage-protocol/v1';
+import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1, TriageSourcesContributionProtocolV1, TriageSourceConnectedAccountInputsV1 } from '@happier-dev/triage-protocol/v1';
 import { resolveAzureTriageResource } from './triage/resourceLinks.js';
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS, getAzureDevOpsSourceEntryAction, listAzureDevOpsInstancesAction, scanAzureDevOpsSourceAction } from './triage/actions.js';
 import { AzureCommitsInputV1Schema, AzureCommitsResultV1Schema, AzureIterationChangesInputV1Schema, AzureIterationChangesResultV1Schema, AzureIterationsInputV1Schema, AzureIterationsResultV1Schema, AzurePoliciesInputV1Schema, AzurePoliciesResultV1Schema, AzureThreadsInputV1Schema, AzureThreadsResultV1Schema } from './triage/detail/contracts.js';
@@ -313,7 +313,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
           ...azureEntryReviewFields,
           { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
           { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'publicationPlan.verdict.kind', title: 'Verdict' },
+          triageReviewPublicationVerdictConfirmationFieldV1,
           { path: 'publicationPlan.verdict.body', title: 'Review summary' },
         ],
       },

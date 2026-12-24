@@ -26,6 +26,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
+import type { TriageReviewPublicationOpenChangeV1 } from './detailPanelNavigation.js';
 import type { TriageReviewPublicationActionV1, TriageReviewPublishedV1 } from './reviewPublicationResult.js';
 import { useTriageReviewPublicationDraftV1 } from './sourcePanelActions.js';
 
@@ -82,7 +83,7 @@ export function useTriageReviewPublicationFormV1({
   input: TriageDetailSurfaceInputV1;
   proposals: ReviewCommentProposalReadV1;
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: TriageReviewPublicationOpenChangeV1;
   verdictRequired: boolean;
   buildInput: TriageReviewPublicationInputBuilderV1;
   /** For the services that can also post one checked comment without a review; a module function too. */
@@ -213,13 +214,13 @@ export function useTriageReviewPublicationFormV1({
       return content === null ? null : build(input, content);
     },
     /** What is published leaves the draft; when nothing asked for is left, the step ends. */
-    onPublished: ({ commentIds, verdict: verdictPublished, complete }: TriageReviewPublishedV1): void => {
+    onPublished: ({ commentIds, verdict: verdictPublished, complete, report }: TriageReviewPublishedV1): void => {
       uncheck(commentIds);
       if (verdictPublished) {
         setVerdict(verdictRequired ? 'comment' : 'none');
         setSummary('');
       }
-      if (complete) onOpenChange(false);
+      if (complete) onOpenChange(false, report);
     },
     /** The one checked comment on its own, when the service can post it that way. */
     singleComment,
@@ -286,7 +287,8 @@ export function TriageReviewPublicationStep({
         actions={<>
           {'unavailable' in submit ? submit.unavailable : <Action.Control title={form.publishTitle} variant="primary"
             disabled={blocked !== null || action.mustReload} action={submit.action}
-            controller={action.controllerFor(() => blocked === null ? form.prepareInput() : null, submit.onSettled)} />}
+            controller={action.controllerFor(() => blocked === null ? form.prepareInput() : null, submit.onSettled,
+              form.verdict === 'none' ? undefined : form.verdict)} />}
           {extraActions}
         </>}
       />

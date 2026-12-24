@@ -391,6 +391,8 @@ describe('the Publish sheet draft as agent Actions', () => {
   });
 });
 
+const FORGE_NAMES = { gitlab: 'GitLab', github: 'GitHub', bitbucket: 'Bitbucket', 'azure-devops': 'Azure DevOps' } as const;
+
 describe('the Publish step after its answer', () => {
   const published = { kind: 'published', externalRef: 'https://example.test/comment/1' };
   const settled = (forge: Forge, verdict: JsonValue): JsonValue => ({ kind: 'settled', ...(forge === 'gitlab' ? { preexistingDraftCount: 0 } : {}), publication: {
@@ -407,6 +409,9 @@ describe('the Publish step after its answer', () => {
 
     await expect(sheet.page.queryByRole('textbox', { name: 'Review summary' })).resolves.toBeUndefined();
     expect(document.body.textContent).toContain('Review published');
+    expect(document.body.textContent).toContain(`1 comment is on ${FORGE_NAMES[forge]}.`);
+    // Nothing is left to post, so the way back in counts nothing.
+    expect(document.body.textContent).not.toMatch(/0 of \d+ findings/u);
     // Every service posts the saved finding the same way, not its raw text.
     expect(sheet.publishedInputs.at(-1)).toMatchObject({ publicationPlan: { entries: [{
       body: expect.stringContaining('**Blocker · Timer survives a manual reconnect**'),

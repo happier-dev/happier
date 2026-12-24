@@ -77,8 +77,6 @@ export type ReviewPublicationBlockedCause =
   | 'pendingDrafts'
   | 'planRejected';
 
-const KEY = 'happier.plugin-ui.reviewPublication';
-
 /**
  * The Publish control's title and whether it may publish, from the plan the forge built: "Publish 2 comments"
  * counts the plan's entries. With findings proposed and none checked there is nothing to publish; a review with no
@@ -90,14 +88,14 @@ export function reviewPublicationPublish(
 ): Readonly<{ title: string; blocked: boolean }> {
   if (plan.proposalCount === 0)
     return {
-      title: text(`${KEY}.publishReview`, 'Publish review'),
+      title: text('happier.plugin-ui.reviewPublication.publishReview', 'Publish review'),
       blocked: false,
     };
   return {
     title:
       plan.entryCount === 1
-        ? text(`${KEY}.publishOne`, 'Publish 1 comment')
-        : text(`${KEY}.publishMany`, 'Publish {count} comments', {
+        ? text('happier.plugin-ui.reviewPublication.publishOne', 'Publish 1 comment')
+        : text('happier.plugin-ui.reviewPublication.publishMany', 'Publish {count} comments', {
             count: plan.entryCount,
           }),
     blocked: plan.entryCount === 0,
@@ -106,17 +104,17 @@ export function reviewPublicationPublish(
 
 export function reviewPublicationBlockedReason(text: PluginTranslate, cause: ReviewPublicationBlockedCause, forge: string): string {
   switch (cause) {
-    case 'proposalsLoading': return text(`${KEY}.blocked.proposalsLoading`, 'Publishing waits for the proposed findings to load.');
-    case 'proposalsFailed': return text(`${KEY}.blocked.proposalsFailed`, 'Publishing needs the proposed findings, which could not be read.');
-    case 'revisionUnknown': return text(`${KEY}.blocked.revisionUnknown`, 'Publishing waits until {forge} reports the latest commit.', { forge });
-    case 'reviewMoved': return text(`${KEY}.blocked.reviewMoved`, 'The pull request has new commits. Review the current commit before publishing this verdict.');
-    case 'reviewHeadUnknown': return text(`${KEY}.blocked.reviewHeadUnknown`, 'Publishing waits until the review’s commit can be verified.');
-    case 'selectionUnavailable': return text(`${KEY}.blocked.selectionUnavailable`, 'A checked finding is no longer open for publishing. Check the findings again.');
-    case 'nothingToPublish': return text(`${KEY}.blocked.nothingToPublish`, 'Choose a review type or check a finding to publish.');
-    case 'noFindingChecked': return text(`${KEY}.blocked.noFindingChecked`, 'Check at least one finding to publish.');
-    case 'summaryMissing': return text(`${KEY}.blocked.summaryMissing`, 'Write a summary to publish.');
-    case 'pendingDrafts': return text(`${KEY}.blocked.pendingDrafts`, 'Decide what happens to your existing {forge} drafts below.', { forge });
-    case 'planRejected': return text(`${KEY}.blocked.planRejected`, '{forge} cannot take these comments as they are.', { forge });
+    case 'proposalsLoading': return text('happier.plugin-ui.reviewPublication.blocked.proposalsLoading', 'Publishing waits for the proposed findings to load.');
+    case 'proposalsFailed': return text('happier.plugin-ui.reviewPublication.blocked.proposalsFailed', 'Publishing needs the proposed findings, which could not be read.');
+    case 'revisionUnknown': return text('happier.plugin-ui.reviewPublication.blocked.revisionUnknown', 'Publishing waits until {forge} reports the latest commit.', { forge });
+    case 'reviewMoved': return text('happier.plugin-ui.reviewPublication.blocked.reviewMoved', 'The pull request has new commits. Review the current commit before publishing this verdict.');
+    case 'reviewHeadUnknown': return text('happier.plugin-ui.reviewPublication.blocked.reviewHeadUnknown', 'Publishing waits until the review’s commit can be verified.');
+    case 'selectionUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.selectionUnavailable', 'A checked finding is no longer open for publishing. Check the findings again.');
+    case 'nothingToPublish': return text('happier.plugin-ui.reviewPublication.blocked.nothingToPublish', 'Choose a review type or check a finding to publish.');
+    case 'noFindingChecked': return text('happier.plugin-ui.reviewPublication.blocked.noFindingChecked', 'Check at least one finding to publish.');
+    case 'summaryMissing': return text('happier.plugin-ui.reviewPublication.blocked.summaryMissing', 'Write a summary to publish.');
+    case 'pendingDrafts': return text('happier.plugin-ui.reviewPublication.blocked.pendingDrafts', 'Decide what happens to your existing {forge} drafts below.', { forge });
+    case 'planRejected': return text('happier.plugin-ui.reviewPublication.blocked.planRejected', '{forge} cannot take these comments as they are.', { forge });
   }
 }
 
@@ -132,10 +130,11 @@ export function ReviewPublicationEntry(props: Readonly<{
   testID?: string;
 }>): ReactElement {
   const text = usePluginTranslation();
-  const title = text(`${KEY}.title`, 'Publish review');
-  const subtitle = props.proposalCount === 0
-    ? text(`${KEY}.entry.verdictOnly`, 'A verdict and summary on {forge}', { forge: props.forgeName })
-    : text(`${KEY}.entry.findings`, '{selected} of {total} findings to post on {forge}', {
+  const title = text('happier.plugin-ui.reviewPublication.title', 'Publish review');
+  // With no finding checked there is nothing to post, so the row only names the step.
+  const subtitle = props.proposalCount > 0 && props.selectedCount === 0 ? undefined : props.proposalCount === 0
+    ? text('happier.plugin-ui.reviewPublication.entry.verdictOnly', 'A verdict and summary on {forge}', { forge: props.forgeName })
+    : text('happier.plugin-ui.reviewPublication.entry.findings', '{selected} of {total} findings to post on {forge}', {
       selected: props.selectedCount, total: props.proposalCount, forge: props.forgeName,
     });
   // On its own sheet, like the entry's other change cards.
@@ -202,14 +201,14 @@ export function ReviewPublicationSheet(
   return (
     <Stack gap="medium" testID={props.testID}>
       <Stack gap="small">
-        <Heading level={2} value={text(`${KEY}.title`, 'Publish review')} />
+        <Heading level={2} value={text('happier.plugin-ui.reviewPublication.title', 'Publish review')} />
         <Text variant="meta" tone="secondary"
-          value={text(`${KEY}.lead`, 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })} />
+          value={text('happier.plugin-ui.reviewPublication.lead', 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })} />
         {props.description ? <Text variant="meta" tone="secondary" value={props.description} /> : null}
       </Stack>
-      <Field label={text(`${KEY}.reviewType`, 'Review type')}>
+      <Field label={text('happier.plugin-ui.reviewPublication.reviewType', 'Review type')}>
         <Select
-          label={text(`${KEY}.reviewType`, 'Review type')}
+          label={text('happier.plugin-ui.reviewPublication.reviewType', 'Review type')}
           presentation="segmented"
           fill
           options={props.verdict.options}
@@ -219,22 +218,22 @@ export function ReviewPublicationSheet(
           }}
         />
       </Field>
-      <Field label={text(`${KEY}.summary`, 'Summary')}>{props.summary}</Field>
+      <Field label={text('happier.plugin-ui.reviewPublication.summary', 'Summary')}>{props.summary}</Field>
       {props.notices}
       <ReviewPublicationFindings proposals={props.proposals} selectedIds={props.selectedIds}
         onSelectedIdsChange={props.onSelectedIdsChange} />
       {walkthrough ? (
         <SettingRow
-          title={text(`${KEY}.includeWalkthrough`, 'Include the walkthrough')}
+          title={text('happier.plugin-ui.reviewPublication.includeWalkthrough', 'Include the walkthrough')}
           hint={walkthrough.stopCount === 1
-            ? text(`${KEY}.includeWalkthroughHintOne`, 'Folded under the summary · 1 stop, its title and first sentence')
-            : text(`${KEY}.includeWalkthroughHintMany`, 'Folded under the summary · {count} stops, titles and first sentences',
+            ? text('happier.plugin-ui.reviewPublication.includeWalkthroughHintOne', 'Folded under the summary · 1 stop, its title and first sentence')
+            : text('happier.plugin-ui.reviewPublication.includeWalkthroughHintMany', 'Folded under the summary · {count} stops, titles and first sentences',
               { count: walkthrough.stopCount })}
           onPress={() => walkthrough.onChange(!walkthrough.included)}
           control={
             <Toggle
               label={text(
-                `${KEY}.includeWalkthrough`,
+                'happier.plugin-ui.reviewPublication.includeWalkthrough',
                 'Include the walkthrough',
               )}
               value={walkthrough.included}
@@ -244,7 +243,7 @@ export function ReviewPublicationSheet(
         />
       ) : null}
       {props.preview ? (
-        <Field label={text(`${KEY}.preview`, 'Preview')}>
+        <Field label={text('happier.plugin-ui.reviewPublication.preview', 'Preview')}>
           <Card
             padding="medium"
             testID={
@@ -256,7 +255,7 @@ export function ReviewPublicationSheet(
                 <Text
                   variant="meta"
                   tone="secondary"
-                  valueKey={`${KEY}.previewOn`}
+                  valueKey={'happier.plugin-ui.reviewPublication.previewOn'}
                   fallback="Preview of the summary on {forge}"
                   values={{ forge: props.forgeName }}
                 />
@@ -265,8 +264,8 @@ export function ReviewPublicationSheet(
                   tone="secondary"
                   valueKey={
                     props.inlineCommentCount === 1
-                      ? `${KEY}.inlineCommentsOne`
-                      : `${KEY}.inlineCommentsMany`
+                      ? 'happier.plugin-ui.reviewPublication.inlineCommentsOne'
+                      : 'happier.plugin-ui.reviewPublication.inlineCommentsMany'
                   }
                   fallback={
                     props.inlineCommentCount === 1
@@ -292,7 +291,7 @@ export function ReviewPublicationSheet(
           tone="secondary"
           testID={props.testID === undefined ? undefined : `${props.testID}-publish-note`}
           value={props.blocked === null
-            ? text(`${KEY}.confirmNote`, 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
+            ? text('happier.plugin-ui.reviewPublication.confirmNote', 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
             : reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
         />
       </Stack>
