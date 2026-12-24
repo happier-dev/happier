@@ -496,8 +496,9 @@ function currentSession() { return storage.getState().sessions.s1; }
 function updateSession(patch: Partial<Session>) {
     storage.getState().applySessions([{ ...currentSession(), ...patch }]);
 }
-function setMachineOnline(online: boolean) {
+function setMachineOnline(online: boolean, facts: Parameters<typeof createMachineFixture>[0] = {}) {
     storage.getState().applyMachines([createMachineFixture({
+        ...facts,
         id: 'm-target', storageMode: 'plain', active: online, activeAt: online ? Date.now() : 0,
     })], true, { sourceServerId: runtime.serverId });
     observeMachinePresenceForTest(scope(), ['m-target']);
@@ -1780,12 +1781,15 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: true },
         { turn: 'no turn yet', latestTurnStatus: null, active: true },
         { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: false },
-    ])('names the offline Machine instead of saying the Session is ready ($turn, active $active)', async ({ latestTurnStatus, active }) => {
+        { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: true, asleep: true },
+    ])('names the offline Machine instead of saying the Session is ready ($turn, active $active)', async ({ latestTurnStatus, active, asleep }) => {
         updateSession({ active, ...(active ? { activeAt: Date.now(), presence: 'online' as const } : {}), latestTurnStatus, latestTurnStatusObservedAt: latestTurnStatus ? 50 : null });
-        setMachineOnline(false);
+        setMachineOnline(false, asleep ? { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } } : {});
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
-            expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued_offline.title');
+            // One its owner put to sleep isn't offline: it has the word the header uses.
+            if (asleep) expect(queueLine(screen)?.text).toMatch(/ · managedPower\.asleep$/);
+            else expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued_offline.title');
             await act(async () => { setMachineOnline(true); });
             expect(queueLine(screen)?.text).not.toBe('session.pendingActivation.queued_offline.title');
         } finally { await screen.unmount(); }

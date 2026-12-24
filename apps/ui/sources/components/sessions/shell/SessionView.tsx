@@ -2183,6 +2183,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            pane={pane}
                            isMachineReachable={isMachineReachable}
                            machineReachability={machineReachability}
+                           machinePower={headerMachinePower}
                            onBackPress={handleBackPress}
                            isEncryptedSessionLocked={isEncryptedSessionLocked}
                            executionRunsEnabled={executionRunsEnabled}
@@ -2406,6 +2407,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     pane: ReturnType<typeof useSessionViewBootstrap>['pane'];
     isMachineReachable: boolean;
     machineReachability: ReturnType<typeof useSessionViewBootstrap>['machineReachability'];
+    machinePower?: ReturnType<typeof useSessionViewBootstrap>['machinePower'];
     onBackPress: () => void;
     isEncryptedSessionLocked: boolean;
     executionRunsEnabled: boolean;

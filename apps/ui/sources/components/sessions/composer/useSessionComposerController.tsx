@@ -615,6 +615,8 @@ export type SessionComposerControllerOptions = Readonly<{
     pane: ReturnType<typeof useSessionViewBootstrap>['pane'];
     isMachineReachable: boolean;
     machineReachability: ReturnType<typeof useSessionViewBootstrap>['machineReachability'];
+    /** The word the header uses for a created machine that is asleep, starting or stopping. */
+    machinePower?: ReturnType<typeof useSessionViewBootstrap>['machinePower'];
     /** This surface's focus and presentation, read when acting and followed by subscription (never a render input). */
     presence: SessionSurfacePresenceSignal;
     /** This presentation owns the Session's composer seat (the elected one of the route and the panes showing it). */
@@ -660,6 +662,7 @@ export function useSessionComposerController({
     pane,
     isMachineReachable,
     machineReachability,
+    machinePower,
     presence,
     ownsComposerSeat,
     readComposerSeatCurrent,
@@ -6365,7 +6368,7 @@ export function useSessionComposerController({
             guard: { state: guardComposerState, attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
             machineOfflineText: machineReachability === 'unreachable'
-                ? t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName }) : null,
+                ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName }) : null,
             providerBinding: providerBindingLine,
             pendingQueue: {
                 line: pendingQueueLine,
@@ -6396,6 +6399,7 @@ export function useSessionComposerController({
             providerBindingLine,
             pendingQueueLine,
             pendingQueueMachineName,
+            machinePower,
             mainPendingCount,
             queuedAreNextTurnUpdates,
             guardComposerState,
