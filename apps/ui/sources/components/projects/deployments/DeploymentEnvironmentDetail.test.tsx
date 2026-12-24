@@ -4736,6 +4736,39 @@ describe('Project deployments page', () => {
     controller.retire();
   });
 
+  it.each(['saved', 'refused'] as const)('Deploy first saves the Compose file edited beside it, and starts only once it is %s', async (answer) => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ content: { ...base.content,
+      definition: { kind: 'stored', document: 'services:\n  web:\n    image: nginx:1\n', contentRevision: 1,
+        composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [] } } });
+    const { controller } = controllerFor({ detail });
+    const calls: unknown[] = [];
+    const environmentActions = { updateEnvironment: async (_environment: unknown, patch: { definition?: { document?: string } }) => {
+      calls.push(patch.definition?.document);
+      return answer === 'saved' ? { ok: true as const, environmentId: detail.environment.id, revision: 2 }
+        : { ok: false as const, error: 'deployment_access_denied' };
+    } };
+    const deploy = async () => { calls.push('deploy'); return { ok: true as const, deploymentId: 'deployment-new' }; };
+    const screen = await renderScreen(
+      <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+        accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy as never} review={noReview} onOpenReceipt={() => {}}
+        environmentActions={environmentActions as never} />,
+    );
+    try {
+      await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.definition.document');
+      const document = 'services:\n  web:\n    image: nginx:2\n';
+      await act(async () => screen.findByTestId('project-deployments.definition.document')!.props.onChangeText(document));
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      await vi.waitFor(() => expect(calls).toEqual(answer === 'saved' ? [document, 'deploy'] : [document]));
+      if (answer === 'refused') await vi.waitFor(() => expect(screen.findAllByType(DeployOutcomeBanner)
+        .map(node => node.props.controller?.outcome)).toContainEqual(expect.objectContaining({ kind: 'refused', code: 'deployment_access_denied' })));
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   // The editor's own test covers the Both pair; this proves the page's one write.
   it('changes a variable to Both and saves the pair in one bindings write', async () => {
     const base = environmentDetailForHome();

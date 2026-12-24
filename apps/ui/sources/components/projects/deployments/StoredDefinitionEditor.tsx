@@ -10,7 +10,7 @@ import type { useDeploymentChangePress } from './deploymentActionOutcome';
 import { storedComposeDocumentText } from './storedComposeDocumentText';
 
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
-export type StoredDefinitionDocument = Readonly<{ document: string; change: (document: string) => void }>;
+export type StoredDefinitionDocument = Readonly<{ document: string; changed: boolean; change: (document: string) => void }>;
 
 /** The page owns typing across tab changes; a newly loaded document supplies the next editing base. */
 export function useStoredDefinitionDocument(environmentId: string, definition: DeploymentEnvironmentContentV1['definition'] | undefined): StoredDefinitionDocument {
@@ -18,8 +18,19 @@ export function useStoredDefinitionDocument(environmentId: string, definition: D
   const stored = definition?.kind === 'stored' ? definition.document : null;
   const base = React.useMemo(() => (stored === null ? '' : storedComposeDocumentText(stored)), [stored]);
   const [draft, setDraft] = React.useState<Readonly<{ environmentId: string; base: string; document: string }> | null>(null);
-  return { document: draft?.environmentId === environmentId && draft.base === base ? draft.document : base,
+  const document = draft?.environmentId === environmentId && draft.base === base ? draft.document : base;
+  return { document, changed: document !== base,
     change: document => setDraft({ environmentId, base, document }) };
+}
+
+/** The one write of an edited document: the editor's Save, and Deploy, which takes the open edit along. */
+export function saveStoredDefinitionDocument(actions: DeploymentEnvironmentEditing['actions'], environment: DeploymentEnvironmentHeaderV1,
+  definition: StoredDefinition, document: string) {
+  return actions.updateEnvironment(environment, {
+    definition: { from: 'compose', document, profiles: definition.profiles, services: definition.services,
+      ...(definition.primaryService ? { primaryService: definition.primaryService } : {}),
+      ...(definition.publicFiles ? { publicFiles: definition.publicFiles } : {}) },
+  });
 }
 
 /** Overview reads the current definition; Settings remains the one editor and Move owner. */
@@ -68,20 +79,15 @@ export function StoredDefinitionEditor(props: Readonly<{
   change: ReturnType<typeof useDeploymentChangePress>;
 }>) {
   const { definition, editing, change } = props;
-  const document = props.document.document;
+  const { document, changed } = props.document;
   const readable = React.useMemo(() => storedComposeDocumentText(definition.document), [definition.document]);
-  const changed = document !== readable;
   return <ItemGroup testID="project-deployments.definition"
     // Section names the concept; the row names the file, so "Compose file" is said once (lab stored/overview).
     title={t('projects.deployments.overviewStatus.definitionTitle')}
     description={t('projects.deployments.overviewStatus.definitionStoredDescription', { revision: definition.contentRevision })}
     action={editing ? <SectionActionButton testID="project-deployments.definition.save" title={t('common.save')}
       loading={change.running} disabled={change.running || !changed || document.trim().length === 0}
-      onPress={() => change.press(() => editing.actions.updateEnvironment(props.environment, {
-        definition: { from: 'compose', document, profiles: definition.profiles, services: definition.services,
-          ...(definition.primaryService ? { primaryService: definition.primaryService } : {}),
-          ...(definition.publicFiles ? { publicFiles: definition.publicFiles } : {}) },
-      }))} /> : undefined}>
+      onPress={() => change.press(() => saveStoredDefinitionDocument(editing.actions, props.environment, definition, document))} /> : undefined}>
     <Item title={t('projects.deployments.composeFile')} accessoryLayout="stacked" showChevron={false}
       rightElement={<FieldTextInput testID="project-deployments.definition.document"
         accessibilityLabel={t('projects.deployments.composeFile')} value={document} onChangeText={props.document.change}

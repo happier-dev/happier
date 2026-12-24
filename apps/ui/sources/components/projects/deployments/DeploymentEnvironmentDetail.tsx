@@ -138,7 +138,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentEnvironmentAgentActions } from './DeploymentEnvironmentAgentActions';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
-import { StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
+import { saveStoredDefinitionDocument, StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
 import type { DeploymentDomainEditing } from './DeploymentDomainsPanel';
 import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -852,7 +852,12 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deployAction = props.deploy;
     const deploy: typeof props.deploy = deployAction ? async (...args) => {
       const [input] = args;
-      // Unsaved Variables edits are part of what the person deploys: a save that is refused or waits stops here.
+      // Unsaved Compose and Variables edits are part of what the person deploys: a save that is refused or waits stops here.
+      if (environmentEditing && definitionDocument.changed && detail.content.definition.kind === 'stored') {
+        const update = await saveStoredDefinitionDocument(environmentEditing.actions, detail.environment, detail.content.definition, definitionDocument.document);
+        if (!update.ok) return update;
+        environmentEditing.onChanged();
+      }
       const saved = await bindings.save();
       if (saved && !saved.ok) return saved;
       const unsaved = saved?.providerVariables?.failures[0];
