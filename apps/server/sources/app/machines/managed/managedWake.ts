@@ -763,7 +763,8 @@ async function resolveSessionContextWakeTargetInTx(tx: Tx, input: Readonly<{
     return target && (placement.acceptedManagedId === undefined || target.managedId === placement.acceptedManagedId) ? target : undefined;
 }
 
-async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[]): Promise<ManagedWakeTargetInput[]> {
+async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[],
+    isNewWork: (machineId: string, at: Date) => boolean): Promise<ManagedWakeTargetInput[]> {
     const originSessionIds = await readManagedWakeSessionIdsForGuestsInTx(tx, [...scope.managedIdByGuest.keys()], accountIds);
     const runs = await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds });
     const sessions = await readManagedWakeSessionsInTx(tx, runs.flatMap(run => run.originSessionId ? [run.originSessionId] : []));
@@ -771,7 +772,7 @@ async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacem
     return runs.flatMap(run => {
         if (!run.originSessionId) return [];
         const placement = placements.get(run.originSessionId);
-        return placement?.accountId === run.accountId
+        return placement?.accountId === run.accountId && isNewWork(placement.machineId, run.finishedAt ?? run.updatedAt)
             ? [contextDeliveryWakeInput(placement, run.originSessionId, run.id, run.revision)] : [];
     });
 }
@@ -944,7 +945,10 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     managedIdByGuest: ReadonlyMap<string, string>;
     originAccountIds: readonly string[];
     settledWakeRevisions: ReadonlyMap<string, number>;
+    /** By guest: leaves out work that was already there when its computer went to sleep. A message only ever waits for one that is off. */
+    asleepSince?: ReadonlyMap<string, number>;
 }>): Promise<ManagedWakeTargetV1[]> {
+    const isNewWork = (machineId: string, at: Date) => at.getTime() >= (input.asleepSince?.get(machineId) ?? 0);
     const isServedController = (controller: ManagedWakeTargetV1['controller']) => !controller
         || controller.machineId === input.controller?.machineId && controller.installationId === input.controller.installationId;
     const candidateMachineIds = new Set(input.managedIdByGuest.keys());
@@ -979,12 +983,12 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
         }
     }
     const contextInputs = input.managedIdByGuest.size > 0
-        ? await readManagedContextWakeInputsInTx(tx, { homeId: input.homeId, managedIdByGuest: input.managedIdByGuest }, input.originAccountIds)
+        ? await readManagedContextWakeInputsInTx(tx, { homeId: input.homeId, managedIdByGuest: input.managedIdByGuest }, input.originAccountIds, isNewWork)
         : [];
     const readAssignedRuns = (accountIds: readonly string[], guestIds: readonly string[]) => tx.automationRun.findMany({
         where: { accountId: { in: [...accountIds] }, state: 'queued', claimedByMachineId: null,
             assignments: { some: { machineId: { in: [...guestIds] } } } },
-        select: { id: true, accountId: true, revision: true, assignments: { select: { machineId: true } } } });
+        select: { id: true, accountId: true, revision: true, createdAt: true, assignments: { select: { machineId: true } } } });
     const runs = new Map<string, Awaited<ReturnType<typeof readAssignedRuns>>[number]>();
     // Reserve room for both IN sets, plus queued state and Prisma's offset.
     for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 2 })) {
@@ -995,7 +999,7 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     }
     const assignments: ManagedWakeTargetInput[] = [];
     for (const run of runs.values()) for (const { machineId } of run.assignments) {
-        if (!candidateMachineIds.has(machineId)) continue;
+        if (!candidateMachineIds.has(machineId) || !isNewWork(machineId, run.createdAt)) continue;
         assignments.push({ actorAccountId: run.accountId, machineId,
             origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
     }
@@ -1007,10 +1011,10 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
             const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
                 where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] },
                     endpoint: { route: { verifierKind: { not: PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } } } },
-                select: { id: true, accountId: true, endpointId: true, targetMachineId: true },
+                select: { id: true, accountId: true, endpointId: true, targetMachineId: true, receivedAt: true },
             });
             for (const delivery of queuedDeliveries) {
-                if (!delivery.targetMachineId) continue;
+                if (!delivery.targetMachineId || !isNewWork(delivery.targetMachineId, delivery.receivedAt)) continue;
                 webhookInputs.push({
                     actorAccountId: delivery.accountId,
                     machineId: delivery.targetMachineId,
@@ -1027,10 +1031,12 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
                     replyHandoffId: { not: null },
                     replyHandoffTargetMachineId: { in: [...guestIds] },
                 },
-                select: { id: true, accountId: true, revision: true, replyHandoffId: true, replyHandoffTargetMachineId: true },
+                select: { id: true, accountId: true, revision: true, replyHandoffId: true, replyHandoffTargetMachineId: true,
+                    finishedAt: true, updatedAt: true },
             });
             for (const handoff of readyHandoffs) {
-                if (!handoff.replyHandoffId || !handoff.replyHandoffTargetMachineId) continue;
+                if (!handoff.replyHandoffId || !handoff.replyHandoffTargetMachineId
+                    || !isNewWork(handoff.replyHandoffTargetMachineId, handoff.finishedAt ?? handoff.updatedAt)) continue;
                 replyHandoffInputs.push({
                     actorAccountId: handoff.accountId,
                     machineId: handoff.replyHandoffTargetMachineId,
@@ -1074,7 +1080,11 @@ export async function isWokenByHomeForOwnWork(client: Pick<Tx, 'managedMachine'>
     return row !== null && canHomeStartManagedMachine(row);
 }
 
-/** Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input. */
+/**
+ * Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input.
+ * Without `machineIds` the Home may have missed hints, so it reads all work that came while each computer was off. Older work
+ * waited while the computer was on: starting it for that at every restart of the Home would never end.
+ */
 export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
     const rows: StoredManagedMachine[] = [];
     const readRows = (enrolledMachineId: Prisma.ManagedMachineWhereInput['enrolledMachineId']) => tx.managedMachine.findMany({ where: {
@@ -1087,7 +1097,8 @@ export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ hom
     const managedIdByGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row.id]));
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...managedIdByGuest.keys()]);
     const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: input.homeId, managedIdByGuest,
-        originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map() });
+        originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map(),
+        ...(input.machineIds ? {} : { asleepSince: new Map(asleep.map(row => [row.enrolledMachineId!, (row.observation as { observedAt: number }).observedAt])) }) });
     return asleep.flatMap(row => {
         const waiting = targets.filter(target => target.managedId === row.id);
         return waiting.length > 0 ? [{ row, targets: waiting }] : [];

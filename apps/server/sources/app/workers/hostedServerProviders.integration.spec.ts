@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -16,6 +17,7 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { admitHostedPresetSandbox, findAndClaimStoppedHostedPresetMachineInTx, findReusableHostedPresetMachineCandidateInTx, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { admitManagedControl, reportManagedAcquire, submitHomeManagedStopInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDeferred } from '@/testkit/createDeferred';
@@ -454,6 +456,80 @@ it('lets only one of a Run and an idle Stop have the server when both read it be
         const taken = await row();
         expect(taken.admittedActionRequestId).toBe(first.runId);
         expect(readManagedAdmissionState(taken.admittedInput).submittedEffect).toBeUndefined();
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+/** Work that waits for this computer without being a message: a result its Session never took, or a Run given to it. */
+async function openWorkForServer(accountId: string, machineId: string) {
+    const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+    expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId, sessionId: session.id, machineId, data: 'fixture-session-key' })))
+        .toMatchObject({ ok: true });
+    const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+    await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId, sessionId: session.id, accountId, machineId, installationId: installationId! } } });
+    return (kind: 'result' | 'Run') => db.automationRun.create({ data: { accountId, linkedAccountId: accountId, originKind: 'direct', causeKind: null,
+        workflowAcceptedSnapshotEnvelope: '{}', scheduledAt: new Date(), dueAt: new Date(), ...(kind === 'result'
+            ? { originSessionId: session.id, originDeliveryAckRevision: 0, revision: 5, state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() }
+            : { state: 'queued', workflowCustodyState: 'pending', assignments: { create: { machineId } } }) } });
+}
+
+it.each([['its owner turned off', 'result'], ['its owner turned off', 'Run'], ['that went to sleep by itself', 'result'], ['that went to sleep by itself', 'Run']] as const)(
+    'does not start a server %s for an old %s when the Home comes back, and does for a new one', async (how, kind) => {
+    const { web, ssh, preset, worker, machineId, report, row } = await openServerAfterItsRun({ retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' } });
+    const [serverId] = [...web.servers.keys()];
+    const power = () => web.servers.get(serverId!)?.power;
+    try {
+        const addWork = await openWorkForServer(preset.account.id, machineId);
+        await addWork(kind);
+        const { id, intentRevision } = await row();
+        if (how === 'its owner turned off') await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId: id, intent: 'suspend', when: 'now', expectedRevision: intentRevision } } });
+        else {
+            await db.managedMachine.update({ where: { id }, data: { createdAt: new Date(Date.now() - 3_600_000),
+                observation: { observedAt: Date.now() - 3_600_000, availability: 'present', power: 'running' } } });
+            await report('idle', Date.now() - 1_800_000);
+        }
+        await vi.waitFor(async () => { expect(await row()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } }); }, { timeout: 10_000 });
+        await worker.settled();
+        await worker.stop();
+
+        const connection = Object.assign(new EventEmitter(), { status: 'ready', subscribe: async () => 1, disconnect: () => undefined });
+        const redisClient = { publish: async () => 1, duplicate: () => connection } as unknown as NonNullable<Parameters<typeof startHostedPresetWorker>[0]['redisClient']>;
+        const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: true, redisClient, fetch: web.fetch, onError: vi.fn() });
+        try {
+            await restarted.settled();
+            expect(power()).toBe('off');
+            connection.status = 'reconnecting';
+            connection.emit('close');
+            connection.status = 'ready';
+            connection.emit('ready');
+            await Promise.resolve();
+            restarted.wake();
+            await restarted.settled();
+            expect(power()).toBe('off');
+            expect(await row()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+        } finally { await restarted.stop(); }
+
+        // Accepted while the Home was down too.
+        await addWork(kind);
+        const again = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: web.fetch, onError: vi.fn() });
+        try { await again.settled(); } finally { await again.stop(); }
+        expect(power()).toBe('on');
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it('starts a server again for a Run that came while it was being stopped and the Home went down', async () => {
+    const { web, ssh, preset, worker, machineId, row } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        const { id } = await row();
+        await db.managedMachine.update({ where: { id }, data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } } });
+        await inTx(tx => submitHomeManagedStopInTx(tx, id));
+        await (await openWorkForServer(preset.account.id, machineId))('Run');
+        const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: web.fetch, onError: vi.fn() });
+        try { await restarted.settled(); } finally { await restarted.stop(); }
+        expect(web.calls.filter(call => call.endsWith('/actions/shutdown'))).toHaveLength(1);
+        expect([...web.servers.values()].map(server => server.power)).toEqual(['on']);
     } finally { await worker.stop(); await ssh.close(); }
 }, 120_000);
 

@@ -13726,7 +13726,9 @@ devices to wake. Committed work for it (a Session message, a Run, a channel
 message, a waiting reply) hints the Home's hosted worker, which reads the same
 accepted work a controller reads and starts the stopped Machine once. The worker
 reads it again when the Home starts, so work accepted while the Home was down is
-not lost. If the provider refuses, a waiting Session message shows the failed
+not lost. Then only work that came since the Machine went to sleep counts: older
+work waited while the Machine was on, and starting it for that would repeat at
+every restart. If the provider refuses, a waiting Session message shows the failed
 start; other work waits for the next hint. An email channel delivery wakes no
 Machine: the mail service proves only that it received the message, not who sent
 it, so the delivery waits until the Machine runs for another reason.
